@@ -301,9 +301,9 @@ jobs:
           cat > /tmp/user-data.sh << EOF
           #!/bin/bash
           set -x
-          # The eight-hour self-destruct (release/scripts/linux/user-data-verify.sh
+          # The six-hour self-destruct (release/scripts/linux/user-data-verify.sh
           # records why); this instance is never rebooted, so the plain timer holds.
-          shutdown -h +480 "CI self-destruct: this instance outlived its workflow"
+          shutdown -h +360 "CI self-destruct: this instance outlived its workflow"
           exec > >(tee /var/log/user-data.log) 2>&1
           sleep 5
           mkdir -p /home/ubuntu/.ssh
@@ -694,9 +694,9 @@ jobs:
           cat > /tmp/user-data.sh << EOF
           #!/bin/bash
           set -x
-          # The eight-hour self-destruct (release/scripts/linux/user-data-verify.sh
+          # The six-hour self-destruct (release/scripts/linux/user-data-verify.sh
           # records why); this instance is never rebooted, so the plain timer holds.
-          shutdown -h +480 "CI self-destruct: this instance outlived its workflow"
+          shutdown -h +360 "CI self-destruct: this instance outlived its workflow"
           exec > >(tee /var/log/user-data.log) 2>&1
           sleep 5
           mkdir -p /home/ubuntu/.ssh
@@ -1592,7 +1592,7 @@ jobs:
   # force-terminates the job: on run 35188362404 a cancel arrived while the
   # Windows collect step was inside an ssh whose peer had died, the runner's
   # cancel timed out, and every later step, the instance termination
-  # included, showed `skipped`, leaving five instances to the eight-hour
+  # included, showed `skipped`, leaving five instances to the six-hour
   # self-destruct. A job under `always()` runs after its needed jobs were
   # cancelled or force-terminated, so this one terminates every instance
   # tagged with this run id and deletes this run's key pairs, whatever the

@@ -16,10 +16,10 @@
 set -eux
 # EVERY CI INSTANCE ENDS ITSELF AFTER EIGHT HOURS, AND THIS ONE MAY REBOOT
 # FIRST (the driver install reboots it), so the deadline is an absolute time
-# in a persistent systemd timer rather than `shutdown -h +480`, which a
+# in a persistent systemd timer rather than `shutdown -h +360`, which a
 # reboot would cancel. Every launch sets --instance-initiated-shutdown-
 # behavior terminate, so the shutdown is a termination.
-DEADLINE="$(date -u -d '+480 min' '+%Y-%m-%d %H:%M:%S UTC')"
+DEADLINE="$(date -u -d '+360 min' '+%Y-%m-%d %H:%M:%S UTC')"
 cat > /etc/systemd/system/ci-selfdestruct.service <<UNIT
 [Unit]
 Description=CI self-destruct: this instance outlived its workflow

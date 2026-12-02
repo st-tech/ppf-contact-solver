@@ -3514,7 +3514,7 @@ jobs:
   # skipped when GitHub force-terminates the job (blender.yml's `cleanup`
   # job records the run that showed it); a job under `always()` still runs
   # then. Only a force-cancel of the whole RUN skips this too, which the
-  # instances' eight-hour self-destruct covers.
+  # instances' six-hour self-destruct covers.
   # ============================================================
   cleanup:
     name: Terminate every instance of this run
