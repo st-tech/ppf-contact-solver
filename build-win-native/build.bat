@@ -66,6 +66,9 @@ echo ============================================================
 echo   ZOZO's Contact Solver - Windows Build Script
 echo ============================================================
 echo.
+REM EVERY PHASE STARTS WITH A `[clock <time>]` LINE, so build.log shows where
+REM the build's time goes; the gaps between them are the phases' durations.
+echo [clock !TIME!] build.bat started
 REM Get parent directory (SRC_DIR)
 for %%I in ("%BUILD_WIN%\..") do set SRC_DIR=%%~fI
 
@@ -263,6 +266,7 @@ if "!HAS_CUDA!"=="1" (
 
 REM Setup portable MSVC environment (required)
 set MSVC_DIR=%BUILD_WIN%\msvc
+echo [clock !TIME!] Visual Studio environment
 echo [1/4] Setting up Visual Studio environment...
 if "!PPF_WIN_ARCH!"=="x64" (
     if exist "%MSVC_DIR%\setup_x64.bat" (
@@ -305,6 +309,7 @@ REM ============================================================
 REM EACH LIBRARY IS BUILT ON ITS OWN TERMS, and a build carrying both builds both:
 REM they are separate files with separate toolchains, and neither is an
 REM alternative to the other.
+echo [clock !TIME!] GPU backend libraries
 if "!HAS_CUDA!"=="1" (
     call "%BUILD_WIN%\scripts\build-cuda.bat"
     if errorlevel 1 (
@@ -312,63 +317,10 @@ if "!HAS_CUDA!"=="1" (
         exit /b 1
     )
 )
-if "!HAS_ROCM!"=="1" (
-    echo.
-    echo ============================================================
-    echo [2/4] Building the ROCm backend library for the !ROCM_PLATFORM! platform
-    echo ============================================================
-    echo.
-    REM hipcc drives the SDK's own clang and the offload tools beside it. -u
-    REM because the script's progress lines otherwise reach build.log only when
-    REM the build ends: Python buffers a pipe, and the logging relaunch is one.
-    if "!ROCM_PLATFORM!"=="amd" (
-        set "PATH=%ROCM_DIR%\bin;%ROCM_DIR%\lib\llvm\bin;!PATH!"
-        "%PYTHON_EXE%" -u "%BUILD_WIN%\scripts\build_rocm.py" --platform amd --kernel-root "%KERNEL_DIR%" --rocm-dir "%ROCM_SRC_DIR%" --cuda-prologue-dir "%CPP_DIR%" --kernelgen "%KERNELGEN%" --gen-def "%BUILD_WIN%\scripts\gen_def.py" --out-dir "%ROCM_OUT_DIR%" --hip-include "%ROCM_DIR%\include" --rocm-path "%ROCM_DIR%"
-    ) else (
-        "%PYTHON_EXE%" -u "%BUILD_WIN%\scripts\build_rocm.py" --platform nvidia --kernel-root "%KERNEL_DIR%" --rocm-dir "%ROCM_SRC_DIR%" --cuda-prologue-dir "%CPP_DIR%" --kernelgen "%KERNELGEN%" --gen-def "%BUILD_WIN%\scripts\gen_def.py" --out-dir "%ROCM_OUT_DIR%" --hip-include "!HIP_ROOT!\include" --cuda-path "%CUDA_DIR%" --arch !ROCM_NVIDIA_ARCH!
-    )
-    if errorlevel 1 (
-        echo ERROR: the ROCm backend library did not build ^(see above^)
-        exit /b 1
-    )
-    REM ASK THE LIBRARY WHAT IT IS. It must export the whole C ABI the module
-    REM definition lists, since the solver imports every be_* by name, and it must
-    REM import its own platform's device runtime and not the other's: the two
-    REM platforms write the same file name, so the name says nothing about which
-    REM one is on disk.
-    if "!ROCM_PLATFORM!"=="amd" (
-        "%PYTHON_EXE%" "%BUILD_WIN%\scripts\pe-audit.py" backend --arch !PPF_WIN_ARCH! --dll "%ROCM_LIB_DIR%\libppfbe_rocm.dll" --def "%ROCM_OUT_DIR%\backend-exports.def" --must-import amdhip64_7.dll --must-not-import cudart64_13.dll
-    ) else (
-        "%PYTHON_EXE%" "%BUILD_WIN%\scripts\pe-audit.py" backend --arch !PPF_WIN_ARCH! --dll "%ROCM_LIB_DIR%\libppfbe_rocm.dll" --def "%ROCM_OUT_DIR%\backend-exports.def" --must-import cudart64_13.dll --must-not-import amdhip64_7.dll
-    )
-    if errorlevel 1 exit /b 1
-    REM AND ASK THE DEVICE IMAGE WHICH TARGETS IT CARRIES, on the platform that
-    REM ships. Every target in rocm_arch.txt must be in the linked library, each
-    REM must disassemble to real instructions, and none may carry FP64: the same
-    REM gate the Linux build and .github/workflows/rocm.yml run.
-    if "!ROCM_PLATFORM!"=="amd" (
-        "%PYTHON_EXE%" "%SRC_DIR%\.github\workflows\scripts\check-rocm-code-objects.py" --library "%ROCM_LIB_DIR%\libppfbe_rocm.dll" --arch-file "%ROCM_SRC_DIR%\rocm_arch.txt" --rocm-path "%ROCM_DIR%\lib"
-        if errorlevel 1 (
-            echo ERROR: the ROCm device image does not carry what rocm_arch.txt names ^(see above^)
-            exit /b 1
-        )
-    )
-)
-if not defined PPF_WIN_GPU_BACKENDS (
-    echo.
-    echo [2/4] No GPU backend library: this build is !PPF_WIN_BACKENDS! on !PPF_WIN_ARCH!.
-)
 
-echo.
-echo ============================================================
-echo [3/4] Building Rust
-echo ============================================================
-echo.
-
-REM Build Rust
-echo Building Rust project...
-cd /d "%SRC_DIR%"
-
+REM ============================================================
+REM The Rust environment, set before the first backend's cargo build starts
+REM ============================================================
 REM PyO3 links _ppf_cts_py.dll against python3.lib (the abi3 stable lib).
 REM The embedded python\ ships no libs\, so point PyO3 at the full NuGet
 REM CPython (python_full\, provisioned by warmup.bat) for the cdylib link.
@@ -393,21 +345,47 @@ REM (Command::new("python3"), the name that exists on Linux and macOS). The
 REM embedded interpreter ships only python.exe, so on Windows a bare `python3`
 REM resolves to the App-execution-alias store stub and the render panics with
 REM "Python was not found". Provide a real python3.exe (a copy of the embedded
-REM interpreter, which already renders the CUDA side in step 2) and put its
-REM directory first on PATH so it wins over the stub.
+REM interpreter, which already renders the CUDA side in step 2);
+REM scripts\cargo-backend.bat puts its directory first on PATH so it wins over
+REM the stub.
 copy /y "%BUILD_WIN%\python\python.exe" "%BUILD_WIN%\python\python3.exe" >nul
-set "PATH=%BUILD_WIN%\python;%PATH%"
 
 REM EVERY BACKEND BUILDS INTO ITS OWN target\<backend>, which is what lets one
 REM distribution carry several: they link the same executable name, so
-REM crates\ppf-cts-solver\build.rs refuses to put two in one directory. Each
-REM build sets CARGO_TARGET_DIR for itself, and an inherited value is cleared
-REM first rather than obeyed, since it would send one backend's artifacts where
-REM another's checks look.
+REM crates\ppf-cts-solver\build.rs refuses to put two in one directory.
+REM scripts\cargo-backend.bat sets CARGO_TARGET_DIR for each build itself, and an
+REM inherited value is cleared here rather than obeyed, since it would send one
+REM backend's artifacts where another's checks look.
 set "CARGO_TARGET_DIR="
 
+REM THE BACKENDS' cargo BUILDS RUN AT THE SAME TIME, each in the background with
+REM its own log, because one after another they left most of a large build
+REM machine idle: measured on the CI builder (64 cores), three builds of 2m13s
+REM to 2m29s in a row, each spending much of its time in one crate's compile and
+REM link. They share nothing they write: each has its own target directory, and
+REM cargo serializes the shared package cache itself. Each starts once what its
+REM build scripts link exists: CUDA and CPU now, ROCm after its library below.
+REM The CPU build waits for the CUDA library too, because ppf-cts-server's
+REM build script harvests logging sites from crates\ppf-cts-compute\cuda, under
+REM which build-cuda.bat writes its generated sources; started earlier, it could
+REM read a half-written set. scripts\cargo_wait.py waits for every started build,
+REM prints each log whole in a fixed order, and fails if any failed.
+REM
+REM An environment change made before a `start` is the started build's
+REM environment, so each backend's PATH is set just before its own start, as it
+REM was set before its build when they ran in turn.
+set "CARGO_LOGS=%SRC_DIR%\target\cargo-logs"
+REM A previous build's exit files would read as this build's, so they go first.
+if not exist "!CARGO_LOGS!" mkdir "!CARGO_LOGS!"
+del /q "!CARGO_LOGS!\*.exit" "!CARGO_LOGS!\*.tmp" "!CARGO_LOGS!\*.log" 2>nul
+if exist "!CARGO_LOGS!\*.exit" (
+    echo ERROR: could not clear the previous build's exit files from !CARGO_LOGS!
+    exit /b 1
+)
+set "CARGO_STARTED="
+echo.
+echo [clock !TIME!] starting the cargo builds that need no further library
 if "!HAS_CUDA!"=="1" (
-    set "CARGO_TARGET_DIR=%SRC_DIR%\target\cuda"
     REM ppf-cts-compute's build script (a build-dependency here) emits a link against
     REM libsimbackend_cuda for its dependents' BUILD SCRIPTS on Windows, so those
     REM build-script executables import be_* from the backend DLL. Windows resolves
@@ -417,16 +395,9 @@ if "!HAS_CUDA!"=="1" (
     REM the DLL's own dependency, is already there from the CUDA setup above.
     set "PATH=%LIB_DIR%;!PATH!"
 
-    cargo build --release --features cuda
-    if errorlevel 1 (
-        echo ERROR: Rust build failed
-        set "CARGO_TARGET_DIR="
-        exit /b 1
-    )
-
     REM ONE WORKSPACE BUILD, NOT A SECOND `-p ppf-cts-server` ONE, which is the
-    REM rule the ROCm arm below states for its own reason. The build above
-    REM already produces ppf-cts-server, a workspace default-member beside
+    REM rule the ROCm arm below states for its own reason. The build already
+    REM produces ppf-cts-server, a workspace default-member beside
     REM ppf-cts-solver and ppf-cts-py, and the Blender addon's Windows Native
     REM launcher (blender_addon/core/connection.py:spawn_win_native_server)
     REM spawns ppf-cts-server.exe out of whichever backend directory it
@@ -436,14 +407,87 @@ if "!HAS_CUDA!"=="1" (
     REM refuses with "the package 'ppf-cts-server' does not contain this
     REM feature: cuda". The guard is the existence check below, which fails the
     REM build when either binary is missing.
-    set "CARGO_TARGET_DIR="
+    start "" /b cmd /d /c call "%BUILD_WIN%\scripts\cargo-backend.bat" cuda <nul >"!CARGO_LOGS!\cuda.log" 2>&1
+    set "CARGO_STARTED=!CARGO_STARTED! cuda"
 )
+REM The CPU backend needs no GPU library: its `host-only` feature keeps every be_*
+REM import out of its build scripts and binaries. Why it is built at all is
+REM recorded at its checks below.
+start "" /b cmd /d /c call "%BUILD_WIN%\scripts\cargo-backend.bat" cpu <nul >"!CARGO_LOGS!\cpu.log" 2>&1
+set "CARGO_STARTED=!CARGO_STARTED! cpu"
+echo   started in the background:!CARGO_STARTED! ^(logs in !CARGO_LOGS!^)
+
 if "!HAS_ROCM!"=="1" (
-    set "CARGO_TARGET_DIR=%SRC_DIR%\target\rocm"
-    REM THE SAME LOAD-TIME RULE, TWO LEVELS DEEP. The build scripts import be_*
-    REM from libppfbe_rocm.dll, and that DLL imports its platform's runtime, so both
-    REM directories go on PATH: the SDK's bin, which holds amdhip64_7.dll, for the
-    REM AMD platform, and the CUDA toolkit's for the staging one.
+    echo.
+    echo ============================================================
+    echo [2/4] Building the ROCm backend library for the !ROCM_PLATFORM! platform
+    echo ============================================================
+    echo.
+    REM hipcc drives the SDK's own clang and the offload tools beside it. -u
+    REM because the script's progress lines otherwise reach build.log only when
+    REM the build ends: Python buffers a pipe, and the logging relaunch is one.
+    if "!ROCM_PLATFORM!"=="amd" (
+        set "PATH=%ROCM_DIR%\bin;%ROCM_DIR%\lib\llvm\bin;!PATH!"
+        "%PYTHON_EXE%" -u "%BUILD_WIN%\scripts\build_rocm.py" --platform amd --kernel-root "%KERNEL_DIR%" --rocm-dir "%ROCM_SRC_DIR%" --cuda-prologue-dir "%CPP_DIR%" --kernelgen "%KERNELGEN%" --gen-def "%BUILD_WIN%\scripts\gen_def.py" --out-dir "%ROCM_OUT_DIR%" --hip-include "%ROCM_DIR%\include" --rocm-path "%ROCM_DIR%"
+    ) else (
+        "%PYTHON_EXE%" -u "%BUILD_WIN%\scripts\build_rocm.py" --platform nvidia --kernel-root "%KERNEL_DIR%" --rocm-dir "%ROCM_SRC_DIR%" --cuda-prologue-dir "%CPP_DIR%" --kernelgen "%KERNELGEN%" --gen-def "%BUILD_WIN%\scripts\gen_def.py" --out-dir "%ROCM_OUT_DIR%" --hip-include "!HIP_ROOT!\include" --cuda-path "%CUDA_DIR%" --arch !ROCM_NVIDIA_ARCH!
+    )
+    if errorlevel 1 (
+        echo ERROR: the ROCm backend library did not build ^(see above^)
+        "%PYTHON_EXE%" "%BUILD_WIN%\scripts\cargo_wait.py" --quiet "!CARGO_LOGS!" !CARGO_STARTED!
+        exit /b 1
+    )
+    REM ASK THE LIBRARY WHAT IT IS. It must export the whole C ABI the module
+    REM definition lists, since the solver imports every be_* by name, and it must
+    REM import its own platform's device runtime and not the other's: the two
+    REM platforms write the same file name, so the name says nothing about which
+    REM one is on disk.
+    if "!ROCM_PLATFORM!"=="amd" (
+        "%PYTHON_EXE%" "%BUILD_WIN%\scripts\pe-audit.py" backend --arch !PPF_WIN_ARCH! --dll "%ROCM_LIB_DIR%\libppfbe_rocm.dll" --def "%ROCM_OUT_DIR%\backend-exports.def" --must-import amdhip64_7.dll --must-not-import cudart64_13.dll
+    ) else (
+        "%PYTHON_EXE%" "%BUILD_WIN%\scripts\pe-audit.py" backend --arch !PPF_WIN_ARCH! --dll "%ROCM_LIB_DIR%\libppfbe_rocm.dll" --def "%ROCM_OUT_DIR%\backend-exports.def" --must-import cudart64_13.dll --must-not-import amdhip64_7.dll
+    )
+    if errorlevel 1 (
+        "%PYTHON_EXE%" "%BUILD_WIN%\scripts\cargo_wait.py" --quiet "!CARGO_LOGS!" !CARGO_STARTED!
+        exit /b 1
+    )
+    REM AND ASK THE DEVICE IMAGE WHICH TARGETS IT CARRIES, on the platform that
+    REM ships. Every target in rocm_arch.txt must be in the linked library, each
+    REM must disassemble to real instructions, and none may carry FP64: the same
+    REM gate the Linux build and .github/workflows/rocm.yml run.
+    if "!ROCM_PLATFORM!"=="amd" (
+        "%PYTHON_EXE%" "%SRC_DIR%\.github\workflows\scripts\check-rocm-code-objects.py" --library "%ROCM_LIB_DIR%\libppfbe_rocm.dll" --arch-file "%ROCM_SRC_DIR%\rocm_arch.txt" --rocm-path "%ROCM_DIR%\lib"
+        if errorlevel 1 (
+            echo ERROR: the ROCm device image does not carry what rocm_arch.txt names ^(see above^)
+            "%PYTHON_EXE%" "%BUILD_WIN%\scripts\cargo_wait.py" --quiet "!CARGO_LOGS!" !CARGO_STARTED!
+            exit /b 1
+        )
+    )
+)
+if not defined PPF_WIN_GPU_BACKENDS (
+    echo.
+    echo [2/4] No GPU backend library: this build is !PPF_WIN_BACKENDS! on !PPF_WIN_ARCH!.
+)
+
+echo.
+echo ============================================================
+echo [3/4] Building Rust
+echo ============================================================
+echo.
+
+REM The CUDA and CPU builds were started in the background above; ROCm starts
+REM here, now that its library exists, and this then waits for all of them.
+echo [clock !TIME!] the ROCm cargo build, then waiting for every backend
+cd /d "%SRC_DIR%"
+REM Every step below runs the embedded interpreter's python3.exe first on PATH,
+REM as each backend's build saw it.
+set "PATH=%BUILD_WIN%\python;%PATH%"
+
+if "!HAS_ROCM!"=="1" (
+    REM THE SAME LOAD-TIME RULE AS CUDA'S, TWO LEVELS DEEP. The build scripts import
+    REM be_* from libppfbe_rocm.dll, and that DLL imports its platform's runtime, so
+    REM both directories go on PATH: the SDK's bin, which holds amdhip64_7.dll, for
+    REM the AMD platform, and the CUDA toolkit's for the staging one.
     REM ppf-cts-core compiles the check_gpu probe against the SDK named by
     REM ROCM_PATH, for the platform HIP_PLATFORM names.
     set "ROCM_PATH=!HIP_ROOT!"
@@ -460,14 +504,20 @@ if "!HAS_ROCM!"=="1" (
     REM unification in this invocation; a separate server build without the
     REM feature would replace target\rocm\release\ppf-cts-server.exe with one
     REM whose check_gpu asks for an NVIDIA device.
-    cargo build --release --features rocm
-    if errorlevel 1 (
-        echo ERROR: Rust build failed
-        set "CARGO_TARGET_DIR="
-        exit /b 1
-    )
-    set "CARGO_TARGET_DIR="
+    start "" /b cmd /d /c call "%BUILD_WIN%\scripts\cargo-backend.bat" rocm <nul >"!CARGO_LOGS!\rocm.log" 2>&1
+    set "CARGO_STARTED=!CARGO_STARTED! rocm"
 )
+
+REM Each log is printed whole, in the order the builds were started, once all
+REM have finished, so build.log reads as the serial builds' did; a failure
+REM names its backend and exit code after the logs.
+"%PYTHON_EXE%" -u "%BUILD_WIN%\scripts\cargo_wait.py" "!CARGO_LOGS!" !CARGO_STARTED!
+if errorlevel 1 (
+    echo ERROR: Rust build failed
+    exit /b 1
+)
+echo [clock !TIME!] every backend's cargo build finished
+
 
 REM EACH BACKEND'S THREE ARTIFACTS, in its own directory. The addon spawns the
 REM chosen directory's own ppf-cts-server, and the build worker it starts loads
@@ -574,20 +624,9 @@ REM that the CPU backend's entrypoints shim had never been compiled with MSVC
 REM and that enabling it was "a change that has to be tried rather than
 REM assumed". It was tried on a Windows Server 2025 machine, the same family
 REM as the CI image: the build completes and the binary answers --backend cpu.
-echo.
-echo Building the CPU backend into target\cpu...
-set "CARGO_TARGET_DIR=%SRC_DIR%\target\cpu"
-cargo build --release --features cpu
-if errorlevel 1 (
-    echo ERROR: CPU backend build failed
-    set "CARGO_TARGET_DIR="
-    exit /b 1
-)
-REM CLEARED IMMEDIATELY, and on the failure path above as well. Every step after
-REM this one names the directory it means, so a value left set would silently
-REM point one of them at the CPU build.
-set "CARGO_TARGET_DIR="
-
+REM
+REM It was built into target\cpu by scripts\cargo-backend.bat, beside the GPU
+REM backends' builds, and is checked here.
 if not exist "%SRC_DIR%\target\cpu\release\ppf-contact-solver.exe" (
     echo ERROR: target\cpu\release\ppf-contact-solver.exe not found after build
     exit /b 1
@@ -607,6 +646,7 @@ if not exist "%SRC_DIR%\target\cpu\release\_ppf_cts_py.dll" (
 echo   [DONE] CPU backend built
 
 echo.
+echo [clock !TIME!] launcher scripts
 echo ============================================================
 echo [4/4] Creating Launcher Scripts
 echo ============================================================
@@ -738,6 +778,7 @@ echo.
 echo ============================================================
 echo   BUILD COMPLETE!
 echo ============================================================
+echo [clock !TIME!] build.bat finished
 echo.
 echo To start JupyterLab, run: %BUILD_WIN%\start.bat
 echo.

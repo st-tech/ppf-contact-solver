@@ -61,6 +61,10 @@ BACKENDS = ("real",)
 # per-worker server, so it runs in the serial tail rather than beside other
 # workers' solvers.
 NOT_PARALLELIZABLE = True
+# The CPU run needs a CPU build beside the GPU one. Declared so a CI leg builds
+# the CPU backend only on a host whose share of the scenarios asks for it
+# (`runtests --list --needs-cpu-build`).
+NEEDS_CPU_BUILD = True
 
 
 _FRAME_COUNT = 24

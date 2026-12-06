@@ -11,21 +11,24 @@ use std::path::PathBuf;
 use serde_json::{json, Value};
 
 use crate::config::EngineConfig;
-use ppf_cts_core::state::{ServerState, Solver};
+use ppf_cts_core::state::{Build, ServerState, Solver};
 use ppf_cts_formats::files::{session_data_dir, session_dir};
 
 mod scene_info;
 mod shape;
+
+pub use shape::insert_identity;
 mod summary;
 
 /// Build the full status response value.
 ///
 /// The base map (status / data / frame / initialized / error /
 /// violations / root / upload_id / hashes / protocol_version /
-/// hardware / git_branch) is always populated. Optional fields:
+/// hardware) is always populated. Optional fields:
 ///   * `progress` + `info` while building, or while the solver is
 ///     running with a known `total_frames`.
-///   * `scene_info` when `<root>/scene_info.json` exists.
+///   * `scene_info` when `<root>/scene_info.json` exists and the state
+///     reports the build that wrote it (`Build::Built`).
 ///   * `summary` while the solver is `Running` / `Saving`.
 ///   * `average_summary` in any non-active state (`Idle` or `Failed`)
 ///     when log files exist.
@@ -34,8 +37,22 @@ pub fn build_response(state: &ServerState, config: &EngineConfig) -> Value {
     shape::insert_progress(&mut m, state);
 
     if !state.root.is_empty() {
-        if let Some(v) = scene_info::load_scene_info(&state.root) {
-            m.insert("scene_info".into(), v);
+        // The file describes the scene the last build made, which is the
+        // project's scene only while the state reports that build: an upload
+        // that replaces the payload, or a build that begins or fails, leaves
+        // the file describing a scene the project no longer has.
+        if state.build == Build::Built {
+            // A file that is there and unusable is named in the answer as
+            // `scene_info_error`, never reported as no file.
+            match scene_info::load_scene_info(&state.root) {
+                Ok(Some(v)) => {
+                    m.insert("scene_info".into(), v);
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    m.insert("scene_info_error".into(), Value::String(e));
+                }
+            }
         }
 
         // The full ascending list of resumable checkpoint frames. Always
@@ -89,6 +106,7 @@ mod tests {
             solver: Solver::Idle,
             upload_id: "abc123abc123".into(),
             data_hash: "deadbeef".into(),
+            run_id: "0123456789ab".into(),
             ..Default::default()
         };
         let cfg = EngineConfig::default();
@@ -97,6 +115,7 @@ mod tests {
         assert_eq!(m["status"], "READY");
         assert_eq!(m["data"], "READY");
         assert_eq!(m["upload_id"], "abc123abc123");
+        assert_eq!(m["run_id"], "0123456789ab");
         assert_eq!(m["protocol_version"], PROTOCOL_VERSION);
         assert!(m.contains_key("hardware"));
         // The build this server's runs use is on every response, empty when
@@ -130,6 +149,8 @@ mod tests {
             data: Data::Uploaded,
             build: Build::Built,
             solver: Solver::Running,
+            loaded: true,
+            initialized: true,
             frame: 30,
             total_frames: 120,
             ..Default::default()
@@ -139,6 +160,32 @@ mod tests {
         assert_eq!(m["status"], "BUSY");
         assert_eq!(m["progress"], 0.25);
         assert_eq!(m["info"], "Simulation Running, frame 30/120");
+    }
+
+    // The text says what the launched solver is doing: loading, setting the
+    // scene up, stepping frames, saving. It never says frames are running
+    // before the solver is past its initialize().
+    #[test]
+    fn the_info_text_follows_the_solvers_stage() {
+        let info = |solver, loaded, initialized| {
+            let s = ServerState {
+                data: Data::Uploaded,
+                build: Build::Built,
+                solver,
+                loaded,
+                initialized,
+                frame: 3,
+                total_frames: 10,
+                ..Default::default()
+            };
+            let r = build_response(&s, &EngineConfig::default());
+            let m = r.as_object().unwrap();
+            (m["loaded"].as_bool().unwrap(), m["info"].as_str().unwrap().to_string(), m["progress"].as_f64().unwrap())
+        };
+        assert_eq!(info(Solver::Running, false, false), (false, "Loading Solver...".into(), 0.0));
+        assert_eq!(info(Solver::Running, true, false), (true, "Initializing...".into(), 0.0));
+        assert_eq!(info(Solver::Running, true, true), (true, "Simulation Running, frame 3/10".into(), 0.3));
+        assert_eq!(info(Solver::Saving, true, true), (true, "Saving, frame 3/10".into(), 0.3));
     }
 
     #[test]
@@ -178,6 +225,8 @@ mod tests {
             data: Data::Uploaded,
             build: Build::Built,
             solver: Solver::Running,
+            loaded: true,
+            initialized: true,
             frame: 30,
             total_frames: 0,
             ..Default::default()
@@ -246,8 +295,8 @@ mod tests {
         // `advance.iter.out` file the CUDA solver actually writes.
         let dir = tempfile::tempdir().unwrap();
         let data = dir.path().join("session").join("output").join("data");
-        std::fs::create_dir_all(&data).unwrap();
-        std::fs::write(data.join("advance.iter.out"), "0 7\n1 9\n").unwrap();
+        ppf_cts_disk::create_dir_all(&data).unwrap();
+        ppf_cts_disk::write(data.join("advance.iter.out"), "0 7\n1 9\n").unwrap();
         let s = ServerState {
             root: dir.path().to_string_lossy().into_owned(),
             data: Data::Uploaded,
@@ -272,11 +321,11 @@ mod tests {
         // step t=0 had one iteration; step t=1 had three.
         let dir = tempfile::tempdir().unwrap();
         let data = dir.path().join("session").join("output").join("data");
-        std::fs::create_dir_all(&data).unwrap();
-        std::fs::write(data.join("advance.matrix_assembly.out"), "0 5\n1 8\n1 12\n1 16\n").unwrap();
-        std::fs::write(data.join("advance.num_contact.out"), "0 10\n1 30\n1 40\n1 50\n").unwrap();
-        std::fs::write(data.join("advance.iter.out"), "0 2\n1 3\n1 4\n1 5\n").unwrap();
-        std::fs::write(data.join("advance.linsolve.out"), "0 1\n1 100\n1 140\n1 180\n").unwrap();
+        ppf_cts_disk::create_dir_all(&data).unwrap();
+        ppf_cts_disk::write(data.join("advance.matrix_assembly.out"), "0 5\n1 8\n1 12\n1 16\n").unwrap();
+        ppf_cts_disk::write(data.join("advance.num_contact.out"), "0 10\n1 30\n1 40\n1 50\n").unwrap();
+        ppf_cts_disk::write(data.join("advance.iter.out"), "0 2\n1 3\n1 4\n1 5\n").unwrap();
+        ppf_cts_disk::write(data.join("advance.linsolve.out"), "0 1\n1 100\n1 140\n1 180\n").unwrap();
         let s = ServerState {
             root: dir.path().to_string_lossy().into_owned(),
             data: Data::Uploaded,
@@ -300,9 +349,9 @@ mod tests {
         // reads `12.44k` instead of a long digit run like `12439.30`.
         let dir = tempfile::tempdir().unwrap();
         let data = dir.path().join("session").join("output").join("data");
-        std::fs::create_dir_all(&data).unwrap();
-        std::fs::write(data.join("advance.num_contact.out"), "0 12439.3\n").unwrap();
-        std::fs::write(data.join("advance.iter.out"), "0 1500\n").unwrap();
+        ppf_cts_disk::create_dir_all(&data).unwrap();
+        ppf_cts_disk::write(data.join("advance.num_contact.out"), "0 12439.3\n").unwrap();
+        ppf_cts_disk::write(data.join("advance.iter.out"), "0 1500\n").unwrap();
         let s = ServerState {
             root: dir.path().to_string_lossy().into_owned(),
             data: Data::Uploaded,
@@ -323,9 +372,9 @@ mod tests {
         // as percentages. dyn-consumed is live-only.
         let dir = tempfile::tempdir().unwrap();
         let data = dir.path().join("session").join("output").join("data");
-        std::fs::create_dir_all(&data).unwrap();
-        std::fs::write(data.join("advance.toi_advanced.out"), "0 0.5\n1 0.95\n").unwrap();
-        std::fs::write(data.join("advance.dyn_consumed.out"), "0 0.1\n1 0.42\n").unwrap();
+        ppf_cts_disk::create_dir_all(&data).unwrap();
+        ppf_cts_disk::write(data.join("advance.toi_advanced.out"), "0 0.5\n1 0.95\n").unwrap();
+        ppf_cts_disk::write(data.join("advance.dyn_consumed.out"), "0 0.1\n1 0.42\n").unwrap();
         let s = ServerState {
             root: dir.path().to_string_lossy().into_owned(),
             data: Data::Uploaded,
@@ -375,9 +424,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         // executor::solver writes logs at `<root>/session/output/data/`.
         let data = dir.path().join("session").join("output").join("data");
-        std::fs::create_dir_all(&data).unwrap();
-        std::fs::write(data.join("tpf.out"), "0 1000\n1 2000\n").unwrap();
-        std::fs::write(data.join("nc.out"), "0 100\n1 500\n").unwrap();
+        ppf_cts_disk::create_dir_all(&data).unwrap();
+        ppf_cts_disk::write(data.join("tpf.out"), "0 1000\n1 2000\n").unwrap();
+        ppf_cts_disk::write(data.join("nc.out"), "0 100\n1 500\n").unwrap();
 
         let s = ServerState {
             root: dir.path().to_string_lossy().into_owned(),
@@ -432,7 +481,7 @@ mod tests {
             "Total Frames": "120",
             "FPS": "60",
         });
-        std::fs::write(
+        ppf_cts_disk::write(
             dir.path().join("scene_info.json"),
             serde_json::to_string(&static_info).unwrap(),
         )
@@ -441,12 +490,12 @@ mod tests {
         // `state_<N>.bin.gz` (resume checkpoints) under
         // `<root>/session/output/`. "Last Saved" reflects the latter.
         let output = dir.path().join("session").join("output");
-        std::fs::create_dir_all(&output).unwrap();
-        std::fs::write(output.join("vert_0.bin"), b"").unwrap();
-        std::fs::write(output.join("vert_1.bin"), b"").unwrap();
-        std::fs::write(output.join("vert_2.bin"), b"").unwrap();
-        std::fs::write(output.join("state_5.bin.gz"), b"").unwrap();
-        std::fs::write(output.join("state_12.bin.gz"), b"").unwrap();
+        ppf_cts_disk::create_dir_all(&output).unwrap();
+        ppf_cts_disk::write(output.join("vert_0.bin"), b"").unwrap();
+        ppf_cts_disk::write(output.join("vert_1.bin"), b"").unwrap();
+        ppf_cts_disk::write(output.join("vert_2.bin"), b"").unwrap();
+        ppf_cts_disk::write(output.join("state_5.bin.gz"), b"").unwrap();
+        ppf_cts_disk::write(output.join("state_12.bin.gz"), b"").unwrap();
 
         let s = ServerState {
             root: dir.path().to_string_lossy().into_owned(),
@@ -469,8 +518,8 @@ mod tests {
     #[test]
     fn scene_info_last_saved_none_when_no_save_files() {
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("scene_info.json"), r#"{"Vertices":"5"}"#).unwrap();
-        std::fs::create_dir_all(dir.path().join("session").join("output")).unwrap();
+        ppf_cts_disk::write(dir.path().join("scene_info.json"), r#"{"Vertices":"5"}"#).unwrap();
+        ppf_cts_disk::create_dir_all(dir.path().join("session").join("output")).unwrap();
         let s = ServerState {
             root: dir.path().to_string_lossy().into_owned(),
             data: Data::Uploaded,
@@ -484,12 +533,59 @@ mod tests {
         assert_eq!(info["Last Saved"], "None");
     }
 
+    // The box describes the scene a build made: once an upload replaces the
+    // payload, or a build of it begins or fails, the status is not READY and
+    // the file on disk still describes the earlier build's scene.
+    // A scene_info.json that is there and unusable is named in the answer,
+    // not read as no file.
+    #[test]
+    fn an_unusable_scene_info_is_named_in_the_answer() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = ServerState {
+            name: "p".into(),
+            root: dir.path().to_string_lossy().into_owned(),
+            data: Data::Uploaded,
+            build: Build::Built,
+            ..Default::default()
+        };
+        let r = build_response(&s, &EngineConfig::default());
+        assert!(r.get("scene_info").is_none() && r.get("scene_info_error").is_none());
+        ppf_cts_disk::write(dir.path().join("scene_info.json"), "{not json").unwrap();
+        let r = build_response(&s, &EngineConfig::default());
+        assert!(r.get("scene_info").is_none());
+        assert!(r["scene_info_error"].as_str().unwrap().contains("malformed"));
+        ppf_cts_disk::write(dir.path().join("scene_info.json"), "[1]").unwrap();
+        let r = build_response(&s, &EngineConfig::default());
+        assert!(r["scene_info_error"].as_str().unwrap().contains("not an object"));
+    }
+
+    #[test]
+    fn scene_info_only_beside_the_build_it_describes() {
+        let dir = tempfile::tempdir().unwrap();
+        ppf_cts_disk::write(dir.path().join("scene_info.json"), r#"{"Vertices":"5"}"#).unwrap();
+        for (build, shown) in [
+            (Build::Built, true),
+            (Build::None, false),
+            (Build::Building, false),
+            (Build::Failed, false),
+        ] {
+            let s = ServerState {
+                root: dir.path().to_string_lossy().into_owned(),
+                data: Data::Uploaded,
+                build,
+                ..Default::default()
+            };
+            let r = build_response(&s, &EngineConfig::default());
+            assert_eq!(r.get("scene_info").is_some(), shown, "{build:?}: {}", r["status"]);
+        }
+    }
+
     #[test]
     fn saved_states_empty_array_when_no_checkpoints() {
         let dir = tempfile::tempdir().unwrap();
         // A root with an empty `session/output/` and no scene_info.json:
         // `saved_states` must still be present as an empty array.
-        std::fs::create_dir_all(dir.path().join("session").join("output")).unwrap();
+        ppf_cts_disk::create_dir_all(dir.path().join("session").join("output")).unwrap();
         let s = ServerState {
             root: dir.path().to_string_lossy().into_owned(),
             data: Data::Uploaded,
@@ -515,5 +611,52 @@ mod tests {
         };
         let r = build_response(&s, &EngineConfig::default());
         assert!(!r.as_object().unwrap().contains_key("saved_states"));
+    }
+
+    // A build refused over the exiting solver of an ended run says so as a
+    // flag, which a client offers Terminate on, and the Terminate that ends
+    // that solver clears it.
+    #[test]
+    fn the_exiting_refusal_is_answered_and_a_terminate_clears_it() {
+        use ppf_cts_core::events::Event;
+        use ppf_cts_core::transitions::transition;
+        let built = ServerState {
+            name: "p".into(),
+            data: Data::Uploaded,
+            build: Build::Built,
+            solver: Solver::Idle,
+            ..Default::default()
+        };
+        let cfg = EngineConfig::default();
+        assert_eq!(build_response(&built, &cfg)["exiting_refusal"], json!(false));
+        let (refused, _) = transition(
+            built,
+            Event::BuildFailed {
+                error: "the solver of the run that ended is still exiting".into(),
+                violations: vec![],
+                exiting_run: true,
+            },
+        );
+        assert_eq!(build_response(&refused, &cfg)["exiting_refusal"], json!(true));
+        let (terminated, _) = transition(refused, Event::TerminateRequested);
+        let r = build_response(&terminated, &cfg);
+        assert_eq!((&r["exiting_refusal"], &r["error"]), (&json!(false), &json!("")));
+    }
+
+    // The start frame of the run `run_id` names: null with no run (or a
+    // record that does not say), the frame otherwise.
+    #[test]
+    fn the_run_start_frame_is_answered_beside_its_run() {
+        let cfg = EngineConfig::default();
+        let none = build_response(&ServerState::default(), &cfg);
+        assert_eq!((&none["run_id"], &none["run_start_frame"]), (&json!(""), &Value::Null));
+        let resumed = ServerState {
+            run_id: "0123456789ab".into(),
+            run_start_frame: Some(12),
+            run_parent_id: String::new(),
+            ..Default::default()
+        };
+        let r = build_response(&resumed, &cfg);
+        assert_eq!((&r["run_id"], &r["run_start_frame"]), (&json!("0123456789ab"), &json!(12)));
     }
 }

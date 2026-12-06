@@ -204,8 +204,8 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_running_solve_holds_the_server_up() {
         let engine = engine();
-        engine.set_project_context("p", "/tmp/p");
-        engine.dispatch(Event::ExternalSolverAdopted { has_data_on_disk: true });
+        engine.dispatch(crate::engine::select_project("p", "/tmp/p"));
+        engine.dispatch(Event::ExternalSolverAdopted { has_data_on_disk: true, has_app_on_disk: true });
         assert!(engine.work_in_progress(), "the adopted solve should read as running");
         let stop = tokio::spawn(stop_when_idle(engine.clone(), TIMEOUT));
         advance(Duration::from_secs(600)).await;
@@ -224,8 +224,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_build_in_progress_holds_the_server_up() {
         let engine = engine();
-        engine.set_project_context("p", "/tmp/p");
-        engine.dispatch(Event::upload_landed("uid"));
+        engine.land_upload("p", "/tmp/p", Event::upload_landed("uid"), || Ok(())).unwrap();
         engine.dispatch(Event::BuildRequested { preserve_output: false });
         assert!(engine.work_in_progress(), "the build should read as in progress");
         let stop = tokio::spawn(stop_when_idle(engine.clone(), TIMEOUT));

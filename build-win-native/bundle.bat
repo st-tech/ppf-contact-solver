@@ -454,6 +454,19 @@ if exist "%SRC_DIR%\frontend" (
     echo   WARNING: frontend folder not found, skipping
 )
 
+REM EVERY interpreter of the distribution loads the frontend's disk guard before
+REM anything else runs, not only the ones that import the frontend: the Jupyter
+REM server, a kernel before its first import, a user's own script under the
+REM bundled python. One line in site-packages (frontend\ppf_disk_guard.pth)
+REM loads frontend\_disk_.py by path and installs its audit hook, which refuses
+REM and records any write outside this folder.
+copy /Y "%DIST_DIR%\frontend\ppf_disk_guard.pth" "%DIST_DIR%\python\Lib\site-packages\ppf_disk_guard.pth" >nul
+if errorlevel 1 (
+    echo ERROR: could not install the disk guard into python\Lib\site-packages
+    exit /b 1
+)
+echo   [OK] Installed the disk guard
+
 REM ============================================================
 REM Copy crate source roots used by frontend log harvesting
 REM ============================================================
@@ -560,6 +573,23 @@ echo REM Set Jupyter/IPython config to dist-relative paths
 echo set "JUPYTER_CONFIG_DIR=%%DIST%%\jupyter\config"
 echo set "JUPYTER_DATA_DIR=%%DIST%%\jupyter\data"
 echo set "IPYTHONDIR=%%DIST%%\jupyter\ipython"
+echo set "JUPYTER_RUNTIME_DIR=%%DIST%%\jupyter\runtime"
+echo.
+echo REM The temporary directory, the NVIDIA compute cache, matplotlib's and
+echo REM numba's caches and the XDG directories stay inside this folder too,
+echo REM %%LOCALAPPDATA%%\Temp, %%APPDATA%%\NVIDIA and the profile otherwise. THE
+echo REM LIST EXISTS ONCE, in the binaries, which apply it to themselves; the
+echo REM server prints it with every directory created, so a variable added there
+echo REM reaches this launcher with no edit here. It is run by its bare name from
+echo REM inside the folder, for the reason CALL config.bat is above.
+echo pushd "%%DIST%%"
+echo for /f "usebackq tokens=1,* delims==" %%%%A in ^(`target\cpu\release\ppf-cts-server.exe --tree-env`^) do set "%%%%A=%%%%B"
+echo popd
+echo if not exist "%%DIST%%\cache\ppf-cts\tmp" ^(
+echo     echo ERROR: could not set up the folders this program keeps inside itself, under
+echo     echo        %%DIST%%\cache\ppf-cts. It needs its own folder to be writable.
+echo     exit /b 1
+echo ^)
 echo.
 echo REM Set dark theme if not already configured
 echo set "THEME_DIR=%%JUPYTER_CONFIG_DIR%%\lab\user-settings\@jupyterlab\apputils-extension"
@@ -598,6 +628,18 @@ echo # Set Jupyter/IPython config to project-relative paths
 echo os.environ["JUPYTER_CONFIG_DIR"] = os.path.join^(script_dir, "jupyter", "config"^)
 echo os.environ["JUPYTER_DATA_DIR"] = os.path.join^(script_dir, "jupyter", "data"^)
 echo os.environ["IPYTHONDIR"] = os.path.join^(script_dir, "jupyter", "ipython"^)
+echo os.environ["JUPYTER_RUNTIME_DIR"] = os.path.join^(script_dir, "jupyter", "runtime"^)
+echo.
+echo # Every location a library picks for itself, inside this folder: one list,
+echo # in the binaries, printed by the server with every directory created.
+echo tree = subprocess.run^(
+echo     [os.path.join^(script_dir, "target", "cpu", "release", "ppf-cts-server.exe"^), "--tree-env"],
+echo     capture_output=True, text=True, creationflags=0x08000000, check=True,
+echo ^)
+echo for line in tree.stdout.splitlines^(^):
+echo     name, _, value = line.partition^("="^)
+echo     if name:
+echo         os.environ[name] = value
 echo.
 echo proc = subprocess.Popen^([
 echo     python_exe, "-m", "jupyterlab",

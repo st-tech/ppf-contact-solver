@@ -117,7 +117,9 @@ try:
     held = (call("list_merge_pairs").get("pairs") or [{}])[0]
     mcp_check(result, "E_negative_stiffness_is_refused",
               negative.get("status") == "error"
-              and "0 or greater" in negative.get("message", "")
+              # The pair's own minimum, which the tool's schema states and
+              # the call is held to before the handler runs.
+              and "stitch_stiffness must be at least 0.0" in negative.get("message", "")
               # Refused, so the pair still holds what D wrote.
               and abs(held.get("stitch_stiffness", 0) - 0.5) < 1e-6,
               {"reply": negative, "held": held})

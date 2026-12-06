@@ -4,15 +4,18 @@
 # PC2 (PointCache2) file writer and Blender MESH_CACHE modifier management.
 # Used to store per-frame vertex positions for simulation animation.
 
+import contextlib
 import os
 import struct
 import tempfile
 
 import numpy
 
+from . import cache_files
+
 try:
     import bpy  # pyright: ignore
-    from bpy.app.translations import pgettext_iface as iface_, pgettext_tip as tip_
+    from bpy.app.translations import pgettext_iface as iface_
 except ImportError:
     bpy = None
 
@@ -69,70 +72,86 @@ def write_pc2(filepath, frames, start=0.0, sampling=1.0):
     """
     n_frames = len(frames)
     n_verts = frames[0].shape[0]
+    cache_files.release(filepath)
     with open(filepath, "wb") as f:
-        f.write(PC2_HEADER)
-        f.write(struct.pack("<i", PC2_VERSION))
-        f.write(struct.pack("<i", n_verts))
-        f.write(struct.pack("<f", start))
-        f.write(struct.pack("<f", sampling))
-        f.write(struct.pack("<i", n_frames))
+        _write_pc2_header(f, n_verts, start, sampling, n_frames)
         for positions in frames:
             f.write(numpy.asarray(positions, dtype="<f").tobytes())
 
 
 def create_pc2_file(filepath, n_verts, start=0.0, sampling=1.0):
     """Create an empty PC2 file with header only (0 frames)."""
+    cache_files.release(filepath)
     with open(filepath, "wb") as f:
-        f.write(PC2_HEADER)
-        f.write(struct.pack("<i", PC2_VERSION))
-        f.write(struct.pack("<i", n_verts))
-        f.write(struct.pack("<f", start))
-        f.write(struct.pack("<f", sampling))
-        f.write(struct.pack("<i", 0))
+        _write_pc2_header(f, n_verts, start, sampling, 0)
+
+
+def _write_pc2_header(f, n_verts, start, sampling, n_frames):
+    f.write(PC2_HEADER)
+    f.write(struct.pack("<i", PC2_VERSION))
+    f.write(struct.pack("<i", n_verts))
+    f.write(struct.pack("<f", start))
+    f.write(struct.pack("<f", sampling))
+    f.write(struct.pack("<i", n_frames))
 
 
 def append_pc2_frame(filepath, positions, n_verts):
     """Append a single frame to an existing PC2 file and update the header.
 
-    Ordering is important: we write the frame data at EOF and fsync
-    before bumping the header's frame count.  If MESH_CACHE or another
-    reader observes the file mid-write, it sees either the old count
-    with the old data (stale but consistent) or the new count with the
-    new data on disk — never "new count, data missing".
+    Ordering is important: the frame data is written at EOF and handed to
+    the operating system before the header's frame count is bumped. A
+    reader on this machine (MESH_CACHE) then sees either the old count
+    with the old data or the new count with the new data, never "new
+    count, data missing": a flushed write is visible to every reader at
+    once.
+
+    The file stays open between frames (``cache_files``), and nothing here
+    asks the disk to commit (no fsync). Neither changes what a reader
+    sees. A sync only decides what survives the machine losing power, and
+    a cache cut short that way is rebuilt by fetching again; it cost 6 ms
+    per file on an artist's Windows machine, twice per object per frame.
     """
-    with open(filepath, "r+b") as f:
-        f.seek(PC2_FRAMECOUNT_OFFSET)
-        frame_tot = struct.unpack("<i", f.read(4))[0]
-        # Data first: append to EOF and flush to disk.
-        f.seek(0, 2)
-        f.write(numpy.asarray(positions, dtype="<f").tobytes())
-        f.flush()
-        try:
-            os.fsync(f.fileno())
-        except (OSError, AttributeError):
-            pass
-        # Header update publishes the new frame to readers.
-        f.seek(PC2_FRAMECOUNT_OFFSET)
-        f.write(struct.pack("<i", frame_tot + 1))
-        f.flush()
-        try:
-            os.fsync(f.fileno())
-        except (OSError, AttributeError):
-            pass
+    f = cache_files.writer(filepath)
+    f.seek(PC2_FRAMECOUNT_OFFSET)
+    frame_tot = struct.unpack("<i", f.read(4))[0]
+    # Data first: append to EOF and hand it to the operating system.
+    f.seek(0, 2)
+    f.write(numpy.asarray(positions, dtype="<f").tobytes())
+    f.flush()
+    # Header update publishes the new frame to readers.
+    f.seek(PC2_FRAMECOUNT_OFFSET)
+    f.write(struct.pack("<i", frame_tot + 1))
+    f.flush()
+    cache_files.wrote(filepath)
+
+
+@contextlib.contextmanager
+def _reading(filepath):
+    """The file at ``filepath`` for reading: the handle a run holds open on
+    it when there is one (``cache_files.held_on_main``), else a fresh one
+    closed on exit."""
+    f = cache_files.held_on_main(filepath)
+    if f is not None:
+        yield f
+        return
+    with open(filepath, "rb") as f:
+        yield f
+
+
+def _read_header_int(filepath, offset):
+    with _reading(filepath) as f:
+        f.seek(offset)
+        return struct.unpack("<i", f.read(4))[0]
 
 
 def read_pc2_frame_count(filepath):
     """Read the frame_tot from a PC2 file header."""
-    with open(filepath, "rb") as f:
-        f.seek(PC2_FRAMECOUNT_OFFSET)
-        return struct.unpack("<i", f.read(4))[0]
+    return _read_header_int(filepath, PC2_FRAMECOUNT_OFFSET)
 
 
 def read_pc2_n_verts(filepath):
     """Read the vertex count from a PC2 file header."""
-    with open(filepath, "rb") as f:
-        f.seek(PC2_NVERTS_OFFSET)
-        return struct.unpack("<i", f.read(4))[0]
+    return _read_header_int(filepath, PC2_NVERTS_OFFSET)
 
 
 def read_pc2_frame(filepath, frame_idx, n_verts):
@@ -142,18 +161,20 @@ def read_pc2_frame(filepath, frame_idx, n_verts):
             f"read_pc2_frame: negative frame index {frame_idx} for {filepath}"
         )
     offset = PC2_HEADER_SIZE + frame_idx * n_verts * FRAME_VERTEX_SIZE
-    with open(filepath, "rb") as f:
+    with _reading(filepath) as f:
         f.seek(offset)
         data = f.read(n_verts * FRAME_VERTEX_SIZE)
-        return numpy.frombuffer(data, dtype="<f").reshape(n_verts, 3).copy()
+    return numpy.frombuffer(data, dtype="<f").reshape(n_verts, 3).copy()
 
 
 def overwrite_pc2_frame(filepath, frame_idx, positions, n_verts):
     """Overwrite a specific frame in an existing PC2 file."""
     offset = PC2_HEADER_SIZE + frame_idx * n_verts * FRAME_VERTEX_SIZE
-    with open(filepath, "r+b") as f:
-        f.seek(offset)
-        f.write(numpy.asarray(positions, dtype="<f").tobytes())
+    f = cache_files.writer(filepath)
+    f.seek(offset)
+    f.write(numpy.asarray(positions, dtype="<f").tobytes())
+    f.flush()
+    cache_files.wrote(filepath)
 
 
 def _load_pc2_array(filepath):
@@ -161,12 +182,14 @@ def _load_pc2_array(filepath):
 
     Returns ``None`` (and leaves no side effect) when the file is
     missing or carries an empty (0-frame / 0-vert) header. Reads the
-    header and the float body from a single open handle so the bulk
-    payload streams without reopening the file.
+    header and the float body from a single handle so the bulk payload
+    streams without reopening the file. A Curve's file is loaded again
+    after every frame a run writes to it, so the handle is the one the run
+    holds open when there is one.
     """
     if not os.path.exists(filepath):
         return None
-    with open(filepath, "rb") as f:
+    with _reading(filepath) as f:
         f.seek(PC2_NVERTS_OFFSET)
         n_verts = struct.unpack("<i", f.read(4))[0]
         f.seek(PC2_FRAMECOUNT_OFFSET)
@@ -205,17 +228,20 @@ def fill_gap_frames(filepath, from_frame_idx, to_frame_idx, n_verts, obj_key=Non
             src_idx = max(candidates)
     src_data = read_pc2_frame(filepath, src_idx, n_verts)
     src_bytes = numpy.asarray(src_data, dtype="<f").tobytes()
-    with open(filepath, "r+b") as f:
-        # Append gap frames at end of file
-        f.seek(0, 2)
-        for _ in range(from_frame_idx + 1, to_frame_idx):
-            f.write(src_bytes)
-        # Update frame_tot
-        f.seek(PC2_FRAMECOUNT_OFFSET)
-        old_tot = struct.unpack("<i", f.read(4))[0]
-        new_tot = max(old_tot, to_frame_idx)
-        f.seek(PC2_FRAMECOUNT_OFFSET)
-        f.write(struct.pack("<i", new_tot))
+    f = cache_files.writer(filepath)
+    # Append gap frames at end of file
+    f.seek(0, 2)
+    for _ in range(from_frame_idx + 1, to_frame_idx):
+        f.write(src_bytes)
+    f.flush()
+    # Update frame_tot
+    f.seek(PC2_FRAMECOUNT_OFFSET)
+    old_tot = struct.unpack("<i", f.read(4))[0]
+    new_tot = max(old_tot, to_frame_idx)
+    f.seek(PC2_FRAMECOUNT_OFFSET)
+    f.write(struct.pack("<i", new_tot))
+    f.flush()
+    cache_files.wrote(filepath)
 
 
 # ---------------------------------------------------------------------------
@@ -226,12 +252,6 @@ def fill_gap_frames(filepath, from_frame_idx, to_frame_idx, n_verts, obj_key=Non
 def mark_real_frame(obj_key, frame_idx):
     """Record that a frame contains real (non-gap-filled) data."""
     _real_frames.setdefault(obj_key, set()).add(frame_idx)
-
-
-def get_gap_frame_indices(obj_key, total_frames):
-    """Return frame indices that are gap-filled (not real)."""
-    real = _real_frames.get(obj_key, set())
-    return [i for i in range(total_frames) if i not in real]
 
 
 def clear_gap_tracking(obj_key=None):
@@ -292,6 +312,7 @@ def object_pc2_key(obj) -> str:
         if legacy != target and os.path.exists(legacy):
             try:
                 os.makedirs(os.path.dirname(target), exist_ok=True)
+                cache_files.release(legacy)
                 os.rename(legacy, target)
             except OSError:
                 pass
@@ -915,9 +936,13 @@ def scene_has_static_deform_cache() -> bool:
             for entry in it:
                 if entry.name.endswith(suffix):
                     return True
-    except OSError:
+    except FileNotFoundError:
         # No pc2 dir yet (nothing ever written) -> no cache.
         pass
+    except OSError as exc:
+        # A poll cannot raise: the cause goes to the console, once.
+        from ..models.console import console
+        console.write_once(f"cannot list the deformation cache directory: {exc}")
     return False
 
 
@@ -925,6 +950,7 @@ def remove_pc2_file(key):
     """Delete the PC2 file for the given UUID key if it exists."""
     path = get_pc2_path(key)
     if os.path.exists(path):
+        cache_files.release(path)
         os.remove(path)
     clear_gap_tracking(key)
 
@@ -1239,28 +1265,81 @@ def curve_frame_change_handler(*_args):
     _apply_curves_at_current_frame()
 
 
-def ensure_curve_handler():
-    """Register frame_change_post handler for curve CV playback.
+@bpy.app.handlers.persistent
+def curve_cache_load_handler(*_args):
+    """``load_post`` handler: let go of the curve caches of the file that was
+    open, and of the handle types saved for its curves.
 
-    Detects stale handlers by __name__ (not identity) so a reloaded
-    module generation isn't double-added next to the old function
-    object from the previous generation.
+    The caches are keyed by object UUID, and the playback handler loads them
+    from disk only while it holds none (:func:`_ensure_curve_caches`). Caches
+    left over from the previous file therefore kept every Curve and Hair
+    Curves object of the file opened next from loading its own solve: they
+    stayed at rest through playback. Dropped here, a file opened later in a
+    session plays back as it does when it is the first one opened.
     """
-    fc = bpy.app.handlers.frame_change_post
-    if not any(
-        getattr(h, "__name__", "") == "curve_frame_change_handler"
-        for h in fc
-    ):
-        fc.append(curve_frame_change_handler)
+    unload_curve_cache()
+    _saved_handle_types.clear()
+
+
+@bpy.app.handlers.persistent
+def capture_cache_load_handler(*_args):
+    """``load_pre`` handler: let go of the captured-deformation caches and
+    the real-frame marks of the file that was open.
+
+    All three are keyed by object UUID, and a copy of a .blend (Save As, a
+    duplicated file) keeps the UUIDs while its caches live in its own
+    directory. Kept across the load, they handed the file opened next the
+    previous file's captures, through ``has_static_deform_animation``,
+    ``has_pin_anim_pc2`` and the lazy getters, which reach the disk only on a
+    miss; and its next fetch gap-filled from a frame the previous file's run
+    had marked. Load_pre rather than load_post: the load_post reconciler of
+    the pins' captured flags already asks ``has_pin_anim_pc2``.
+    """
+    unload_static_deform_cache()
+    unload_pin_anim_cache()
+    clear_gap_tracking()
+
+
+def _ensure_named_handler(handlers, fn):
+    """Append *fn* to *handlers* unless a function of its name is there.
+
+    By __name__ rather than identity, so a reloaded module generation is
+    not added next to the old function object from the previous one.
+    """
+    if not any(getattr(h, "__name__", "") == fn.__name__ for h in handlers):
+        handlers.append(fn)
+
+
+def _remove_named_handler(handlers, name):
+    for h in list(handlers):
+        if getattr(h, "__name__", "") == name:
+            handlers.remove(h)
+
+
+def ensure_curve_handler():
+    """Register the frame_change_post handler for curve CV playback, the
+    load_post handler that drops the curve caches of the file that was
+    open, and the load_pre handler that drops its captured-deformation
+    caches and real-frame marks."""
+    _ensure_named_handler(
+        bpy.app.handlers.frame_change_post, curve_frame_change_handler)
+    _ensure_named_handler(
+        bpy.app.handlers.load_post, curve_cache_load_handler)
+    _ensure_named_handler(
+        bpy.app.handlers.load_pre, capture_cache_load_handler)
 
 
 def remove_curve_handler():
-    """Unregister every handler named ``curve_frame_change_handler``
-    from ``frame_change_post``, regardless of module generation."""
-    fc = bpy.app.handlers.frame_change_post
-    for h in list(fc):
-        if getattr(h, "__name__", "") == "curve_frame_change_handler":
-            fc.remove(h)
+    """Unregister every handler named ``curve_frame_change_handler`` from
+    ``frame_change_post``, every one named ``curve_cache_load_handler`` from
+    ``load_post`` and every one named ``capture_cache_load_handler`` from
+    ``load_pre``, regardless of module generation."""
+    _remove_named_handler(
+        bpy.app.handlers.frame_change_post, "curve_frame_change_handler")
+    _remove_named_handler(
+        bpy.app.handlers.load_post, "curve_cache_load_handler")
+    _remove_named_handler(
+        bpy.app.handlers.load_pre, "capture_cache_load_handler")
     # Runs on addon reload (see __init__.py), giving a clean per-reload
     # reset of the curve-handler log-once dedup.
     _curve_handler_error_reported.clear()
@@ -1321,11 +1400,6 @@ def unload_static_deform_cache(key=None):
         _static_deform_cache.pop(key, None)
 
 
-def has_static_deform_cache_key(key):
-    """Check if a static-deform key has cached data in memory."""
-    return key in _static_deform_cache
-
-
 def has_static_deform_animation(obj):
     """True if *obj* has a static-deform PC2 (in memory or on disk)."""
     if obj is None or getattr(obj, "type", None) != "MESH":
@@ -1348,15 +1422,21 @@ def get_static_deform_cache(obj):
     return _static_deform_cache.get(key)
 
 
-def remove_static_deform_pc2(obj):
-    """Delete an object's static-deform PC2 file and drop the cache entry."""
-    key = static_deform_pc2_key(obj)
-    path = get_pc2_path(key)
+def _discard_file(path):
+    """Delete the cache file at *path* if it exists, letting go of it first;
+    a file that cannot be deleted is left."""
     if os.path.exists(path):
         try:
+            cache_files.release(path)
             os.remove(path)
         except OSError:
             pass
+
+
+def remove_static_deform_pc2(obj):
+    """Delete an object's static-deform PC2 file and drop the cache entry."""
+    key = static_deform_pc2_key(obj)
+    _discard_file(get_pc2_path(key))
     unload_static_deform_cache(key)
 
 
@@ -1371,6 +1451,7 @@ def _clear_all_by_suffix(file_suffix):
     for fname in os.listdir(pc2_dir):
         if fname.endswith(file_suffix):
             try:
+                cache_files.release(os.path.join(pc2_dir, fname))
                 os.remove(os.path.join(pc2_dir, fname))
             except OSError:
                 pass
@@ -1393,10 +1474,7 @@ def count_deform_cache_files() -> int:
     if not os.path.isdir(pc2_dir):
         return 0
     suffixes = (STATIC_DEFORM_SUFFIX + ".pc2", PIN_DEFORM_SUFFIX + ".pc2")
-    try:
-        return sum(1 for f in os.listdir(pc2_dir) if f.endswith(suffixes))
-    except OSError:
-        return 0
+    return sum(1 for f in os.listdir(pc2_dir) if f.endswith(suffixes))
 
 
 def clear_orphan_deform_caches() -> int:
@@ -1516,12 +1594,7 @@ def get_pin_anim_cache(obj, vg_name: str):
 def remove_pin_anim_pc2(obj, vg_name: str):
     """Delete a pin's PC2 file and drop its in-memory cache entry."""
     key = pin_anim_pc2_key(obj, vg_name)
-    path = get_pc2_path(key)
-    if os.path.exists(path):
-        try:
-            os.remove(path)
-        except OSError:
-            pass
+    _discard_file(get_pc2_path(key))
     unload_pin_anim_cache(key)
 
 
@@ -1555,6 +1628,8 @@ def migrate_pc2_on_save(*_args):
     blend_path = bpy.data.filepath
     if not blend_path:
         return
+    # The files are about to move.
+    cache_files.release_all()
     migrate_statistics_on_save()
     target_dir = get_pc2_dir()
     tmp_dir = os.path.realpath(os.path.join(tempfile.gettempdir(), "data"))

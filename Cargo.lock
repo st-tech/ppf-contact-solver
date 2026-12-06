@@ -1016,6 +1016,7 @@ dependencies = [
  "criterion",
  "nalgebra",
  "ndarray",
+ "ppf-cts-disk",
  "proptest",
  "rayon",
  "serde",
@@ -1027,11 +1028,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "ppf-cts-disk"
+version = "0.1.0"
+dependencies = [
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "ppf-cts-formats"
 version = "0.1.0"
 dependencies = [
  "ciborium",
  "libc",
+ "ppf-cts-disk",
  "serde",
  "serde_json",
  "tempfile",
@@ -1046,6 +1056,7 @@ dependencies = [
  "ndarray",
  "numpy",
  "ppf-cts-core",
+ "ppf-cts-disk",
  "ppf-cts-formats",
  "pyo3",
 ]
@@ -1062,6 +1073,7 @@ dependencies = [
  "log4rs",
  "parking_lot",
  "ppf-cts-core",
+ "ppf-cts-disk",
  "ppf-cts-formats",
  "serde",
  "serde_json",
@@ -1091,6 +1103,7 @@ dependencies = [
  "num_cpus",
  "ppf-cts-compute",
  "ppf-cts-core",
+ "ppf-cts-disk",
  "ppf-cts-formats",
  "rayon",
  "serde",

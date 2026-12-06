@@ -41,7 +41,7 @@ pub struct ServerEngine {
 }
 
 struct EngineInner {
-    state: RwLock<ServerState>,
+    state: RwLock<Held>,
     config: EngineConfig,
     /// Cancellation control for the in-flight build, kept under a
     /// single mutex so install/cancel/clear are atomic with respect
@@ -65,6 +65,164 @@ struct EngineInner {
     /// ended, and how many requests are open now. `serve::stop_when_idle`
     /// reads it, and work in progress restarts it (`mark_busy`).
     activity: Mutex<ActivityClock>,
+    /// Woken when a launch's outcome is told.
+    launch_told: tokio::sync::Notify,
+}
+
+/// The state, and which run it speaks of. `epoch` moves whenever the state
+/// stops speaking of the run it spoke of: the project changes, a run begins
+/// or ends, a build begins, which clears the last run's status record, or,
+/// with no run in flight, an upload replaces the payload that record's build
+/// was made from. The
+/// monitor decides a verdict on a snapshot and reads files before it
+/// dispatches it, while requests are handled on other threads; the verdict
+/// carries the epoch of its snapshot ([`ServerEngine::dispatch_in_epoch`])
+/// and is dropped once that has moved, so it cannot end a run started
+/// meanwhile, land on another project, or report a run over the build that
+/// replaced it.
+///
+/// `version` moves with every change of the state. A request reads the
+/// project's files for the state it read, and applies what it read only to
+/// that same state ([`ServerEngine::select_and_request`]).
+struct Held {
+    state: ServerState,
+    epoch: u64,
+    version: u64,
+    /// The launch the last Start or Resume asked for, until its
+    /// `DoLaunchSolver` takes it ([`ServerEngine::take_launch`]).
+    launch: Option<PendingLaunch>,
+    /// The number of the last launch recorded (`PendingLaunch::seq`).
+    launches: u64,
+    /// The project root and number of the last launch recorded, until the
+    /// `DoLaunchSolver` that took it has carried it out
+    /// ([`ServerEngine::launch_done`]) or a later launch is recorded: the
+    /// record of the run before it on disk is superseded, and goes as that
+    /// launch begins ([`ServerEngine::supersedes`]).
+    superseding: Option<(String, u64)>,
+    /// What the latest launches came to, by their number, oldest first: at
+    /// most [`OUTCOMES_KEPT`].
+    outcomes: std::collections::VecDeque<(u64, LaunchOutcome)>,
+}
+
+/// How many launch outcomes are kept for the answers waiting on them.
+const OUTCOMES_KEPT: usize = 64;
+
+/// What a launch a Start or Resume asked for came to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LaunchOutcome {
+    /// A solver was spawned for the run.
+    Spawned,
+    /// A run of the project started outside the server was found at work,
+    /// and the state follows it: no solver was started for the request.
+    Followed,
+    /// No solver was started: the launch was refused or failed (the state's
+    /// error says why), the run was ended before the launch was carried out,
+    /// or a later Start or Resume replaced the launch before it was.
+    NotStarted,
+}
+
+/// Where a launch is, read by the answer to the request that asked for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LaunchProgress {
+    /// Not taken by a `DoLaunchSolver` (nothing carries it out yet), or too
+    /// old to be known.
+    Untaken,
+    /// Taken and being carried out.
+    InFlight,
+    Done(LaunchOutcome),
+}
+
+/// A launch, with the run it is for: the state the Start or Resume left and
+/// its epoch, read in the transition that asked for the launch.
+#[cfg_attr(feature = "replay", derive(Clone))]
+pub(crate) struct PendingLaunch {
+    pub state: ServerState,
+    pub epoch: u64,
+    pub resume_from: Option<i32>,
+    /// The launch's number, by which its outcome is told
+    /// ([`ServerEngine::launch_carried_out`]).
+    pub seq: u64,
+}
+
+impl Held {
+    fn replace(&mut self, new: ServerState) {
+        let active = |s: &ServerState| matches!(s.solver, Solver::Running | Solver::Saving);
+        let building = |s: &ServerState| s.build == Build::Building;
+        let old = &self.state;
+        // At rest the state speaks of the record beside the payload's build,
+        // and an upload replaces that payload: a verdict or an adoption the
+        // monitor decided on before it (reading the build marker the upload
+        // then removed) is not about the state after it. A run in flight is
+        // the same run across an upload, and its launch keeps its epoch.
+        let new_payload_at_rest =
+            !active(old) && !active(&new) && old.upload_id != new.upload_id;
+        if old.name != new.name
+            || old.root != new.root
+            || active(old) != active(&new)
+            || (building(&new) && !building(old))
+            || new_payload_at_rest
+        {
+            self.epoch += 1;
+        }
+        self.version += 1;
+        self.state = new;
+    }
+
+    /// The transition of `event`, applied. A launch it asks for is recorded
+    /// with the state and epoch it leaves: a run begins in this transition,
+    /// so any launch recorded before is for a run that has ended.
+    fn apply(&mut self, event: Event) -> Vec<Effect> {
+        let (new_state, effects) = transition(self.state.clone(), event);
+        self.replace(new_state);
+        for fx in &effects {
+            if let Effect::DoLaunchSolver { resume_from } = fx {
+                // A launch still untaken is replaced, and starts nothing.
+                if let Some(replaced) = self.launch.take() {
+                    self.tell_outcome(replaced.seq, LaunchOutcome::NotStarted);
+                }
+                self.launches += 1;
+                self.superseding = Some((self.state.root.clone(), self.launches));
+                self.launch = Some(PendingLaunch {
+                    state: self.state.clone(),
+                    epoch: self.epoch,
+                    resume_from: *resume_from,
+                    seq: self.launches,
+                });
+            }
+        }
+        effects
+    }
+
+    fn tell_outcome(&mut self, seq: u64, outcome: LaunchOutcome) {
+        if self.outcomes.len() == OUTCOMES_KEPT {
+            self.outcomes.pop_front();
+        }
+        self.outcomes.push_back((seq, outcome));
+    }
+
+    fn progress(&self, seq: u64) -> LaunchProgress {
+        if let Some(&(_, outcome)) = self.outcomes.iter().find(|(s, _)| *s == seq) {
+            return LaunchProgress::Done(outcome);
+        }
+        let pending = self.launch.as_ref().is_some_and(|l| l.seq == seq);
+        let forgotten = seq + OUTCOMES_KEPT as u64 <= self.launches;
+        if pending || forgotten || seq > self.launches {
+            LaunchProgress::Untaken
+        } else {
+            LaunchProgress::InFlight
+        }
+    }
+}
+
+/// Why an upload did not land ([`ServerEngine::land_upload`]).
+#[derive(Debug)]
+pub enum LandRefused {
+    /// Another project is selected and busy: its name.
+    Busy(String),
+    /// A build is running.
+    Building,
+    /// The upload's files could not be put in place.
+    Commit(std::io::Error),
 }
 
 struct ActivityClock {
@@ -90,6 +248,12 @@ impl Drop for RequestGuard {
 struct CancelState {
     /// Active build cancellation token (if any).
     handle: Option<CancelHandle>,
+    /// The build that installed `handle`: it alone clears it. A build ends
+    /// by dispatching its verdict, which frees the state for the next one,
+    /// and only then clears; by then the next build may hold the slot.
+    owner: u64,
+    /// The last build ticket handed out.
+    issued: u64,
     /// Sticky "cancel pending" latch: set when `cancel_active_build`
     /// runs while no handle is installed yet. The next
     /// `install_cancel_handle` consumes the latch and returns an
@@ -101,11 +265,20 @@ impl ServerEngine {
     pub fn new(config: EngineConfig) -> Self {
         Self {
             inner: Arc::new(EngineInner {
-                state: RwLock::new(ServerState::default()),
+                state: RwLock::new(Held {
+                    state: ServerState::default(),
+                    epoch: 0,
+                    version: 0,
+                    launch: None,
+                    launches: 0,
+                    superseding: None,
+                    outcomes: std::collections::VecDeque::new(),
+                }),
                 config,
                 cancel: Mutex::new(CancelState::default()),
                 executor: OnceLock::new(),
                 activity: Mutex::new(ActivityClock { last: Instant::now(), open: 0 }),
+                launch_told: tokio::sync::Notify::new(),
             }),
         }
     }
@@ -137,7 +310,13 @@ impl ServerEngine {
     /// Snapshot the current state. Cheap (read lock + clone of a
     /// ~14-field POD).
     pub fn state(&self) -> ServerState {
-        self.inner.state.read().clone()
+        self.inner.state.read().state.clone()
+    }
+
+    /// [`Self::state`] and its epoch, read together.
+    pub fn state_and_epoch(&self) -> (ServerState, u64) {
+        let held = self.inner.state.read();
+        (held.state.clone(), held.epoch)
     }
 
     /// Run the pure transition under the write lock and return the
@@ -146,20 +325,190 @@ impl ServerEngine {
     /// build task dispatching `BuildCompleted` back) is handled
     /// because the lock is dropped before this returns.
     pub fn dispatch(&self, event: Event) -> Vec<Effect> {
-        let mut guard = self.inner.state.write();
-        let snapshot = guard.clone();
-        let (new_state, effects) = transition(snapshot, event);
-        *guard = new_state;
-        effects
+        self.inner.state.write().apply(event)
     }
 
-    /// Replace the project name + root without going through a full
-    /// `ProjectSelected` transition. Used by request handlers that
-    /// need to set context before dispatching guarded events.
-    pub fn set_project_context(&self, name: &str, root: &str) {
+    /// [`Self::dispatch`] of an event decided on the state of `epoch`
+    /// ([`Self::state_and_epoch`]), or nothing (`None`) when the state no
+    /// longer speaks of that run. The check and the transition are made
+    /// under one lock.
+    pub fn dispatch_in_epoch(&self, event: Event, epoch: u64) -> Option<Vec<Effect>> {
         let mut guard = self.inner.state.write();
-        guard.name = name.to_string();
-        guard.root = root.to_string();
+        if guard.epoch != epoch {
+            return None;
+        }
+        Some(guard.apply(event))
+    }
+
+    /// [`Self::dispatch`] of an event about the project at `root`, or nothing
+    /// (`None`) when the state is on another project by now. An effect is
+    /// carried out after its transition's lock is released, and requests of
+    /// other connections may select another project meanwhile. The check and
+    /// the transition are made under one lock.
+    pub fn dispatch_on_root(&self, event: Event, root: &str) -> Option<Vec<Effect>> {
+        let mut guard = self.inner.state.write();
+        if guard.state.root != root {
+            return None;
+        }
+        Some(guard.apply(event))
+    }
+
+    /// [`Self::state`] and its version, read together.
+    pub fn state_and_version(&self) -> (ServerState, u64) {
+        let held = self.inner.state.read();
+        (held.state.clone(), held.version)
+    }
+
+    /// One request's changes to the state, under one lock, made only to the
+    /// state of `version` ([`Self::state_and_version`]), on which they were
+    /// decided and for which the project's files were read: `None`, and no
+    /// change, once the state has changed since. Then, in order: a
+    /// Terminate of the run the state tracks (`terminate_first`), the
+    /// selection `select` of project `name`, and `request` when the server is
+    /// on `name` after it. Requests of other connections are handled on other
+    /// threads; made one by one, a selection of another project landing
+    /// between two of these made the request act on that project.
+    /// Returns the effects in order, the state they leave, and the number of
+    /// the launch the request asked for, if it asked for one
+    /// ([`Self::launch_outcome`]).
+    pub fn select_and_request(
+        &self,
+        version: u64,
+        terminate_first: bool,
+        select: Event,
+        name: &str,
+        request: Option<Event>,
+    ) -> Option<(Vec<Effect>, ServerState, Option<u64>)> {
+        let mut guard = self.inner.state.write();
+        if guard.version != version {
+            return None;
+        }
+        let mut effects = Vec::new();
+        if terminate_first {
+            effects.extend(guard.apply(Event::TerminateRequested));
+        }
+        effects.extend(guard.apply(select));
+        let before = guard.launches;
+        if let Some(request) = request.filter(|_| guard.state.name == name) {
+            effects.extend(guard.apply(request));
+        }
+        let launch = (guard.launches != before).then_some(guard.launches);
+        Some((effects, guard.state.clone(), launch))
+    }
+
+    /// An upload of project `name` at `root` lands: `commit` puts its staged
+    /// files in place, the project context is set to it and `landed` (its
+    /// `UploadLanded`) is applied, under one lock. Refused, with nothing
+    /// changed, while a build runs (`Building`) or while another project is
+    /// selected and busy (`Busy`, `ServerState::is_busy`, naming it).
+    ///
+    /// The upload checks both before its payload streams in, and a build or
+    /// run may start meanwhile, which is seen here. A build reads the
+    /// project's files while it runs: put in place under it, they would
+    /// change as it reads them, and its verdict would be reported under this
+    /// upload's id and hashes, as current. Under the lock no build can start
+    /// before the files are in place and the upload has landed, and no
+    /// selection of another project lands between the context and the
+    /// upload, which would land it on that project; and a request reading the
+    /// project's files ([`Self::select_and_request`]) reads all of the upload
+    /// or none of it.
+    pub fn land_upload(
+        &self,
+        name: &str,
+        root: &str,
+        landed: Event,
+        commit: impl FnOnce() -> std::io::Result<()>,
+    ) -> Result<Vec<Effect>, LandRefused> {
+        let mut guard = self.inner.state.write();
+        if guard.state.is_busy() && guard.state.name != name {
+            return Err(LandRefused::Busy(guard.state.name.clone()));
+        }
+        if guard.state.build == Build::Building {
+            return Err(LandRefused::Building);
+        }
+        commit().map_err(LandRefused::Commit)?;
+        let new = ppf_cts_core::transitions::upload_context(guard.state.clone(), name, root);
+        guard.replace(new);
+        Ok(guard.apply(landed))
+    }
+
+    /// A second engine holding what this one holds now (the state, its epoch
+    /// and version, the launch on its way and the launches told), for the
+    /// spec's replay to carry an effect out on without moving this one.
+    #[cfg(feature = "replay")]
+    pub(crate) fn fork(&self) -> ServerEngine {
+        let held = self.inner.state.read();
+        let engine = ServerEngine::new(self.inner.config.clone());
+        *engine.inner.state.write() = Held {
+            state: held.state.clone(),
+            epoch: held.epoch,
+            version: held.version,
+            launch: held.launch.clone(),
+            launches: held.launches,
+            superseding: held.superseding.clone(),
+            outcomes: held.outcomes.clone(),
+        };
+        engine
+    }
+
+    /// The number of the launch on its way, if one is.
+    #[cfg(feature = "replay")]
+    pub(crate) fn pending_launch(&self) -> Option<u64> {
+        self.inner.state.read().launch.as_ref().map(|l| l.seq)
+    }
+
+    /// The launch the last Start or Resume asked for, once: a
+    /// `DoLaunchSolver` carries out that launch, for the run it was asked
+    /// for. Taken by the first to come, it is not made again by another
+    /// `DoLaunchSolver` still on its way, whose run has ended.
+    pub(crate) fn take_launch(&self) -> Option<PendingLaunch> {
+        self.inner.state.write().launch.take()
+    }
+
+    /// Whether a launch for the project at `root` is on its way or being
+    /// carried out. A Start or Resume superseded the record of the run before
+    /// it, which the launch removes as it begins: until it is carried out,
+    /// the record is not news to report at rest, nor a crash for a selection
+    /// to rebuild, also once the run it began has ended (a Terminate before
+    /// the launch). Read before the record.
+    pub(crate) fn supersedes(&self, root: &str) -> bool {
+        self.inner.state.read().superseding.as_ref().is_some_and(|(r, _)| r == root)
+    }
+
+    /// The launch numbered `seq` has been carried out (or dropped): what it
+    /// superseded is gone from disk, or is the verdict again of the run that
+    /// wrote it.
+    pub(crate) fn launch_done(&self, seq: u64) {
+        let mut g = self.inner.state.write();
+        if g.superseding.as_ref().is_some_and(|(_, s)| *s == seq) {
+            g.superseding = None;
+        }
+    }
+
+    /// Tell what the launch numbered `seq`, taken by a `DoLaunchSolver`, came
+    /// to.
+    pub(crate) fn launch_carried_out(&self, seq: u64, outcome: LaunchOutcome) {
+        self.inner.state.write().tell_outcome(seq, outcome);
+        self.inner.launch_told.notify_waiters();
+    }
+
+    /// What the launch numbered `seq` came to, once it has been carried out:
+    /// a request is answered after its own effects, and its launch may have
+    /// been taken by another request's `DoLaunchSolver` still on its way,
+    /// which then carries it out. `None` for a launch nothing has taken (an
+    /// executor that runs no launch) or one too old to be known.
+    pub(crate) async fn launch_outcome(&self, seq: u64) -> Option<LaunchOutcome> {
+        loop {
+            let told = self.inner.launch_told.notified();
+            tokio::pin!(told);
+            told.as_mut().enable();
+            match self.inner.state.read().progress(seq) {
+                LaunchProgress::Done(outcome) => return Some(outcome),
+                LaunchProgress::Untaken => return None,
+                LaunchProgress::InFlight => {}
+            }
+            told.await;
+        }
     }
 
     // --- Idle clock ---------------------------------------------------
@@ -190,7 +539,7 @@ impl ServerEngine {
     /// never end. A solve the monitor adopted (one a notebook started) is
     /// `Running` too.
     pub fn work_in_progress(&self) -> bool {
-        let state = self.inner.state.read();
+        let state = &self.inner.state.read().state;
         matches!(state.solver, Solver::Running | Solver::Saving)
             || state.build == Build::Building
     }
@@ -207,14 +556,22 @@ impl ServerEngine {
     /// cancelled so the build observes it on the first checkpoint
     /// instead of running to completion.
     pub fn install_cancel_handle(&self) -> CancelHandle {
+        self.install_build_cancel().0
+    }
+
+    /// [`Self::install_cancel_handle`], with the ticket that names this
+    /// build to [`Self::clear_cancel_handle`].
+    pub fn install_build_cancel(&self) -> (CancelHandle, u64) {
         let h = CancelHandle::new();
         let mut guard = self.inner.cancel.lock();
         if guard.pending {
             h.cancel();
             guard.pending = false;
         }
+        guard.issued += 1;
+        guard.owner = guard.issued;
         guard.handle = Some(h.clone());
-        h
+        (h, guard.owner)
     }
 
     /// Trip the active cancel token if there is one. If no build is
@@ -228,19 +585,40 @@ impl ServerEngine {
         }
     }
 
-    /// Drop the cancel handle when the build finishes (success,
-    /// failure, or cancellation observed). Also clears any latched
-    /// pending-cancel: by the time a build has run to a terminal
-    /// state, any earlier latched cancel has been resolved (either
-    /// observed via the cancelled handle, or the build completed
-    /// before the next `install_cancel_handle` could consume it; in
-    /// the latter case the latch was meant for *that* build, not a
-    /// future one, so we drop it here rather than letting it bleed
-    /// into the next launch).
-    pub fn clear_cancel_handle(&self) {
+    /// Drop the cancel handle of the build `ticket` names when it finishes
+    /// (success, failure, or cancellation observed), unless another build
+    /// has installed its own since: the finished build's verdict has already
+    /// let the next build start, and clearing that one's handle would leave
+    /// its Cancel tripping nothing. No cancel is latched while a handle is
+    /// installed (a cancel then trips it), so there is no latch to drop.
+    pub fn clear_cancel_handle(&self, ticket: u64) {
         let mut guard = self.inner.cancel.lock();
-        guard.handle = None;
-        guard.pending = false;
+        if guard.owner == ticket {
+            guard.handle = None;
+        }
+    }
+}
+
+/// A selection of project `name` at `root` with nothing on disk yet, as a
+/// request naming a new project makes it.
+#[cfg(test)]
+pub(crate) fn select_project(name: &str, root: &str) -> Event {
+    Event::ProjectSelected {
+        name: name.into(),
+        root: root.into(),
+        has_data: false,
+        has_param: false,
+        has_app: false,
+        is_resumable: false,
+        crash: None,
+        run_id: String::new(),
+        run_start_frame: None,
+        run_parent_id: String::new(),
+        upload_id: String::new(),
+        data_hash: String::new(),
+        param_hash: String::new(),
+        total_frames: 0,
+        exemptions: vec![],
     }
 }
 
@@ -253,9 +631,8 @@ mod tests {
     #[test]
     fn dispatch_advances_state_and_emits_effects() {
         let engine = ServerEngine::new(EngineConfig::default());
-        engine.set_project_context("p", "/tmp/p");
         // Mark data uploaded so BuildRequested isn't rejected.
-        engine.dispatch(Event::upload_landed("uid"));
+        engine.land_upload("p", "/tmp/p", Event::upload_landed("uid"), || Ok(())).unwrap();
 
         let effects = engine.dispatch(Event::BuildRequested { preserve_output: false });
         let s = engine.state();
@@ -267,20 +644,22 @@ mod tests {
     #[test]
     fn cancel_handle_lifecycle() {
         let engine = ServerEngine::new(EngineConfig::default());
-        let h = engine.install_cancel_handle();
+        let (h, first) = engine.install_build_cancel();
         assert!(!h.is_cancelled());
 
         engine.cancel_active_build();
         assert!(h.is_cancelled(), "cancel propagates to held handle");
 
-        engine.clear_cancel_handle();
-        // Subsequent cancel without an installed handle latches a
-        // pending cancel; clear_cancel_handle wipes it so the next
-        // build starts fresh.
+        // The next build installs its handle before the first one clears.
+        let (h2, second) = engine.install_build_cancel();
+        engine.clear_cancel_handle(first);
         engine.cancel_active_build();
-        engine.clear_cancel_handle();
-        let h2 = engine.install_cancel_handle();
-        assert!(!h2.is_cancelled(), "cleared latch should not bleed forward");
+        assert!(h2.is_cancelled(), "the first build's clear took the second's handle");
+
+        // Its own clear drops it: a cancel now latches for the build to come.
+        engine.clear_cancel_handle(second);
+        engine.cancel_active_build();
+        assert!(engine.install_cancel_handle().is_cancelled());
     }
 
     #[test]
@@ -299,11 +678,137 @@ mod tests {
     }
 
     #[test]
-    fn set_project_context_persists() {
+    fn an_upload_lands_unless_another_project_is_busy() {
         let engine = ServerEngine::new(EngineConfig::default());
-        engine.set_project_context("demo", "/tmp/demo");
+        engine.dispatch(select_project("p", "/tmp/p"));
+        assert!(engine.land_upload("q", "/tmp/q", Event::upload_landed("u1"), || Ok(())).is_ok());
+        assert_eq!(engine.state().name, "q");
+        assert_eq!(engine.state().upload_id, "u1");
+
+        engine.dispatch(select_project("p", "/tmp/p"));
+        engine.dispatch(Event::ExternalSolverAdopted { has_data_on_disk: true, has_app_on_disk: true });
         let s = engine.state();
-        assert_eq!(s.name, "demo");
-        assert_eq!(s.root, "/tmp/demo");
+        let refused = engine.land_upload("q", "/tmp/q", Event::upload_landed("u2"), || panic!("committed"));
+        assert!(matches!(refused, Err(LandRefused::Busy(ref n)) if n == "p"), "{refused:?}");
+        assert_eq!(engine.state(), s, "a refused upload changed the state");
+        // The busy project's own upload still lands.
+        assert!(engine.land_upload("p", "/tmp/p", Event::upload_landed("u3"), || Ok(())).is_ok());
+        assert_eq!(engine.state().upload_id, "u3");
+
+        // Not while a build runs, its own project's included: its files stay.
+        engine.dispatch(Event::SolverFinished { resumable: false });
+        engine.dispatch(Event::BuildRequested { preserve_output: false });
+        let s = engine.state();
+        assert_eq!(s.build, Build::Building);
+        let refused = engine.land_upload("p", "/tmp/p", Event::upload_landed("u4"), || panic!("committed"));
+        assert!(matches!(refused, Err(LandRefused::Building)), "{refused:?}");
+        assert_eq!(engine.state(), s, "a refused upload changed the state");
+    }
+
+    // Two clients: one ran project a, whose run crashed at frame 9; the other
+    // uploads project b, never built, while the server is still on a. The
+    // upload moves the server to b, and b's state must be b's: what a
+    // selection of b reads, not a's run's frame and verdict renamed to b. The
+    // client of b polls next, which keeps the frame of the project it names,
+    // so a frame carried over is reported as b's run's, and taken for frames
+    // to fetch.
+    #[test]
+    fn an_upload_moving_the_server_to_another_project_carries_nothing_of_the_last_one() {
+        let engine = ServerEngine::new(EngineConfig::default());
+        engine.dispatch(select_project("a", "/tmp/a"));
+        engine.land_upload("a", "/tmp/a", Event::upload_landed("ua"), || Ok(())).unwrap();
+        engine.dispatch(Event::BuildRequested { preserve_output: false });
+        engine.dispatch(Event::BuildMetadata { total_frames: 9 });
+        engine.dispatch(Event::BuildCompleted { exemptions: vec![] });
+        engine.dispatch(Event::StartRequested);
+        engine.dispatch(Event::SolverFrameUpdated { frame: 9, run_id: "l1".into(), run_start_frame: Some(0), run_parent_id: String::new() });
+        engine.dispatch(Event::SolverCrashed {
+            error: "crashed".into(),
+            kind_tag: "abrupt".into(),
+            violations: vec![],
+        });
+        assert_eq!((engine.state().frame, engine.state().solver), (9, Solver::Failed));
+
+        engine.land_upload("b", "/tmp/b", Event::upload_landed("ub"), || Ok(())).unwrap();
+        // b's client polls: a selection of the project the server is on.
+        let poll = Event::ProjectSelected {
+            name: "b".into(),
+            root: "/tmp/b".into(),
+            has_data: true,
+            has_param: true,
+            has_app: false,
+            is_resumable: false,
+            crash: None,
+            run_id: String::new(),
+            run_start_frame: None,
+            run_parent_id: String::new(),
+            upload_id: "ub".into(),
+            data_hash: String::new(),
+            param_hash: String::new(),
+            total_frames: 0,
+            exemptions: vec![],
+        };
+        engine.dispatch(poll.clone());
+        let landed = engine.state();
+
+        // What the server holds for b when the upload lands on b selected.
+        let fresh = ServerEngine::new(EngineConfig::default());
+        fresh.dispatch(select_project("b", "/tmp/b"));
+        fresh.land_upload("b", "/tmp/b", Event::upload_landed("ub"), || Ok(())).unwrap();
+        fresh.dispatch(poll);
+        assert_eq!(landed, fresh.state(), "the upload carried project a's state over to b");
+    }
+
+    // The monitor decides at rest on the state and the files beside its build
+    // (the build marker, the run's record), then dispatches. An upload
+    // landing in between replaces the payload those files were of: what the
+    // monitor decided is dropped, and its next look reads the new payload's.
+    // A run in flight is the same run across an upload: its events land.
+    #[test]
+    fn an_upload_at_rest_moves_the_epoch_and_one_during_a_run_does_not() {
+        let engine = ServerEngine::new(EngineConfig::default());
+        engine.land_upload("p", "/tmp/p", Event::upload_landed("u1"), || Ok(())).unwrap();
+        engine.dispatch(Event::BuildCompleted { exemptions: vec![] });
+        let (_, epoch) = engine.state_and_epoch();
+        engine.land_upload("p", "/tmp/p", Event::upload_landed("u2"), || Ok(())).unwrap();
+        let adopted = Event::ExternalSolverAdopted { has_data_on_disk: true, has_app_on_disk: true };
+        assert!(engine.dispatch_in_epoch(adopted, epoch).is_none());
+        assert_eq!((engine.state().build, engine.state().solver), (Build::None, Solver::Idle));
+
+        engine.dispatch(Event::BuildCompleted { exemptions: vec![] });
+        engine.dispatch(Event::StartRequested);
+        let (_, epoch) = engine.state_and_epoch();
+        engine.land_upload("p", "/tmp/p", Event::upload_landed("u3"), || Ok(())).unwrap();
+        assert!(engine.dispatch_in_epoch(Event::SolverLaunched, epoch).is_some());
+        assert!(engine.state().launched);
+    }
+
+    // A request decided on a state and the files read for it is made to that
+    // state alone: an upload landing meanwhile sends it back to read again.
+    #[test]
+    fn a_request_is_made_to_the_state_it_read() {
+        let engine = ServerEngine::new(EngineConfig::default());
+        engine.dispatch(select_project("p", "/tmp/p"));
+        let (_, version) = engine.state_and_version();
+        engine.dispatch(Event::upload_landed("new"));
+        let stale = Event::ProjectSelected {
+            name: "p".into(),
+            root: "/tmp/p".into(),
+            has_data: true,
+            has_param: true,
+            has_app: false,
+            is_resumable: false,
+            crash: None,
+            run_id: String::new(),
+            run_start_frame: None,
+            run_parent_id: String::new(),
+            upload_id: "old".into(),
+            data_hash: String::new(),
+            param_hash: String::new(),
+            total_frames: 0,
+            exemptions: vec![],
+        };
+        assert!(engine.select_and_request(version, false, stale, "p", None).is_none());
+        assert_eq!(engine.state().upload_id, "new");
     }
 }

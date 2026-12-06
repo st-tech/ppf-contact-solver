@@ -436,7 +436,8 @@ def remove_loose_vertices(
     """Delete vertices that belong to no face. Changes the vertex count.
 
     A faceless vertex carries no elastic energy, so the solver has nothing to
-    hold it with. Pinned vertices are exempt and are never removed.
+    hold it with. Pinned vertices of a Shell are exempt and are never removed;
+    a Solid is rebuilt from its faces, so a pin does not keep a faceless vertex.
 
     Args:
         object_names: Mesh objects to repair
@@ -651,14 +652,14 @@ def resolve_intersections(
         max_iterations: Passes each run may spend, each of which finds the overlaps left and moves the objects once
         clearance: How far apart to leave surfaces that overlap, beyond their contact offsets, in multiples of each object's contact gap; surfaces closer than half of it count as overlapping
     """
-    from ...mesh_ops.intersection_ops import clear_last_report, get_last_report
+    from ...mesh_ops.intersection_ops import get_last_report
 
     if max_iterations < 1:
         raise ValidationError("max_iterations must be at least 1")
     if clearance < 0.1:
         raise ValidationError("clearance must be at least 0.1 contact gaps")
+    _refuse_while_running()
 
-    clear_last_report()
     arguments = {"max_iterations": max_iterations, "clearance": clearance}
     if object_names is None:
         with _object_mode():
@@ -708,6 +709,24 @@ def resolve_intersections(
     }
 
 
+def _refuse_while_running():
+    """Refuse while Resolve All Intersections runs in the background.
+
+    The Mesh Repair panel's button runs it in a child process under a modal
+    operator, and both entries are gated on that run: their operators' polls
+    fail while it goes, which bpy.ops would report only as an incorrect
+    context. The run is the panel's; its Abort button stops it.
+    """
+    from ...mesh_ops.intersection_ops import get_busy
+
+    if get_busy() is not None:
+        raise MCPError(
+            "Resolve All Intersections is already running from the Mesh "
+            "Repair panel, in the background; it ends on its own or on that "
+            "panel's Abort button. Call again once it has ended."
+        )
+
+
 # The name implies no hint, and this one rewrites the artist's cloth geometry
 # (one undo takes it back, which a client cannot know), so it says so.
 @mcp_handler(annotations={"destructiveHint": True})
@@ -731,7 +750,8 @@ def resolve_all_intersections(
     indices, vertex groups, pins and UVs stay valid. The call runs in line and
     holds Blender until it finishes: seconds for a few thousand vertices,
     minutes for ten thousand. The Resolve All Intersections button runs the
-    same work in the background and can be canceled.
+    same work in the background and can be canceled; while that run goes,
+    this and resolve_intersections refuse.
 
     Held in place, and listed with the reason; each still pushes the cloth:
     every vertex a pin of its group holds (``pinned_vertices`` counts them per
@@ -759,16 +779,14 @@ def resolve_all_intersections(
         max_iterations: Passes each run of the rigid step may spend, each of which finds the overlaps left and moves the objects once
         clearance: How far apart to leave surfaces that overlap, beyond their contact offsets, in multiples of each object's contact gap; surfaces closer than half of it count as overlapping
     """
-    from ...mesh_ops.intersection_ops import clear_last_report as clear_rigid
-    from ...mesh_ops.shell_intersection_ops import clear_last_report, get_last_report
+    from ...mesh_ops.shell_intersection_ops import get_last_report
 
     if max_iterations < 1:
         raise ValidationError("max_iterations must be at least 1")
     if clearance < 0.1:
         raise ValidationError("clearance must be at least 0.1 contact gaps")
+    _refuse_while_running()
 
-    clear_rigid()
-    clear_last_report()
     arguments = {"max_iterations": max_iterations, "clearance": clearance}
     if object_names is None:
         with _object_mode():

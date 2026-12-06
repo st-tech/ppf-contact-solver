@@ -13,6 +13,18 @@ the few fields that the decoder treats as numpy arrays.
 
 from __future__ import annotations
 
+try:
+    from . import _disk_
+except ImportError:  # loaded by path, outside the package: load its sibling the same way
+    import importlib.util as _ilu
+    import os as _os
+
+    _spec = _ilu.spec_from_file_location(
+        "_ppf_frontend_disk_", _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "_disk_.py")
+    )
+    _disk_ = _ilu.module_from_spec(_spec)
+    _spec.loader.exec_module(_disk_)
+
 import pickle
 
 import cbor2
@@ -191,10 +203,11 @@ def _rehydrate_scene_object(obj: dict) -> None:
         obj["vert"] = np.asarray(obj["vert"], dtype=np.float32)
     if obj.get("bend_rest_vert") is not None:
         obj["bend_rest_vert"] = np.asarray(obj["bend_rest_vert"], dtype=np.float32)
-    if obj.get("bend_rest_vert_anim") is not None:
-        anim = obj["bend_rest_vert_anim"]
-        anim["frame_offset"] = np.asarray(anim["frame_offset"], dtype=np.float64)
-        anim["vert"] = np.asarray(anim["vert"], dtype=np.float32)
+    for key in ("bend_rest_vert_anim", "rest_vert_anim"):
+        if obj.get(key) is not None:
+            anim = obj[key]
+            anim["frame_offset"] = np.asarray(anim["frame_offset"], dtype=np.float64)
+            anim["vert"] = np.asarray(anim["vert"], dtype=np.float32)
     if obj.get("face") is not None:
         obj["face"] = np.asarray(obj["face"], dtype=np.uint32)
     if obj.get("edge") is not None:
@@ -263,7 +276,7 @@ def load_param_file(path: str) -> dict:
     populate() ftetwild peek does not validate), so this helper does not
     fold it in.
     """
-    with open(path, "rb") as f:
+    with _disk_.open(path, "rb") as f:
         blob = f.read()
     if is_cbor(blob):
         return loads_param(blob)
@@ -282,7 +295,7 @@ def load_scene_file(path: str) -> list:
     payload must never silently decode under the v2 frame-offset schema).
     Extension validation is left to the call site.
     """
-    with open(path, "rb") as f:
+    with _disk_.open(path, "rb") as f:
         blob = f.read()
     if is_cbor(blob):
         return loads_scene(blob)
@@ -453,7 +466,7 @@ def load_pickle_payload(path: str, expected_kind: str):
     already seconds, so no frames/seconds misread is possible here. This
     is a read path for the frontend's own files, not a wire fallback.
     """
-    with open(path, "rb") as f:
+    with _disk_.open(path, "rb") as f:
         blob = f.read()
     if is_cbor(blob):
         return pickle.loads(loads_pickle_blob(blob, expected_kind))

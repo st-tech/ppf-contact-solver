@@ -25,10 +25,36 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 NOPAUSE = any(a.lower() == "/nopause" for a in sys.argv[1:])
+
+
+def jobs_arg():
+    """`/jobs:N`, how many examples run at once; 1 when not given.
+
+    One at a time is the default, because this file ships and a user's GPU
+    may not hold several scenes. The release verification passes /jobs:3:
+    a fast check spends most of its time on CPU-side mesh setup before the
+    first frame (`codim` and `trapped` were 4 and 5 of 26 minutes), which
+    overlaps well on an 8-core instance.
+    """
+    for a in sys.argv[1:]:
+        if a.lower().startswith("/jobs:"):
+            try:
+                n = int(a.split(":", 1)[1])
+            except ValueError:
+                n = 0
+            if n < 1:
+                print(f"ERROR: {a}: /jobs: takes a whole number of at least 1")
+                sys.exit(2)
+            return n
+    return 1
+
+
+JOBS = jobs_arg()
 
 
 def pause():
@@ -242,26 +268,82 @@ def main():
     print(f"Total tests to run: {total}")
     print(f'Log file: "{log_file}"\n', flush=True)
 
-    passed = []
-    for current, notebook in enumerate(notebooks, 1):
+    # Each example runs as its own process tree. With several at once the
+    # solver's "already running" check and its kill are narrowed to that tree
+    # (PPF_SOLVER_SCAN_DESCENDANTS), since by default they cover the whole
+    # machine and a second example would refuse to start. Output is captured
+    # per example and printed whole when it ends, so the log stays readable;
+    # one at a time it is printed exactly as before.
+    run_env = dict(env)
+    if JOBS > 1:
+        run_env["PPF_SOLVER_SCAN_DESCENDANTS"] = "1"
+        print(f"Running up to {JOBS} examples at once.\n", flush=True)
+    lock = threading.Lock()
+    stop = threading.Event()
+    outcome = {}
+
+    def run_example(current, notebook):
+        if stop.is_set():
+            return
         path = os.path.join(examples_dir, notebook + ".ipynb")
         if not os.path.exists(path):
-            print(f"[SKIP] {notebook} - notebook not found")
-            continue
-        both(f"[TEST {current}/{total}] {notebook}")
+            with lock:
+                print(f"[SKIP] {notebook} - notebook not found", flush=True)
+            return
+        with lock:
+            both(f"[TEST {current}/{total}] {notebook}")
         script, rc = to_script(path, fast_check_dir)
         if script is None:
-            print(f"\n=== FAILED: {notebook} [nbconvert error code: {rc}] ===")
-            log.close()
-            fail()
-        rc = subprocess.run([python, script], env=env, cwd=examples_dir).returncode
-        if rc != 0:
-            print(f"\n=== FAILED: {notebook} ===")
-            log.write("       FAILED\n")
-            log.close()
-            fail()
-        both("       PASSED")
-        passed.append(notebook)
+            with lock:
+                print(f"\n=== FAILED: {notebook} [nbconvert error code: {rc}] ===", flush=True)
+            outcome[notebook] = False
+            stop.set()
+            return
+        if JOBS == 1:
+            rc = subprocess.run([python, script], env=run_env, cwd=examples_dir).returncode
+            text = ""
+        else:
+            done = subprocess.run(
+                [python, script], env=run_env, cwd=examples_dir,
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                text=True, encoding="utf-8", errors="replace",
+            )
+            rc, text = done.returncode, done.stdout or ""
+        with lock:
+            if text:
+                print(f"----- {notebook} output -----\n{text.rstrip()}\n"
+                      f"----- end of {notebook} -----", flush=True)
+            if rc != 0:
+                print(f"\n=== FAILED: {notebook} ===", flush=True)
+                log.write(f"       {notebook} FAILED\n")
+                log.flush()
+                outcome[notebook] = False
+                stop.set()
+            else:
+                both(f"       {notebook} PASSED" if JOBS > 1 else "       PASSED")
+                outcome[notebook] = True
+
+    # A failure stops new examples from starting; those already running are
+    # let finish, then the run fails as it always has.
+    from concurrent.futures import ThreadPoolExecutor
+
+    # A fault in this harness (not in an example) is re-raised by .result()
+    # rather than left in a future nobody reads, which would pass the run
+    # without the example.
+    with ThreadPoolExecutor(max_workers=JOBS) as pool:
+        futures = [pool.submit(run_example, current, notebook)
+                   for current, notebook in enumerate(notebooks, 1)]
+        for fut in futures:
+            try:
+                fut.result()
+            except Exception as exc:
+                with lock:
+                    print(f"\n=== HARNESS ERROR: {exc!r} ===", flush=True)
+                stop.set()
+    if stop.is_set():
+        log.close()
+        fail()
+    passed = [n for n in notebooks if outcome.get(n)]
 
     print("\n=== Cleaning up ===", flush=True)
     remove(fast_check_dir)

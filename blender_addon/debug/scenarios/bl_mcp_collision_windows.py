@@ -119,7 +119,9 @@ try:
               and zero_length.get("status") == "error"
               and "[7-7]" in zero_length.get("message", "")
               and below_one.get("status") == "error"
-              and ">= 1" in below_one.get("message", "")
+              # The window's own minimum, which the tool's schema states and
+              # the call is held to before the handler runs.
+              and "frame_start must be at least 1" in below_one.get("message", "")
               # Both refused, so neither reached the list.
               and len(unchanged) == 2,
               {"inverted": inverted, "zero_length": zero_length,

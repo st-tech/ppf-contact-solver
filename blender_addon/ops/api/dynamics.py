@@ -58,19 +58,27 @@ class _DynParamBuilder:
             )
         self._param_type = param_type
         self._frame = 1
-        state = get_addon_data(bpy.context.scene).state
+        self._cleared = False
         # Find or create the DynParamItem
-        self._item = None
-        for item in state.dyn_params:
-            if item.param_type == param_type:
-                self._item = item
-                break
-        if self._item is None:
-            self._item = state.dyn_params.add()
-            self._item.param_type = param_type
-            kf = self._item.keyframes.add()
+        if self._find_item() is None:
+            state = get_addon_data(bpy.context.scene).state
+            item = state.dyn_params.add()
+            item.param_type = param_type
+            kf = item.keyframes.add()
             kf.frame = 1
             state.dyn_params_index = len(state.dyn_params) - 1
+
+    def _find_item(self):
+        """This parameter's DynParamItem, looked up on every use.
+
+        Not held: removing an entry above it moves it up a row, and an item
+        held across that names whichever parameter took its row.
+        """
+        state = get_addon_data(bpy.context.scene).state
+        for item in state.dyn_params:
+            if item.param_type == self._param_type:
+                return item
+        return None
 
     @blender_api
     def time(self, frame: int) -> "_DynParamBuilder":
@@ -153,17 +161,18 @@ class _DynParamBuilder:
                 )
                 removed = True
                 break
-        self._item = None
+        self._cleared = True
         if removed:
             from ...models.groups import invalidate_overlays
             invalidate_overlays()
         return self
 
     def _add_keyframe(self, use_hold=False, value=None, strength=None):
-        if self._item is None:
+        item = None if self._cleared else self._find_item()
+        if item is None:
             raise ValueError("Dynamic parameter has been cleared")
-        validate_no_duplicate_frame(self._item.keyframes, self._frame)
-        kf = self._item.keyframes.add()
+        validate_no_duplicate_frame(item.keyframes, self._frame)
+        kf = item.keyframes.add()
         kf.frame = self._frame
         kf.use_hold = use_hold
         if not use_hold and value is not None:
@@ -175,7 +184,7 @@ class _DynParamBuilder:
                     kf.wind_strength_value = float(strength)
             else:
                 kf.scalar_value = float(value)
-        sort_keyframes_by_frame(self._item.keyframes)
+        sort_keyframes_by_frame(item.keyframes)
 
 # ---------------------------------------------------------------------------
 # Scene proxy

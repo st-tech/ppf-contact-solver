@@ -16,6 +16,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+ppf-cts-disk = { path = "../ppf-cts-disk" }
 serde.workspace = true
 nalgebra.workspace = true
 ndarray.workspace = true

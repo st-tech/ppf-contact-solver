@@ -325,7 +325,7 @@ Functions: `load_profiles(path) -> dict`, `get_profile_names(path) -> list[str]`
 - **`module.py`**: `get_install_target()` returns Blender's user `scripts/addons/modules/` dir. `import_module(name)` resolves via `importlib.import_module`. `install_module(packages)` does an async pip install (`--target` = the install target) on a background thread.
 - **`ssh_config.py`**: `resolve_ssh_config(host, default_port=22) -> SSHConfigEntry` - parses `~/.ssh/config` with Include/glob support, first-match semantics. `resolve_jump_chain(spec) -> list[SSHConfigEntry]` turns a `ProxyJump` spec into the hops to tunnel through, ordered outward from this machine, each hop resolved through the config in turn (`none` gives an empty chain; a malformed spec or a jump loop raises). `split_host_spec(spec, allow_port=True)` splits `[user@]host[:port]`.
 - **`ssh_command.py`**: `parse_ssh_command(command) -> SSHCommand` reads an `ssh ...` command line: destination (plus the `ssh://` URI form), `-p`, `-i`, `-l`, `-J`, and `-o Port=/IdentityFile=/User=/ProxyJump=`. Options are matched against ssh's own option list so each one consumes its argument; an unknown option, a missing argument, or an unbalanced quote raises ValueError, and a command with no destination returns `host=None`.
-- **`numpy_mesh_utils.py`**: `extract_mesh_to_numpy(mesh)`, `loop_triangle_indices(mesh)`, `loop_triangulate_mesh(mesh)`. NumPy helpers used by `encoder/mesh.py` to triangulate tri/quad/N-gon meshes via Blender's `loop_triangles` (the exact viewport tessellation) and match per-triangle UVs.
+- **`numpy_mesh_utils.py`**: `mesh_vertex_positions(mesh)`, `loop_triangle_indices(mesh)`, `loop_triangulate_mesh(mesh)`. NumPy helpers used by `encoder/mesh.py` to triangulate tri/quad/N-gon meshes via Blender's `loop_triangles` (the exact viewport tessellation) and match per-triangle UVs.
 - **`curve_rod.py`**: `sample_curve(obj, world_matrix) -> (verts, edges, params_data)` samples Bezier/NURBS/Poly curves into rod vertices. Bezier uses one sample per CP (edge length = CP spacing); NURBS samples each arc at four `t` values because NURBS CPs are off-curve. `build_fit_cache(obj) -> (cache_list, params_data)` precomputes per-spline data once per fetch; `apply_fit_cached(sim_pos, cache_entry)` writes simulated positions back into Blender's CV layout per frame (identity write for Bezier, weighted-pseudoinverse matmul for NURBS, slice for POLY). `map_cp_pins_to_sampled(obj, cp_indices)` maps global CP pin indices to sampled-vertex indices for the encoder.
 
 ---
@@ -480,6 +480,7 @@ Panel `SSH_PT_SolverPanel`. Key operators:
 | ClearAnimation | `solver.clear_animation` | - | Clears simulation keyframes, preserves pin keyframes |
 | FetchData | `solver.fetch_remote_data` | 600s | Downloads animation, validates mesh hash |
 | DeleteRemoteData | `solver.delete_remote_data` | 60s | Queries `{"request": "delete"}` |
+| KillOtherSolvers | `solver.kill_other_solvers` | - | Queries `{"request": "kill_other_solvers"}`; offered while the server reports `other_solvers` > 0 |
 
 **Mesh hash validation:** Before Run and Fetch, `compute_mesh_hash()` is compared against stored hash to detect topology changes since last transfer.
 
@@ -779,20 +780,16 @@ DEFAULT_RELOAD_PORT = 8765
 
 `Console` singleton with thread-safe message queue. Methods: `get_or_create()` (Blender text object), `show(last_lines=10)` (opens TEXT_EDITOR window), `write(message, timestamp=True)`, `process_messages()` (flushes to text object and optional log file, trims to `max_console_lines`).
 
-#### `models/git_utils.py`
-
-`get_git_branch() -> str` - reads `.git/branch_name.txt` first, falls back to `git branch --show-current`, returns "unknown" on failure.
-
 ---
 
 ### `mesh_ops/` - Mesh Operations
 
 #### `mesh_ops/snap_ops.py`
 
-**Operator `object.snap_to_vertices`**: KDTree-based vertex snapping.
-1. Builds KDTree from target object B's vertices (world space)
-2. For each vertex in object A, finds nearest B vertex via `kd.find()`
-3. Computes translation = closest_B - closest_A
+**Operator `object.snap_to_vertices`**: feature-based snapping on the geometry the encoder ships (the deform-only part of each modifier stack, on the base mesh's vertices).
+1. Reads both objects' shipped vertex positions in world space
+2. For each vertex of object A, finds the closest point on B's nearest feature: an edge for a ROD target (its mesh edges, or its curve segments), a triangle for a MESH or SOLID target (through a BVH over its loop triangles)
+3. Computes translation = closest point on B - that vertex of A, for the closest pair
 4. Applies a small gap along the approach direction so the closest pair starts a short distance apart (sum of both objects' contact gap + offset, with a safety margin). The same gap applies to every supported pair: the snap produces a soft stitch, not an exact vertex weld, so no pair is left coincident.
 5. Translates object A in world space (handles parenting)
 6. Builds cross-stitch pairs within a search threshold and records per-vertex barycentric anchors on the target feature.
@@ -828,12 +825,12 @@ Each decorator:
 
 #### `mcp/http_handler.py`
 
-`MCPRequestHandler(BaseHTTPRequestHandler)` implements the MCP Streamable HTTP transport; every request flows through a single `/mcp` endpoint (other paths return 404):
-- `POST /mcp`: JSON-RPC requests, notifications, or responses (`initialize`, `tools/list`, `resources/list`, `resources/read`, `tools/call`). Requests receive a JSON reply; notification/response-only batches return 202 Accepted. `Accept` must include both `application/json` and `text/event-stream`.
-- `GET /mcp` with `Accept: text/event-stream`: opens a server-to-client SSE stream scoped to `Mcp-Session-Id`. `Last-Event-ID` resumes the stream.
-- `DELETE /mcp`: terminates the session.
-- `tools/call`: posts task via `post_mcp_task()`, waits for result via `get_mcp_result(timeout=5s)`.
-- Protocol version: `2025-06-18`. Origin is restricted to localhost / 127.0.0.1 / `::1`.
+`MCPRequestHandler(BaseHTTPRequestHandler)` implements the MCP Streamable HTTP transport; every request flows through a single `/mcp` endpoint (other paths return 404). It serves two protocol eras, and a request selects its era by its own shape (`protocol.era_of_request`):
+- `2026-07-28`, stateless: each `POST /mcp` carries its version and client capabilities in `params._meta`, mirrored into the `MCP-Protocol-Version`, `Mcp-Method` and `Mcp-Name` headers. `GET` and `DELETE` answer 405. `subscriptions/listen` opens a long-lived SSE stream (acknowledgment, then keep-alives).
+- `2025-11-25` / `2025-06-18`, session-bound: `initialize` negotiates one of the two and mints an `Mcp-Session-Id`; an ended session is answered 404. `GET /mcp` opens a keep-alive SSE stream for the session and `DELETE /mcp` ends it. `ping` answers `{}`; `notifications/cancelled` cancels an in-flight call.
+- `server/discover` answers in both eras without a session.
+- `tools/call`: posts the task via `post_mcp_task()` and polls `try_get_mcp_result()`; a call slower than about a second is answered on an SSE stream, with `notifications/progress` when the request carried a `progressToken`.
+- Origin and Host are restricted to localhost / 127.0.0.1 / `::1` (403 otherwise). Wire vocabulary (versions, error codes, header and `_meta` validation) lives in the bpy-free `mcp/protocol.py`.
 - CORS headers on all responses.
 
 #### `mcp/task_system.py`
@@ -863,7 +860,7 @@ Thread-safe bridge: HTTP thread posts tasks via `post_mcp_task(task_type, args) 
 
 **dyn_params.py** (9 handlers): dynamic-parameter CRUD (`add_dynamic_param`, `remove_dynamic_param`, `list_dynamic_params`, `add_dynamic_param_keyframe`, `remove_dynamic_param_keyframe`) and collider keyframing (`set_collider_properties`, `add_collider_keyframe`, `remove_collider_keyframe`, `list_collider_keyframes`).
 
-**simulation.py** (9 handlers): `transfer_data()`, `run_simulation()`, `resume_simulation()`, `terminate_simulation()`, `save_and_quit_simulation()`, `update_params()`, `delete_remote_data()`, `fetch_animation()`, `clear_local_animation()`.
+**simulation.py** (10 handlers): `transfer_data()`, `run_simulation()`, `resume_simulation()`, `terminate_simulation()`, `kill_other_solvers()`, `save_and_quit_simulation()`, `update_params()`, `delete_remote_data()`, `fetch_animation()`, `clear_local_animation()`.
 
 **debug.py** (8 handlers): `debug_data_send(data_size_mb=1)`, `debug_data_receive()`, `execute_server_command(server_script)`, `execute_shell_command(shell_command, use_shell=True)`, `git_pull_remote()`, `compile_project()`, `delete_log_file(path)`, `git_pull_local()`.
 

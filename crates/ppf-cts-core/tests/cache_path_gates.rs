@@ -32,6 +32,9 @@
 // that failure by deleting the attribute, which turns the test into the
 // permanent regression gate its name describes.
 
+// An integration test writes its own scratch directories (clippy.toml).
+#![allow(clippy::disallowed_methods)]
+
 use ppf_cts_core::datamodel::mesh::{cache_path, tetra_cache_name, tetrahedralize_arg_str};
 
 /// A SHA-256 digest rendered as hex. Both composers interpolate one twice.

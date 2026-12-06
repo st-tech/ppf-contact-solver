@@ -228,6 +228,36 @@ _SOLID_ANIMATED_KEYS = frozenset({"friction", "contact-gap", "contact-offset", "
 _SHRINK_PROPS = ("shrink_x", "shrink_y", "shrink")
 
 
+def keyable_material_props(group) -> dict:
+    """The group properties a keyframe animates, as ``{property: solver key}``.
+
+    The sliders `encode_param_anim` samples for this group and does not
+    refuse: the property its type reads for each key of
+    `ANIMATABLE_MATERIAL_KEYS`, the contact gap and offset of the mode the
+    group authors them in, nothing for a ROD (no per-frame table reaches a
+    rod) and, for a SOLID, only `_SOLID_ANIMATED_KEYS`. The MCP keyframe tools
+    offer exactly these, so a key they write is one Transfer samples.
+    """
+    from .params import contact_lengths_follow_object_size
+
+    obj_type = group.object_type
+    if obj_type in ("ROD", "SAND"):
+        return {}
+    out = {}
+    for key, spec in ANIMATABLE_MATERIAL_KEYS.items():
+        if "resolve" in spec:
+            suffix = "_rat" if contact_lengths_follow_object_size(group) else ""
+            prop = f"contact_{spec['resolve']}{suffix}"
+        else:
+            prop = spec["prop"].get(obj_type)
+        if prop is None:
+            continue
+        if obj_type == "SOLID" and key not in _SOLID_ANIMATED_KEYS:
+            continue
+        out[prop] = key
+    return out
+
+
 def _keyed(by_path, slot, prop):
     return f"zozo_contact_solver.object_group_{slot}.{prop}" in by_path
 

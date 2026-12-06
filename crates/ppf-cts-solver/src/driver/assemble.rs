@@ -739,11 +739,15 @@ mod tet_verdict {
 /// face in the prefix is written, active or not, so none can read a value left
 /// by a previous iteration.
 ///
-/// THE RANGE IS THE SHELL PREFIX, NOT THE FACE ARRAY. `mesh.face` carries a
+/// THE RANGE IS THE MEMBRANE PREFIX, NOT THE FACE ARRAY. `mesh.face` carries a
 /// solid's surface triangles after the shell faces, and `inv_rest2x2` has
-/// exactly `shell_face_count` entries, so a dispatch ranged over `face.size`
-/// would read the rest matrices past their end on every tetrahedralized scene
-/// and be correct on every shell-only one.
+/// one entry per membrane face: exactly `shell_face_count` of them, unless a
+/// solid carries a skin, when every face has one and a skin face's material
+/// is the skin's (a solid without a skin gives its faces `mu == 0`, which the
+/// gate below leaves out). So the dispatch ranges over `inv_rest2x2`'s length,
+/// `Sizes::membrane_faces`; ranging it over `face.size` would read the rest
+/// matrices past their end on every tetrahedralized scene without a skin and
+/// be correct on every shell-only one.
 ///
 /// # The range is every shell face, and the fold is over the active ones
 ///
@@ -766,7 +770,18 @@ pub unsafe fn shell_membrane<D: Device>(
     fixed: &mut FixedCsr<'_>,
     dt: f32,
 ) -> FatalResult<()> {
-    let faces = state.sizes.shell_faces;
+    let faces = state.sizes.membrane_faces;
+    // EVERY SHELL FACE IS A MEMBRANE FACE. The rest matrices cover the shell
+    // prefix and, with a skin, the solid faces after it; fewer than the shells
+    // would leave shell faces out of the membrane with nothing to say so.
+    if faces < state.sizes.shell_faces {
+        return Err(Fatal::invariant(format!(
+            "solver driver: the scene declares {} shell faces and carries {faces} inverse rest \
+             matrices. The membrane walks a PREFIX of mesh.face covering every shell face, so a \
+             shorter array cannot describe this mesh",
+            state.sizes.shell_faces
+        )));
+    }
     if faces == 0 {
         return Ok(());
     }
@@ -787,8 +802,9 @@ pub unsafe fn shell_membrane<D: Device>(
         static SAID: AtomicBool = AtomicBool::new(false);
         if !SAID.swap(true, Ordering::Relaxed) {
             ::log::debug!(
-                "face assembly dispatch passes with {faces} shell face(s) of {} \
+                "face assembly dispatch passes with {faces} membrane face(s) ({} shell) of {} \
                  mirrored face(s)",
+                data.shell_face_count,
                 data.mesh.mesh.face.size
             );
         }
@@ -803,7 +819,7 @@ pub unsafe fn shell_membrane<D: Device>(
     // reading them short is the failure this range exists to make impossible.
     if props.len() < faces || mesh.len() < faces {
         return Err(Fatal::invariant(format!(
-            "solver driver: the scene declares {faces} shell faces, and carries {} face props and \
+            "solver driver: the scene declares {faces} membrane faces, and carries {} face props and \
              {} face index records",
             props.len(),
             mesh.len()
@@ -811,8 +827,8 @@ pub unsafe fn shell_membrane<D: Device>(
     }
     if inv_rest.len() < faces {
         return Err(Fatal::invariant(format!(
-            "solver driver: the scene declares {faces} shell faces and {} inverse rest matrices. \
-             The membrane walks the shell PREFIX of mesh.face, and inv_rest2x2 is sized over \
+            "solver driver: the scene declares {faces} membrane faces and {} inverse rest matrices. \
+             The membrane walks a PREFIX of mesh.face, and inv_rest2x2 is sized over \
              that prefix, so a shorter array cannot describe this mesh",
             inv_rest.len()
         )));

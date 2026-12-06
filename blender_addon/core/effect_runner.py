@@ -24,33 +24,40 @@ import time
 from typing import TYPE_CHECKING
 
 import numpy
+from bpy.app.translations import pgettext_iface as iface_
 
 from ..models.console import console
 from . import remote_shell
-from .backends import ConnectionBackend, create_backend
+from .backends import ConnectionBackend, create_backend, last_query_unreachable
 from .connection import NATIVE_BACKENDS, remote_target_dir
 from .derived import is_sim_running_from_response
 from .gpu_devices import AUTOMATIC, describe_launch, shell_prefix
 from .effects import (
     DoClearAnimation,
+    DoClearFetchedRecord,
     DoClearInterrupt,
     DoConnect,
     DoDisconnect,
     DoExec,
     DoFetchFrames,
     DoFetchMap,
+    DoDropFetchedAfter,
+    DoKeepFetchedUpTo,
     DoLaunchServer,
     DoLog,
     DoQuery,
     DoReceiveData,
     DoRedrawUI,
     DoResetAnimationBuffer,
+    DoRunTakenUp,
     DoSaveAndQuit,
     DoSendData,
+    DoSetFetchedFrames,
     DoSetInterrupt,
     DoStopServer,
     DoTerminate,
     DoUploadAtomic,
+    DoUploadLanded,
     DoValidateRemotePath,
     Effect,
 )
@@ -192,6 +199,14 @@ def _decode_display_pin_map_cbor(blob: bytes) -> dict:
 PING_LOOP_TICK_S = 0.25
 
 
+
+# The error a request gets from a server that accepted the connection but gave
+# no usable answer. That is usually a live server stalled past the channel
+# timeout, so the request may be retried; one that is in fact going away
+# refuses the next poll's connection, which reports it lost.
+_NO_ANSWER = "The server accepted the request but did not answer in time; try again."
+
+
 class EffectRunner:
     """Execute ``Effect`` objects, dispatching result events to the engine.
 
@@ -216,14 +231,48 @@ class EffectRunner:
         from .cache import ResponseCache
         self._response_cache = ResponseCache()
 
+        # What the last Run this add-on accepted does to the scene once the
+        # server takes it up (``DoRunTakenUp``): set by ``facade.run`` on the
+        # main thread, read and dropped there.
+        self.on_run_taken_up = None
+
+        # What each Transfer's pipeline does to the scene once its upload has
+        # landed on the server (``DoUploadLanded``), by the request's upload
+        # id: set by ``facade.build_pipeline`` on the main thread, read and
+        # dropped there. One per request, so a request after an Abort leaves
+        # the hook of the upload the Abort gave up in place for its report.
+        self.upload_hooks: dict = {}
+
         # Stacked task I/O: one worker thread, two slots.
         # Commands (data send, build, exec, etc.) queue in order.
         # Polls (status queries) stack — only the latest matters.
-        self._cmd_queue: list[tuple] = []      # [(fn, args), ...]
-        self._poll_slot: tuple | None = None   # (fn, args) or None
+        # Each job carries the connection it was submitted under (see
+        # ``_conn_gen``): [(fn, args, gen), ...].
+        self._cmd_queue: list[tuple] = []
+        self._poll_slot: tuple | None = None   # (fn, args, gen) or None
         self._io_lock = threading.Lock()       # Protects _cmd_queue + _poll_slot
         self._work_event = threading.Event()   # Wakes the worker
         self._stop_event = threading.Event()   # Stops the worker on cleanup
+        # The connection the runner works for: moved on by every disconnect
+        # and every adopted connection. A job submitted under an earlier one
+        # is not run, and what a job reports is dropped if the connection
+        # moved on while it ran (``_report``): its transport is closed, or it
+        # is another server's, and the state it would report into is not the
+        # one it was started for.
+        self._conn_gen: int = 0
+        # The generation of the job the worker is running (worker thread).
+        self._running_job = threading.local()
+        # Whether the worker is running a command (not a poll), under
+        # ``_io_lock``: set where it takes the job, cleared once the job and
+        # its post-command poll are done (``commands_pending``).
+        self._cmd_running = False
+        # Whether each of the two threads below is still in its loop. A thread
+        # decides to leave its loop under ``_life_lock``, and ``restart``
+        # decides under the same lock whether one has to be started, so a
+        # stop followed by a restart always ends with exactly one of each.
+        self._life_lock = threading.Lock()
+        self._worker_running = True
+        self._pinger_running = True
         self._worker = threading.Thread(target=self._worker_loop, daemon=True)
         self._worker.start()
 
@@ -247,6 +296,10 @@ class EffectRunner:
         # land. The holder of the current ticket is that one.
         self._connect_lock = threading.Lock()
         self._connect_epoch: int = 0
+        # The ticket the last ``stop`` took, or None. While it is still the
+        # current one no attempt has started since, and an attempt the stop
+        # abandoned is reported failed by ``restart``.
+        self._stop_ticket: int | None = None
 
         # Animation state (thread-safe buffer)
         self._anim_lock = threading.Lock()
@@ -270,6 +323,17 @@ class EffectRunner:
         ] = []
         self._anim_total: int = 0
         self._anim_applied: int = 0
+        # Bumped whenever the animation being applied is cleared or
+        # replaced, so an apply the frame pump left half done (it writes a
+        # frame over several ticks) can tell that its frame is no longer
+        # wanted. Guarded by ``_anim_lock``.
+        self._anim_epoch: int = 0
+        # True while the frame pump holds a frame it has taken from the
+        # queue and not finished writing (set from the main thread).
+        self._applying: bool = False
+        # (root, frame_count) of a live fetch held back while a frame was
+        # being applied; see set_applying.
+        self._live_fetch_waiting = None
         self._fetched: list[int] = []
 
         # Data result store
@@ -280,38 +344,64 @@ class EffectRunner:
     # -- public API --
 
     def stop(self) -> None:
-        """Stop the worker thread. Called during addon unregister/reload."""
-        self._stop_event.set()
+        """Stop the worker thread. Called during addon unregister/reload.
+
+        The queued jobs stay. A disable keeps the engine, its state and the
+        connection (an enable imports nothing again), and that state waits on
+        their reports: dropped, an upload left SENDING, a build request left
+        BUILDING and a query left EXECUTING, with nothing to end them. A
+        restart runs them; a reload replaces the runner, and its queue with
+        it.
+        """
+        with self._life_lock:
+            self._stop_event.set()
         self._work_event.set()  # Wake it so it exits
         # A connection attempt runs on its own thread, which this cannot join:
         # taking the ticket away is what stops its result from landing in a
         # runner the add-on has already torn down.
-        self._take_connect_ticket()
-        # Drop queued I/O so a later restart() doesn't resurrect jobs
-        # that reference a backend the user already walked away from.
-        with self._io_lock:
-            self._cmd_queue.clear()
-            self._poll_slot = None
+        self._stop_ticket = self._take_connect_ticket()
 
     def restart(self) -> None:
         """Resume the worker thread after a prior stop().
 
-        Idempotent: no-op if the worker is already alive. Called from
+        Idempotent: no-op while the worker runs. Called from
         ``facade.ensure_engine_timer`` on every addon register() so that
         an addon disable→enable cycle (whose unregister ran ``stop()``)
         still ends up with a live worker. The module-level singleton
         init block in ``facade.py`` only re-runs on a full
         ``sys.modules`` reload, not on a plain Blender enable cycle,
         so without this the runner stays dead forever.
+
+        A WORKER STILL INSIDE A JOB WHEN THE ADD-ON WAS DISABLED IS KEPT, not
+        left to exit. Asked "is it alive?", the answer was yes until its job
+        ended, so the restart did nothing and left the stop standing; the
+        worker then left its loop, and every command after it waited forever.
         """
-        if self._worker.is_alive():
-            return
-        self._stop_event.clear()
-        self._work_event.clear()
-        self._worker = threading.Thread(target=self._worker_loop, daemon=True)
-        self._worker.start()
-        self._pinger = threading.Thread(target=self._ping_loop, daemon=True)
-        self._pinger.start()
+        with self._connect_lock:
+            if (self._stop_ticket == self._connect_epoch
+                    and self._engine.state.phase == Phase.CONNECTING):
+                self._engine.dispatch(ConnectionFailed(
+                    error="The add-on was disabled while connecting."))
+        with self._life_lock:
+            self._stop_event.clear()
+            if not self._worker_running:
+                self._worker_running = True
+                self._worker = threading.Thread(target=self._worker_loop, daemon=True)
+                self._worker.start()
+            if not self._pinger_running:
+                self._pinger_running = True
+                self._pinger = threading.Thread(target=self._ping_loop, daemon=True)
+                self._pinger.start()
+        self._work_event.set()
+
+    def _leaving(self, which: str) -> bool:
+        """True when the calling loop (``"worker"`` or ``"pinger"``) is to
+        exit, recorded under the lock ``restart`` decides by."""
+        with self._life_lock:
+            if not self._stop_event.is_set():
+                return False
+            setattr(self, f"_{which}_running", False)
+            return True
 
     @property
     def backend(self) -> ConnectionBackend | None:
@@ -345,13 +435,14 @@ class EffectRunner:
                 # values ride on the Connected event the attempt dispatches.
                 sid = new_session_id()
                 saved = self._last_saved_session_id()
+                saved_run = self._saved_record_run()
                 # ON ITS OWN THREAD, NOT ON THE I/O WORKER. See ``_do_connect``
                 # for why: a handshake against a host that does not answer
                 # would hold the one thread every later operation queues onto.
                 epoch = self._take_connect_ticket()
                 threading.Thread(
                     target=self._do_connect,
-                    args=(bt, cfg_copy, sid, saved, epoch),
+                    args=(bt, cfg_copy, sid, saved, saved_run, epoch),
                     name="ppf-connect-attempt",
                     daemon=True,
                 ).start()
@@ -393,31 +484,39 @@ class EffectRunner:
                     self._submit_poll(self._do_query, req)
 
             # -- Data transfer (commands) --
-            case DoSendData(remote_path=p, data=d):
-                self._submit_cmd(self._do_send_data, p, d)
+            case DoSendData(remote_path=p, data=d, command_id=c):
+                self._submit_cmd(self._do_send_data, p, d, c)
 
             case DoUploadAtomic(project_root=pr, data=d, param=pm,
-                                 data_hash=dh, param_hash=ph):
-                self._submit_cmd(self._do_upload_atomic, pr, d, pm, dh, ph)
+                                 data_hash=dh, param_hash=ph, upload_id=ui,
+                                 pipeline=pl):
+                self._submit_cmd(self._do_upload_atomic, pr, d, pm, dh, ph,
+                                 ui, pl)
 
-            case DoReceiveData(remote_path=p):
-                self._submit_cmd(self._do_receive_data, p)
+            case DoReceiveData(remote_path=p, command_id=c):
+                self._submit_cmd(self._do_receive_data, p, c)
 
             # -- Fetch (commands) --
-            case DoFetchMap(root=r):
-                self._submit_cmd(self._do_fetch_map, r)
+            case DoFetchMap(root=r, fetch_id=f):
+                self._submit_cmd(self._do_fetch_map, r, f)
 
-            case DoFetchFrames(root=r, frame_count=fc, already_fetched=_af, only_latest=ol):
+            case DoFetchFrames(root=r, frame_count=fc, already_fetched=_af,
+                               only_latest=ol, fetch_id=f):
                 # Always use self._fetched — set by facade.fetch() from
                 # Blender-side applied frames. This matches the old
                 # Communicator._fetch() which used self._fetched directly.
-                self._submit_cmd(self._do_fetch_frames, r, fc, self._fetched, ol)
+                self._submit_cmd(self._do_fetch_frames, r, fc, self._fetched, ol, f,
+                                 self.animation_epoch)
 
             # -- Exec (command) --
-            case DoExec(command=c, shell=s):
-                self._submit_cmd(self._do_exec, c, s)
+            case DoExec(command=c, shell=s, command_id=i):
+                self._submit_cmd(self._do_exec, c, s, i)
 
             # -- Immediate (main thread) --
+            case DoSetFetchedFrames(frames=frames):
+                if frames is not None:
+                    self.set_fetched_frames(list(frames))
+
             case DoSetInterrupt():
                 self._interrupt.set()
 
@@ -426,12 +525,42 @@ class EffectRunner:
 
             case DoClearAnimation():
                 with self._anim_lock:
+                    self._anim_epoch += 1
+                    self._live_fetch_waiting = None
                     self._anim_frames.clear()
                     self._anim_total = 0
                     self._anim_applied = 0
 
+            case DoClearFetchedRecord():
+                self._clear_scene_fetched_record()
+
+            case DoKeepFetchedUpTo(frame=upto, run=run):
+                self.set_fetched_frames(self._keep_scene_fetched_up_to(upto, run))
+
+            case DoDropFetchedAfter(frame=upto):
+                self._drop_scene_fetched_after(upto)
+
+            case DoRunTakenUp():
+                self._clear_scene_fetched_record()
+                hook, self.on_run_taken_up = self.on_run_taken_up, None
+                if hook is not None:
+                    try:
+                        hook()
+                    except Exception as e:
+                        console.write(f"[run taken up] {type(e).__name__}: {e}")
+
+            case DoUploadLanded(upload_id=ui):
+                hook = self.upload_hooks.pop(ui, None)
+                if hook is not None:
+                    try:
+                        hook()
+                    except Exception as e:
+                        console.write(f"[upload landed] {type(e).__name__}: {e}")
+
             case DoResetAnimationBuffer():
                 with self._anim_lock:
+                    self._anim_epoch += 1
+                    self._live_fetch_waiting = None
                     self._anim_frames.clear()
                     self._anim_total = 0
                     self._anim_applied = 0
@@ -457,6 +586,36 @@ class EffectRunner:
                 self._redraw()
 
     # -- animation buffer access (called from main thread) --
+
+    @property
+    def animation_epoch(self) -> int:
+        """Changes whenever the animation being applied is cleared or
+        replaced (see ``_anim_epoch``)."""
+        with self._anim_lock:
+            return self._anim_epoch
+
+    @property
+    def applying(self) -> bool:
+        """True while the frame pump is part way through writing a frame."""
+        return self._applying
+
+    def set_applying(self, applying: bool) -> None:
+        """Called on the main thread each time the frame pump has applied
+        what its budget allowed. When that leaves nothing queued or half
+        written, a live fetch that had to wait goes out at once, so a
+        waiting fetch costs the time the apply took and not a whole poll
+        interval on top of it."""
+        with self._anim_lock:
+            self._applying = bool(applying)
+            waiting = None
+            if not self._applying and not self._anim_frames:
+                waiting, self._live_fetch_waiting = self._live_fetch_waiting, None
+            epoch = self._anim_epoch
+        if waiting is not None:
+            root, frame_count = waiting
+            self._submit_cmd(
+                self._do_fetch_frames, root, frame_count, self._fetched, True,
+                0, epoch)
 
     def has_pending_animation_frames(self) -> bool:
         """True while frames wait to be applied (main thread).
@@ -504,26 +663,83 @@ class EffectRunner:
         # ``self._fetched is not fetched`` guard and discard a stale
         # live-fetch instead of leaking frames into the new context.
         with self._anim_lock:
+            self._anim_epoch += 1
+            self._live_fetch_waiting = None
             self._fetched = list(frames)
 
     def clear_fetched_frames(self) -> None:
         """Clear the fetched frame tracking."""
         with self._anim_lock:
+            self._anim_epoch += 1
+            self._live_fetch_waiting = None
             self._fetched = []
 
     # -- background thread helpers --
 
     def _submit_cmd(self, fn, *args) -> None:
-        """Submit a command (never dropped) to the I/O worker."""
+        """Submit a command (never dropped while its connection lasts) to the
+        I/O worker."""
         with self._io_lock:
-            self._cmd_queue.append((fn, args))
+            self._cmd_queue.append((fn, args, self._conn_gen))
         self._work_event.set()
 
     def _submit_poll(self, fn, *args) -> None:
         """Submit a poll query (latest wins, stale ones dropped)."""
         with self._io_lock:
-            self._poll_slot = (fn, args)
+            self._poll_slot = (fn, args, self._conn_gen)
         self._work_event.set()
+
+    def commands_pending(self) -> bool:
+        """Whether a command of the current connection is queued or running.
+
+        A project switch drops them all, and the state machine waits on some
+        of them for its way out: a Start or Stop Server ends only by its own
+        report, and an Abort of a build waited on queues the build's cancel,
+        which an earlier answer can leave queued after the abort has ended.
+        Polls are not counted: a status answer about the project left is
+        meant to be dropped.
+        """
+        with self._io_lock:
+            return self._cmd_running or any(
+                job[2] == self._conn_gen for job in self._cmd_queue)
+
+    def _next_connection(self) -> None:
+        """The connection has moved on: jobs and reports of the earlier one
+        are dropped from here on."""
+        with self._io_lock:
+            self._conn_gen += 1
+        # The reports the hooks wait for are dropped with the connection.
+        self.upload_hooks.clear()
+
+    def _report(self, event, response: dict | None = None) -> None:
+        """Dispatch *event* for the job the worker runs, unless the
+        connection that job was submitted under has moved on since.
+
+        With *response*, the answer *event* carries is mirrored into the
+        response cache in the same step: whatever reads the cache and queues
+        a request under this lock (``facade.resume``) then reads only
+        answers queued ahead of that request. The cache would otherwise
+        hold another project's, or another server's, last answer, or one
+        the reducer has not yet been given.
+
+        Every report of a worker job comes through here. A job that a
+        disconnect, or a disconnect and a new connection, overtook would
+        otherwise report into the state of the next one: a stalled poll of
+        the old server returning after a reconnect put that server's project
+        folder in the state, where the next Transfer would upload into it.
+        Off the worker (the connect attempt's thread) it dispatches as is;
+        that thread has its own ticket.
+        """
+        gen = getattr(self._running_job, "gen", None)
+        with self._io_lock:
+            if gen is None or gen == self._conn_gen:
+                if response is not None:
+                    self._response_cache.record(response)
+                self._engine.dispatch(event)
+                return
+        console.write(
+            f"Dropped {type(event).__name__} of a job from an earlier connection."
+        )
 
     def should_ping(self) -> bool:
         """Whether the ping goes out now: connected, and the server running."""
@@ -537,7 +753,10 @@ class EffectRunner:
     def _ping_loop(self) -> None:
         """Queue a status poll every `ping_interval_s` while `should_ping`."""
         last = 0.0
-        while not self._stop_event.wait(PING_LOOP_TICK_S):
+        while True:
+            self._stop_event.wait(PING_LOOP_TICK_S)
+            if self._leaving("pinger"):
+                return
             now = time.monotonic()
             if now - last < self.ping_interval_s or not self.should_ping():
                 continue
@@ -545,14 +764,21 @@ class EffectRunner:
             self._submit_poll(self._do_query, {})
 
     def _pick_job(self) -> tuple | None:
-        """Pick next job: commands first, then poll."""
+        """Pick next job: commands first, then poll. A job submitted under an
+        earlier connection is dropped, not run: on the connection that
+        replaced it, a queued build or start request would act on another
+        server's project."""
         with self._io_lock:
-            if self._cmd_queue:
-                return self._cmd_queue.pop(0)
+            while self._cmd_queue:
+                job = self._cmd_queue.pop(0)
+                if job[2] == self._conn_gen:
+                    self._cmd_running = True
+                    return job
             if self._poll_slot is not None:
                 job = self._poll_slot
                 self._poll_slot = None
-                return job
+                if job[2] == self._conn_gen:
+                    return job
             return None
 
     def _worker_loop(self) -> None:
@@ -563,13 +789,13 @@ class EffectRunner:
         After each command, a status poll runs automatically (like the
         old Communicator's _update_status after every task).
         """
-        while not self._stop_event.is_set():
+        while not self._leaving("worker"):
             job = self._pick_job()
             if job is None:
                 self._work_event.wait(timeout=0.25)
                 self._work_event.clear()
                 continue
-            fn, args = job
+            fn, args, self._running_job.gen = job
             is_poll = (fn == self._do_query and (not args or not args[0]))
             is_stop = fn == self._do_stop_server
             try:
@@ -591,25 +817,88 @@ class EffectRunner:
                 # owned, or kill not yet propagated), so the poll
                 # succeeds and flips server back to RUNNING. Skip the
                 # auto-poll on stop.
-                if not is_poll and not is_stop and self._backend and self._project_name:
+                if (not is_poll and not is_stop and self._backend
+                        and self._project_name and self._running_job.gen == self._conn_gen):
                     with self._io_lock:
                         has_pending_cmd = bool(self._cmd_queue)
                     if not has_pending_cmd:
                         self._do_query({})
             except Exception as e:
-                if self._backend and not self._backend.is_alive():
+                if self._running_job.gen != self._conn_gen:
+                    # The connection this job was for is gone; its failure is
+                    # the closed transport's, and reports into nothing.
+                    console.write(f"[{fn.__name__}] after its connection ended: {e}")
+                elif self._backend and not self._backend.is_alive():
                     from .events import ConnectionLost
                     console.write(f"Connection lost: {e}")
-                    self._engine.dispatch(ConnectionLost(cause=str(e)))
+                    self._report(ConnectionLost(cause=str(e)))
                     with self._io_lock:
                         self._cmd_queue.clear()
                         self._poll_slot = None
                 else:
-                    self._engine.dispatch(ErrorOccurred(
+                    self._report(ErrorOccurred(
                         error=str(e), source=fn.__name__,
                     ))
+            finally:
+                with self._io_lock:
+                    self._cmd_running = False
 
     # -- I/O implementations --
+
+    def _clear_scene_fetched_record(self) -> None:
+        """Clear the active scene's record of fetched frames.
+
+        Reads and writes ``bpy`` state, so it runs on the main thread, from
+        ``execute()`` inside ``Engine.tick()``.
+        """
+        import bpy  # pyright: ignore
+        from ..models.groups import get_addon_data, has_addon_data
+        scene = bpy.context.scene
+        if scene is not None and has_addon_data(scene):
+            get_addon_data(scene).state.clear_fetched_frames()
+
+    def _drop_scene_fetched_after(self, upto: int) -> None:
+        """Drop the frames after *upto* from the active scene's record of
+        fetched frames.
+
+        Reads and writes ``bpy`` state, so it runs on the main thread, from
+        ``execute()`` inside ``Engine.tick()``.
+        """
+        import bpy  # pyright: ignore
+        from ..models.groups import get_addon_data, has_addon_data
+        scene = bpy.context.scene
+        if scene is None or not has_addon_data(scene):
+            return
+        record = get_addon_data(scene).state.fetched_frame
+        for i in reversed(range(len(record))):
+            if record[i].value > upto:
+                record.remove(i)
+
+    def _keep_scene_fetched_up_to(self, upto: int, run: str) -> list[int]:
+        """Drop the frames after *upto* from the active scene's record of
+        fetched frames, stamp what it keeps with *run*, and return the frames
+        kept. A record of another project reads as empty and is cleared.
+
+        Reads and writes ``bpy`` state, so it runs on the main thread, from
+        ``execute()`` inside ``Engine.tick()``.
+        """
+        import bpy  # pyright: ignore
+        from ..models.groups import get_addon_data, has_addon_data
+        scene = bpy.context.scene
+        if scene is None or not has_addon_data(scene):
+            return []
+        state = get_addon_data(scene).state
+        kept = [f for f in state.convert_fetched_frames_to_list() if f <= upto]
+        record = state.fetched_frame
+        if not kept:
+            record.clear()
+            return []
+        for i in reversed(range(len(record))):
+            if record[i].value > upto:
+                record.remove(i)
+        for item in record:
+            item.run = run
+        return kept
 
     def _last_saved_session_id(self) -> str:
         """Session id stored in the active scene at last save, or "".
@@ -631,6 +920,22 @@ class EffectRunner:
             console.write(f"last-saved session id read failed: {e}")
             return ""
 
+    def _saved_record_run(self) -> str:
+        """The run the active scene's record of fetched frames is of, or ""
+        when it is empty, belongs to another project, or names no run.
+
+        Reads ``bpy`` state on the main thread, as ``_last_saved_session_id``.
+        """
+        import bpy  # pyright: ignore
+        from ..models.groups import get_addon_data, has_addon_data
+        scene = bpy.context.scene
+        if scene is None or not has_addon_data(scene):
+            return ""
+        state = get_addon_data(scene).state
+        if not state.convert_fetched_frames_to_list():
+            return ""
+        return state.fetched_frame[0].run
+
     # -- connection attempts --
 
     def _take_connect_ticket(self) -> int:
@@ -643,11 +948,6 @@ class EffectRunner:
         with self._connect_lock:
             self._connect_epoch += 1
             return self._connect_epoch
-
-    def _connect_attempt_is_current(self, epoch: int) -> bool:
-        """True while *epoch* is still the attempt the add-on is waiting for."""
-        with self._connect_lock:
-            return epoch == self._connect_epoch
 
     def _adopt_backend(self, backend, epoch: int) -> bool:
         """Publish *backend* as the connection, unless the attempt was dropped.
@@ -663,7 +963,27 @@ class EffectRunner:
         with self._connect_lock:
             if epoch != self._connect_epoch:
                 return False
+            self._next_connection()
             self._backend = backend
+            return True
+
+    def _report_attempt(self, epoch: int, event) -> bool:
+        """Dispatch *event* for the attempt holding *epoch*, if it still does.
+
+        The test and the dispatch are ONE step under the lock, as in
+        ``_adopt_backend``. Tested apart, a disconnect could take the ticket
+        between them, and a connect clicked after it could start a new
+        attempt: the old attempt's report then arrived while the add-on was
+        CONNECTING again and was taken as the new attempt's answer, ONLINE
+        with the backend the disconnect had closed. Under the lock a report
+        is queued before the ticket moves on, so it is processed right after
+        the disconnect that took it, while the add-on is still OFFLINE, and
+        the reducer ignores it there.
+        """
+        with self._connect_lock:
+            if epoch != self._connect_epoch:
+                return False
+            self._engine.dispatch(event)
             return True
 
     def _close_abandoned(self, backend) -> None:
@@ -680,6 +1000,7 @@ class EffectRunner:
         config: dict,
         session_id: str,
         saved_session_id: str,
+        saved_run_id: str,
         epoch: int,
     ) -> None:
         """Open a connection, on a thread this attempt owns.
@@ -721,33 +1042,37 @@ class EffectRunner:
             # Nothing is published until the adoption below, so a failure here
             # leaves no partial backend to reset: what it can leave is a report
             # that does not belong to anyone, which the ticket answers.
-            if not self._connect_attempt_is_current(epoch):
+            if not self._report_attempt(epoch, ConnectionFailed(error=str(e))):
                 console.write(f"Canceled connection attempt failed: {e}")
-                return
-            self._engine.dispatch(ConnectionFailed(error=str(e)))
             return
         if not self._adopt_backend(backend, epoch):
             self._close_abandoned(backend)
             return
         self._probe_solver_host_gpus(backend)
         self._probe_solver_host_builds(backend)
-        if not self._connect_attempt_is_current(epoch):
+        if not self._report_attempt(epoch, Connected(
+            remote_root=remote_root,
+            session_id=session_id,
+            saved_session_id=saved_session_id,
+            saved_run_id=saved_run_id,
+        )):
             # A cancel landed while the solver host was being probed, which is
             # two command round trips long. Reporting a connection now would
             # put the add-on online over a transport ``_do_disconnect`` has
             # already closed, which is the one state nothing recovers from.
+            #
+            # A stop that took the ticket closes nothing, and the add-on will
+            # never be online over this backend: it is unpublished here, or
+            # it outlived the attempt that restart reports failed.
+            with self._connect_lock:
+                if self._backend is backend and self._stop_ticket == self._connect_epoch:
+                    self._backend = None
             if self._backend is not backend:
                 # A later attempt has taken the reference over, so the close
                 # ``_do_disconnect`` performs on what it finds published did
                 # not reach this one.
                 self._close_abandoned(backend)
             console.write("Connection canceled while the solver host was probed.")
-            return
-        self._engine.dispatch(Connected(
-            remote_root=remote_root,
-            session_id=session_id,
-            saved_session_id=saved_session_id,
-        ))
 
     def probe_solver_host_gpus(self) -> None:
         """Re-enumerate the connected solver host's GPUs on the worker thread.
@@ -852,13 +1177,13 @@ class EffectRunner:
             )
         except Exception as e:  # noqa: BLE001 - recorded, not swallowed
             gpu_devices.record_probe_failure(
-                f"Could not run nvidia-smi on the solver host: {e}"
+                iface_("Could not run nvidia-smi on the solver host: {error}").format(error=e)
             )
             return
         if result.get("exit_code") != 0:
             detail = " ".join(result.get("stderr") or []).strip() or "no output"
             gpu_devices.record_probe_failure(
-                f"nvidia-smi failed on the solver host: {detail}"
+                iface_("nvidia-smi failed on the solver host: {detail}").format(detail=detail)
             )
             return
         gpu_devices.load_devices("\n".join(result.get("stdout") or []))
@@ -873,6 +1198,9 @@ class EffectRunner:
         # so an attempt that adopts a backend a moment later finds the ticket
         # already gone; see ``_adopt_backend``.
         self._take_connect_ticket()
+        # The jobs queued for this connection go with it, and so does what a
+        # job still running reports (see ``_report``).
+        self._next_connection()
         # The next connection may reach a different machine, where a list left
         # over from this one would name GPUs, or build directories, that are
         # not there.
@@ -881,6 +1209,43 @@ class EffectRunner:
         if self._backend:
             self._backend.disconnect()
             self._backend = None
+        self._forget_project_data()
+        # The project_name is bound to the connection, not to the
+        # Blender scene; clearing it here makes load-time disconnect
+        # truly idempotent so a new scene's first ``set_project_name``
+        # is always the one that sticks.
+        self._project_name = None
+
+    def switch_project(self, name: str) -> bool:
+        """Point the open connection at another project on the same server.
+
+        The server keys every request by project name and keeps each project
+        in its own directory, so nothing on the solver host changes: what
+        changes is the name this runner sends, and the data it holds for the
+        project it is leaving (the last response, which carries that
+        project's status and frame, and any animation fetched from it), which
+        would otherwise be read as the new project's. The caller refuses a
+        switch while anything for the old project is in flight.
+
+        A status poll can still be on the wire for the old project, and its
+        answer carries that project's folder: the jobs queued so far, and
+        what the one running reports, are dropped as a disconnect drops them.
+        Otherwise that answer lands after the switch and puts the old folder
+        back, where the next Transfer would upload the new project's data.
+
+        Returns False, and switches nothing, while a report is still queued in
+        the engine: the caller processes it and decides again.
+        """
+        with self._io_lock:
+            if self._engine.has_pending():
+                return False
+            self._conn_gen += 1
+        self._forget_project_data()
+        self._project_name = name
+        return True
+
+    def _forget_project_data(self) -> None:
+        """Drop everything held for the current project."""
         with self._anim_lock:
             self._anim_map = {}
             self._anim_surface_map = {}
@@ -891,16 +1256,21 @@ class EffectRunner:
             self._anim_frames.clear()
             self._anim_total = 0
             self._anim_applied = 0
+            # The frame the pump is part way through writing is the old
+            # project's too: left to finish, it recorded that frame in the
+            # scene after the switch had cleared the scene's fetched frames.
+            self._anim_epoch += 1
             # Inside the lock so a live-fetch in flight on the I/O worker
             # observes the reassigned reference via its stale-context
             # guard and bails instead of appending to the new list.
             self._fetched = []
+            # A live fetch held back for the frame pump names this project's
+            # folder, and ``set_applying`` would send it under the connection
+            # of that moment with the list just replaced, which the fetch
+            # then reads as nothing fetched yet: after a switch it fetched
+            # the old project's latest frame under the new project's name.
+            self._live_fetch_waiting = None
         self._response_cache.clear()
-        # The project_name is bound to the connection, not to the
-        # Blender scene; clearing it here makes load-time disconnect
-        # truly idempotent so a new scene's first ``set_project_name``
-        # is always the one that sticks.
-        self._project_name = None
 
     def _do_validate_path(self) -> None:
         if not self._backend:
@@ -935,7 +1305,7 @@ class EffectRunner:
             if error is not None:
                 # Same sentence the launch path raises, so the user is not told
                 # two different things about one missing binary.
-                self._engine.dispatch(ErrorOccurred(
+                self._report(ErrorOccurred(
                     error=error,
                     source="validate_path",
                 ))
@@ -958,7 +1328,7 @@ class EffectRunner:
         from .connection import remote_holds_any_server
 
         if remote_builds.probe_error():
-            self._engine.dispatch(ErrorOccurred(
+            self._report(ErrorOccurred(
                 error=remote_builds.probe_error(),
                 source="validate_path",
             ))
@@ -966,7 +1336,7 @@ class EffectRunner:
         probed = remote_builds.normalize_root(directory)
         if not remote_holds_any_server(probed, remote_builds.cached_builds()):
             from .connection import remote_not_found_message
-            self._engine.dispatch(ErrorOccurred(
+            self._report(ErrorOccurred(
                 error=remote_not_found_message(
                     probed, remote_builds.cached_builds()
                 ),
@@ -980,18 +1350,53 @@ class EffectRunner:
             request or {}, self._project_name, self._chunk_size
         )
         if alive:
-            # Mirror into cache before the transition runs so any parallel
-            # UI read sees the latest.
-            self._response_cache.record(response)
-            self._engine.dispatch(ServerPolled(response=response))
-        elif request:
-            # User-initiated query (a non-empty request payload) couldn't
-            # reach the server. Without this branch ``Activity.EXECUTING``
-            # never clears and the modal hangs on its status message
-            # ("Deleting Remote Data...", etc.) until its timeout. Empty
-            # background polls stay silent so a server that hasn't booted
-            # yet doesn't trip a spurious server-lost reset.
-            self._engine.dispatch(ServerLost())
+            # Mirrored into the cache with the event, in one step (see
+            # ``_report``).
+            self._report(ServerPolled(
+                response=response,
+                answers_start=(request or {}).get("request") in ("start", "resume"),
+                answers_build=(request or {}).get("request") == "build",
+            ), response=response)
+        elif request and not last_query_unreachable():
+            # A user-initiated query (a non-empty request payload) reached a
+            # server that accepted the connection and gave no usable answer,
+            # typically a stall past the channel timeout while it finalizes a
+            # run. A server that accepts is not known to be gone, so this is
+            # the request failing, not the server being lost: end the
+            # operation with an error and keep the server state, which the
+            # next poll brings up to date (or reports lost, if it refuses).
+            # Reporting ServerLost here used to blank a healthy server's
+            # panel (server not running, no run shown) until the heartbeat
+            # found it again.
+            self._report(ErrorOccurred(
+                error=_NO_ANSWER, source="query",
+                answers_start=request.get("request") in ("start", "resume"),
+                answers_build=request.get("request") == "build",
+            ))
+        elif request or (self._engine.state.server == Server.RUNNING
+                         and last_query_unreachable()):
+            # The server could not be reached. A user-initiated query always
+            # reports it: without that, ``Activity.EXECUTING`` never clears
+            # and the modal hangs on its status message ("Deleting Remote
+            # Data...", etc.) until its timeout.
+            #
+            # A background poll reports it only when the server had answered
+            # before (``server`` is RUNNING) AND no connection could be opened
+            # at all. A server that has not finished booting must not trip a
+            # server-lost reset, so its silence stays quiet; nor may one that
+            # accepted the connection and stalled past the channel timeout
+            # (it does while finalizing a run), since it is alive and the
+            # next poll on a fresh connection is answered. One that refuses
+            # the connection is gone (it crashed, stopped itself on its idle
+            # timeout, or was killed, or its host is down), and staying silent
+            # left the panel showing a run in progress, or a build being
+            # waited on, for as long as nobody pressed a button that sends a
+            # request. Reporting it returns the server to UNKNOWN, whose
+            # heartbeat poll picks the server up again once it answers.
+            self._report(ServerLost(
+                answers_start=(request or {}).get("request") in ("start", "resume"),
+                answers_build=(request or {}).get("request") == "build",
+            ))
 
     def _launch_device(self, device: str = "") -> str:
         """The Compute Device this launch runs on.
@@ -1281,7 +1686,7 @@ class EffectRunner:
 
             time.sleep(1)
 
-        self._engine.dispatch(ServerLaunched())
+        self._report(ServerLaunched())
 
     def _launch_native_server(
         self,
@@ -1324,7 +1729,7 @@ class EffectRunner:
             detail = str(e)
             if cleanup_error is not None:
                 detail += f" Cleanup also failed: {cleanup_error}"
-            self._engine.dispatch(ErrorOccurred(
+            self._report(ErrorOccurred(
                 error=f"Failed to start server: {detail}",
                 source="launch_server",
             ))
@@ -1338,7 +1743,7 @@ class EffectRunner:
             )
         else:
             console.write(describe_launch(cuda_device, launched, cuda_device_uuid))
-        self._engine.dispatch(ServerLaunched())
+        self._report(ServerLaunched())
 
     def _wait_for_native_server(
         self,
@@ -1422,7 +1827,7 @@ class EffectRunner:
         if backend.backend_type in NATIVE_BACKENDS:
             self.last_kill_report = backend.stop_server()
             self._response_cache.clear()
-            self._engine.dispatch(ServerStopped())
+            self._report(ServerStopped())
             return
         # SSH / Docker remote: ``kill_remote_server`` ends the Rust server
         # serving THIS backend's port, through the backend's exec_command,
@@ -1451,7 +1856,7 @@ class EffectRunner:
             # the next background poll will find the server and correct the
             # state; what must not happen is that the user is told the stop
             # worked when the only evidence available says it did not.
-            self._engine.dispatch(ErrorOccurred(
+            self._report(ErrorOccurred(
                 error=(
                     "Stop Server: the solver is still answering on port "
                     f"{backend.server_port}. Check that the process is "
@@ -1460,14 +1865,14 @@ class EffectRunner:
                 ),
                 source="stop_server",
             ))
-        self._engine.dispatch(ServerStopped())
+        self._report(ServerStopped())
 
-    def _do_send_data(self, remote_path: str, data: bytes) -> None:
+    def _do_send_data(self, remote_path: str, data: bytes, command_id: int = 0) -> None:
         if not self._backend or not self._project_name:
             return
 
         def progress_cb(p, t):
-            self._engine.dispatch(ProgressUpdated(progress=p, traffic=t))
+            self._report(ProgressUpdated(progress=p, traffic=t))
 
         def interrupt_cb():
             return self._interrupt.is_set()
@@ -1477,10 +1882,11 @@ class EffectRunner:
             chunk_size=self._chunk_size,
             progress_cb=progress_cb, interrupt_cb=interrupt_cb,
         )
-        self._engine.dispatch(SendDataComplete())
+        self._report(SendDataComplete(command_id=command_id))
 
     def _do_upload_atomic(self, project_root: str, data: bytes, param: bytes,
-                          data_hash: str, param_hash: str) -> None:
+                          data_hash: str, param_hash: str, upload_id: int = 0,
+                          pipeline: bool = False) -> None:
         """Atomic combined upload of (data.pickle, param.pickle).
 
         On success dispatches ``UploadPipelineComplete`` so the transition
@@ -1494,7 +1900,7 @@ class EffectRunner:
             return
 
         def progress_cb(p, t):
-            self._engine.dispatch(ProgressUpdated(progress=p, traffic=t))
+            self._report(ProgressUpdated(progress=p, traffic=t))
 
         def interrupt_cb():
             return self._interrupt.is_set()
@@ -1505,14 +1911,14 @@ class EffectRunner:
             chunk_size=self._chunk_size,
             progress_cb=progress_cb, interrupt_cb=interrupt_cb,
         )
-        self._engine.dispatch(UploadPipelineComplete())
+        self._report(UploadPipelineComplete(upload_id=upload_id, pipeline=pipeline))
 
-    def _do_receive_data(self, remote_path: str) -> None:
+    def _do_receive_data(self, remote_path: str, command_id: int = 0) -> None:
         if not self._backend or not self._project_name:
             return
 
         def progress_cb(p, t):
-            self._engine.dispatch(ProgressUpdated(progress=p, traffic=t))
+            self._report(ProgressUpdated(progress=p, traffic=t))
 
         def interrupt_cb():
             return self._interrupt.is_set()
@@ -1524,7 +1930,7 @@ class EffectRunner:
         )
         with self._data_lock:
             self._received_data = data
-        self._engine.dispatch(ReceiveDataComplete(data=data))
+        self._report(ReceiveDataComplete(data=data, command_id=command_id))
 
     def _count_remote_frames(self, root: str) -> int:
         """Discover the max frame index from vert_*.bin files on the remote.
@@ -1575,7 +1981,7 @@ class EffectRunner:
             console.write(f"[count_remote_frames] {e}")
         return 0
 
-    def _drop_stale_session_artifacts(self) -> None:
+    def _drop_stale_session_artifacts(self, epoch: int | None = None) -> int | None:
         """Drop the cached session artifacts when they describe an earlier upload.
 
         ``_anim_map``, ``_anim_surface_map`` and
@@ -1599,6 +2005,15 @@ class EffectRunner:
 
         Called at both fetch entry points, before anything reads them.
 
+        The animation is dropped as a clear drops it: the epoch moves on, so
+        the frame the pump is part way through writing, drawn against the
+        earlier upload, is abandoned rather than finished and recorded
+        fetched. A frame job hands in the epoch it was queued under
+        (``epoch``) and gets back the one it holds from here: the new one
+        when nothing else had moved the animation on since it was queued,
+        since it is the job that dropped it, and its own otherwise, so a
+        clear in between still ends it.
+
         The queued frames go with them, under the one lock, because a frame
         was fetched against these artifacts and cannot be applied against
         the next set: ``take_one_animation_frame`` hands the map to the
@@ -1612,7 +2027,9 @@ class EffectRunner:
         upload_id = str(self._response_cache.get("upload_id", "") or "")
         with self._anim_lock:
             if self._anim_upload_id == upload_id:
-                return
+                return epoch
+            current = epoch is not None and epoch == self._anim_epoch
+            self._anim_epoch += 1
             self._anim_upload_id = upload_id
             self._anim_map = {}
             self._anim_surface_map = {}
@@ -1622,6 +2039,7 @@ class EffectRunner:
             self._anim_frames.clear()
             self._anim_total = 0
             self._anim_applied = 0
+            return self._anim_epoch if current else epoch
 
     def _ensure_anim_map(self, root: str) -> None:
         """Download animation map if not already loaded. No event dispatched."""
@@ -1639,10 +2057,23 @@ class EffectRunner:
         else:
             anim_map = pickle.loads(map_data)
 
+        # The session carries a surface map only when it has a tetrahedralized
+        # object (``export_fixed``): "File not found" is the one answer that
+        # means there is none, as the server words it over TCP and as the
+        # direct-disk read words it (``backends._receive_via_disk``, which
+        # names the path); any other failure is an error.
         surface_map = {}
+        smap_path = _server_join(self._backend, root, "session", "surface_map.pickle")
         try:
-            smap_path = _server_join(self._backend, root, "session", "surface_map.pickle")
             smap_data = self._backend.receive_data(smap_path, self._project_name, chunk_size=self._chunk_size)
+        except Exception as e:
+            if str(e) not in ("Server error: File not found",
+                              f"File not found: {smap_path}"):
+                raise RuntimeError(
+                    f"surface_map.pickle could not be read from the session: {e}"
+                ) from e
+            smap_data = None
+        if smap_data is not None:
             if smap_data and smap_data[0] != 0x80:
                 payload = _decode_surface_map_cbor(smap_data)
             else:
@@ -1656,12 +2087,10 @@ class EffectRunner:
             ):
                 surface_map = payload["maps"]
             else:
-                console.write(
+                raise RuntimeError(
                     "surface_map.pickle has unsupported format (expected v2 "
                     "frame-embedding envelope); the session needs to be re-baked."
                 )
-        except Exception:
-            pass
 
         # Every session this frontend exports carries a display-pin map, empty
         # when it has no exact SOLID pin, so a map that cannot be read is an
@@ -1686,45 +2115,69 @@ class EffectRunner:
             self._anim_surface_map = surface_map
             self._anim_display_pin_map = display_pin_map
 
-    def _do_fetch_map(self, root: str) -> None:
+    def _do_fetch_map(self, root: str, fetch_id: int = 0) -> None:
         """Download map and dispatch FetchMapComplete. Guarantees a
         terminal event (FetchMapComplete on success, FetchFailed on
         precondition miss or exception) so state never hangs in
-        FETCHING."""
+        FETCHING. Each names the Fetch All ``fetch_id``."""
         try:
             if not self._backend:
-                self._engine.dispatch(FetchFailed(reason="fetch map: no backend"))
+                self._report(FetchFailed(
+                    reason="fetch map: no backend", fetch_id=fetch_id))
                 return
             if not self._project_name:
-                self._engine.dispatch(FetchFailed(reason="fetch map: no project"))
+                self._report(FetchFailed(
+                    reason="fetch map: no project", fetch_id=fetch_id))
                 return
             self._drop_stale_session_artifacts()
             self._ensure_anim_map(root)
             with self._anim_lock:
                 anim_map = self._anim_map
                 surface_map = self._anim_surface_map
-            self._engine.dispatch(FetchMapComplete(
-                map_data=anim_map, surface_map=surface_map,
+            self._report(FetchMapComplete(
+                map_data=anim_map, surface_map=surface_map, fetch_id=fetch_id,
             ))
         except Exception as e:
             console.write(f"_do_fetch_map failed: {e}")
-            self._engine.dispatch(FetchFailed(reason=f"fetch map: {e}"))
+            self._report(FetchFailed(
+                reason=f"fetch map: {e}", fetch_id=fetch_id))
 
     def _do_fetch_frames(
-        self, root: str, frame_count: int, fetched: list[int], only_latest: bool
+        self, root: str, frame_count: int, fetched: list[int], only_latest: bool,
+        fetch_id: int = 0, epoch: int | None = None,
     ) -> None:
         """Download the frame range. Guarantees a terminal event on every
         path (FetchComplete on success, FetchFailed on precondition miss
-        or exception). Counter reset (_anim_total/_applied/_frames) now
-        happens via DoResetAnimationBuffer, not here."""
+        or exception) for a Fetch All, naming it by ``fetch_id``; a live
+        fetch (``only_latest``) dispatches none. Counter reset
+        (_anim_total/_applied/_frames) now happens via
+        DoResetAnimationBuffer, not here.
+
+        ``epoch`` is the animation epoch the job was queued under (the
+        present one when not given). A fetch is dropped once it has moved
+        on: a Transfer, an Abort or a Terminate clears the animation without
+        replacing ``fetched``, and the final live fetch of a run, still
+        downloading when Transfer was clicked, queued the old run's frame
+        for the pump after the Transfer had dropped the animation. A Fetch
+        All is no different: the watchdog, or an apply that raised, ends it
+        with ``FetchFailed``, which clears the animation and raises no
+        interrupt, and the loop went on queuing its frames for the pump
+        after the clear, then for one after a Transfer accepted meanwhile;
+        a frame whose download finished as an Abort landed was queued after
+        the Abort's clear the same way.
+        """
+        if epoch is None:
+            epoch = self.animation_epoch
         try:
             if not self._backend:
                 if not only_latest:
-                    self._engine.dispatch(FetchFailed(reason="fetch frames: no backend"))
+                    self._report(FetchFailed(
+                        reason="fetch frames: no backend", fetch_id=fetch_id))
                 return
             if not self._project_name:
                 if not only_latest:
-                    self._engine.dispatch(FetchFailed(reason="fetch frames: no project"))
+                    self._report(FetchFailed(
+                        reason="fetch frames: no project", fetch_id=fetch_id))
                 return
             if not only_latest:
                 # Always discover actual file count for Fetch All — the
@@ -1737,10 +2190,23 @@ class EffectRunner:
                 frame_count = self._count_remote_frames(root)
             if frame_count < 1:
                 if not only_latest:
-                    self._engine.dispatch(FetchComplete(total_frames=0))
+                    self._report(FetchComplete(
+                        total_frames=0, fetch_id=fetch_id))
                 return
+            if (only_latest and is_sim_running_from_response(
+                    self._response_cache.last_response)):
+                # Not once the run has ended: the fetch its last answer
+                # asks for is the one that brings the final frame.
+                with self._anim_lock:
+                    behind = self._applying or bool(self._anim_frames)
+                    if behind:
+                        # Kept, newest request over an older one, and sent
+                        # by set_applying the moment the apply is through.
+                        self._live_fetch_waiting = (root, frame_count)
+                if behind:
+                    return
 
-            self._drop_stale_session_artifacts()
+            epoch = self._drop_stale_session_artifacts(epoch)
             self._ensure_anim_map(root)
             if self._anim_statistics_manifest is None:
                 manifest_path = _server_join(
@@ -1765,17 +2231,23 @@ class EffectRunner:
                     )
                     statistics_manifest = b""
                 with self._anim_lock:
-                    if self._fetched is not fetched:
+                    if self._fetch_context_moved(fetched, epoch):
                         if not only_latest:
-                            self._engine.dispatch(FetchFailed(
+                            self._report(FetchFailed(
                                 reason="fetch frames: context reset while "
-                                "fetching statistics manifest"
+                                "fetching statistics manifest",
+                                fetch_id=fetch_id,
                             ))
                         return
                     self._anim_statistics_manifest = statistics_manifest
 
             if only_latest:
                 start_frame = max(1, frame_count)
+                if fetched and start_frame < max(fetched):
+                    # A live fetch that waited for the apply and was
+                    # overtaken by a newer one: the picture does not go
+                    # back a frame.
+                    return
                 frames = [start_frame]
             else:
                 frames = list(range(1, frame_count + 1))
@@ -1784,20 +2256,20 @@ class EffectRunner:
                 return self._interrupt.is_set()
 
             # Stale-context guard. ``self._fetched`` is reassigned (not
-            # mutated) by ``clear_fetched_frames``, ``set_fetched_frames``,
-            # ``_do_disconnect``, and ``DoResetAnimationBuffer``-adjacent
-            # flows (the FetchRequested transition runs ``clear_fetched_frames``
-            # on the caller side just before dispatching). Live-fetches
+            # mutated) by ``clear_fetched_frames``, ``set_fetched_frames``
+            # (``DoSetFetchedFrames``, which an accepted Fetch, Run or Resume
+            # emits first) and ``_do_disconnect``. Live-fetches
             # queued under the previous reference must not append into the
             # new context — otherwise frames they fetched leak into the
             # newly-cleared ``_anim_frames`` and into the new ``_fetched``,
             # making a subsequent full fetch under-count ``_anim_total``
             # while ``_anim_applied`` over-counts (the bl_chain_reconnect
             # macOS regression: ``(applied=9, total=7)``).
-            if self._fetched is not fetched:
+            if self._fetch_context_moved(fetched, epoch):
                 if not only_latest:
-                    self._engine.dispatch(FetchFailed(
-                        reason="fetch frames: context reset before start"))
+                    self._report(FetchFailed(
+                        reason="fetch frames: context reset before start",
+                        fetch_id=fetch_id))
                 return
 
             to_fetch = [i for i in frames if i not in fetched]
@@ -1820,7 +2292,7 @@ class EffectRunner:
 
                 def inner_progress(p, t, idx=idx):
                     frac = min(1.0, (idx + p) / to_fetch_total)
-                    self._engine.dispatch(
+                    self._report(
                         ProgressUpdated(progress=frac, traffic=t)
                     )
 
@@ -1900,11 +2372,12 @@ class EffectRunner:
                 # observe the reference still matches we know no reset
                 # can land before the append completes.
                 with self._anim_lock:
-                    if self._fetched is not fetched:
+                    if self._fetch_context_moved(fetched, epoch):
                         if only_latest:
                             return
-                        self._engine.dispatch(FetchFailed(
-                            reason="fetch frames: context reset mid-fetch"))
+                        self._report(FetchFailed(
+                            reason="fetch frames: context reset mid-fetch",
+                            fetch_id=fetch_id))
                         return
                     self._anim_frames.append(
                         (i, vert, statistics_data, display_pin_frame)
@@ -1914,23 +2387,31 @@ class EffectRunner:
                     self._fetched.append(i)
                 fetched_count += 1
                 if not only_latest:
-                    self._engine.dispatch(ProgressUpdated(
+                    self._report(ProgressUpdated(
                         progress=(idx + 1) / to_fetch_total, traffic="",
                     ))
 
             if not only_latest:
-                self._engine.dispatch(FetchComplete(total_frames=fetched_count))
+                self._report(FetchComplete(
+                    total_frames=fetched_count, fetch_id=fetch_id))
         except Exception as e:
             console.write(f"_do_fetch_frames failed: {e}")
             if not only_latest:
-                self._engine.dispatch(FetchFailed(reason=f"fetch frames: {e}"))
+                self._report(FetchFailed(
+                    reason=f"fetch frames: {e}", fetch_id=fetch_id))
             else:
                 # only_latest is a background poll during live sim — don't
                 # tear down state, just log. A stuck state here isn't
                 # possible because live sim doesn't transition to FETCHING.
                 pass
 
-    def _do_exec(self, command: str, shell: bool) -> None:
+    def _fetch_context_moved(self, fetched: list[int], epoch: int) -> bool:
+        """True when a fetch job's frames are no longer wanted: its
+        ``fetched`` list was replaced, or the animation was cleared since
+        the job was queued (see ``_do_fetch_frames``)."""
+        return self._fetched is not fetched or self._anim_epoch != epoch
+
+    def _do_exec(self, command: str, shell: bool, command_id: int = 0) -> None:
         if not self._backend:
             return
         output = self._backend.exec_command(command, shell=shell)
@@ -1943,7 +2424,7 @@ class EffectRunner:
                 console.write(line)
             if not output.get("stdout") and not output.get("stderr"):
                 console.write(f"Command completed with exit code: {output['exit_code']}")
-        self._engine.dispatch(ExecComplete(output=output))
+        self._report(ExecComplete(output=output, command_id=command_id))
 
     def _do_terminate(self) -> None:
         if not self._backend or not self._project_name:
@@ -1955,8 +2436,13 @@ class EffectRunner:
             if not is_sim_running_from_response(response):
                 break
             time.sleep(0.25)
-        self._response_cache.record(response)
-        self._engine.dispatch(ServerPolled(response=response))
+        if not alive and not last_query_unreachable():
+            # The server accepted the last poll but did not answer it. Its
+            # empty response would read as a server that is gone; report the
+            # request failing instead and let the next poll show the state.
+            self._report(ErrorOccurred(error=_NO_ANSWER, source="terminate"))
+            return
+        self._report(ServerPolled(response=response), response=response)
 
     def _do_save_and_quit(self) -> None:
         if not self._backend or not self._project_name:

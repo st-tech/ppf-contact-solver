@@ -533,7 +533,9 @@ line below them says which state the pin is in:
 | *Deforming modifier detected; capture to encode* | **Capture Deformation** is available.                       |
 | *Pin cache: N frame(s)*                         | A capture exists. **Clear Deformation Cache** is available. |
 
-Both buttons are gray while a capture is running. Once a capture exists, the
+**Capture Deformation** is gray while any capture (a pin's or a Static
+object's) or a bake is running, and **Clear Deformation Cache** while a pin
+capture is running. Once a capture exists, the
 **Operations** list shows an **[Embedded] Move (Captured)** row that marks
 the captured motion as the live source.
 

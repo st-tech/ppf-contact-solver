@@ -55,6 +55,7 @@ import zlib
 from typing import NamedTuple
 
 import numpy as np
+from bpy.app.translations import pgettext_iface as iface_
 
 from . import field_eval as _field_eval
 from . import noise as _noise
@@ -146,36 +147,41 @@ def refusal(obj, frames=None) -> str | None:
     """
     f = obj.field
     if f.type in NO_EFFECT_ON_CLOTH:
-        return f"{NO_EFFECT_ON_CLOTH[f.type]} fields have no effect on cloth in Blender either"
+        return iface_("{kind} fields have no effect on cloth in Blender either").format(
+            kind=NO_EFFECT_ON_CLOTH[f.type])
     if f.type in NOT_YET:
-        return f"{NOT_YET[f.type]} fields are not supported yet"
+        return iface_("{kind} fields are not supported yet").format(kind=NOT_YET[f.type])
     if f.type not in SUPPORTED_TYPES:
-        return f"{f.type.title()} fields are not supported"
+        return iface_("{kind} fields are not supported").format(kind=f.type.title())
     if f.shape not in SUPPORTED_SHAPES:
-        return f"shape {f.shape.title()} is not supported; use Point or Plane"
+        return iface_("shape {shape} is not supported; use Point or Plane").format(
+            shape=f.shape.title())
     if f.falloff_type not in SUPPORTED_FALLOFF:
-        return f"{f.falloff_type.title()} falloff is not supported; use Sphere, Tube or Cone"
+        return iface_("{falloff} falloff is not supported; use Sphere, Tube or Cone").format(
+            falloff=f.falloff_type.title())
     # A Wind field IS an air flow here, which is what Blender's Flow setting
     # asks for (and Wind defaults to Flow 1), so it is read for no other type.
     # A Vortex is the exception: Blender stores its Inflow in the same
     # property (measured: setting either sets both), and Inflow is read.
     if f.type not in ("WIND", "VORTEX", "FLUID_FLOW") and abs(float(f.flow)) > 0.0:
-        return f"Flow {f.flow:g} applies only to a Wind or a Fluid Flow field here; set it to 0"
+        return iface_(
+            "Flow {flow:g} applies only to a Wind or a Fluid Flow field here; set it to 0"
+        ).format(flow=f.flow)
     # Blender stores a Harmonic's Multiple Springs in the 2D flag (measured:
     # setting one sets the other), and a Harmonic's panel shows only the
     # former, so the reason names the setting the artist can see.
     if f.use_2d_force:
         if f.type == "HARMONIC":
-            return "Multiple Springs is not supported; turn it off"
-        return "2D has no effect on cloth in Blender either; turn it off"
+            return iface_("Multiple Springs is not supported; turn it off")
+        return iface_("2D has no effect on cloth in Blender either; turn it off")
     if f.use_absorption:
-        return "Absorption is not supported yet; turn it off" + _hidden_on_fluid_flow(f)
+        return iface_("Absorption is not supported yet; turn it off") + _hidden_on_fluid_flow(f)
     if not f.apply_to_location:
-        return "Affect Location is off, so the field would move nothing; turn it on"
+        return iface_("Affect Location is off, so the field would move nothing; turn it on")
     # Apply Density weighs a field by the density of the smoke it acts in,
     # and a Fluid Flow is the one type whose fluid this solver reads.
     if f.type != "FLUID_FLOW" and f.use_smoke_density:
-        return "Apply Density is read only on a Fluid Flow field here; turn it off"
+        return iface_("Apply Density is read only on a Fluid Flow field here; turn it off")
     if f.type == "TEXTURE":
         why = _texture_refusal(f)
         if why:
@@ -193,28 +199,28 @@ def refusal(obj, frames=None) -> str | None:
         # the one Blender ignores there (both moved identically), so
         # `_discrete` sends it off instead of refusing it.
         if float(f.noise) != 0.0:
-            return ("Noise Amount on a Fluid Flow field is not supported; set it to 0"
+            return (iface_("Noise Amount on a Fluid Flow field is not supported; set it to 0")
                     + _hidden_on_fluid_flow(f))
         if float(f.wind_factor) != 0.0:
-            return ("Wind Factor on a Fluid Flow field is not supported; set it to 0"
+            return (iface_("Wind Factor on a Fluid Flow field is not supported; set it to 0")
                     + _hidden_on_fluid_flow(f))
     # A new Turbulence field has Size 0, and the swirls are Size across, so
     # at 0 the noise would vary from one vertex to the next.
     if f.type == "TURBULENCE" and float(f.size) <= 0.0:
-        return "Size is 0; set it above 0 (the size of the swirls)"
+        return iface_("Size is 0; set it above 0 (the size of the swirls)")
     # The object's scale is the size of its Noise Amount's gusts, and its
     # axes are the field's frame: a zero scale gives neither, and a mirrored
     # one turns the frame inside out.
     if obj.matrix_world.to_3x3().determinant() <= 0.0:
-        return "its scale is zero or mirrored (negative); give it a positive scale"
+        return iface_("its scale is zero or mirrored (negative); give it a positive scale")
     # Blender reads an Object Coordinates texture under the object's full
     # inverse world matrix (measured). The record carries a rotation and a
     # scale per axis, which is that inverse only when the matrix is not
     # sheared; under a rotated, non-uniformly scaled parent it is.
     if f.type == "TEXTURE" and f.use_object_coords and _sheared(obj.matrix_world):
-        return ("its transform is sheared (a rotated child of a non-uniformly scaled "
-                "parent), which Use Coordinates would read differently from Blender; "
-                "apply the parent's scale, or turn off Use Coordinates")
+        return iface_("its transform is sheared (a rotated child of a non-uniformly scaled "
+                      "parent), which Use Coordinates would read differently from Blender; "
+                      "apply the parent's scale, or turn off Use Coordinates")
     return None
 
 
@@ -235,40 +241,44 @@ def _hidden_on_fluid_flow(f) -> str:
     Flow it is turned into)."""
     if f.type != "FLUID_FLOW":
         return ""
-    return (" (the Fluid Flow panel does not show it: set the field's type to Force, change "
-            "it there, then set the type back)")
+    return iface_(" (the Fluid Flow panel does not show it: set the field's type to Force, "
+                  "change it there, then set the type back)")
 
 
 def _texture_refusal(f) -> str | None:
     tex = f.texture
     if tex is None:
-        return "a Texture field with no texture"
+        return iface_("a Texture field with no texture")
     if getattr(tex, "use_nodes", False):
-        return "a texture driven by nodes is not supported; use an image texture"
+        return iface_("a texture driven by nodes is not supported; use an image texture")
     if tex.type != "IMAGE":
-        return (f"{tex.type.title()} textures are not supported yet; an image texture is "
-                "(procedural ones come in a later phase)")
+        return iface_("{kind} textures are not supported yet; an image texture is "
+                      "(procedural ones come in a later phase)").format(kind=tex.type.title())
     if tex.image is None:
-        return "its image texture has no image"
+        return iface_("its image texture has no image")
     if tex.image.source in IMAGE_SOURCES_REFUSED:
-        return (f"its image '{tex.image.name}' is {IMAGE_SOURCES_REFUSED[tex.image.source]}; "
-                "use a still image")
+        return iface_("its image '{image}' is {source}; use a still image").format(
+            image=tex.image.name, source=iface_(IMAGE_SOURCES_REFUSED[tex.image.source]))
     if tex.extension == "CHECKER":
-        return "the Checker extension is not supported; use Extend, Repeat, Clip or Clip Cube"
+        return iface_(
+            "the Checker extension is not supported; use Extend, Repeat, Clip or Clip Cube")
     if f.use_root_coords:
-        return "Root Texture Coordinates acts on particles only; turn it off"
+        return iface_("Root Texture Coordinates acts on particles only; turn it off")
     space = tex.image.colorspace_settings.name
     if space != "sRGB" and space not in LINEAR_COLORSPACES:
-        return (f"its image's colorspace {space!r} is not supported; use sRGB or a linear "
-                f"one ({', '.join(LINEAR_COLORSPACES)})")
+        return iface_("its image's colorspace {space} is not supported; use sRGB or a linear "
+                      "one ({spaces})").format(space=repr(space),
+                                               spaces=", ".join(LINEAR_COLORSPACES))
     checked = TEXTURE_DEFAULTS + (TEXTURE_REPEAT_DEFAULTS if tex.extension == "REPEAT" else ())
     for prop, default, label in checked:
         value = getattr(tex, prop)
         if value != default:
             if isinstance(default, bool):
-                return f"the texture's {label} is on, which this solver does not read; turn it off"
-            return (f"the texture's {label} is {value:g}, which this solver does not read; "
-                    f"set it to {default:g}")
+                return iface_("the texture's {setting} is on, which this solver does not "
+                              "read; turn it off").format(setting=label)
+            return iface_("the texture's {setting} is {value:g}, which this solver does not "
+                          "read; set it to {default:g}").format(
+                              setting=label, value=value, default=default)
     return None
 
 
@@ -429,30 +439,35 @@ def fluid_source_refusal(f, frames=None) -> str | None:
     """
     src = f.source_object
     if src is None:
-        return "a Fluid Flow field with no Domain Object; pick a baked gas domain or a Volume"
+        return iface_("a Fluid Flow field with no Domain Object; pick a baked gas domain or a "
+                      "Volume")
     if src.type == "VOLUME":
         return _volume_source_refusal(src)
     mod = _fluid_domain_modifier(src)
     if mod is None:
-        return f"its Domain Object '{src.name}' is neither a fluid domain nor a Volume"
+        return iface_("its Domain Object '{name}' is neither a fluid domain nor a Volume").format(
+            name=src.name)
     domain = mod.domain_settings
     if domain.domain_type != "GAS":
-        return f"its Domain Object '{src.name}' is a liquid domain; use a gas domain"
+        return iface_("its Domain Object '{name}' is a liquid domain; use a gas domain").format(
+            name=src.name)
     if domain.use_adaptive_domain:
-        return (f"its Domain Object '{src.name}' uses Adaptive Domain, whose grid moves "
-                "every frame; turn it off")
+        return iface_("its Domain Object '{name}' uses Adaptive Domain, whose grid moves "
+                      "every frame; turn it off").format(name=src.name)
     # The grid is placed by the object's bounds, and a modifier after the
     # Fluid one moves the bounds but not the grid (measured: an Array after
     # it doubled the bounds of an unchanged grid).
     after = _modifiers_after(src, mod)
     if after:
-        return (f"its Domain Object '{src.name}' has modifier '{after[0]}' after its Fluid "
-                "modifier, which moves the bounds its grid is placed by but not the grid; "
-                "move it above the Fluid modifier or disable it")
+        return iface_("its Domain Object '{name}' has modifier '{modifier}' after its Fluid "
+                      "modifier, which moves the bounds its grid is placed by but not the grid; "
+                      "move it above the Fluid modifier or disable it").format(
+                          name=src.name, modifier=after[0])
     # Measured: with Noise on, the density grid is the noise's finer one.
     if f.use_smoke_density and domain.use_noise:
-        return (f"its Domain Object '{src.name}' has Noise on, whose density grid is finer "
-                "than its velocity grid; turn off Apply Density or the domain's Noise")
+        return iface_("its Domain Object '{name}' has Noise on, whose density grid is finer "
+                      "than its velocity grid; turn off Apply Density or the domain's "
+                      "Noise").format(name=src.name)
     # The grid is read off the domain the view layer evaluates, and one it
     # does not evaluate holds none, baked or not (measured: Disable in
     # Viewports on the domain or on its collection, an excluded collection,
@@ -461,18 +476,20 @@ def fluid_source_refusal(f, frames=None) -> str | None:
     # read the whole grid). Checked before the bake, since Blender refuses
     # to bake a domain disabled in viewports.
     if not mod.show_viewport:
-        return (f"its Domain Object '{src.name}' has its Fluid modifier off in the viewport, "
-                "where its fluid is read from; turn on the modifier's Show in Viewport")
+        return iface_("its Domain Object '{name}' has its Fluid modifier off in the viewport, "
+                      "where its fluid is read from; turn on the modifier's Show in "
+                      "Viewport").format(name=src.name)
     if not _evaluated_in_view_layer(src):
-        return (f"its Domain Object '{src.name}' is not evaluated in this view layer, where its "
-                "fluid is read from: it or its collection is disabled in viewports or "
-                "excluded, or it is not in this scene; enable it in the viewport")
+        return iface_("its Domain Object '{name}' is not evaluated in this view layer, where "
+                      "its fluid is read from: it or its collection is disabled in viewports or "
+                      "excluded, or it is not in this scene; enable it in the viewport").format(
+                          name=src.name)
     if domain.cache_type == "REPLAY":
-        return (f"its Domain Object '{src.name}' uses a Replay cache, whose grid differs "
-                "between a frame it simulates and one it reads back; set Cache Type to All "
-                "or Modular and bake it over the solve frames")
-    not_baked = (f"its Domain Object '{src.name}' is not baked; bake its data over the solve "
-                 "frames")
+        return iface_("its Domain Object '{name}' uses a Replay cache, whose grid differs "
+                      "between a frame it simulates and one it reads back; set Cache Type to "
+                      "All or Modular and bake it over the solve frames").format(name=src.name)
+    not_baked = iface_("its Domain Object '{name}' is not baked; bake its data over the "
+                       "solve frames").format(name=src.name)
     if not domain.has_cache_baked_data:
         return not_baked
     if frames is None:
@@ -486,23 +503,30 @@ def fluid_source_refusal(f, frames=None) -> str | None:
     # a frame whose cache frame lies outside start..end reads a grid of
     # zeros, an empty one, or the last baked frame's, never its own.
     offset = int(domain.cache_frame_offset)
-    remedy = ("bake it over the solve frames" if offset == 0 else
-              f"bake it over frames {first - offset}..{last - offset}, which its Cache Offset "
-              f"{offset} plays at the solve frames")
+    remedy = (iface_("bake it over the solve frames") if offset == 0 else
+              iface_("bake it over frames {first}..{last}, which its Cache Offset {offset} "
+                     "plays at the solve frames").format(
+                         first=first - offset, last=last - offset, offset=offset))
     if first - offset < start or last - offset > end:
         plays = ("" if offset == 0 else
-                 f", which its Cache Offset {offset} plays at frames {start + offset}.."
-                 f"{end + offset},")
-        return (f"its Domain Object '{src.name}' is baked over frames {start}..{end}{plays} "
-                f"and the solve reads frames {first}..{last}; {remedy}")
+                 iface_(", which its Cache Offset {offset} plays at frames {start}..{end},")
+                 .format(offset=offset, start=start + offset, end=end + offset))
+        return iface_("its Domain Object '{name}' is baked over frames {start}..{end}{plays} "
+                      "and the solve reads frames {first}..{last}; {remedy}").format(
+                          name=src.name, start=start, end=end, plays=plays, first=first,
+                          last=last, remedy=remedy)
     missing = _unbaked_frame(domain, first - offset, last - offset)
     if missing is not None:
         frame, name, every_frame = missing
         if every_frame:
             return not_baked
-        at = "" if offset == 0 else f" (cache frame {frame}, under its Cache Offset {offset})"
-        return (f"its Domain Object '{src.name}' has no baked data for frame {frame + offset}"
-                f"{at}: its cache holds no {name}; {remedy}")
+        at = ("" if offset == 0 else
+              iface_(" (cache frame {frame}, under its Cache Offset {offset})").format(
+                  frame=frame, offset=offset))
+        return iface_("its Domain Object '{name}' has no baked data for frame {frame}{at}: its "
+                      "cache holds no {missing}; {remedy}").format(
+                          name=src.name, frame=frame + offset, at=at, missing=name,
+                          remedy=remedy)
     return None
 
 
@@ -553,12 +577,13 @@ def _unbaked_frame(domain, first: int, last: int):
         if patterns is None:
             tag = f"_{frame:04d}."
             if not any(tag in name for name in present):
-                return f"file of that frame in {folder}"
+                return iface_("file of that frame in {folder}").format(folder=folder)
             return None
         for pattern in patterns:
             name = pattern.format(frame)
             if name not in present:
-                return f"'{name}' in {folder} (the bake did not reach it, or it was removed)"
+                return iface_("'{file}' in {folder} (the bake did not reach it, or it was "
+                              "removed)").format(file=name, folder=folder)
         return None
 
     gaps = [(frame, lacking(frame)) for frame in range(int(first), int(last) + 1)]
@@ -574,18 +599,20 @@ def _volume_source_refusal(src) -> str | None:
     try:
         import openvdb  # noqa: F401  (Blender ships it)
     except ImportError:
-        return "this Blender has no openvdb module to read the Volume's file with"
+        return iface_("this Blender has no openvdb module to read the Volume's file with")
     # The add-on reads the file, so anything a modifier does to the volume
     # Blender shows would be lost.
     mods = [m.name for m in src.modifiers if _enabled(m)]
     if mods:
-        return (f"its Volume '{src.name}' has modifier '{mods[0]}', which changes the volume "
-                "Blender shows but not the file the solver reads; apply or remove it")
+        return iface_("its Volume '{name}' has modifier '{modifier}', which changes the "
+                      "volume Blender shows but not the file the solver reads; apply or remove "
+                      "it").format(name=src.name, modifier=mods[0])
     if src.data.filepath:
         owner = _fluid_cache_owner(bpy.path.abspath(src.data.filepath))
         if owner is not None:
-            return (f"its Volume '{src.name}' reads the cache of fluid domain '{owner}'; a "
-                    "Mantaflow cache holds grid units, so point the field at the domain")
+            return iface_("its Volume '{name}' reads the cache of fluid domain '{domain}'; a "
+                          "Mantaflow cache holds grid units, so point the field at the "
+                          "domain").format(name=src.name, domain=owner)
     return None
 
 
@@ -686,8 +713,8 @@ class _BrickCutter:
         if density is not None:
             row[:self.n[0], :dy, :dz, 3] = density
         if not np.all(np.isfinite(row)):
-            raise ValueError(f"{self.what}: the fluid holds a value that is not finite"
-                             f"{self.remedy}")
+            raise ValueError(iface_("{what}: the fluid holds a value that is not finite"
+                                    "{remedy}").format(what=self.what, remedy=self.remedy))
         # (bx, x, y, z, c) -> (bx, z, y, x, c): cells x fastest in a brick.
         cells = row.reshape(nbx, b, b, b, 4).transpose(0, 3, 2, 1, 4).reshape(nbx, b ** 3, 4)
         keep = np.any(cells != 0.0, axis=(1, 2))
@@ -717,8 +744,8 @@ class _BrickCutter:
         if density is not None:
             cell[:dx, :dy, :dz, 3] = density
         if not np.all(np.isfinite(cell)):
-            raise ValueError(f"{self.what}: the fluid holds a value that is not finite"
-                             f"{self.remedy}")
+            raise ValueError(iface_("{what}: the fluid holds a value that is not finite"
+                                    "{remedy}").format(what=self.what, remedy=self.remedy))
         self.last = index
         if np.any(cell != 0.0):
             # (x, y, z, c) -> (z, y, x, c): cells x fastest.
@@ -791,7 +818,8 @@ def _domain_frame(f, src, name: str, rate: float) -> FluidFrame:
     import bpy
 
     scene = bpy.context.scene
-    where = f"Force field '{name}' at frame {scene.frame_current}"
+    where = iface_("Force field '{name}' at frame {frame}").format(
+        name=name, frame=scene.frame_current)
     dg = bpy.context.evaluated_depsgraph_get()
     # The ORIGINAL's settings; the evaluated copy holds the grids and their
     # resolution (measured: the original's read empty).
@@ -800,23 +828,26 @@ def _domain_frame(f, src, name: str, rate: float) -> FluidFrame:
     n = tuple(int(v) for v in live.domain_resolution)
     count = n[0] * n[1] * n[2]
     if count == 0 or len(live.velocity_grid) != 3 * count:
-        raise ValueError(
-            f"{where}: its Domain Object '{src.name}' holds no fluid ({len(live.velocity_grid)} "
-            f"velocity values for {n} cells); bake it over the solve frames")
+        raise ValueError(iface_(
+            "{where}: its Domain Object '{name}' holds no fluid ({values} velocity values for "
+            "{cells} cells); bake it over the solve frames").format(
+                where=where, name=src.name, values=len(live.velocity_grid), cells=n))
     m = np.array(src.matrix_world, dtype=np.float64)
     box = np.array(src.bound_box, dtype=np.float64)
     lo, hi = box.min(axis=0), box.max(axis=0)
     # The bounds must hold the grid exactly, cell by cell along each axis.
     grid_cell = np.array(live.cell_size, dtype=np.float64)
     if not np.allclose((hi - lo) / np.array(n), grid_cell, rtol=1e-4, atol=0.0):
-        raise ValueError(
-            f"{where}: its Domain Object '{src.name}' has bounds {(hi - lo).tolist()} that do "
-            f"not hold its grid of {list(n)} cells of {grid_cell.tolist()}; something moves "
-            "its mesh after the Fluid modifier")
+        raise ValueError(iface_(
+            "{where}: its Domain Object '{name}' has bounds {bounds} that do not hold its grid "
+            "of {cells} cells of {cell}; something moves its mesh after the Fluid "
+            "modifier").format(where=where, name=src.name, bounds=(hi - lo).tolist(),
+                               cells=list(n), cell=grid_cell.tolist()))
     split = _rotation_and_scales(m[:3, :3])
     if split is None:
-        raise ValueError(f"{where}: its Domain Object '{src.name}' is sheared, mirrored or "
-                         "of zero scale; it must be rotated and scaled only")
+        raise ValueError(iface_("{where}: its Domain Object '{name}' is sheared, mirrored or "
+                                "of zero scale; it must be rotated and scaled only").format(
+                                    where=where, name=src.name))
     rot, scale = split
     extent = (hi - lo) * scale
     cell = extent / np.array(n, dtype=np.float64)
@@ -829,10 +860,11 @@ def _domain_frame(f, src, name: str, rate: float) -> FluidFrame:
     rho = None
     if f.use_smoke_density:
         if len(live.density_grid) != count:
-            raise ValueError(
-                f"{where}: Apply Density reads its Domain Object '{src.name}''s density, which "
-                f"holds {len(live.density_grid)} values for {n} cells (its Noise grid); turn "
-                "off the domain's Noise or Apply Density")
+            raise ValueError(iface_(
+                "{where}: Apply Density reads its Domain Object '{name}''s density, which "
+                "holds {values} values for {cells} cells (its Noise grid); turn off the "
+                "domain's Noise or Apply Density").format(
+                    where=where, name=src.name, values=len(live.density_grid), cells=n))
         d = np.empty(count, dtype=np.float32)
         live.density_grid.foreach_get(d)
         rho = d.reshape(n[2], n[1], n[0])
@@ -840,8 +872,9 @@ def _domain_frame(f, src, name: str, rate: float) -> FluidFrame:
     # 52 velocities in one frame of a 16^3 gas bake, once in about thirty
     # bakes, never in the same bake run again), and the same bake usually
     # comes out whole the next time.
-    cutter = _BrickCutter(n, f"{where}: its Domain Object '{src.name}'",
-                          remedy="; Blender's bake wrote it: free the bake and bake again")
+    cutter = _BrickCutter(n, iface_("{where}: its Domain Object '{name}'").format(
+                              where=where, name=src.name),
+                          remedy=iface_("; Blender's bake wrote it: free the bake and bake again"))
     for y0, dy, z0, dz in cutter.rows():
         u = vel[z0:z0 + dz, y0:y0 + dy].transpose(2, 1, 0, 3).astype(np.float64) * unit
         r = None if rho is None else rho[z0:z0 + dz, y0:y0 + dy].transpose(2, 1, 0)
@@ -861,15 +894,16 @@ def _no_file_reason(data, live) -> str:
         reasons.append(live.grids.error_message)
     elif data.is_sequence and data.sequence_mode == "CLIP":
         # Measured: a Clip sequence resolves no file outside its frames.
-        reasons.append(
-            f"the frame is outside its sequence (Sequence Mode Clip, Start Frame "
-            f"{data.frame_start}, Frames {data.frame_duration}, Offset {data.frame_offset}); "
-            "shorten the solve or set Sequence Mode to Extend")
+        reasons.append(iface_(
+            "the frame is outside its sequence (Sequence Mode Clip, Start Frame {start}, "
+            "Frames {frames}, Offset {offset}); shorten the solve or set Sequence Mode to "
+            "Extend").format(start=data.frame_start, frames=data.frame_duration,
+                             offset=data.frame_offset))
     if not data.filepath:
-        reasons.append("it names no file")
+        reasons.append(iface_("it names no file"))
     elif data.filepath.startswith("//") and not bpy.data.filepath:
-        reasons.append("its path is relative to the .blend file, which is not saved")
-    return "; ".join(reasons) or "Blender resolved no file for it"
+        reasons.append(iface_("its path is relative to the .blend file, which is not saved"))
+    return "; ".join(reasons) or iface_("Blender resolved no file for it")
 
 
 def volume_velocity_names(data) -> list[str]:
@@ -893,31 +927,33 @@ def vdb_grid_problem(grids: dict, names: list[str], use_density: bool, volume: s
     this one function, so the reason the panel and MCP list is the one
     Transfer refuses with, word for word.
     """
-    at = f"its Volume '{volume}''s file {path}"
-    held = ", ".join(sorted(grids)) or "none"
+    at = iface_("its Volume '{name}''s file {path}").format(name=volume, path=path)
+    held = ", ".join(sorted(grids)) or iface_("none")
     if names == [""]:
-        return (f"its Volume '{volume}' names no velocity grid ({path} holds {held}); "
-                "set Velocity Grid in its Volume properties")
+        return iface_("its Volume '{name}' names no velocity grid ({path} holds {held}); "
+                      "set Velocity Grid in its Volume properties").format(
+                          name=volume, path=path, held=held)
     kinds = VDB_SCALAR_TYPES if len(names) == 3 else VDB_VECTOR_TYPES
     for gname in names:
         grid = grids.get(gname)
         if grid is None:
-            return (f"{at} holds no grid named '{gname}' (it holds {held}); set its "
-                    "Velocity Grid")
+            return iface_("{file} holds no grid named '{grid}' (it holds {held}); set its "
+                          "Velocity Grid").format(file=at, grid=gname, held=held)
         value_type, mantaflow = grid
         if value_type not in kinds:
-            return (f"the velocity grid '{gname}' in {at} is {value_type}, "
-                    f"not {' or '.join(kinds)}")
+            return iface_("the velocity grid '{grid}' in {file} is {kind}, not {kinds}").format(
+                grid=gname, file=at, kind=value_type, kinds=" or ".join(kinds))
         if mantaflow:
-            return (f"{at} is a Mantaflow cache file, whose velocity is in grid units; "
-                    "point the field at its domain")
+            return iface_("{file} is a Mantaflow cache file, whose velocity is in grid units; "
+                          "point the field at its domain").format(file=at)
     if use_density:
         grid = grids.get(VDB_DENSITY_NAME)
         if grid is None:
-            return f"Apply Density is on and {at} holds no density grid (it holds {held})"
+            return iface_("Apply Density is on and {file} holds no density grid (it holds "
+                          "{held})").format(file=at, held=held)
         if grid[0] not in VDB_SCALAR_TYPES:
-            return (f"the density grid in {at} is {grid[0]}, "
-                    f"not {' or '.join(VDB_SCALAR_TYPES)}")
+            return iface_("the density grid in {file} is {kind}, not {kinds}").format(
+                file=at, kind=grid[0], kinds=" or ".join(VDB_SCALAR_TYPES))
     return None
 
 
@@ -1023,23 +1059,26 @@ def _volume_frame(src, use_density: bool, name: str, rate: float) -> FluidFrame:
     import openvdb
 
     scene = bpy.context.scene
-    where = f"Force field '{name}' at frame {scene.frame_current}"
+    where = iface_("Force field '{name}' at frame {frame}").format(
+        name=name, frame=scene.frame_current)
     data = src.data
     dg = bpy.context.evaluated_depsgraph_get()
     live = src.evaluated_get(dg).data
     path = live.grids.frame_filepath
     if not path:
-        raise ValueError(f"{where}: its Volume '{src.name}' resolves no file: "
-                         f"{_no_file_reason(data, live)}")
+        raise ValueError(iface_("{where}: its Volume '{name}' resolves no file: "
+                                "{reason}").format(where=where, name=src.name,
+                                                   reason=_no_file_reason(data, live)))
     path = bpy.path.abspath(path)
     # The file named with the object it belongs to, in every message below.
-    at = f"its Volume '{src.name}''s file {path}"
+    at = iface_("its Volume '{name}''s file {path}").format(name=src.name, path=path)
     if not data.grids.is_loaded:
         data.grids.load()
     try:
         metas = {g.name: g for g in openvdb.readAllGridMetadata(path)}
     except Exception as e:  # openvdb raises its own types
-        raise ValueError(f"{where}: cannot read {at}: {e}") from e
+        raise ValueError(iface_("{where}: cannot read {file}: {error}").format(
+            where=where, file=at, error=e)) from e
     names = volume_velocity_names(data)
     why = vdb_grid_problem(
         {g: (m.valueTypeName, MANTAFLOW_CACHE_METADATA in m.metadata) for g, m in metas.items()},
@@ -1050,21 +1089,26 @@ def _volume_frame(src, use_density: bool, name: str, rate: float) -> FluidFrame:
         grids = [openvdb.read(path, g) for g in names]
         density = openvdb.read(path, VDB_DENSITY_NAME) if use_density else None
     except Exception as e:
-        raise ValueError(f"{where}: cannot read {at}: {e}") from e
+        raise ValueError(iface_("{where}: cannot read {file}: {error}").format(
+            where=where, file=at, error=e)) from e
     reference = grids[0].transform
     for g in grids[1:] + ([density] if density is not None else []):
         if not _same_transform(reference, g.transform):
-            raise ValueError(
-                f"{where}: in {at} the grid '{g.name}' is not on the voxels of '{names[0]}' "
-                f"(voxel {g.transform.voxelSize()} at {g.transform.indexToWorld((0, 0, 0))}, "
-                f"against {reference.voxelSize()} at {reference.indexToWorld((0, 0, 0))}); "
-                "export them on one transform")
+            raise ValueError(iface_(
+                "{where}: in {file} the grid '{grid}' is not on the voxels of '{first}' "
+                "(voxel {voxel} at {origin}, against {first_voxel} at {first_origin}); "
+                "export them on one transform").format(
+                    where=where, file=at, grid=g.name, first=names[0],
+                    voxel=g.transform.voxelSize(), origin=g.transform.indexToWorld((0, 0, 0)),
+                    first_voxel=reference.voxelSize(),
+                    first_origin=reference.indexToWorld((0, 0, 0))))
     if data.velocity_unit == "FRAME":
         per_second = scene.render.fps / scene.render.fps_base
     elif data.velocity_unit == "SECOND":
         per_second = 1.0
     else:
-        raise ValueError(f"{where}: Velocity Unit {data.velocity_unit!r} is not supported")
+        raise ValueError(iface_("{where}: Velocity Unit {unit} is not supported").format(
+            where=where, unit=repr(data.velocity_unit)))
     unit = float(per_second) * float(data.velocity_scale) * rate
     # The index-to-world map is affine; its linear part from the images of
     # the unit steps.
@@ -1074,8 +1118,9 @@ def _volume_frame(src, use_density: bool, name: str, rate: float) -> FluidFrame:
     m = np.array(src.matrix_world, dtype=np.float64)
     split_map = _rotation_and_scales(m[:3, :3] @ vdb_linear)
     if split_map is None:
-        raise ValueError(f"{where}: its Volume '{src.name}''s voxels are sheared, mirrored or "
-                         "of zero size in the world; give it a rotation and a positive scale")
+        raise ValueError(iface_("{where}: its Volume '{name}''s voxels are sheared, mirrored "
+                                "or of zero size in the world; give it a rotation and a "
+                                "positive scale").format(where=where, name=src.name))
     rot, cell = split_map
     boxes = [g.evalActiveVoxelBoundingBox() for g in grids]
     lo = np.min([np.array(b[0], dtype=np.int64) for b in boxes], axis=0)
@@ -1094,17 +1139,20 @@ def _volume_frame(src, use_density: bool, name: str, rate: float) -> FluidFrame:
     n = tuple(int(v) for v in hi - lo + 1)
     active = sum(int(g.activeVoxelCount()) for g in grids)
     if max(n) > FLUID_MAX_RESOLUTION:
-        raise ValueError(
-            f"{where}: in {at} the active voxels span {list(n)} voxels ({active} active), past "
-            f"the {FLUID_MAX_RESOLUTION} a fluid may have along an axis; prune or clip the "
-            "file's stray voxels")
+        raise ValueError(iface_(
+            "{where}: in {file} the active voxels span {span} voxels ({active} active), past "
+            "the {limit} a fluid may have along an axis; prune or clip the file's stray "
+            "voxels").format(where=where, file=at, span=list(n), active=active,
+                             limit=FLUID_MAX_RESOLUTION))
     b = _field_eval.FLUID_BRICK
     table_bytes = 4 * math.prod((k + b - 1) // b for k in n)
     if table_bytes > TRANSPORT_CAP_BYTES:
-        raise ValueError(
-            f"{where}: in {at} the active voxels span {list(n)} voxels ({active} active), whose "
-            f"brick table alone is {_size(table_bytes)}, past the {_size(TRANSPORT_CAP_BYTES)} "
-            "a transfer carries; prune or clip the file's stray voxels")
+        raise ValueError(iface_(
+            "{where}: in {file} the active voxels span {span} voxels ({active} active), whose "
+            "brick table alone is {size}, past the {cap} a transfer carries; prune or clip "
+            "the file's stray voxels").format(
+                where=where, file=at, span=list(n), active=active, size=_size(table_bytes),
+                cap=_size(TRANSPORT_CAP_BYTES)))
     # One vector grid is staggered in all three components or none.
     classes = [g.gridClass == "staggered" for g in grids]
     staggered = classes * 3 if len(grids) == 1 else classes
@@ -1167,7 +1215,7 @@ def _past_cap(nbytes: int) -> str:
     total, cap = _size(nbytes), _size(TRANSPORT_CAP_BYTES)
     if total == cap:
         total, cap = f"{nbytes:,} bytes", f"{TRANSPORT_CAP_BYTES:,} bytes"
-    return f"{total}, past the {cap} a transfer carries"
+    return iface_("{total}, past the {cap} a transfer carries").format(total=total, cap=cap)
 
 
 def _parts_line(parts) -> str:
@@ -1228,7 +1276,8 @@ def texture_image(f, name: str) -> np.ndarray:
     image = tex.image
     w, h = image.size
     if w * h == 0:
-        raise ValueError(f"Force field '{name}': its image '{image.name}' has no pixels")
+        raise ValueError(iface_("Force field '{name}': its image '{image}' has no pixels").format(
+            name=name, image=image.name))
     pixels = np.empty(w * h * 4, dtype=np.float32)
     image.pixels.foreach_get(pixels)
     pixels = pixels.reshape(h, w, 4).astype(np.float64)
@@ -1245,10 +1294,11 @@ def texture_image(f, name: str) -> np.ndarray:
     if tex.use_clamp:
         rgb = np.maximum(rgb, 0.0)
     if not np.all(np.isfinite(rgb.astype(np.float32))):
-        raise ValueError(
-            f"Force field '{name}': its image '{image.name}' reads a color float32 cannot hold "
+        raise ValueError(iface_(
+            "Force field '{name}': its image '{image}' reads a color float32 cannot hold "
             "(a value that is not finite, or under Use Alpha a float image's color divided "
-            "by its alpha); make every color finite, or turn off the texture's Use Alpha")
+            "by its alpha); make every color finite, or turn off the texture's Use "
+            "Alpha").format(name=name, image=image.name))
     return rgb
 
 
@@ -1587,23 +1637,6 @@ def evaluate(objs, points, time: float = 0.0, rate: float | None = None,
     return _from_solver(accel), _from_solver(air)
 
 
-def preflight(obj) -> str | None:
-    """Why Transfer would refuse ``obj``'s field as far as the CURRENT frame
-    shows, or None: :func:`refusal`, then, for a field that reads a source (a
-    Texture's image, a Fluid Flow's fluid), that reading itself, whose error
-    names the field. The reading is :func:`record_at_frame`'s, reused while
-    nothing it depends on changes; a first call reads the source, so this is
-    for a query (MCP, the Python API), never for a panel's draw."""
-    why = refusal(obj)
-    if why is not None or obj.field.type not in ("TEXTURE", "FLUID_FLOW"):
-        return why
-    try:
-        record_at_frame(obj)
-    except ValueError as e:
-        return str(e)
-    return None
-
-
 # --- the preview box --------------------------------------------------------
 
 
@@ -1767,9 +1800,11 @@ def volume_report() -> list:
 def volume_report_line(entry: dict) -> str:
     """One :func:`volume_report` entry, for a report or a console."""
     res = "x".join(str(v) for v in entry["resolution"])
-    return (f"Fluid Flow '{entry['field']}': {entry['frames']} frames of '{entry['source']}' "
-            f"(up to {res} cells), {_size(entry['bytes'])}, "
-            f"{entry['occupancy']:.0%} of bricks occupied")
+    return iface_("Fluid Flow '{name}': {frames} frames of '{source}' (up to {resolution} "
+                  "cells), {size}, {occupancy:.0%} of bricks occupied").format(
+                      name=entry["field"], frames=entry["frames"], source=entry["source"],
+                      resolution=res, size=_size(entry["bytes"]),
+                      occupancy=entry["occupancy"])
 
 
 def _volume_key(scene, obj, frames, solver_fps: float, rate: float) -> tuple:
@@ -1794,13 +1829,15 @@ def _over_cap(total: int, payload: _VolumePayload, obj, frame: int, count: int) 
     projected = payload.nbytes * count / max(done, 1)
     summary = payload.report()
     res = "x".join(str(v) for v in summary["resolution"])
-    raise ValueError(
-        f"Force field '{obj.name}': at frame {frame} the fluid volumes and images read so "
-        f"far come to {_size(total)}, past the {_size(TRANSPORT_CAP_BYTES)} a transfer "
-        f"carries; this field's fluid from '{payload.source}' (up to {res} cells, "
-        f"{summary['occupancy']:.0%} of bricks occupied) projects to "
-        f"{_size(int(projected))} over its {count} frames. Lower the domain's resolution "
-        "or shorten the solve")
+    raise ValueError(iface_(
+        "Force field '{name}': at frame {frame} the fluid volumes and images read so far "
+        "come to {total}, past the {cap} a transfer carries; this field's fluid from "
+        "'{source}' (up to {resolution} cells, {occupancy:.0%} of bricks occupied) projects "
+        "to {projected} over its {count} frames. Lower the domain's resolution or shorten "
+        "the solve").format(
+            name=obj.name, frame=frame, total=_size(total), cap=_size(TRANSPORT_CAP_BYTES),
+            source=payload.source, resolution=res, occupancy=summary["occupancy"],
+            projected=_size(int(projected)), count=count))
 
 
 def _payload_refusal(total: int, parts: list) -> None:
@@ -1808,10 +1845,10 @@ def _payload_refusal(total: int, parts: list) -> None:
     reused, pass what a transfer carries; ``parts`` are ``(label, bytes)``."""
     if total <= TRANSPORT_CAP_BYTES:
         return
-    raise ValueError(
-        f"Force field: the fluid volumes and images come to {_past_cap(total)} "
-        f"({_parts_line(parts)}). Lower a domain's resolution, shorten the solve or use a "
-        "smaller image")
+    raise ValueError(iface_(
+        "Force field: the fluid volumes and images come to {size} ({parts}). Lower a "
+        "domain's resolution, shorten the solve or use a smaller image").format(
+            size=_past_cap(total), parts=_parts_line(parts)))
 
 
 def upload_refusal(data_bytes: int, param_bytes: int) -> str | None:
@@ -1831,10 +1868,13 @@ def upload_refusal(data_bytes: int, param_bytes: int) -> str | None:
     if total <= TRANSPORT_CAP_BYTES:
         return None
     carry = f" ({_parts_line(_PARTS)})" if _PARTS else ""
-    remedy = ("Lower a fluid domain's resolution, shorten the solve or use a smaller image"
-              if _PARTS else "Send a smaller scene")
-    return (f"The upload comes to {_past_cap(total)}: scene geometry {_size(data_bytes)} and "
-            f"parameters {_size(param_bytes)}{carry}. {remedy}")
+    remedy = (iface_("Lower a fluid domain's resolution, shorten the solve or use a smaller "
+                     "image")
+              if _PARTS else iface_("Send a smaller scene"))
+    return iface_("The upload comes to {size}: scene geometry {data} and parameters "
+                  "{param}{parts}. {remedy}").format(
+                      size=_past_cap(total), data=_size(data_bytes), param=_size(param_bytes),
+                      parts=carry, remedy=remedy)
 
 
 def encode(context, state, start_frame: int, frame_count: int, solver_fps: float,
@@ -1867,7 +1907,7 @@ def encode(context, state, start_frame: int, frame_count: int, solver_fps: float
     for obj in objs:
         why = refusal(obj, frames)
         if why:
-            raise ValueError(f"Force field '{obj.name}': {why}")
+            raise ValueError(iface_("Force field '{name}': {why}").format(name=obj.name, why=why))
     text = getattr(state, "force_field_script", None)
     source = text.as_string() if text is not None else ""
     if not objs and not source.strip():
@@ -1876,10 +1916,10 @@ def encode(context, state, start_frame: int, frame_count: int, solver_fps: float
         _PARTS.clear()
         return None
     if any(o.field.type == "WIND" for o in objs) and float(state.air_density) <= 0.0:
-        raise ValueError(
+        raise ValueError(iface_(
             "Force field: a Wind field blows the air, and this scene's Air Density "
             "is 0, so it would move nothing. Raise Air Density, or use a Force field"
-        )
+        ))
     out: dict = {"fields": [], "scripts": []}
     if source.strip():
         out["scripts"].append({
@@ -1897,10 +1937,10 @@ def encode(context, state, start_frame: int, frame_count: int, solver_fps: float
         # Refuses a stale or Static target reference by the field's name.
         groups[obj.name] = encode_positions(scene, state, obj, position_by_uuid)
         if not pushed_objects(scene, state, obj):
-            raise ValueError(
-                f"Force field '{obj.name}' pushes no object: assign objects to the "
+            raise ValueError(iface_(
+                "Force field '{name}' pushes no object: assign objects to the "
                 "groups it reaches"
-            )
+            ).format(name=obj.name))
     rate = fluid_rate(scene, solver_fps)
     step = 1.0 / float(solver_fps)
     # Field-level data, read once at the starting frame: an image as float32
@@ -1942,14 +1982,15 @@ def encode(context, state, start_frame: int, frame_count: int, solver_fps: float
                 first = discrete.setdefault(obj.name, settings)
                 if settings != first:
                     changed = sorted(key for key in settings if settings[key] != first[key])
-                    raise ValueError(
-                        f"Force field '{obj.name}': {', '.join(changed)} changes during "
-                        f"the solve (at frame {frame}); only continuous "
+                    raise ValueError(iface_(
+                        "Force field '{name}': {settings} changes during "
+                        "the solve (at frame {frame}); only continuous "
                         "settings and the transform may be animated"
-                    )
+                    ).format(name=obj.name, settings=", ".join(changed), frame=frame))
                 why = refusal(obj, frames)
                 if why is not None:
-                    raise ValueError(f"Force field '{obj.name}' at frame {frame}: {why}")
+                    raise ValueError(iface_("Force field '{name}' at frame {frame}: {why}").format(
+                        name=obj.name, frame=frame, why=why))
                 samples[obj.name].append(_sample(obj))
             for obj in read:
                 payload = volumes[obj.name]

@@ -75,6 +75,7 @@
 //! `STATE.lock()` result may be alive across a `println!` or a file write.
 
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -232,7 +233,7 @@ pub(crate) use message;
 /// and the reason, which is strictly more than that line would say about a
 /// directory that is not there.
 pub fn set_path(path: &Path) -> bool {
-    if let Err(error) = std::fs::create_dir_all(path) {
+    if let Err(error) = ppf_cts_disk::create_dir_all(path) {
         log::warn!(
             "solver driver: cannot create the log directory {}: {error}. The per-step indicator \
              streams will not be written for this run.",
@@ -242,6 +243,10 @@ pub fn set_path(path: &Path) -> bool {
     }
     if let Ok(mut state) = STATE.lock() {
         state.directory = Some(path.to_path_buf());
+    }
+    // The streams of another directory are done with.
+    if let Ok(mut files) = FILES.lock() {
+        files.clear();
     }
     message!("* data_directory_path path = {}", path.display());
     true
@@ -367,20 +372,41 @@ fn sink() -> Option<(PathBuf, f64)> {
     Some((directory, state.time))
 }
 
+/// The stream files this run has written, each still open.
+///
+/// A STREAM FILE IS OPENED ONCE AND KEPT, not opened and closed around every
+/// line. A step writes a line to some twenty-five of these for each Newton
+/// iteration, and where an antivirus scans a file whenever a handle that wrote
+/// to it is closed, every one of those closes is a scan: measured on Windows
+/// with real-time protection on, 4500 scans in twelve seconds, costing 73 s of
+/// processor time over eight cores and leaving the application beside the
+/// solver a quarter of its speed. A `File` is unbuffered, so each line reaches
+/// a reader as it is written, exactly as before.
+static FILES: Mutex<BTreeMap<PathBuf, std::fs::File>> = Mutex::new(BTreeMap::new());
+
 /// Append one already-formatted line, reporting rather than failing.
 fn append(path: &Path, line: &str) {
-    match std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
-    {
-        Ok(mut file) => {
-            if let Err(error) = file.write_all(line.as_bytes()) {
-                log::warn!("solver driver: cannot append to {}: {error}", path.display());
+    let Ok(mut files) = FILES.lock() else {
+        return;
+    };
+    if !files.contains_key(path) {
+        match ppf_cts_disk::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+        {
+            Ok(file) => {
+                files.insert(path.to_path_buf(), file);
+            }
+            Err(error) => {
+                log::warn!("solver driver: cannot open {}: {error}", path.display());
+                return;
             }
         }
-        Err(error) => {
-            log::warn!("solver driver: cannot open {}: {error}", path.display());
+    }
+    if let Some(file) = files.get_mut(path) {
+        if let Err(error) = file.write_all(line.as_bytes()) {
+            log::warn!("solver driver: cannot append to {}: {error}", path.display());
         }
     }
 }
@@ -528,6 +554,22 @@ fn strip_trailing_zeros(text: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stream_file_is_opened_once_and_read_as_it_grows() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("advance.kept.out");
+        append(&path, "0.000000 1\n");
+        // A reader sees the line while the writer still holds the file.
+        assert_eq!(ppf_cts_disk::read_to_string(&path).unwrap(), "0.000000 1\n");
+        append(&path, "0.000000 2\n");
+        assert_eq!(
+            ppf_cts_disk::read_to_string(&path).unwrap(),
+            "0.000000 1\n0.000000 2\n"
+        );
+        // One open for both lines: the file is still held.
+        assert!(FILES.lock().unwrap().contains_key(&path));
+    }
 
     #[test]
     fn a_whole_number_takes_the_integer_form() {

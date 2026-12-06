@@ -51,6 +51,12 @@ pub struct Sizes {
     /// scene carries no solid, which is what makes confusing them invisible on
     /// every shell-only scene.
     pub shell_faces: usize,
+    /// The faces the MEMBRANE walks, which is the length of `inv_rest2x2`:
+    /// the shell prefix, or the whole face array when a solid carries a skin
+    /// (its surface triangles then take a membrane energy of their own, with
+    /// the skin's material). Every other face pass (the strain limiter,
+    /// plasticity, the stretch indicator) stays on `shell_faces`.
+    pub membrane_faces: usize,
     /// Every adjacent face pair in the mesh, which is NOT the set of bending
     /// elements: a pair whose either side is a solid's surface triangle carries
     /// no bending energy and is marked with bit 0 of `mesh.type.hinge`. The
@@ -2186,6 +2192,19 @@ impl SolverState {
                  not describe this mesh"
             )));
         }
+        // THE MEMBRANE'S RANGE IS THE REST MATRICES' LENGTH. It is the shell
+        // prefix unless a solid carries a skin, and then the whole face array:
+        // the skin faces follow the shell prefix, so either way it is a prefix
+        // of `mesh.face`. That it covers every shell face is checked where the
+        // membrane is assembled, so a scene that never assembles one (a
+        // fixture) is not refused for it here.
+        let membrane_faces = data.inv_rest2x2.size as usize;
+        if membrane_faces > faces {
+            return Err(Fatal::invariant(format!(
+                "solver driver: the scene carries {membrane_faces} membrane rest matrices for a \
+                 face array of {faces}. The membrane walks a prefix of that array"
+            )));
+        }
         let hinges = data.mesh.mesh.hinge.size as usize;
         // THE PREFIX, NOT THE ARRAY, for the same reason and with the same
         // trap: `mesh.edge` carries every face's edges after the rods, because
@@ -2576,6 +2595,7 @@ impl SolverState {
             tets,
             faces,
             shell_faces,
+            membrane_faces,
             hinges,
             rods,
             stitches,
@@ -2755,7 +2775,7 @@ impl SolverState {
         // NO MATERIAL BUFFERS. The membrane reads its material off the face's
         // own records, so no staged array carries it and no per-iteration loop
         // fills one.
-        reserve(&mut f.active, shell_faces, "the active face list")?;
+        reserve(&mut f.active, membrane_faces, "the active face list")?;
 
         let h = &mut self.hinge;
         h.remapped

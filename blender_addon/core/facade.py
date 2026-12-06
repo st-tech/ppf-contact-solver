@@ -25,6 +25,7 @@ from .events import (
     ExecRequested,
     FetchRequested,
     KillServerRequested,
+    ProjectSwitched,
     QueryRequested,
     ReceiveDataRequested,
     ResumeRequested,
@@ -36,8 +37,8 @@ from .events import (
     TerminateRequested,
     ViolationsDismissed,
 )
-from .state import Activity, AppState, Phase, Server
-from .status import CommunicatorInfo, ConnectionInfo, RemoteStatus
+from .state import Activity, Phase, Server
+from .status import CommunicatorInfo, ConnectionInfo
 
 # ---------------------------------------------------------------------------
 # Module-level singletons (survive reloads — created once, reused)
@@ -78,6 +79,13 @@ class CommunicatorFacade:
     def __init__(self, eng: Engine, rnr: EffectRunner) -> None:
         self._engine = eng
         self._runner = rnr
+        # Each Fetch All gets an id no earlier one had, a disconnect
+        # included (see ``AppState.fetch_id``).
+        self._next_fetch_id = 1
+        # And each data send, data receive and shell command (see
+        # ``AppState.command_id``).
+        self._next_command_id = 1
+        self._next_upload_id = 1
 
     # -- project name --
 
@@ -87,6 +95,59 @@ class CommunicatorFacade:
     @property
     def project_name(self) -> str | None:
         return self._runner.project_name
+
+    def switch_project(self, name: str) -> str:
+        """Make the open connection work on project *name*.
+
+        A renamed project needs no reconnect: the server keys every request
+        by name, so the connection follows the new name, drops what it held
+        for the old project, and asks the server for the new project's
+        status. Returns an empty string when the connection now names
+        *name*, or why it cannot yet: while a build, run, transfer or fetch
+        for the old project is in flight, leaving it would orphan that work,
+        and while a command is queued or running (a server start or stop, a
+        cancel), it would drop the command or its report.
+
+        The switch is complete when the new project's first status response
+        arrives and sets ``connection.remote_root`` again (it is cleared by
+        ``ProjectSwitched`` so nothing is uploaded into the old project's
+        folder meanwhile); ``project_ready`` says when.
+        """
+        old = self._runner.project_name
+        if not old or old == name:
+            # Not connected yet (Connect captures the name), or nothing to do.
+            return ""
+        # The reports already queued are the old project's, so they are
+        # processed first and the switch is decided on the state they leave:
+        # one saying its run is going on makes it busy. The runner switches
+        # only with none queued, so this repeats until it does.
+        while True:
+            tick()
+            status = self.info.status
+            if self.busy() or status.in_progress():
+                return (
+                    f"Project '{old}' is still busy ({status.value}). Wait for it "
+                    f"to finish, or Abort it, before switching to '{name}'."
+                )
+            # The switch drops every command still queued or running, and
+            # some are what the state waits on: a Start or Stop Server ends
+            # only by its own report (no poll reports a server it never saw
+            # running, so the server stayed shown starting or stopping), and
+            # the cancel an Abort queued behind a build request went unsent.
+            if self._runner.commands_pending():
+                return (
+                    f"Requests for project '{old}' are still in flight. Wait for "
+                    f"them to finish before switching to '{name}'."
+                )
+            if self._runner.switch_project(name):
+                break
+        self._dispatch_and_tick(ProjectSwitched(name=name))
+        return ""
+
+    def project_ready(self) -> bool:
+        """Whether the server has answered for the project now named: the
+        project's folder on the solver host is known."""
+        return bool(self._engine.state.remote_root)
 
     # -- connection --
 
@@ -300,31 +361,79 @@ class CommunicatorFacade:
 
         This ensures the state is updated before the calling operator
         checks ``busy()`` or ``is_complete()`` in the same frame.
+
+        Returns the effects the reducer gave *event* (empty for a request it
+        refused), or ``None`` if the event was not processed in this tick.
+        The events queued ahead of it are processed first, so whether it is
+        accepted is known only from here, not from the state read before.
         """
         self._engine.dispatch(event)
-        tick()
+        return tick(event)
 
     def build(self):
         self._dispatch_and_tick(BuildRequested())
 
-    def run(self, context=None):
-        if context:
-            from ..models.groups import get_addon_data
-            get_addon_data(context.scene).state.clear_fetched_frames()
-            self._runner.clear_fetched_frames()
-        self._dispatch_and_tick(RunRequested())
+    # Run, Resume and Fetch hand the runner its list of fetched frames on the
+    # request itself (``RunRequested.fetched``), so a request the engine
+    # refuses leaves the runner's list, and a Fetch All reading it, alone.
+
+    def run(self, context=None, on_taken_up=None) -> bool:
+        """Request a run; True when the add-on accepted it.
+
+        The new run rewrites every frame, so the scene's record of fetched
+        frames is cleared, and ``on_taken_up`` (a callable with no arguments,
+        which clears the scene's animation) is called on the main thread,
+        once the start is settled and not turned down (``DoRunTakenUp``). A
+        Run the add-on refuses (a Fetch All in flight, which applies into
+        that record), or one the server refuses or answers busy with another
+        project, leaves the scene as it was and never calls the hook.
+        """
+        effects = self._dispatch_and_tick(
+            RunRequested(fetched=() if context else None))
+        accepted = bool(effects)
+        if accepted:
+            # The start's answer comes from the worker, after this call:
+            # nothing settles the Run before the hook is in place.
+            self._runner.on_run_taken_up = on_taken_up
+        return accepted
 
     def resume(self, context=None, from_frame=None):
-        if context:
-            from ..models.groups import get_addon_data
-            fetched = get_addon_data(context.scene).state.convert_fetched_frames_to_list()
-            if from_frame is not None:
-                # Drop locally-cached frames past the resume point: the
-                # solver overwrites the tail from from_frame onward, so
-                # the post-resume fetch must re-pull those frames.
-                fetched = [f for f in fetched if f <= from_frame]
-            self._runner.set_fetched_frames(fetched)
-        self._dispatch_and_tick(ResumeRequested(from_frame=from_frame))
+        # Without a frame the solver resumes from its latest checkpoint, the
+        # newest of those the last status answer lists (no run goes on to
+        # save another while Resume is offered), and overwrites the frames
+        # after it just the same.
+        #
+        # The last answer is read and the Resume queued in ONE step under the
+        # lock the worker holds while it records an answer and queues its
+        # event (``EffectRunner._report``): every answer the point is read
+        # from is then processed before the Resume. Read apart, an answer
+        # recorded and not yet queued (a busy one, which lists no
+        # checkpoint) named the point of a Resume the reducer then took
+        # before that answer, and a Resume the server took up kept the
+        # rewritten frames recorded as fetched.
+        with self._runner._io_lock:
+            point = from_frame
+            if point is None:
+                point = max(self.saved_state_frames(), default=None)
+            fetched = None
+            if context:
+                from ..models.groups import get_addon_data
+                fetched = get_addon_data(context.scene).state.convert_fetched_frames_to_list()
+                if point is not None:
+                    # Drop locally-cached frames past the resume point: the
+                    # solver overwrites the tail from the resume point onward,
+                    # so the post-resume fetch must re-pull those frames.
+                    fetched = [f for f in fetched if f <= point]
+                fetched = tuple(fetched)
+            # The scene's record drops them too, once the start is settled
+            # and not refused (``AppState.resume_point``): a Fetch All hands
+            # the runner that record, so it skipped the overwritten frames
+            # and left the earlier run's in place.
+            event = ResumeRequested(
+                from_frame=from_frame, fetched=fetched,
+                point=-1 if point is None or not context else point)
+            self._engine.dispatch(event)
+        tick(event)
 
     def saved_state_frames(self) -> list[int]:
         """Resumable checkpoint frames from the latest server response.
@@ -345,18 +454,31 @@ class CommunicatorFacade:
         return sorted(set(frames))
 
     def fetch(self, context=None):
+        fetched = None
         if context:
             from ..models.groups import get_addon_data
             fetched = get_addon_data(context.scene).state.convert_fetched_frames_to_list()
-            self._runner.set_fetched_frames(fetched)
+            # A Resume whose start is not settled yet has its record still
+            # to trim, and the answer that settles it may be queued ahead of
+            # this request: its frames past the resume point are not handed
+            # over as fetched, or the fetch skipped the frames the resumed
+            # run rewrites.
+            # A Run's record is to be cleared the same way.
+            point = self._engine.state.resume_point
+            if self._engine.state.run_clears_record:
+                fetched = []
+            elif point >= 0:
+                fetched = [f for f in fetched if f <= point]
+            fetched = tuple(fetched)
         # Animation buffer reset runs via DoResetAnimationBuffer emitted by
         # the FetchRequested transition — no direct mutation here.
-        self._dispatch_and_tick(FetchRequested())
+        fetch_id = self._next_fetch_id
+        self._next_fetch_id += 1
+        self._dispatch_and_tick(FetchRequested(fetch_id=fetch_id, fetched=fetched))
 
     def abort(self):
-        if self._engine.state.activity == Activity.BUILDING:
-            from .effects import DoQuery
-            self._runner.execute(DoQuery(request={"request": "cancel_build"}))
+        # Whether a build is cancelled is the reducer's decision, made on the
+        # activity the abort meets (see the AbortRequested arm).
         self._dispatch_and_tick(AbortRequested())
 
     def terminate(self):
@@ -367,15 +489,27 @@ class CommunicatorFacade:
 
     # -- data transfer --
 
+    def _command_id(self) -> int:
+        command_id = self._next_command_id
+        self._next_command_id += 1
+        return command_id
+
+    def _upload_id(self) -> int:
+        upload_id = self._next_upload_id
+        self._next_upload_id += 1
+        return upload_id
+
     def data_send(self, remote_path, data, message=""):
         self._dispatch_and_tick(SendDataRequested(
             remote_path=remote_path, data=data, message=message,
+            command_id=self._command_id(),
         ))
 
     def build_pipeline(self, data=b"", param=b"",
                        data_hash="", param_hash="", message="",
-                       preserve_output=False):
-        """Atomic upload + build in a single engine-driven pipeline.
+                       preserve_output=False, on_landed=None) -> bool:
+        """Atomic upload + build in a single engine-driven pipeline; True
+        when the add-on accepted it.
 
         Replaces the old modal-orchestrated data_send → param_send →
         build chain. Either payload may be empty (params-only update),
@@ -389,13 +523,29 @@ class CommunicatorFacade:
         ``session/output/`` checkpoints in place so a resume can re-decode
         edited scene input without discarding already-simulated frames;
         the default ``False`` is a fresh build that wipes the output dir.
+
+        A refused request (no connection, the server busy with another
+        project, a run at work) sends nothing. ``on_landed`` (a callable with
+        no arguments, which records the scene as transferred and drops its
+        fetched animation) is called on the main thread once the upload has
+        landed on the server (``DoUploadLanded``), also when an Abort or a
+        Terminate gave the upload up before its report came: an upload the
+        server refuses, or the transport loses, never calls it, and neither
+        does a request the add-on refuses.
         """
         from .events import BuildPipelineRequested
-        self._dispatch_and_tick(BuildPipelineRequested(
+        upload_id = self._upload_id()
+        accepted = bool(self._dispatch_and_tick(BuildPipelineRequested(
             data=data, param=param,
             data_hash=data_hash, param_hash=param_hash, message=message,
-            preserve_output=preserve_output,
-        ))
+            preserve_output=preserve_output, upload_id=upload_id,
+        )))
+        if accepted and on_landed is not None:
+            # The upload runs on the worker and lands on a later tick: the
+            # hook is in place before anything can settle it, and it stays
+            # for its report whatever happens to the request meanwhile.
+            self._runner.upload_hooks[upload_id] = on_landed
+        return accepted
 
     def upload_only(self, data=b"", param=b"",
                     data_hash="", param_hash="", message=""):
@@ -409,17 +559,21 @@ class CommunicatorFacade:
         self._dispatch_and_tick(UploadOnlyRequested(
             data=data, param=param,
             data_hash=data_hash, param_hash=param_hash, message=message,
+            upload_id=self._upload_id(),
         ))
 
     def data_receive(self, remote_path, message=""):
         self._dispatch_and_tick(ReceiveDataRequested(
             remote_path=remote_path, message=message,
+            command_id=self._command_id(),
         ))
 
     # -- exec --
 
     def exec(self, command, shell=False):
-        self._dispatch_and_tick(ExecRequested(command=command, shell=shell))
+        self._dispatch_and_tick(ExecRequested(
+            command=command, shell=shell, command_id=self._command_id(),
+        ))
 
     # -- query --
 
@@ -490,12 +644,39 @@ class CommunicatorFacade:
         return self._engine.state.message
 
     @property
+    def busy_project(self) -> str:
+        """The other project the server is busy with, "" when it is not."""
+        return self._engine.state.busy_project
+
+    @property
+    def busy_with(self) -> str:
+        """What the server does for ``busy_project``: "build" or "run"."""
+        return self._engine.state.busy_with
+
+    @property
+    def other_solvers(self) -> int:
+        """Solvers on the server's host that are not this project's."""
+        return self._engine.state.other_solvers
+
+    @property
+    def other_solver_projects(self) -> tuple:
+        """The projects those solvers belong to, where they say."""
+        return self._engine.state.other_solver_projects
+
+    @property
     def error(self) -> str:
         return self._engine.state.error
 
     @property
     def server_error(self) -> str:
         return self._engine.state.server_error
+
+    @property
+    def start_refusal(self) -> str:
+        """Why the server took up no run for the latest Run or Resume this
+        add-on asked for, "" when it took it up or nothing was refused (see
+        ``AppState.start_refusal``)."""
+        return self._engine.state.start_refusal
 
     @property
     def crash_kind(self) -> str:
@@ -506,6 +687,13 @@ class CommunicatorFacade:
         one-line headline; the full report stays in ``server_error``.
         """
         return self._engine.state.crash_kind
+
+    @property
+    def exiting_refusal(self) -> bool | None:
+        """Whether ``server_error`` is the server's refusal of a build while
+        an ended run's solver still holds the session; None when the
+        connected server predates the field."""
+        return self._engine.state.exiting_refusal
 
     @property
     def session_id(self) -> str:
@@ -521,15 +709,12 @@ class CommunicatorFacade:
         Returns '' when no addon data is attached to the active scene.
         Used by reconnect logic to detect orphaned remote sims.
         """
-        try:
-            import bpy  # pyright: ignore
-            from ..models.groups import get_addon_data, has_addon_data
-            scene = bpy.context.scene
-            if not has_addon_data(scene):
-                return ""
-            return get_addon_data(scene).state.last_session_id or ""
-        except Exception:
+        import bpy  # pyright: ignore
+        from ..models.groups import get_addon_data, has_addon_data
+        scene = bpy.context.scene
+        if not has_addon_data(scene):
             return ""
+        return get_addon_data(scene).state.last_session_id or ""
 
     def set_error(self, error_msg: str):
         from .events import ErrorOccurred
@@ -549,6 +734,19 @@ class CommunicatorFacade:
 
     def has_pending_animation_frames(self) -> bool:
         return self._runner.has_pending_animation_frames()
+
+    @property
+    def animation_epoch(self) -> int:
+        """Changes when the animation being applied is cleared or replaced."""
+        return self._runner.animation_epoch
+
+    @property
+    def applying(self) -> bool:
+        """True while the frame pump is part way through writing a frame."""
+        return self._runner.applying
+
+    def set_applying(self, applying: bool) -> None:
+        self._runner.set_applying(applying)
 
     @property
     def animation(self):
@@ -576,9 +774,11 @@ class CommunicatorFacade:
 # Engine tick — driven by Blender's main-thread timer
 # ---------------------------------------------------------------------------
 
-def tick() -> None:
-    """Process all pending events.  Runs on Blender's main thread."""
-    engine.tick(runner)
+def tick(watch=None):
+    """Process all pending events.  Runs on Blender's main thread.
+
+    Returns what ``Engine.tick`` returns for *watch*."""
+    return engine.tick(runner, watch)
 
 
 _persistent_timer_registered = False
@@ -633,6 +833,27 @@ def _engine_is_idle() -> bool:
     return True
 
 
+# How often an otherwise idle engine asks for the status while it is watching
+# for something outside this project to end (``AppState.watching``): the
+# server busy with another project, or solvers that are not this project's.
+# Slower than the tick, since each answer costs the server a look at every
+# process on its host.
+_WATCH_INTERVAL_S = 2.0
+_last_watch = [0.0]
+
+
+def _watch_due() -> bool:
+    """True when an idle engine that is watching is due its next poll."""
+    import time as _time
+    if not engine.state.watching:
+        return False
+    now = _time.monotonic()
+    if now - _last_watch[0] < _WATCH_INTERVAL_S:
+        return False
+    _last_watch[0] = now
+    return True
+
+
 def _watchdog_reset() -> None:
     global _last_progress_key, _stuck_since
     _last_progress_key = None
@@ -666,7 +887,7 @@ def _watchdog_check() -> None:
         f"[watchdog] fetch stalled: {s.activity.name} "
         f"progress={s.progress:.2f} for {_WATCHDOG_TIMEOUT_S:.0f}s"
     )
-    engine.dispatch(FetchFailed(reason="watchdog timeout"))
+    engine.dispatch(FetchFailed(reason="watchdog timeout", fetch_id=s.fetch_id))
     # Reset so we don't spam the event queue if the timeout fires again
     # before FetchFailed is processed by the next tick.
     _stuck_since = now
@@ -714,13 +935,16 @@ def _persistent_tick() -> float:
         _sync_ping_interval()
         if _engine_is_idle():
             _watchdog_reset()
-            return _TICK_INTERVAL_S
+            if not _watch_due():
+                return _TICK_INTERVAL_S
         from .events import PollTick
         engine.dispatch(PollTick())
         tick()
         _watchdog_check()
         # Auto-redraw when status changes
-        current = engine.state.to_remote_status()
+        s = engine.state
+        current = (s.to_remote_status(), s.busy_project, s.other_solvers,
+                   s.other_solver_projects)
         if current != _last_tick_status[0]:
             _last_tick_status[0] = current
             from .utils import redraw_all_areas

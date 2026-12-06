@@ -46,6 +46,10 @@ PLATFORMS = ("darwin", "win32", "linux")
 # The rig's own server must be the GPU build for a CPU selection to be the
 # mismatch, which a real-backend host provides. Nothing here runs physics.
 BACKENDS = ("real",)
+# Subtest A needs a CPU build beside the GPU one. Declared so a CI leg builds
+# the CPU backend only on a host whose share of the scenarios asks for it
+# (`runtests --list --needs-cpu-build`).
+NEEDS_CPU_BUILD = True
 
 
 _DRIVER_BODY = r"""

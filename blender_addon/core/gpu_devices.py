@@ -24,6 +24,8 @@ from __future__ import annotations
 import shlex
 from typing import NamedTuple
 
+from bpy.app.translations import pgettext_iface as iface_
+
 # Sentinel for "the add-on sets nothing", which leaves whatever the solver host
 # already puts in the server's environment. It is the default.
 AUTOMATIC = -1
@@ -85,10 +87,10 @@ def parse_nvidia_smi_devices(text: str) -> list[GpuDevice]:
             GpuDevice(index=index, name=parts[2].strip(), uuid=parts[1].strip())
         )
     if not devices:
-        raise GpuProbeError(
+        raise GpuProbeError(iface_(
             "nvidia-smi listed no CUDA device. An NVIDIA GPU is required to "
             "run the solver."
-        )
+        ))
     return devices
 
 
@@ -287,6 +289,6 @@ def validate_selection(index: int, uuid: str = "") -> None:
         return
     present = ", ".join(f"{d.index} ({d.name})" for d in devices)
     wanted = f"GPU {index}" if not uuid else f"GPU {index} ({uuid})"
-    raise ValueError(
-        f"{wanted} is not present on the solver host. Detected: {present}."
-    )
+    raise ValueError(iface_(
+        "{gpu} is not present on the solver host. Detected: {present}."
+    ).format(gpu=wanted, present=present))

@@ -68,6 +68,9 @@ CATEGORIES: tuple[tuple[str, str], ...] = (
     ("console", "Console"),
     ("debug", "Debug"),
     ("blender", "Blender"),
+    ("examples", "Examples"),
+    ("jupyter", "JupyterLab"),
+    ("material_keyframes", "Material keyframes"),
 )
 
 

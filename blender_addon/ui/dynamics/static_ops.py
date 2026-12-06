@@ -9,7 +9,7 @@ import bpy  # pyright: ignore
 from bpy.types import Operator  # pyright: ignore
 
 from ...models.enum_props import EnumProperty
-from bpy.app.translations import pgettext_iface as iface_, pgettext_tip as tip_  # pyright: ignore
+from bpy.app.translations import pgettext_iface as iface_  # pyright: ignore
 
 from ...core.utils import has_transform_fcurves, redraw_all_areas
 from ...models.collection_utils import safe_update_index

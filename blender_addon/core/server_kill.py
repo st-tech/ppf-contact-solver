@@ -26,7 +26,7 @@ from __future__ import annotations
 import os
 import subprocess
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 # The server binary's name, which is unique to this project. Both kills below
 # match it with ``-f``, against the whole command line, and the remote one

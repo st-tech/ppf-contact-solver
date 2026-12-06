@@ -24,13 +24,12 @@ import bpy  # pyright: ignore
 import numpy as np
 
 from bpy.types import Operator  # pyright: ignore
-from bpy.app.translations import pgettext_iface as iface_, pgettext_tip as tip_
+from bpy.app.translations import pgettext_iface as iface_
 
 from ...core.pc2 import (
     display_only_modifier_names,
     remove_static_deform_pc2,
     resume_mesh_cache_display,
-    static_deform_pc2_key,
     suspend_mesh_cache_display,
     write_static_deform_pc2,
 )
@@ -40,7 +39,8 @@ from ...core.utils import (
     is_deforming_static_object,
     redraw_all_areas,
 )
-from .utils import get_group_from_index
+from .utils import get_group_from_index, unregister_classes
+from ...core.availability import refuse_when_unavailable
 
 
 # ---------------------------------------------------------------------------
@@ -85,6 +85,63 @@ def _reset_job() -> None:
 def is_capture_running() -> bool:
     """True while a Capture Deformation job is in flight."""
     return bool(_capture_job.get("active"))
+
+
+def capture_refusal(kind: str) -> str:
+    """Why a job of *kind* ("STATIC" or "PIN" capture, or "BAKE") cannot
+    start because a job is running, or "" when no running job stands in its
+    way.
+
+    A static capture, a pin capture and a bake all step the scene's current
+    frame and read the depsgraph, so a capture never starts beside any of
+    them; Re-capture All runs through the same two capture jobs. A bake
+    never starts beside a capture either: it deletes the deformers above
+    each baked object's solver cache, and a capture still walking the
+    timeline would record the undeformed mesh from then on. The capture and
+    bake buttons' polls and the start functions read this one function, so
+    a button is greyed out exactly when pressing it would be refused.
+    """
+    from .bake_ops import is_bake_running
+    from .pin_capture_ops import is_pin_capture_running
+
+    static_running = is_capture_running()
+    pin_running = is_pin_capture_running()
+    if kind == "BAKE":
+        if is_bake_running():
+            return iface_("Another bake job is in progress")
+    elif static_running if kind == "STATIC" else pin_running:
+        return iface_("Another Capture Deformation job is in progress")
+    if pin_running:
+        return iface_("Pin-deformation capture is in progress; wait for it to finish")
+    if static_running:
+        return iface_("Static-collider capture is in progress; wait for it to finish")
+    if is_bake_running():
+        return iface_("A bake is in progress; wait for it to finish")
+    return ""
+
+
+def show_suspended_caches_for_save(shown: bool) -> None:
+    """Show (*shown*) or hide again the ContactSolverCache modifiers a
+    running capture has hidden.
+
+    The panel stays live while a capture runs, so the file can be saved
+    mid-job. The save brackets its write with ``True`` then ``False``: the
+    file records each modifier as it was before the capture, and the job
+    goes on sampling the deformers alone.
+    """
+    from ...core.uuid_registry import get_object_by_uuid
+    from .pin_capture_ops import _capture_job as pin_job
+
+    for job in (_capture_job, pin_job):
+        for uid, prior in job.get("suspended_caches", {}).items():
+            # None: the capture hid nothing on this object.
+            if prior is None:
+                continue
+            obj = get_object_by_uuid(uid)
+            if shown:
+                resume_mesh_cache_display(obj, prior)
+            else:
+                suspend_mesh_cache_display(obj)
 
 
 def capture_progress_snapshot() -> tuple[int, int, str, int]:
@@ -198,11 +255,10 @@ def _sim_frame_count(scene) -> int | None:
     available yet (during register / fresh load_post), so callers can
     fall back.
     """
-    try:
-        from ...models.groups import get_addon_data
-        return int(get_addon_data(scene).state.frame_count)
-    except Exception:
+    from ...models.groups import get_addon_data, has_addon_data
+    if not has_addon_data(scene):
         return None
+    return int(get_addon_data(scene).state.frame_count)
 
 
 def _effective_frame_range(scene, obj) -> tuple[int, int, str]:
@@ -351,15 +407,9 @@ def _process_one_frame(context, depsgraph, entry, frame: int) -> tuple[bool, str
 
 
 def _start_job(context, entries: list) -> tuple[bool, str]:
-    if _capture_job["active"]:
-        return False, iface_("Another Capture Deformation job is in progress")
-    # Refuse to start if a pin-deformation capture is in flight: the two
-    # share the depsgraph + frame_set side effects and would corrupt each
-    # other's running frame cursor (mirrors the symmetric guard in
-    # pin_capture_ops._start_job).
-    from .pin_capture_ops import is_pin_capture_running as _pin_running
-    if _pin_running():
-        return False, iface_("Pin-deformation capture is in progress; wait for it to finish")
+    refusal = capture_refusal("STATIC")
+    if refusal:
+        return False, refusal
     if not entries:
         return False, iface_("No deforming STATIC objects to capture")
     scene = context.scene
@@ -556,6 +606,7 @@ class _ModalCaptureBase:
 # ---------------------------------------------------------------------------
 
 
+@refuse_when_unavailable
 class OBJECT_OT_CaptureStaticDeformation(_ModalCaptureBase, Operator):
     """Sample this object's depsgraph-evaluated mesh per frame and
     store it as a static-deform cache the solver consumes as kinematic
@@ -569,7 +620,11 @@ class OBJECT_OT_CaptureStaticDeformation(_ModalCaptureBase, Operator):
 
     @classmethod
     def poll(cls, context):
-        return not _capture_job["active"]
+        refusal = capture_refusal("STATIC")
+        if refusal:
+            cls.poll_message_set(refusal)
+            return False
+        return True
 
     def _build_entries_for(self, context) -> list:
         scene = context.scene
@@ -594,6 +649,7 @@ class OBJECT_OT_CaptureStaticDeformation(_ModalCaptureBase, Operator):
 # ---------------------------------------------------------------------------
 
 
+@refuse_when_unavailable
 class OBJECT_OT_ClearStaticDeformation(Operator):
     """Delete this object's static-deform cache (PC2 file + in-memory copy)"""
 
@@ -637,6 +693,7 @@ class OBJECT_OT_ClearStaticDeformation(Operator):
 # ---------------------------------------------------------------------------
 
 
+@refuse_when_unavailable
 class SOLVER_OT_CaptureAbort(Operator):
     """Abort the running Capture Deformation job"""
 
@@ -887,5 +944,4 @@ def register():
 
 
 def unregister():
-    for cls in reversed(classes):
-        bpy.utils.unregister_class(cls)
+    unregister_classes(classes)

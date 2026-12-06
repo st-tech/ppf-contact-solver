@@ -14,9 +14,10 @@
 # TWO ERAS ARE SERVED FROM ONE ENDPOINT. Protocol version 2026-07-28 is
 # stateless: a request carries its own version, client capabilities and client
 # identity in ``params._meta``, and there is no handshake and no session.
-# Version 2025-06-18 opens with an ``initialize`` request and carries an
-# ``Mcp-Session-Id`` on every later request. A request selects its era by its
-# own shape (see ``era_of_request``), so one server answers both.
+# Versions 2025-11-25 and 2025-06-18 open with an ``initialize`` request, which
+# negotiates one of them, and carry an ``Mcp-Session-Id`` on every later
+# request. A request selects its era by its own shape (see
+# ``era_of_request``), so one server answers both.
 
 from __future__ import annotations
 
@@ -24,16 +25,24 @@ import base64
 import binascii
 
 from typing import Any
+from urllib.parse import urlsplit
 
 # ---------------------------------------------------------------- versions
 
 LATEST_PROTOCOL_VERSION = "2026-07-28"
-LEGACY_PROTOCOL_VERSION = "2025-06-18"
+
+# The initialize-era revisions this server negotiates, newest first. An
+# `initialize` naming one of them is answered with that same version; one
+# naming anything else is answered with the newest, which is what version
+# negotiation in those revisions requires. 2025-11-25 is the last revision of
+# that era.
+LEGACY_PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18")
+LEGACY_PROTOCOL_VERSION = LEGACY_PROTOCOL_VERSIONS[0]
 
 # Ordered newest first. Every version this server answers in some era, which is
-# what `server/discover` reports: a dual-era client may pick either, and reaches
-# the legacy one through the `initialize` handshake rather than through `_meta`.
-SUPPORTED_PROTOCOL_VERSIONS = (LATEST_PROTOCOL_VERSION, LEGACY_PROTOCOL_VERSION)
+# what `server/discover` reports: a dual-era client may pick any, and reaches
+# a legacy one through the `initialize` handshake rather than through `_meta`.
+SUPPORTED_PROTOCOL_VERSIONS = (LATEST_PROTOCOL_VERSION, *LEGACY_PROTOCOL_VERSIONS)
 
 # The versions a STATELESS request may declare in its `_meta`. A legacy version
 # is deliberately absent: `_meta` does not exist in that revision, so a request
@@ -60,9 +69,8 @@ SERVER_VERSION = "0.1.0"
 
 META_PROTOCOL_VERSION = "io.modelcontextprotocol/protocolVersion"
 META_CLIENT_CAPABILITIES = "io.modelcontextprotocol/clientCapabilities"
-META_CLIENT_INFO = "io.modelcontextprotocol/clientInfo"
-META_LOG_LEVEL = "io.modelcontextprotocol/logLevel"
 META_SERVER_INFO = "io.modelcontextprotocol/serverInfo"
+META_SUBSCRIPTION_ID = "io.modelcontextprotocol/subscriptionId"
 
 
 # ----------------------------------------------------------- error codes
@@ -78,6 +86,11 @@ INTERNAL_ERROR = -32603
 HEADER_MISMATCH = -32020
 MISSING_REQUIRED_CLIENT_CAPABILITY = -32021
 UNSUPPORTED_PROTOCOL_VERSION = -32022
+
+# Resource not found in the initialize era. 2026-07-28 retired it in favour of
+# -32602 and forbids emitting it, so it is only ever sent on a legacy session,
+# whose revision still defines it.
+LEGACY_RESOURCE_NOT_FOUND = -32002
 
 # The HTTP status that must accompany each JSON-RPC error class. A client
 # distinguishes an unimplemented method on a live MCP endpoint (404 with a
@@ -95,8 +108,31 @@ _STATUS_FOR_CODE = {
 }
 
 
-def http_status_for_error(code: int) -> int:
-    """HTTP status that carries JSON-RPC error *code* on this transport."""
+# The codes that say the HTTP message itself was unusable, before any method
+# ran: an unparseable body, or an envelope that is not one request.
+_TRANSPORT_CODES = (PARSE_ERROR, INVALID_REQUEST)
+
+
+def http_status_for_error(
+    code: int, era: str | None = None, *, override: int | None = None
+) -> int:
+    """HTTP status that carries JSON-RPC error *code* on this transport.
+
+    2026-07-28 assigns every error class its own status. The initialize era
+    assigns none to a JSON-RPC error answering a well-formed request: its
+    revisions name statuses only for transport failures (a missing or ended
+    session, an unsupported version header, a body that is not one request),
+    and a client of that era treats any other non-2xx answer as the transport
+    failing rather than as the method's error. So on a legacy session a
+    method's error travels with 200, and only the transport codes keep 400.
+
+    *override* is the status a transport failure fixed when it was raised,
+    such as 404 for a session that has ended.
+    """
+    if override is not None:
+        return override
+    if era == ERA_LEGACY and code not in _TRANSPORT_CODES:
+        return 200
     return _STATUS_FOR_CODE.get(code, 400)
 
 
@@ -108,13 +144,24 @@ class ProtocolError(Exception):
     this is the only way to fail a request: a handler never returns a
     half-formed envelope, and no failure reaches the client as a successful
     result.
+
+    ``http_status`` is set only by a transport failure whose status the
+    revision fixes regardless of code; otherwise the code decides.
     """
 
-    def __init__(self, code: int, message: str, data: Any = None):
+    def __init__(
+        self,
+        code: int,
+        message: str,
+        data: Any = None,
+        *,
+        http_status: int | None = None,
+    ):
         super().__init__(message)
         self.code = code
         self.message = message
         self.data = data
+        self.http_status = http_status
 
 
 # ------------------------------------------------------- result envelopes
@@ -381,9 +428,29 @@ def era_of_request(message: dict[str, Any], headers: dict[str, str]) -> str:
     if request_meta(message).get(META_PROTOCOL_VERSION) is not None:
         return ERA_MODERN
     for key, value in headers.items():
-        if key.lower() == "mcp-protocol-version" and value >= MODERN_ERA_FLOOR:
+        if (
+            key.lower() == "mcp-protocol-version"
+            and _is_version_string(value)
+            and value >= MODERN_ERA_FLOOR
+        ):
             return ERA_MODERN
     return ERA_LEGACY
+
+
+def _is_version_string(value: str) -> bool:
+    """True for a date-stamped revision name such as ``2026-07-28``.
+
+    Only such a name orders correctly under string comparison. Anything else
+    in the header (a typo, a word) would compare above the floor merely
+    because a letter sorts after a digit, and be served as a modern request
+    missing its metadata instead of being refused as the bad version it is.
+    """
+    parts = value.split("-")
+    return (
+        len(parts) == 3
+        and [len(part) for part in parts] == [4, 2, 2]
+        and all(part.isascii() and part.isdigit() for part in parts)
+    )
 
 
 def validate_modern_meta(meta: dict[str, Any]) -> None:
@@ -430,3 +497,158 @@ def reject_unknown_cursor(params: dict[str, Any]) -> None:
             "Invalid cursor: this server returns every list in a single page "
             "and issues no pagination cursors",
         )
+
+
+# ------------------------------------------------------- initialize era
+
+
+def negotiate_legacy_version(requested: Any) -> str:
+    """The protocol version an ``initialize`` naming *requested* is answered with.
+
+    A version this server serves in the initialize era is echoed back, as the
+    revision requires; any other is answered with the newest such version, and
+    a client that cannot speak it is expected to disconnect.
+    """
+    if requested in LEGACY_PROTOCOL_VERSIONS:
+        return requested
+    return LEGACY_PROTOCOL_VERSION
+
+
+def validate_initialize_params(params: dict[str, Any]) -> None:
+    """Check the members an ``initialize`` request is required to carry.
+
+    The handshake cannot negotiate without the client's version, and the
+    revisions require its capabilities and identity alongside it. A request
+    missing any of the three is malformed, so it mints no session.
+    """
+    version = params.get("protocolVersion")
+    if not isinstance(version, str) or not version:
+        raise ProtocolError(
+            INVALID_PARAMS,
+            "initialize requires params.protocolVersion, a non-empty string",
+        )
+    for member in ("capabilities", "clientInfo"):
+        if not isinstance(params.get(member), dict):
+            raise ProtocolError(
+                INVALID_PARAMS, f"initialize requires params.{member}, an object"
+            )
+
+
+def validate_legacy_version_header(headers: dict[str, str]) -> None:
+    """Refuse an initialize-era request whose version header names no served version.
+
+    The header is optional in that era, since the session already fixes the
+    version, but a value that is present and not a version this server
+    negotiates must be answered 400, which INVALID_REQUEST carries on every
+    session.
+    """
+    for key, value in headers.items():
+        if key.lower() == "mcp-protocol-version":
+            if value not in LEGACY_PROTOCOL_VERSIONS:
+                raise ProtocolError(
+                    INVALID_REQUEST,
+                    f"Unsupported MCP-Protocol-Version header {value!r}: a "
+                    "session opened with initialize speaks one of "
+                    f"{', '.join(LEGACY_PROTOCOL_VERSIONS)}",
+                    {
+                        "supported": list(LEGACY_PROTOCOL_VERSIONS),
+                        "requested": value,
+                    },
+                )
+            return
+
+
+# ------------------------------------------------------ method errors
+
+
+def resource_not_found(uri: str, *, era: str) -> ProtocolError:
+    """The error for a ``resources/read`` of a URI this server does not serve.
+
+    The code is the one the client's revision defines: -32602 in 2026-07-28,
+    which forbids -32002, and -32002 in the initialize era, which defines it.
+    """
+    code = LEGACY_RESOURCE_NOT_FOUND if era == ERA_LEGACY else INVALID_PARAMS
+    return ProtocolError(code, f"Resource not found: {uri}", {"uri": uri})
+
+
+def validate_input_response_params(params: dict[str, Any]) -> None:
+    """Check the multi round-trip members of a retried request, if present.
+
+    This server never answers with an InputRequiredResult, so it has nothing
+    to read from them and ignores what they carry. Their types are still part
+    of the request schema, and one of the wrong type is a malformed request.
+    """
+    if "inputResponses" in params and not isinstance(params["inputResponses"], dict):
+        raise ProtocolError(INVALID_PARAMS, "'inputResponses' must be an object")
+    if "requestState" in params and not isinstance(params["requestState"], str):
+        raise ProtocolError(INVALID_PARAMS, "'requestState' must be a string")
+
+
+# The boolean members of a `subscriptions/listen` notification filter.
+_LISTEN_FLAGS = ("toolsListChanged", "promptsListChanged", "resourcesListChanged")
+
+
+def validate_listen_filter(params: dict[str, Any]) -> dict[str, Any]:
+    """Return the notification filter of a ``subscriptions/listen`` request.
+
+    The filter is required, and each member it names has a fixed type. A
+    filter that breaks either rule is a malformed request rather than an
+    empty subscription, which would acknowledge a stream the client did not
+    ask for.
+    """
+    notifications = params.get("notifications")
+    if not isinstance(notifications, dict):
+        raise ProtocolError(
+            INVALID_PARAMS,
+            "subscriptions/listen requires params.notifications, an object",
+        )
+    for flag in _LISTEN_FLAGS:
+        if flag in notifications and not isinstance(notifications[flag], bool):
+            raise ProtocolError(
+                INVALID_PARAMS, f"notifications.{flag} must be a boolean"
+            )
+    uris = notifications.get("resourceSubscriptions")
+    if uris is not None and not (
+        isinstance(uris, list) and all(isinstance(uri, str) for uri in uris)
+    ):
+        raise ProtocolError(
+            INVALID_PARAMS,
+            "notifications.resourceSubscriptions must be an array of strings",
+        )
+    return notifications
+
+
+# ------------------------------------------------------------- hosts
+
+# The names a request to this server may carry in Host or Origin. The server
+# binds to localhost only, so a request naming any other host reached it
+# through a name the attacker controls: a DNS-rebinding page resolves its own
+# domain to 127.0.0.1, and the browser then sends that domain in both headers.
+_LOOPBACK_NAMES = ("localhost", "127.0.0.1", "::1")
+
+
+def is_loopback_authority(authority: str) -> bool:
+    """True when a Host header value names this machine's loopback interface.
+
+    The port is not compared: only a client that already reached the bound
+    port can send the header at all.
+    """
+    if not authority:
+        return False
+    try:
+        host = urlsplit("//" + authority).hostname or ""
+    except ValueError:
+        return False
+    return host.lower() in _LOOPBACK_NAMES
+
+
+def is_loopback_origin(origin: str) -> bool:
+    """True when an Origin header value is a page served from loopback.
+
+    An empty, unparseable or opaque origin (``null``, ``file://``) is not.
+    """
+    try:
+        host = urlsplit(origin).hostname or ""
+    except ValueError:
+        return False
+    return host.lower() in _LOOPBACK_NAMES

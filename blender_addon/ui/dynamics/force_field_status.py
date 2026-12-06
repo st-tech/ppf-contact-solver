@@ -260,13 +260,6 @@ def header_extent(header: dict, names: list[str]):
     return tuple(b - a + 1 for a, b in zip(lo, hi))
 
 
-def _fluid_domain_modifier(obj):
-    for mod in getattr(obj, "modifiers", ()):
-        if mod.type == "FLUID" and mod.fluid_type == "DOMAIN":
-            return mod
-    return None
-
-
 def fluid_info(obj, scene, state, depsgraph) -> dict | None:
     """What the panel, MCP and the Python API say about a Fluid Flow field's
     source at the current frame, from metadata only; None for another type.
@@ -365,7 +358,7 @@ def fluid_info(obj, scene, state, depsgraph) -> dict | None:
         else:
             info["note"] = why
     else:
-        original_mod = _fluid_domain_modifier(src)
+        original_mod = ff._fluid_domain_modifier(src)
         if original_mod is None:
             return info
         original = original_mod.domain_settings
@@ -376,7 +369,7 @@ def fluid_info(obj, scene, state, depsgraph) -> dict | None:
                                   int(original.cache_frame_end)])
         # The evaluated copy holds the grid and its resolution (measured: the
         # original's read empty), as Transfer reads them.
-        domain_mod = _fluid_domain_modifier(evaluated)
+        domain_mod = ff._fluid_domain_modifier(evaluated)
         domain = None if domain_mod is None else domain_mod.domain_settings
         n = (0, 0, 0) if domain is None else tuple(int(v) for v in domain.domain_resolution)
         if math.prod(n) > 0:

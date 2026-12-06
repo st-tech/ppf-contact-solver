@@ -36,6 +36,15 @@
 #   three links builds five objects fewer than at its default eight).
 #   `current_target`: Populate with Current Scene builds into the current
 #   scene and makes no new one.
+#   `backend_untouched`: with the Backend Communicator's fields set away from
+#   their defaults (connection type, host, port, project name, debug options,
+#   log path), Populate leaves every one of them as it was: a NEW scene shows
+#   the same values as the scene it was made from, which itself is unchanged,
+#   and a CURRENT scene keeps its own. It makes no populate of its own: it
+#   is read off `param_applies` and `current_target`. The scene's records of the backend's
+#   state stay too: the session id in both, and what the last transfer sent
+#   in the scene that sent it (a NEW scene has sent nothing, so its own
+#   transfer records start empty).
 
 from __future__ import annotations
 
@@ -124,6 +133,55 @@ def _drop_scene(scene, keep):
     bpy.data.scenes.remove(scene)
 
 
+def _backend(scene):
+    # Every backend setting the scene stores, as plain values.
+    root = dh.groups.get_addon_data(scene)
+    out = {}
+    for prop in root.ssh_state.bl_rna.properties:
+        if prop.identifier not in ("rna_type", "name"):
+            out["ssh." + prop.identifier] = getattr(root.ssh_state, prop.identifier)
+    for name in sorted(st.BACKEND_STATE_PROPS | st.BACKEND_RECORD_PROPS):
+        out["state." + name] = getattr(root.state, name)
+    return out
+
+
+def _set_backend(scene):
+    root = dh.groups.get_addon_data(scene)
+    root.ssh_state.server_type = "CUSTOM"
+    root.ssh_state.host = "backend.example"
+    root.ssh_state.port = 2222
+    root.ssh_state.username = "artist"
+    root.ssh_state.ssh_remote_path = "/opt/solver"
+    root.state.project_name = "kept-project"
+    root.state.debug_mode = True
+    root.state.data_size = 7
+    root.state.max_console_lines = 123
+    root.state.log_file_path = "/tmp/kept.log"
+    root.state.show_connection = not root.state.show_connection
+    root.state.last_session_id = "kept-session"
+    root.state.set_mesh_hash({"marker": "sent"})
+    root.state.set_pending_mesh_hash({"marker": "in flight"})
+    root.state.transfer_world_json = '{"kept": [1.0]}'
+    root.state.set_pending_transfer_world({"kept": [2.0]})
+
+
+def _backend_report(work, defaults, want, populated):
+    got = _backend(populated)
+    if populated != work:
+        # A new scene's own transfer records start empty.
+        for name in st.BACKEND_RECORD_PROPS - {"last_session_id"}:
+            if got["state." + name] == defaults["state." + name]:
+                got["state." + name] = want["state." + name]
+    return {
+        "populated": populated.name,
+        "set_away_from_default": sorted(k for k in want if want[k] != defaults[k]),
+        "changed_in_populated": {k: [repr(want[k]), repr(got[k])]
+                                 for k in want if got[k] != want[k]},
+        "changed_in_source": {k: [repr(want[k]), repr(v)]
+                              for k, v in _backend(work).items() if v != want[k]},
+    }
+
+
 def _populate(key, target="NEW", overrides=None):
     state = ex.get_state(bpy.context)
     state.example = key
@@ -152,6 +210,7 @@ try:
                                   fromlist=["get_object_by_uuid"])
     ex = __import__(pkg + ".ui.examples", fromlist=["get_state"])
     cat = __import__(pkg + ".core.example_catalog", fromlist=["read_catalog"])
+    st = __import__(pkg + ".ui.state", fromlist=["BACKEND_STATE_PROPS"])
     window = bpy.context.window_manager.windows[0]
     base = window.scene
 
@@ -315,16 +374,26 @@ try:
             "error": f"{type(exc).__name__}: {exc}",
             "traceback": traceback.format_exc()[-1500:]})
 
-    # param_applies
+    # param_applies. Pressed in a scene whose backend fields are set, so
+    # `backend_untouched` reads the NEW target off these same populates.
+    backend_seen = {}
     try:
         counts = {}
+        work = bpy.data.scenes.new("examples-param-applies")
+        window.scene = work
+        defaults = _backend(work)
+        _set_backend(work)
+        want = _backend(work)
         for n_links in (None, 3):
+            window.scene = work
             before_scenes = set(bpy.data.scenes.keys())
             outcome = _populate("pdrd_chain", "NEW",
                                 {"n_links": n_links} if n_links else None)
             scene = bpy.data.scenes[(set(bpy.data.scenes.keys()) - before_scenes).pop()]
             counts[str(n_links or "default")] = (sorted(outcome), len(scene.objects))
-            _drop_scene(scene, base)
+            backend_seen["NEW"] = _backend_report(work, defaults, want, scene)
+            _drop_scene(scene, work)
+        _drop_scene(work, base)
         dh.record("param_applies",
                   counts["default"][1] - counts["3"][1] == 5, {"counts": counts})
     except Exception as exc:
@@ -336,8 +405,12 @@ try:
     try:
         work = bpy.data.scenes.new("examples-current-target")
         window.scene = work
+        defaults = _backend(work)
+        _set_backend(work)
+        want = _backend(work)
         before_scenes = set(bpy.data.scenes.keys())
         outcome = _populate("pdrd_chain", "CURRENT")
+        backend_seen["CURRENT"] = _backend_report(work, defaults, want, work)
         groups = _group_report(work)
         ok = (outcome == {"FINISHED"} and set(bpy.data.scenes.keys()) == before_scenes
               and window.scene == work and len(work.objects) > 0 and bool(groups))
@@ -351,6 +424,12 @@ try:
         dh.record("current_target", False, {
             "error": f"{type(exc).__name__}: {exc}",
             "traceback": traceback.format_exc()[-1500:]})
+
+    # backend_untouched: read off the populates the two checks above made.
+    dh.record("backend_untouched", sorted(backend_seen) == ["CURRENT", "NEW"] and all(
+        len(v["set_away_from_default"]) >= 16
+        and not v["changed_in_populated"] and not v["changed_in_source"]
+        for v in backend_seen.values()), backend_seen)
 except Exception as exc:
     result["errors"].append(f"{type(exc).__name__}: {exc}")
     result["errors"].append(traceback.format_exc())

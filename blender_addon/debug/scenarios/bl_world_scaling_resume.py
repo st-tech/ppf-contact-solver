@@ -236,7 +236,7 @@ try:
         # frame count, which satisfies frame >= 1. The label is
         # trustworthy here: at most one status poll is in flight (the
         # effect runner has a single I/O worker and serves commands ahead
-        # of polls), against a 3-deep starting_poll_guard that rewrites a
+        # of polls), and the starting_poll_guard rewrites every
         # pre-start READY back to STARTING with frame 0.
         if s.solver.name in ("READY", "RESUMABLE", "FAILED"):
             raise RuntimeError(

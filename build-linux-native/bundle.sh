@@ -551,6 +551,15 @@ STDLIB="$("$PKG_PY" -c 'import sysconfig; print(sysconfig.get_paths()["stdlib"])
 SITE="$("$PKG_PY" -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')" || die \
     "the bundled interpreter could not report its site-packages path"
 [ -d "$STDLIB" ] || die "the interpreter reports a stdlib at $STDLIB, which is not there"
+
+# EVERY interpreter of the distribution loads the frontend's disk guard before
+# anything else runs, not only the ones that import the frontend: the Jupyter
+# server, a kernel before its first import, a user's own script under the
+# bundled `python`. One line in site-packages (frontend/ppf_disk_guard.pth)
+# loads frontend/_disk_.py by path and installs its audit hook, which refuses
+# and records any write outside this folder. Nothing in a checkout loads it.
+cp "$PKG/frontend/ppf_disk_guard.pth" "$SITE/ppf_disk_guard.pth" || die \
+    "could not install the disk guard into $SITE"
 # The only prune, and the list is not to be extended: each further removal risks
 # an import failure that appears only on a user's machine. It also removes the
 # badsyntax_*.py files that would make compileall report a failure.
@@ -1032,6 +1041,17 @@ mkdir -p "$STATE" || die \
 #                        otherwise land in ~/.cache or ~/.config
 # NUMBA_CACHE_DIR        numba's compiled-function cache, which would otherwise
 #                        land beside the sources or under the home directory
+# TMPDIR, TEMP, TMP      the temporary directory, /tmp otherwise
+# XDG_*_HOME             whatever follows the XDG base directories, which would
+#                        otherwise land under ~/.cache, ~/.config and ~/.local
+# CUDA_CACHE_PATH        the NVIDIA driver's compute cache, ~/.nv otherwise
+#                        THESE AND EVERY OTHER LOCATION VARIABLE come from one
+#                        list, in the binaries (datamodel::app::TREE_ENV_DIRS),
+#                        which apply it to themselves; the server prints it with
+#                        every directory created, so a variable added there
+#                        reaches this launcher, and the Jupyter server it
+#                        starts, with no edit here. MPLCONFIGDIR and
+#                        NUMBA_CACHE_DIR, set above it, are kept as they are.
 # SSL_CERT_FILE          the CA bundle shipped here, for the examples that fetch
 #                        over HTTPS; the interpreter's OpenSSL is not guaranteed
 #                        to find every distribution's own store. A value the
@@ -1060,6 +1080,15 @@ fi
 mkdir -p "$JUPYTER_CONFIG_DIR" "$JUPYTER_DATA_DIR" "$JUPYTER_RUNTIME_DIR" \
     "$IPYTHONDIR" "$MPLCONFIGDIR" "$NUMBA_CACHE_DIR" || die \
     "could not create the state folders under $STATE"
+TREE_SERVER="$ROOT/target/cpu/release/ppf-cts-server"
+TREE_ENV="$("$TREE_SERVER" --tree-env)" || die \
+    "could not set up the folders this program keeps inside itself" \
+    "  $ROOT/cache/ppf-cts" \
+    "This program keeps its state inside its own folder, so it needs that" \
+    "folder to be writable and to have room."
+while IFS='=' read -r name value; do
+    [ -n "$name" ] && export "$name=$value"
+done <<< "$TREE_ENV"
 
 # `python` ends here, in the environment above and the caller's own directory.
 if [ "$RUN_PYTHON" -eq 1 ]; then

@@ -45,13 +45,15 @@ NEEDS_BLENDER = True
 #
 # 1000 ms, and the value is set by the span that must be LONG, not by the
 # 60 s gate. This scenario must catch the solve mid-flight, so the run
-# has to still be going when the poll loop looks; the scene is 20 frames at
-# 2 substeps, so the run lasts 40 delays while frame 1 arrives after 2. At
-# 100 ms that is a 4 s run, and the whole solve reached `finished.txt`
-# before `save_and_quit` was dispatched, which the gate reports as
-# `solver=FAILED` at frame 0 and reads like a stall. At 1000 ms frame 1
-# lands at 2 s, far inside the gate, and the run lasts 40 s, which is the
-# span that actually has to be long.
+# has to still be going when the poll loop looks; the scene is 10 frames
+# (the fewest Frame Count allows) of one step each, so the run lasts 10
+# delays while frame 1 arrives after 1. At 100 ms the whole solve reached
+# `finished.txt` before `save_and_quit` was dispatched, which the gate
+# reports as `solver=FAILED` at frame 0 and reads like a stall. At 1000 ms
+# frame 1 lands at about 2 s, far inside the gate, the save lands at frame
+# 1 or 2, and the run still has 8 delays to go. The frames after the save
+# are what the resume replays, so more of them would only make the scenario
+# slower.
 KNOBS = {"PPF_STEP_DELAY_MS": "1000"}
 
 # RUNS ON THE REAL BACKEND. What it needs is an observation window wide
@@ -73,8 +75,8 @@ SERVER_PORT = <<SERVER_PORT>>
 
 try:
     DELTA = 0.5
-    FRAME_COUNT = 20
-    FRAME_END = 18
+    FRAME_COUNT = 10
+    FRAME_END = 8
 
     dh = DriverHelpers(pkg, result)
     dh.log("setup_start")

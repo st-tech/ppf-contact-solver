@@ -1,0 +1,175 @@
+# File: addon_host_tests/_lost_server_reported_by_poll_.py
+# Code: Claude Code
+# Review: Ryoichi Ando (ryoichi.ando@zozo.com)
+# License: GPL-3.0-or-later
+#
+# A server that answered and then stopped answering is reported lost by the
+# background poll, not only by a user request.
+#
+# EffectRunner._do_query used to dispatch ServerLost only for a query that
+# carried a request. A background poll that got no answer stayed silent, so a
+# server that crashed, stopped on its idle timeout or was killed on the host
+# left the panel showing a run in progress (or a build being waited on) until
+# someone pressed a button that sends a request. A background poll now reports
+# it when the connection is REFUSED, which is what a server that is gone
+# does. The silence is kept for a server that has never answered (``server``
+# not RUNNING), since one still booting must not trip a lost-server reset,
+# and for a live server that accepted the connection and stalled past the
+# channel timeout, which it does while finalizing a run.
+#
+# Covers, with the real runner and the real query channel code against a
+# stand-in engine and a stand-in channel:
+#   * a refused background poll of a server seen RUNNING dispatches
+#     ServerLost;
+#   * a stalled background poll of a server seen RUNNING dispatches nothing;
+#   * a failed background poll of a server not yet answering dispatches
+#     nothing, refused or stalled;
+#   * a refused request dispatches ServerLost; a request a live server
+#     stalls on dispatches ErrorOccurred, which ends the operation with an
+#     error and keeps the server state (it used to report ServerLost too,
+#     blanking a healthy server's panel);
+#   * Terminate whose follow-up poll stalls dispatches ErrorOccurred, not
+#     the empty response that reads as a server gone;
+#   * a poll that is answered dispatches ServerPolled, and a refusal after an
+#     answer is still reported (the record of the last failure is reset);
+#   * ServerLost from a running solver leaves no run shown in progress.
+
+from __future__ import annotations
+
+import json
+import socket
+
+import pytest
+
+from conftest import load_addon_module
+
+
+@pytest.fixture(scope="module")
+def mods():
+    return (load_addon_module("core.state"), load_addon_module("core.events"),
+            load_addon_module("core.transitions"),
+            load_addon_module("core.effect_runner"),
+            load_addon_module("core.backends"))
+
+
+class Channel:
+    """A query channel that answers, or accepts and then never answers."""
+
+    def __init__(self, answers: bool):
+        self.answers = answers
+        self.reply = [json.dumps({"status": "ok"}).encode(), b""]
+
+    def settimeout(self, _seconds):
+        pass
+
+    def sendall(self, _data):
+        pass
+
+    def send(self, data):
+        return len(data)
+
+    def recv(self, _n):
+        if not self.answers:
+            raise socket.timeout("timed out")
+        return self.reply.pop(0)
+
+    def close(self):
+        pass
+
+
+class Backend:
+    """The real query code over a stand-in channel."""
+
+    def __init__(self, backends, server):
+        self.backends = backends
+        self.server = server  # "answers", "refuses" or "stalls"
+
+    def open_channel(self):
+        if self.server == "refuses":
+            raise ConnectionRefusedError(111, "Connection refused")
+        return Channel(answers=self.server == "answers")
+
+    def query(self, request, project, chunk):
+        return self.backends._query_via_channel(self.open_channel, request,
+                                                project, chunk)
+
+
+def dispatched(mods, server, behaviour, request, terminate=False):
+    state, _, _, runner_mod, backends = mods
+
+    class Engine:
+        def __init__(self):
+            self.state = state.AppState(phase=state.Phase.ONLINE, server=server,
+                                        remote_root="/r")
+            self.sent = []
+
+        def dispatch(self, event):
+            self.sent.append(type(event).__name__)
+
+    engine = Engine()
+    runner = runner_mod.EffectRunner(engine)
+    runner.stop()  # no ping thread or worker: _do_query is called directly
+    runner._backend = Backend(backends, behaviour)
+    runner._project_name = "p"
+    if terminate:
+        runner._do_terminate()
+    else:
+        runner._do_query(request)
+    return engine.sent
+
+
+@pytest.mark.parametrize("server, behaviour, request_, expected", [
+    ("RUNNING", "refuses", None, ["ServerLost"]),
+    ("RUNNING", "stalls", None, []),
+    ("UNKNOWN", "refuses", None, []),
+    ("UNKNOWN", "stalls", None, []),
+    ("RUNNING", "refuses", {"request": "delete"}, ["ServerLost"]),
+    ("RUNNING", "stalls", {"request": "delete"}, ["ErrorOccurred"]),
+    ("UNKNOWN", "refuses", {"request": "delete"}, ["ServerLost"]),
+    ("UNKNOWN", "stalls", {"request": "delete"}, ["ErrorOccurred"]),
+])
+def test_an_unanswered_query(mods, server, behaviour, request_, expected):
+    state = mods[0]
+    assert dispatched(mods, getattr(state.Server, server), behaviour,
+                      request_) == expected
+
+
+def test_an_answered_poll_is_not_a_loss_and_resets_the_record(mods):
+    state = mods[0]
+    running = state.Server.RUNNING
+    assert dispatched(mods, running, "refuses", None) == ["ServerLost"]
+    assert dispatched(mods, running, "answers", None) == ["ServerPolled"]
+    assert dispatched(mods, running, "stalls", None) == []
+    assert dispatched(mods, running, "refuses", None) == ["ServerLost"]
+
+
+def test_a_lost_server_ends_the_shown_run(mods):
+    state, events, transitions, _, _ = mods
+    s = state.AppState(phase=state.Phase.ONLINE, server=state.Server.RUNNING,
+                       remote_root="/r", solver=state.Solver.RUNNING)
+    s, _ = transitions.transition(s, events.ServerLost())
+    assert s.server != state.Server.RUNNING
+    assert s.solver != state.Solver.RUNNING
+
+
+@pytest.mark.parametrize("behaviour, expected", [
+    ("answers", "ServerPolled"),
+    ("stalls", "ErrorOccurred"),
+    ("refuses", "ServerPolled"),  # the empty response: the server is gone
+])
+def test_terminate_reports_a_stall_as_a_failed_request(mods, behaviour, expected):
+    state = mods[0]
+    sent = dispatched(mods, state.Server.RUNNING, behaviour, None, terminate=True)
+    assert sent == [expected]
+
+
+def test_a_stalled_request_keeps_the_server(mods):
+    state, events, transitions, runner_mod, _ = mods
+    s = state.AppState(phase=state.Phase.ONLINE, server=state.Server.RUNNING,
+                       remote_root="/r", solver=state.Solver.RUNNING,
+                       activity=state.Activity.EXECUTING)
+    s, _ = transitions.transition(s, events.ErrorOccurred(
+        error=runner_mod._NO_ANSWER, source="query"))
+    assert s.server == state.Server.RUNNING
+    assert s.solver == state.Solver.RUNNING
+    assert s.activity == state.Activity.IDLE and s.error

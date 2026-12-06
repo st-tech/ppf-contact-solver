@@ -28,6 +28,10 @@
 #   B. object_mode_falls_back_to_base_mesh: after exiting edit mode
 #      the same call returns the post-flush mesh positions
 #      (Blender flushes BMesh to ``obj.data.vertices`` on tab-out).
+#   C. zero_weight_member_drawn_in_both_modes: a pin-group member with
+#      weight 0 is pinned by the encoder, so it gets a dot in Edit Mode
+#      as it does in Object Mode. Edit Mode used to test ``weight > 0``
+#      and dropped it.
 #
 # Pure UI scenario: no server, no solver, no transfer.
 
@@ -81,6 +85,7 @@ try:
     plane.name = "EditPlane"
     vg = plane.vertex_groups.new(name="OnePin")
     vg.add([0], 1.0, "REPLACE")
+    vg.add([3], 0.0, "REPLACE")
 
     cloth = solver_api.create_group("Cloth", "SHELL")
     cloth.add(plane.name)
@@ -159,6 +164,26 @@ try:
                 flushed_world_co.x, flushed_world_co.y, flushed_world_co.z,
             ],
         },
+    )
+
+    # ---- C: a weight-0 member is drawn in both modes ---------------
+    zero_world_co = plane.matrix_world @ plane.data.vertices[3].co
+
+    def has_dot(cos, at):
+        return any(all(abs(c[k] - at[k]) < 1e-4 for k in range(3)) for c in cos)
+
+    bpy.ops.object.mode_set(mode="EDIT")
+    depsgraph = bpy.context.evaluated_depsgraph_get()
+    edit_cos = [tuple(p[0]) for p in pins_mod._build_pin_data(bpy.context.scene, depsgraph)]
+    bpy.ops.object.mode_set(mode="OBJECT")
+    depsgraph = bpy.context.evaluated_depsgraph_get()
+    obj_cos = [tuple(p[0]) for p in pins_mod._build_pin_data(bpy.context.scene, depsgraph)]
+    record(
+        "C_zero_weight_member_drawn_in_both_modes",
+        has_dot(edit_cos, zero_world_co) and has_dot(obj_cos, zero_world_co)
+        and len(edit_cos) == len(obj_cos) == 2,
+        {"edit_cos": edit_cos, "obj_cos": obj_cos,
+         "zero_world_co": list(zero_world_co)},
     )
 
     log("checks=" + str(len(result["checks"])) + " done")

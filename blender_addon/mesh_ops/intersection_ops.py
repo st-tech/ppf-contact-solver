@@ -53,6 +53,7 @@ from ..core.utils import _may_move
 from ..core.uuid_registry import resolve_assigned, resolve_pin
 from ..models.groups import get_addon_data, iterate_active_object_groups
 from .cleaning_ops import find_surface_defects
+from ..core.availability import refuse_when_unavailable
 
 VOLUMETRIC_TYPES = ("SOLID", "PDRD")
 
@@ -300,6 +301,7 @@ def clearance_note(report: dict) -> str | None:
     ).format(percent=f"{100.0 * scale:.3g}")
 
 
+@refuse_when_unavailable
 class OBJECT_OT_ResolveIntersections(Operator):
     """Push apart SOLID and PDRD objects that start out overlapping, so
     Transfer accepts the scene. Each object moves as a rigid body, by the
@@ -352,6 +354,9 @@ class OBJECT_OT_ResolveIntersections(Operator):
 
     def execute(self, context):
         global _last_report
+        # The panel shows what the last press did: a press that is refused or
+        # fails leaves no earlier run's outcome behind it.
+        _last_report = None
         try:
             report, stopped = run_rigid(
                 context, selected_only=self.selected_only,

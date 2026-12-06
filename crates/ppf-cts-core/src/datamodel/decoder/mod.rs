@@ -110,10 +110,10 @@ mod tests {
         // on the host's git checkout.
         let tmp = tempfile::tempdir().unwrap();
         let git_dir = tmp.path().join(".git");
-        std::fs::create_dir_all(&git_dir).unwrap();
-        std::fs::write(git_dir.join("branch_name.txt"), "feature\n").unwrap();
+        ppf_cts_disk::create_dir_all(&git_dir).unwrap();
+        ppf_cts_disk::write(git_dir.join("branch_name.txt"), "feature\n").unwrap();
         let frontend = tmp.path().join("frontend").join("_decoder_.py");
-        std::fs::create_dir_all(frontend.parent().unwrap()).unwrap();
+        ppf_cts_disk::create_dir_all(frontend.parent().unwrap()).unwrap();
         let paths = blender_app_paths(&frontend, "myproj", Some(Path::new("/home/u")));
         assert_eq!(
             paths.data_dirpath,

@@ -19,6 +19,7 @@ name = "ppf-cts-server"
 path = "src/main.rs"
 
 [dependencies]
+ppf-cts-disk = { path = "../ppf-cts-disk", features = ["tokio"] }
 ppf-cts-core = { path = "../ppf-cts-core" }
 ppf-cts-formats = { path = "../ppf-cts-formats" }
 tokio.workspace = true
@@ -78,6 +79,9 @@ default = []
 # -p ppf-cts-server --features cpu` would have been an error, and a server built
 # alone would have named the wrong backend on every row it reports.
 cpu = ["ppf-cts-core/cpu"]
+# The boundary code the replay of the state machine's spec runs
+# (src/replay.rs): built only by that replay, never by the server.
+replay = []
 
 [lints]
 workspace = true

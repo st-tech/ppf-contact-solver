@@ -6,9 +6,6 @@ import time
 
 from .integration import get_integrated_handlers, initialize_integrated_system
 
-_get_integrated_handlers = get_integrated_handlers
-_initialize_integrated_system = initialize_integrated_system
-
 
 # MCP Task Processing System (keep existing task system)
 _mcp_task_queue = []
@@ -124,14 +121,19 @@ def process_mcp_tasks():
     with _mcp_lock:
         tasks_to_process = _mcp_task_queue[:]
         _mcp_task_queue.clear()
-        cancelled = set(_cancelled_tasks)
-    tasks_to_process = [t for t in tasks_to_process if t["id"] not in cancelled]
 
     # Process each task
     for task in tasks_to_process:
         task_id = task["id"]
         task_type = task["type"]
         args = task["args"]
+
+        # Taken off the queue with this batch but not started: a call
+        # cancelled while it waited behind an earlier one in the batch is
+        # still a call that has not run, so it must not run now.
+        with _mcp_lock:
+            if _cancelled_tasks.pop(task_id, None) is not None:
+                continue
 
         try:
             result = _execute_blender_task(task_type, args)
@@ -172,7 +174,7 @@ def process_mcp_tasks():
 
 def _execute_blender_task(task_type, args):
     """Execute a Blender task in the main thread where bpy access is safe."""
-    handlers = _get_integrated_handlers()
+    handlers = get_integrated_handlers()
     handler = handlers.get(task_type)
     if handler:
         return handler(args)
@@ -191,4 +193,4 @@ def clear_task_state():
 
 
 # Initialize the integrated system on module load
-_initialize_integrated_system()
+initialize_integrated_system()

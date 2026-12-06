@@ -28,6 +28,7 @@
 //! in range, the stack depth bounded on every path, every path returning) is
 //! what the kernel's termination and its fixed-size stack rest on.
 
+use ppf_cts_disk::PathExt as _;
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 
@@ -734,10 +735,10 @@ pub fn load(session: &str, n_vert: usize) -> Result<Option<ForceFieldData>, Stri
 /// [`load`], from the field directory itself.
 pub fn load_dir(dir: &Path, n_vert: usize) -> Result<Option<ForceFieldData>, String> {
     let manifest_path = dir.join(MANIFEST);
-    if !manifest_path.exists() {
+    if !manifest_path.disk_exists() {
         return Ok(None);
     }
-    let text = std::fs::read_to_string(&manifest_path)
+    let text = ppf_cts_disk::read_to_string(&manifest_path)
         .map_err(|e| format!("{}: {e}", manifest_path.display()))?;
     let manifest: Manifest = toml::from_str(&text)
         .map_err(|e| format!("{}: {e}", manifest_path.display()))?;
@@ -760,7 +761,9 @@ pub fn load_dir(dir: &Path, n_vert: usize) -> Result<Option<ForceFieldData>, Str
         }
         let code = read_u32(&dir.join(&entry.code))?;
         let constants = read_f32(&dir.join(&entry.constants))?;
-        let source = std::fs::read_to_string(dir.join(&entry.source)).unwrap_or_default();
+        let source_path = dir.join(&entry.source);
+        let source = ppf_cts_disk::read_to_string(&source_path)
+            .map_err(|e| format!("{}: {e}", source_path.display()))?;
         let script = Script { code, constants, source, target: entry.targets };
         verify_script(&script).map_err(|e| format!("{what}: {e}"))?;
         out.scripts.push(script);
@@ -824,7 +827,7 @@ pub fn load_dir(dir: &Path, n_vert: usize) -> Result<Option<ForceFieldData>, Str
 }
 
 fn read_bytes(path: &PathBuf) -> Result<Vec<u8>, String> {
-    std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))
+    ppf_cts_disk::read(path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 fn read_f32(path: &PathBuf) -> Result<Vec<f32>, String> {
@@ -857,7 +860,7 @@ fn read_u32(path: &PathBuf) -> Result<Vec<u32>, String> {
 /// How many four-byte little-endian words the file at `path` holds, from its
 /// length alone.
 fn word_count(path: &Path) -> Result<usize, String> {
-    let bytes = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?.len();
+    let bytes = ppf_cts_disk::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?.len();
     if bytes % 4 != 0 {
         return Err(format!("{}: {bytes} bytes is not a whole number of 4-byte words", path.display()));
     }
@@ -883,7 +886,7 @@ fn read_words_into<T: bytemuck::Pod + Default>(
     }
     out.clear();
     out.resize(words, T::default());
-    let mut file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut file = ppf_cts_disk::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
     file.read_exact(bytemuck::cast_slice_mut::<T, u8>(out))
         .map_err(|e| format!("{}: {e} reading {words} words", path.display()))?;
     // The files are little-endian, which is this host's order on every
@@ -1412,7 +1415,7 @@ pub(crate) mod test_session {
     /// Write `values` to `path` as little-endian words.
     pub(crate) fn write_words<T: bytemuck::Pod>(path: &Path, values: &[T]) {
         assert!(cfg!(target_endian = "little"), "the test files are written in host order");
-        std::fs::write(path, bytemuck::cast_slice::<T, u8>(values)).unwrap();
+        ppf_cts_disk::write(path, bytemuck::cast_slice::<T, u8>(values)).unwrap();
     }
 
     /// The `[[field]]` lines every test field starts with, and its origin
@@ -1430,7 +1433,7 @@ pub(crate) mod test_session {
     /// A field directory holding one Fluid Flow over `frames`.
     pub(crate) fn write_fluid(dir: &Path, frames: &[Frame], settings: &FluidSettings) {
         let mut manifest = field_header(dir, "fluid", &track_row(settings.strength, settings.flow));
-        std::fs::create_dir_all(dir.join("field-0-fluid")).unwrap();
+        ppf_cts_disk::create_dir_all(dir.join("field-0-fluid")).unwrap();
         let transform: Vec<f64> = frames.iter().flat_map(|f| f.transform).collect();
         write_words(&dir.join("field-0-fluid/transform.bin"), &transform);
         let (mut tables, mut bricks, mut resolution) = (Vec::new(), Vec::new(), Vec::new());
@@ -1454,7 +1457,7 @@ pub(crate) mod test_session {
             tables.join(", "),
             bricks.join(", ")
         );
-        std::fs::write(dir.join(MANIFEST), manifest).unwrap();
+        ppf_cts_disk::write(dir.join(MANIFEST), manifest).unwrap();
     }
 
     /// A field directory holding one RGB Texture over a 2 x 2 image, with
@@ -1467,7 +1470,7 @@ pub(crate) mod test_session {
              mode = \"rgb\"\nextension = \"extend\"\ninterpolation = true\n\
              object_coordinates = false\n{extra}"
         );
-        std::fs::write(dir.join(MANIFEST), manifest).unwrap();
+        ppf_cts_disk::write(dir.join(MANIFEST), manifest).unwrap();
     }
 }
 
@@ -1963,5 +1966,22 @@ mod tests {
         g.fluid = Some(fluid(1));
         assert!(verify_field(&g).unwrap_err().contains("only a fluid field"));
         assert!(record(FieldType::Fluid, 1).is_implicit());
+    }
+
+    /// A script whose source file is gone is refused, naming the file: the
+    /// source is shown in the solver's report and is no optional field.
+    #[test]
+    fn a_script_without_its_source_file_is_refused() {
+        use test_session::write_words;
+        let dir = tempfile::tempdir().unwrap();
+        write_words(&dir.path().join("script-0-code.bin"), &[0u32; 2]);
+        write_words(&dir.path().join("script-0-constants.bin"), &[0.0f32; 1]);
+        let manifest = format!(
+            "[[script]]\nversion = {SCRIPT_VERSION}\ncode = \"script-0-code.bin\"\n\
+             constants = \"script-0-constants.bin\"\nsource = \"script-0-source.txt\"\n"
+        );
+        ppf_cts_disk::write(dir.path().join(MANIFEST), manifest).unwrap();
+        let message = load_dir(dir.path(), 1).unwrap_err();
+        assert!(message.contains("script-0-source.txt"), "{message}");
     }
 }

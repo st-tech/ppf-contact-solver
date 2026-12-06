@@ -87,7 +87,6 @@ impl Default for HardwareInfo {
 #[derive(Debug, Clone)]
 pub struct EngineConfig {
     pub hardware: HardwareInfo,
-    pub git_branch: String,
     /// Monitor poll interval in milliseconds. Defaults to 250 (matches
     /// server/monitor.py's `0.25` second tick).
     pub monitor_interval_ms: u64,
@@ -133,7 +132,6 @@ impl Default for EngineConfig {
     fn default() -> Self {
         Self {
             hardware: HardwareInfo::default(),
-            git_branch: "unknown".into(),
             monitor_interval_ms: 250,
             solver_startup_grace_ms: 3000,
             accept_backoff_ms: 50,

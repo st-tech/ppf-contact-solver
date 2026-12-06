@@ -179,7 +179,12 @@ class _Solver:
         Collection, Script and every force field target list, merge
         pairs, invisible colliders, dynamic parameters, previously
         fetched frames, saved pin keyframes, and any residual
-        ``MESH_CACHE`` modifiers on mesh objects.
+        ``MESH_CACHE`` modifiers on mesh objects. The backend stays as
+        it is: the connection and its state, the project name, the
+        Backend Communicator, MCP and JupyterLab panels' own fields, and
+        the scene's record of the session and of the last transfer (the
+        server still holds that build, so a Run before the next Transfer
+        still warns that the scene has changed since).
         Call this at the top of any script that needs a clean slate.
 
         Returns:
@@ -208,9 +213,17 @@ class _Solver:
                     reset_object_display(member)
             group.reset_to_defaults()
 
-        # Reset scene parameters to defaults
+        # Reset scene parameters to defaults. The backend's fields stay:
+        # they say how the add-on reaches its servers, not how the scene
+        # simulates. The project name is one of them, and writing it
+        # switches an open connection to another project. So do the
+        # scene's records of the backend's state (session, last transfer),
+        # which this call does not change.
+        from ...ui.state import BACKEND_RECORD_PROPS, BACKEND_STATE_PROPS
+
         bl_props = state.bl_rna.properties
-        skip = {"bl_rna", "rna_type", "name", "fetched_frame"}
+        skip = ({"bl_rna", "rna_type", "name", "fetched_frame"}
+                | BACKEND_STATE_PROPS | BACKEND_RECORD_PROPS)
         for prop in bl_props:
             pid = prop.identifier
             if pid in skip or not hasattr(state, pid):
@@ -919,6 +932,7 @@ class _Solver:
         )
         return self
 
+    @blender_api
     def resolve_intersections(
         self,
         *object_names: str,
@@ -973,6 +987,7 @@ class _Solver:
             clearance=clearance,
         )
 
+    @blender_api
     def resolve_all_intersections(
         self,
         *object_names: str,

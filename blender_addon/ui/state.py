@@ -65,6 +65,7 @@ from .state_types import (
 )
 from .object_group import ObjectGroup
 from ..core.limits import MAX_STEP_SIZE
+from ..core.utils import stored_json_record
 
 
 def _sync_scene_timeline_to_sim(self, context):
@@ -74,18 +75,55 @@ def _sync_scene_timeline_to_sim(self, context):
     sync_scene_timeline_to_sim(scene, self)
 
 
+def switch_scene_project(state, name: str) -> str:
+    """``communicator.switch_project(name)`` for the scene whose addon state is
+    *state*, returning its answer.
+
+    When the connection does move to another project, the scene's record of
+    fetched frames is cleared with it: the record lists the frames applied
+    from the project they were fetched from, and Fetch All skips every frame
+    it lists, so frames the new project shares by number would never be
+    fetched. A refused switch, or one that changes nothing (no connection
+    yet, or the name it already has), leaves the record as it is.
+    """
+    from ..core.client import communicator as com
+
+    before = com.project_name
+    refusal = com.switch_project(name)
+    if not refusal and before and before != name:
+        state.clear_fetched_frames()
+    return refusal
+
+
+def _on_project_name_changed(self, _context):
+    """Make an open connection follow a renamed project.
+
+    The server keys every request by project name, so a rename needs no
+    reconnect: the connection switches to the new name and asks for its
+    status. While the old project has work in flight the switch waits, and
+    the panel says so; the next Transfer, Run or Resume switches once it can.
+    While a connection is still being made it takes the name directly, so it
+    comes up on the project the panel names. An empty or invalid name is left
+    for those actions to refuse by name.
+    """
+    from ..core.client import communicator as com
+    from ..core.utils import find_invalid_name_char
+
+    name = (self.project_name or "").strip()
+    if not name or find_invalid_name_char(name) is not None:
+        return
+    if com.is_connected():
+        switch_scene_project(self, name)
+    elif com.is_connecting():
+        com.set_project_name(name)
+
+
 @dynamic_enum_items
 def _get_profile_items(self, context):
     """Dynamic callback for profile_selection EnumProperty."""
-    from ..core.profile import get_profile_names
+    from .dynamics.profile_ops import profile_enum_items
 
-    path = self.profile_path
-    if not path:
-        return [("NONE", iface_("(No Profile)"), "")]
-    names = get_profile_names(bpy.path.abspath(path))
-    if not names:
-        return [("NONE", iface_("(No Profile)"), "")]
-    return [(n, n, tip_("Profile: {name}").format(name=n)) for n in names]
+    return profile_enum_items(self.profile_path, tip_("Profile: {name}"))
 
 
 @dynamic_enum_items
@@ -557,15 +595,9 @@ def get_snap_objects(self=None, context=None):
 @dynamic_enum_items
 def _get_scene_profile_items(self, context):
     """Dynamic callback for scene_profile_selection EnumProperty."""
-    from ..core.profile import get_profile_names
+    from .dynamics.profile_ops import profile_enum_items
 
-    path = self.scene_profile_path
-    if not path:
-        return [("NONE", iface_("(No Profile)"), "")]
-    names = get_profile_names(bpy.path.abspath(path))
-    if not names:
-        return [("NONE", iface_("(No Profile)"), "")]
-    return [(n, n, tip_("Scene profile: {name}").format(name=n)) for n in names]
+    return profile_enum_items(self.scene_profile_path, tip_("Scene profile: {name}"))
 
 
 def _on_scene_profile_selected(self, context):
@@ -609,6 +641,94 @@ def _scene_gravity(self):
     if not scene.use_gravity:
         return (0.0, 0.0, 0.0)
     return tuple(scene.gravity)
+
+
+# The `State` fields the Backend Communicator, MCP and JupyterLab panels own:
+# which project the connection works on, how the add-on talks to its servers,
+# and which of those panels' boxes are open. They are not simulation
+# parameters, so `solver.clear()` leaves them as they are, and a scene the
+# add-on makes takes them from the scene it was made from
+# (`carry_backend_settings`).
+BACKEND_STATE_PROPS = frozenset({
+    "project_name",
+    "debug_mode",
+    "server_script",
+    "shell_command",
+    "use_shell",
+    "data_size",
+    "max_console_lines",
+    "log_file_path",
+    "mcp_port",
+    "reload_port",
+    "jupyter_port",
+    "jupyter_last_export",
+    "show_connection",
+    "show_connection_advanced",
+    "show_hardware",
+    "show_statistics",
+    "show_scene_info",
+    "show_mcp",
+    "show_jupyter",
+})
+
+
+# What the scene records ABOUT the backend: the session its results came from
+# and what the last upload sent (and one still in flight). They change when
+# the backend's state does, at a transfer or a new session, never because the
+# scene was emptied: `solver.clear()` clears neither the server's build nor
+# the session, so it keeps the records that describe them. Dropping them
+# would silence the changed-since-transfer warning and lose the matrices a
+# fetch places its result with.
+BACKEND_RECORD_PROPS = frozenset({
+    "last_session_id",
+    "mesh_hash_json",
+    "pending_mesh_hash_json",
+    "transfer_world_json",
+    "pending_transfer_world_json",
+})
+
+
+def carry_backend_settings(src_scene, dst_scene) -> None:
+    """Give *dst_scene* the backend settings *src_scene* has.
+
+    The connection is one per Blender, but its settings are stored per scene,
+    so a new scene would show the Backend Communicator panel at its defaults
+    while the connection still runs on the previous scene's. This copies the
+    connection settings and the `BACKEND_STATE_PROPS` fields across, so the
+    panel reads the same in both and the connection is not asked to change.
+    """
+    from ..core.param_introspect import copy_scalar_props
+    from ..models.groups import get_addon_data
+
+    if src_scene is None or src_scene == dst_scene:
+        return
+    src, dst = get_addon_data(src_scene), get_addon_data(dst_scene)
+    # The profile goes first: selecting one applies it to the other fields,
+    # which then take the source's values, edits made after the profile
+    # included.
+    profile = frozenset({"profile_path", "profile_selection"})
+    copy_scalar_props(src.ssh_state, dst.ssh_state, filter_fn=lambda n: n in profile)
+    copy_scalar_props(src.ssh_state, dst.ssh_state, exclude=profile)
+    copy_scalar_props(src.state, dst.state, filter_fn=lambda n: n in BACKEND_STATE_PROPS)
+    # The session is the .blend's, mirrored on every scene. The transfer
+    # records are not carried: the new scene has sent nothing.
+    dst.state.last_session_id = src.state.last_session_id
+
+
+# A checkpoint is the solver's saved state of its frame ``n``, counted from 0
+# at the starting frame, so it is Blender frame ``n + start``. Every surface
+# that lists or takes a checkpoint (Save Checkpoints, the Resume dialog, MCP
+# and the scripting API) speaks the Blender frame and converts at the wire
+# through this pair, so a checkpoint asked for at frame F is listed as F and
+# resumed by F; the panel's "Last Saved" adds the starting frame the same way.
+def checkpoint_to_blender_frame(n: int, start: int) -> int:
+    """Blender frame of the solver's saved state *n* under starting frame *start*."""
+    return int(n) + int(start)
+
+
+def blender_frame_to_checkpoint(frame: int, start: int) -> int:
+    """Solver frame index of Blender *frame* under starting frame *start*."""
+    return int(frame) - int(start)
 
 
 class State(PropertyGroup):
@@ -954,7 +1074,10 @@ class State(PropertyGroup):
                 f"frame {start}, where nothing has been simulated yet, so it "
                 f"would save nothing. Move it after frame {start}, or remove it."
             )
-        return sorted({int(item.frame) - start for item in self.save_checkpoint_frames})
+        return sorted({
+            blender_frame_to_checkpoint(item.frame, start)
+            for item in self.save_checkpoint_frames
+        })
     frame_start: IntProperty(
         name="Starting Frame",
         default=1,
@@ -1253,41 +1376,78 @@ class State(PropertyGroup):
     project_name: StringProperty(
         name="Project Name",
         default="unnamed",
-        description="Name of the current project",
+        description=(
+            "Name of the current project. Renaming it while connected "
+            "switches the connection to that project on the same server"
+        ),
+        update=_on_project_name_changed,
     )  # pyright: ignore
     fetched_frame: CollectionProperty(
         type=FetchedFrameItem,
         name="Fetched Frame",
         description="A list of fetched frames",
     )  # pyright: ignore
-    def convert_fetched_frames_to_list(self) -> list[int]:
-        """Convert fetched frames to a list of integers."""
-        return [item.value for item in self.fetched_frame]
+    # The record of fetched frames belongs to the project its frames came
+    # from. Fetch All skips every frame the record lists, so a record read
+    # against another project would skip frames that project never sent; it
+    # reads as empty instead, on every path that reaches another project (a
+    # switch while connected, a rename made offline and then connected, a
+    # connection to another name), not only the ones that clear it.
 
-    def fetch_frames_from_list(self, frames: list[int]):
-        """Fetch frames from a list and add them to the fetched_frame collection."""
-        for frame in frames:
-            if not self.has_fetched_frame(frame):
-                item = self.fetched_frame.add()
-                item.value = frame
+    def _fetched_record_is_current(self) -> bool:
+        """Whether the record belongs to the project the connection names.
+
+        With no connection there is no other project to read it against, and
+        a record saved before entries named their project names none.
+        """
+        from ..core.client import communicator as com
+
+        project = com.project_name
+        if not project or not self.fetched_frame:
+            return True
+        return self.fetched_frame[0].project in ("", project)
+
+    def convert_fetched_frames_to_list(self) -> list[int]:
+        """The fetched frames, as a list of integers."""
+        if not self._fetched_record_is_current():
+            return []
+        return [item.value for item in self.fetched_frame]
 
     def has_fetched_frame(self, frame: int) -> bool:
         """Check if a frame has been fetched."""
-        return any(item.value == frame for item in self.fetched_frame)
+        return self._fetched_record_is_current() and any(
+            item.value == frame for item in self.fetched_frame
+        )
 
     def clear_fetched_frames(self):
         """Clear the list of fetched frames."""
         self.fetched_frame.clear()
 
     def add_fetched_frame(self, frame: int):
-        """Add a fetched frame to the list."""
-        if not self.has_fetched_frame(frame):
-            item = self.fetched_frame.add()
-            item.value = frame
+        """Record *frame* as fetched from the project the connection names.
 
-    # Saved-checkpoint frames offered in the Resume-From dialog. Populated
-    # on the operator's invoke from ``com.saved_state_frames()`` and drawn
-    # through ``SOLVER_UL_CheckpointFrames``.
+        A record of another project's frames is dropped first, so the record
+        always names one project.
+        """
+        from ..core.client import communicator as com
+
+        project = com.project_name or ""
+        record = self.fetched_frame
+        if project and record and record[0].project != project:
+            if record[0].project:
+                record.clear()
+            else:
+                for item in record:
+                    item.project = project
+        if not self.has_fetched_frame(frame):
+            item = record.add()
+            item.value = frame
+            item.project = project or (record[0].project if len(record) > 1 else "")
+
+    # Saved-checkpoint frames offered in the Resume-From dialog, as Blender
+    # frames. Populated on the operator's invoke from
+    # ``com.saved_state_frames()`` and drawn through
+    # ``SOLVER_UL_CheckpointFrames``.
     checkpoint_frames: CollectionProperty(type=CheckpointFrameItem)  # pyright: ignore
     checkpoint_frames_index: IntProperty(default=-1, options=NOT_ANIMATABLE)  # pyright: ignore
 
@@ -1502,31 +1662,38 @@ class State(PropertyGroup):
         """
         self.pending_transfer_world_json = json.dumps(matrices)
 
-    def commit_pending_transfer(self):
-        """Promote what the geometry encode held for this upload: the
-        topology summary and the world matrices the objects were sent with."""
-        if self.pending_mesh_hash_json:
-            self.mesh_hash_json = self.pending_mesh_hash_json
-            self.pending_mesh_hash_json = ""
-        if self.pending_transfer_world_json:
-            self.transfer_world_json = self.pending_transfer_world_json
-            self.pending_transfer_world_json = ""
+    def pending_transfer_stamp(self) -> tuple:
+        """What the geometry encode holds for the upload being sent: the
+        topology summary and the world matrices, as they are now. An upload
+        keeps its own, so a later encode, made before the report of the
+        upload arrives, cannot stamp the scene with its matrices."""
+        return (self.pending_mesh_hash_json, self.pending_transfer_world_json)
+
+    def commit_transfer(self, stamp: tuple):
+        """Record the scene as transferred with *stamp* (``pending_transfer_stamp``):
+        the topology summary and the world matrices the objects were sent
+        with. A pending value a later encode replaced stays pending."""
+        mesh_hash, world = stamp
+        if mesh_hash:
+            self.mesh_hash_json = mesh_hash
+            if self.pending_mesh_hash_json == mesh_hash:
+                self.pending_mesh_hash_json = ""
+        if world:
+            self.transfer_world_json = world
+            if self.pending_transfer_world_json == world:
+                self.pending_transfer_world_json = ""
 
     def get_transfer_world(self) -> dict:
         """``{object uuid: 16 floats}``, each object's solver-space world
         matrix at the starting frame as the last accepted upload carried it.
-        Empty for a scene transferred before this was recorded."""
-        try:
-            return json.loads(self.transfer_world_json)
-        except (json.JSONDecodeError, ValueError):
-            return {}
+        Empty for a scene transferred before this was recorded; a record that
+        is present but is not JSON raises ``ValueError``."""
+        return stored_json_record(self.transfer_world_json, "transfer_world_json")
 
     def get_mesh_hash(self) -> dict:
-        """Retrieve mesh hash data from JSON string."""
-        try:
-            return json.loads(self.mesh_hash_json)
-        except (json.JSONDecodeError, ValueError):
-            return {}
+        """Retrieve mesh hash data from JSON string; a record that is present
+        but is not JSON raises ``ValueError``."""
+        return stored_json_record(self.mesh_hash_json, "mesh_hash_json")
 
     def validate_mesh_hash(self, context) -> str:
         """Compare the stored hash from the last transfer against a fresh
@@ -1537,11 +1704,8 @@ class State(PropertyGroup):
         stored = self.get_mesh_hash()
         if not stored:
             return ""
-        try:
-            from ..core.encoder.mesh import compute_mesh_hash
-            current = compute_mesh_hash(context)
-        except Exception:
-            return ""
+        from ..core.encoder.mesh import compute_mesh_hash
+        current = compute_mesh_hash(context)
         if current == stored:
             return ""
         diverged = []

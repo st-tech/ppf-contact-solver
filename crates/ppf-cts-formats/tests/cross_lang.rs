@@ -11,6 +11,9 @@
 // Regenerate with:
 //   .venv/bin/python crates/ppf-cts-formats/tests/scripts/gen_fixtures.py
 
+// An integration test writes its own scratch directories (clippy.toml).
+#![allow(clippy::disallowed_methods)]
+
 use ppf_cts_formats::envelope::from_cbor;
 use ppf_cts_formats::kinds::param::PinOperation;
 use ppf_cts_formats::kinds::{ParamPayload, ScenePayload, KIND_PARAM, KIND_SCENE};

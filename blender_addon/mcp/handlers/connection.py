@@ -62,6 +62,33 @@ def _require_offline():
         )
 
 
+def _checked_device(props, device: str, gpu_backend: str) -> tuple[str, str]:
+    """``device`` and ``gpu_backend`` upper-cased, or a refusal naming the choices.
+
+    Checked against the two selectors' own items, before anything is written,
+    so a refused call changes no setting. An empty string keeps what the scene
+    already holds, which is what every caller before these arguments did.
+    """
+    checked = []
+    for value, prop in ((device, "native_device"), (gpu_backend, "native_gpu_backend")):
+        value = (value or "").strip().upper()
+        if value:
+            items = [item.identifier for item in props.bl_rna.properties[prop].enum_items]
+            if value not in items:
+                name = "device" if prop == "native_device" else "gpu_backend"
+                raise MCPError(f"{name} must be one of {', '.join(items)}, got {value!r}")
+        checked.append(value)
+    return checked[0], checked[1]
+
+
+def _apply_device(props, device: str, gpu_backend: str) -> None:
+    """Write a choice ``_checked_device`` accepted; an empty one keeps the scene's."""
+    if device:
+        props.native_device = device
+    if gpu_backend:
+        props.native_gpu_backend = gpu_backend
+
+
 @mcp_handler
 def connect_ssh(
     host: str,
@@ -129,15 +156,8 @@ def connect_docker(container: str, path: str, port: int = DEFAULT_SERVER_PORT):
     # Set connection parameters in scene state
     _, props = _get_connection_state()
 
-    # The port field has its own hard range and Blender clamps an assignment
-    # outside it without saying so, which would report a successful connection
-    # on a port the caller never asked for.
-    port_range = props.bl_rna.properties["docker_port"]
-    if not (port_range.hard_min <= port <= port_range.hard_max):
-        raise MCPError(
-            f"port must be within [{port_range.hard_min}, "
-            f"{port_range.hard_max}], got {port}"
-        )
+    # The port's own range is held by mcp.rna_bindings before this runs, as
+    # Blender would clamp an assignment outside it without saying so.
 
     # Configure Docker connection parameters
     props.server_type = "DOCKER"
@@ -157,9 +177,14 @@ def connect_docker(container: str, path: str, port: int = DEFAULT_SERVER_PORT):
 
 @mcp_handler
 def connect_linux_native(
-    path: str, port: int = DEFAULT_SERVER_PORT, gpu_backend: str = ""
+    path: str, port: int = DEFAULT_SERVER_PORT, gpu_backend: str = "",
+    device: str = "",
 ):
     """Establish Linux native connection for contact solver.
+
+    The Compute Device picks which build the server comes from, and a
+    directory holding only the other device's build is refused by name;
+    list_solver_builds reports what the directory holds.
 
     Args:
         path: Path to the Linux native build or distribution directory
@@ -167,18 +192,20 @@ def connect_linux_native(
         gpu_backend: Which accelerator to run where the directory holds more
             than one GPU build: "AUTO", "CUDA" or "ROCM". Empty keeps whatever
             the scene already holds.
+        device: Compute Device, "GPU" or "CPU". Empty keeps whatever the
+            scene already holds.
     """
     _require_offline()
 
     # Set connection parameters in scene state
     _, props = _get_connection_state()
+    device, gpu_backend = _checked_device(props, device, gpu_backend)
 
     # Configure Linux native connection parameters
     props.server_type = "LINUX_NATIVE"
     props.linux_native_path = path
     props.docker_port = port
-    if gpu_backend:
-        props.native_gpu_backend = gpu_backend.upper()
+    _apply_device(props, device, gpu_backend)
 
     _press_connect()
 
@@ -187,14 +214,21 @@ def connect_linux_native(
         "connection_type": "linux_native",
         "path": path,
         "port": port,
+        "device": props.native_device,
+        "gpu_backend": props.native_gpu_backend,
     }
 
 
 @mcp_handler
 def connect_win_native(
-    path: str, port: int = DEFAULT_SERVER_PORT, gpu_backend: str = ""
+    path: str, port: int = DEFAULT_SERVER_PORT, gpu_backend: str = "",
+    device: str = "",
 ):
     """Establish Windows native connection for contact solver.
+
+    The Compute Device picks which build the server comes from, and a
+    directory holding only the other device's build is refused by name;
+    list_solver_builds reports what the directory holds.
 
     Args:
         path: Path to the Windows native build or distribution directory
@@ -203,17 +237,19 @@ def connect_win_native(
             than one GPU build: "AUTO", "CUDA" or "ROCM". Empty keeps whatever
             the scene already holds, which is what every caller before this
             argument existed did.
+        device: Compute Device, "GPU" or "CPU". Empty keeps whatever the
+            scene already holds.
     """
     _require_offline()
 
     _, props = _get_connection_state()
+    device, gpu_backend = _checked_device(props, device, gpu_backend)
 
     # Configure Windows native connection parameters
     props.server_type = "WIN_NATIVE"
     props.win_native_path = path
     props.docker_port = port
-    if gpu_backend:
-        props.native_gpu_backend = gpu_backend.upper()
+    _apply_device(props, device, gpu_backend)
 
     _press_connect()
 
@@ -222,16 +258,24 @@ def connect_win_native(
         "connection_type": "win_native",
         "path": path,
         "port": port,
+        "device": props.native_device,
+        "gpu_backend": props.native_gpu_backend,
     }
 
 
 @mcp_handler
-def connect_mac_native(path: str, port: int = DEFAULT_SERVER_PORT):
+def connect_mac_native(path: str, port: int = DEFAULT_SERVER_PORT, device: str = ""):
     """Establish macOS native connection for contact solver.
+
+    The Compute Device picks which build the server comes from (GPU runs on
+    Metal), and a directory holding only the other device's build is refused
+    by name; list_solver_builds reports what the directory holds.
 
     Args:
         path: Path to the macOS native build or distribution directory
         port: Port for the solver server
+        device: Compute Device, "GPU" or "CPU". Empty keeps whatever the
+            scene already holds.
     """
     # REFUSED BEFORE THE SETTINGS ARE WRITTEN, like every sibling here, so a
     # refused call leaves the panel holding the settings of the connection that
@@ -239,11 +283,13 @@ def connect_mac_native(path: str, port: int = DEFAULT_SERVER_PORT):
     _require_offline()
 
     _, props = _get_connection_state()
+    device, _ = _checked_device(props, device, "")
 
     # Configure macOS native connection parameters
     props.server_type = "MAC_NATIVE"
     props.mac_native_path = path
     props.docker_port = port
+    _apply_device(props, device, "")
 
     _press_connect()
 
@@ -252,6 +298,7 @@ def connect_mac_native(path: str, port: int = DEFAULT_SERVER_PORT):
         "connection_type": "mac_native",
         "path": path,
         "port": port,
+        "device": props.native_device,
     }
 
 
@@ -284,10 +331,30 @@ def connect():
 
 
 @connection_handler
-def start_remote_server():
-    """Start the remote server process."""
-    if not com.is_connected() or com.is_server_running() is not False or com.busy():
+def start_remote_server(device: str = "", gpu_backend: str = ""):
+    """Start the remote server process.
+
+    The Compute Device and GPU Backend of an SSH or Docker connection are
+    applied here, at Start Server, not at connect: they pick which build on
+    the solver host the server comes from, and list_solver_builds reports the
+    builds the host holds. A selection the host cannot serve is refused by
+    name when the server starts. To move a running server to another build,
+    stop it first.
+
+    Args:
+        device: Compute Device, "GPU" or "CPU". Empty keeps whatever the
+            scene already holds.
+        gpu_backend: Which accelerator to run where the host holds more than
+            one GPU build: "AUTO", "CUDA" or "ROCM". Empty keeps whatever the
+            scene already holds.
+    """
+    from ...ui.connection_ops import REMOTE_OT_StartServer
+
+    if not REMOTE_OT_StartServer.poll(bpy.context):
         raise MCPError("Cannot start remote server: operator conditions not met")
+    _, props = _get_connection_state()
+    device, gpu_backend = _checked_device(props, device, gpu_backend)
+    _apply_device(props, device, gpu_backend)
     # Use bpy.ops for the modal timer loop
     bpy.ops.ssh.start_server()
     return "Remote server start initiated"
@@ -295,12 +362,18 @@ def start_remote_server():
 
 @connection_handler
 def stop_remote_server():
-    """Stop the remote server process."""
-    if (
-        not com.is_connected()
-        or not com.is_server_running()
-        or com.info.status.abortable()
-    ):
+    """Stop the remote server process, or cancel a start still in progress.
+
+    A start still launching is canceled as the Cancel button beside Start
+    Server cancels it. force_terminate_server ends a server this add-on did
+    not start, or one the engine no longer believes is running.
+    """
+    if com.is_server_launching():
+        bpy.ops.ssh.cancel_start_server()
+        return "Remote server start canceled"
+    from ...ui.connection_ops import REMOTE_OT_StopServer
+
+    if not REMOTE_OT_StopServer.poll(bpy.context):
         raise MCPError("Cannot stop remote server: operator conditions not met")
     # Use bpy.ops for the modal timer loop
     bpy.ops.ssh.stop_server()
@@ -319,22 +392,74 @@ def is_remote_server_running():
 
 @connection_handler
 def get_remote_status():
-    """Get detailed remote server status."""
+    """Get detailed remote server status.
+
+    `violations` is what a refused Transfer found, as the viewport overlay
+    draws it: each entry names a kind (a self-intersection, a contact closer
+    than its offsets) with its count and the element pairs. An edit that
+    moves the geometry they point at, such as resolve_intersections or
+    resolve_all_intersections, takes them down until the next upload.
+    `exemptions` is what the latest successful build exempted (allowed
+    existing intersections). `crash_kind` names the cause behind
+    `server_error` when the solver crashed, and is empty otherwise.
+    `exiting_refusal` is true when `server_error` is the server's refusal of
+    a build because the solver of a run that has ended still holds the
+    session (terminate_simulation ends it if it does not exit by itself),
+    false when it is not, and null from a server that predates the field.
+    `session_folder` is where the run's solver logs and status record are,
+    on the machine the server runs on (the folder the panel's Open Session
+    Folder button opens after a failure), or null. `kill_report` is what
+    the latest stop_remote_server or force_terminate_server found and did.
+    `other_solvers` is how many solvers run on the server that are not this
+    project's (a run left behind by an earlier session, or one started
+    outside the server) and `other_solver_projects` the projects they belong
+    to, where their command lines say; kill_other_solvers ends them.
+    `busy_project` is the other project the server is building or running
+    (`busy_with` says which), or null: it takes nothing for this project
+    until that is done. `start_refusal` is why the server took up no run
+    for the latest run_simulation, resume_simulation or
+    resume_simulation_from, or null; it stays after `server_error` has
+    moved on, until another start, a build, a new run or upload, or the
+    end of the connection.
+    """
+    from ...ui.solver_control_ops import SOLVER_OT_OpenSessionFolder
+
     response = com.response
+    info = com.info
     return {
         "server_running": com.is_server_running(),
         "server_response": response,
-        "current_status": com.info.status.value,
-        "progress": com.info.progress,
-        "message": com.info.message,
-        "error": com.info.error,
-        "server_error": com.info.server_error,
+        "current_status": info.status.value,
+        "progress": info.progress,
+        "message": info.message,
+        "error": info.error,
+        "server_error": info.server_error,
+        "crash_kind": com.crash_kind,
+        "exiting_refusal": com.exiting_refusal,
+        "other_solvers": com.other_solvers,
+        "other_solver_projects": list(com.other_solver_projects),
+        "busy_project": com.busy_project or None,
+        "busy_with": com.busy_with or None,
+        "start_refusal": com.start_refusal or None,
+        "violations": list(info.violations),
+        "exemptions": list(info.exemptions),
+        "session_folder": SOLVER_OT_OpenSessionFolder.session_path() or None,
+        "kill_report": _kill_report(com.last_kill_report),
     }
 
 
 @connection_handler
 def update_remote_status():
-    """Update remote server status."""
+    """Update remote server status.
+
+    Refused while no server runs, as the panel's Update Status button is:
+    the add-on sends a status query only to a running server.
+    """
+    if not com.is_server_running():
+        raise MCPError(
+            "Cannot update the status: the server is not running "
+            "(start_remote_server first)"
+        )
     services.update_status()
     return "Status update initiated"
 
@@ -447,7 +572,9 @@ def list_solver_gpus():
     """
     from ...core import gpu_devices
 
-    _, props = _get_connection_state()
+    # Read straight off the scene: _get_connection_state also defaults the
+    # project name, and a list_ tool is annotated read-only.
+    props = get_addon_data(bpy.context.scene).ssh_state
     devices = gpu_devices.cached_gpu_devices()
     selected = gpu_devices.selected_device(
         props.solver_gpu_index, props.solver_gpu_uuid, devices
@@ -484,7 +611,11 @@ def set_solver_gpu(uuid: Optional[str] = None, index: Optional[int] = None):
     Pass `uuid` to name a device stably, which is what the add-on stores and
     prefers. `index` alone selects by CUDA index and is only reliable while
     the host's device set does not change. Passing neither clears the
-    selection back to automatic.
+    selection back to automatic, which sets no CUDA_VISIBLE_DEVICES and
+    reports a selected_index of -1.
+
+    The choice is read at Start Server, so it is refused while a server is
+    running or starting, as the panel disables the picker then.
 
     The selection is validated against the cached device list when one has
     been probed; with no list there is no evidence to contradict the request,
@@ -498,8 +629,19 @@ def set_solver_gpu(uuid: Optional[str] = None, index: Optional[int] = None):
 
     _, props = _get_connection_state()
 
+    # The panel disables the picker while a server is up: the choice is read
+    # at Start Server, so a change now would reach no run until the server is
+    # stopped and started again.
+    if com.is_server_running() or com.is_server_launching():
+        raise MCPError(
+            "Cannot change the solver GPU while the server is running: it is "
+            "read at Start Server. Stop the server, choose, then start it."
+        )
+
     if uuid is None and index is None:
-        props.solver_gpu_index = 0
+        # AUTOMATIC (-1) sets no CUDA_VISIBLE_DEVICES. Index 0 is the first
+        # GPU, a choice of one device rather than no choice.
+        props.solver_gpu_index = gpu_devices.AUTOMATIC
         props.solver_gpu_uuid = ""
         return {"message": "Solver GPU selection cleared to automatic"}
 
@@ -526,4 +668,347 @@ def set_solver_gpu(uuid: Optional[str] = None, index: Optional[int] = None):
         "message": "Solver GPU selected",
         "selected_index": props.solver_gpu_index,
         "selected_uuid": props.solver_gpu_uuid or None,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Connection settings
+# ---------------------------------------------------------------------------
+
+# The connection's settings are every property of the scene's SSHState, read
+# off its registration, except these, which another tool owns.
+_CONNECTION_SETTINGS_ELSEWHERE = {
+    # Every PropertyGroup carries one; it names nothing the connection uses.
+    "name": None,
+    # A connection profile file and its selected entry: list_profiles,
+    # load_profile, save_profile and clear_profile_path with kind CONNECTION.
+    "profile_path": "load_profile",
+    "profile_selection": "load_profile",
+    # The GPU on the solver host: list_solver_gpus and set_solver_gpu, which
+    # validate the choice against the host's device list.
+    "solver_gpu": "set_solver_gpu",
+    "solver_gpu_index": "set_solver_gpu",
+    "solver_gpu_uuid": "set_solver_gpu",
+}
+
+# The panel keeps these two editable while connected, outside the column a
+# connection disables: the idle stop is applied at Start Server and the ping
+# interval at once, by the property's own update.
+_LIVE_CONNECTION_SETTINGS = ("server_idle_timeout", "ping_interval")
+
+# Read when the server is spawned, so editable until one is running.
+_SERVER_START_SETTINGS = ("native_device", "native_gpu_backend")
+
+
+def _connection_settings(props) -> dict:
+    """``{name: RNA property}`` of every connection setting this surface owns."""
+    return {
+        prop.identifier: prop
+        for prop in props.bl_rna.properties
+        if prop.identifier not in _CONNECTION_SETTINGS_ELSEWHERE
+        and prop.identifier != "rna_type"
+        and not prop.is_readonly
+    }
+
+
+def _connection_setting_lock(name: str) -> str | None:
+    """Why the panel would not let *name* be changed right now, or None."""
+    if name in _LIVE_CONNECTION_SETTINGS:
+        return None
+    if name in _SERVER_START_SETTINGS:
+        if com.is_server_running() or com.is_server_launching():
+            return (
+                "it is read when the server starts, and a server is running; "
+                "stop it first"
+            )
+        return None
+    if com.is_connected():
+        return "the connection is up; disconnect first"
+    if com.is_connecting():
+        return "a connection is being established"
+    return None
+
+
+@mcp_handler
+def get_connection_settings():
+    """Report every connection setting the panel holds, with its value.
+
+    These are the settings of the Backend Communicator panel: the server
+    type, the host, user, key, ports, paths and container of each type, the
+    jump host, the Compute Device and GPU Backend, the idle stop and the ping
+    interval. Each entry carries the current value, the add-on default, its
+    description and its limits (min and max for a number, the accepted
+    identifiers for an enum), the limits set_connection_settings holds a
+    write to, and "editable", false with "locked_because" when the panel
+    would not let it change now (most settings while connected, Compute
+    Device and GPU Backend while a server runs).
+
+    The solver GPU is set with set_solver_gpu, and a connection profile with
+    the profile tools; neither is listed here.
+    """
+    _, props = _get_connection_state()
+    from ..rna_bindings import property_report
+
+    settings = {}
+    for name, prop in sorted(_connection_settings(props).items()):
+        report = property_report(props, prop)
+        if report is None:
+            continue
+        reason = _connection_setting_lock(name)
+        report["editable"] = reason is None
+        if reason is not None:
+            report["locked_because"] = reason
+        settings[name] = report
+    return {"settings": settings, "setting_count": len(settings)}
+
+
+@mcp_handler
+def set_connection_settings(settings: dict):
+    """Set connection settings, as the Backend Communicator panel does.
+
+    Takes any of the settings get_connection_settings reports, by name, and
+    writes them without connecting; connect then uses them. Compute Device
+    (native_device, "GPU" or "CPU") and GPU Backend are set here as well as
+    by the `device` and `gpu_backend` arguments of the native connect tools
+    and start_remote_server. This is the one tool that sets the command of
+    the SSH Command types, the idle stop (server_idle_timeout, in seconds, 0
+    for never, applied at Start Server) and the ping interval.
+
+    A call is refused, writing nothing, when it names a setting that does not
+    exist, gives a value of the wrong type, a number outside its limits or an
+    identifier the enum does not offer, or changes a setting the panel would
+    not let change now: the connection fields while connected or connecting,
+    Compute Device and GPU Backend while a server runs. A ping interval not
+    shorter than the idle stop is written and reported under "warnings", as
+    the panel warns, and Start Server refuses it.
+
+    Args:
+        settings: Dict of setting name -> value.
+    """
+    from ..rna_bindings import offered_enum_identifiers, value_refusal
+
+    if not settings:
+        raise MCPError("settings cannot be empty")
+    _, props = _get_connection_state()
+    known = _connection_settings(props)
+    unknown = sorted(name for name in settings if name not in known)
+    if unknown:
+        owned = sorted(
+            name for name in unknown if _CONNECTION_SETTINGS_ELSEWHERE.get(name)
+        )
+        hint = "".join(
+            f" {name} is set with {_CONNECTION_SETTINGS_ELSEWHERE[name]}."
+            for name in owned
+        )
+        raise MCPError(
+            f"No connection setting {', '.join(unknown)}.{hint} The settings "
+            f"are: {', '.join(sorted(known))}."
+        )
+
+    expected = {"BOOLEAN": (bool,), "INT": (int,), "FLOAT": (int, float),
+                "STRING": (str,), "ENUM": (str,)}
+    for name, value in settings.items():
+        prop = known[name]
+        kinds = expected.get(prop.type, ())
+        if isinstance(value, bool) and prop.type != "BOOLEAN":
+            kinds = ()
+        if not isinstance(value, kinds):
+            raise MCPError(
+                f"{name} takes a {prop.type.lower()}, got {value!r}"
+            )
+        refusal = value_refusal(prop, name, value)
+        if refusal is not None:
+            raise MCPError(refusal)
+        if prop.type == "ENUM":
+            offered = offered_enum_identifiers(prop)
+            if value not in offered:
+                raise MCPError(
+                    f"{name} accepts {', '.join(offered)}, got {value!r}"
+                )
+        reason = _connection_setting_lock(name)
+        if reason is not None:
+            raise MCPError(f"Cannot change {name}: {reason}")
+
+    # The type first, so a path or port written beside it lands on the type
+    # it belongs to whatever order the caller gave.
+    for name in sorted(settings, key=lambda n: n != "server_type"):
+        setattr(props, name, settings[name])
+
+    from ...core.connection import ping_outlasts_idle_stop
+
+    warnings = []
+    if ping_outlasts_idle_stop(props.server_idle_timeout, props.ping_interval):
+        warnings.append(
+            f"ping_interval ({props.ping_interval} s) is not shorter than "
+            f"server_idle_timeout ({props.server_idle_timeout} s): a server "
+            "would stop while Blender is connected, and Start Server refuses "
+            "this pair"
+        )
+    return {
+        "message": f"Updated {len(settings)} connection settings",
+        "settings": {name: getattr(props, name) for name in sorted(settings)},
+        "warnings": warnings,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Solver builds and the server process
+# ---------------------------------------------------------------------------
+
+
+def _kill_report(report) -> dict | None:
+    """A ``KillReport`` as JSON, or None when there is none."""
+    if report is None:
+        return None
+    return {
+        "where": report.where,
+        "port": report.port,
+        "killed": list(report.killed),
+        "survivors": list(report.survivors),
+        "error": report.error or None,
+        "checked": report.checked,
+        "nothing_found": report.nothing_found,
+        "description": report.describe(),
+    }
+
+
+@mcp_handler
+def list_solver_builds():
+    """List the solver builds the connection can run, per Compute Device.
+
+    The Compute Device (GPU or CPU) and, where a root holds more than one GPU
+    build, the GPU Backend choose which build directory the server comes
+    from. This answers what the Compute Device and GPU Backend rows of the
+    connection panel answer, from the same resolvers, for the server type the
+    scene is set to.
+
+    A native type (LINUX_NATIVE, WIN_NATIVE, MAC_NATIVE) is answered from this
+    machine's disk under the type's Solver Path, which is resolved to its
+    root as Connect resolves it. A remote type (SSH or Docker) is answered
+    from the listing the solver host gave when the connection was made, so
+    it needs a connection; refresh_solver_gpus asks the host again.
+
+    `builds` maps GPU and CPU to the server that device would run, or null
+    when the root holds none; `gpu_backends` maps each GPU build's backend
+    (cuda, rocm, metal; "" for an unmarked one) to its server. `device` and
+    `gpu_backend` are the scene's selection, and `selection_refused` is the
+    refusal Connect or Start Server would give it, or null.
+    """
+    from ...core import remote_builds
+    from ...core.connection import (
+        DEVICE_CPU,
+        DEVICE_GPU,
+        native_path_check,
+        native_resolvers,
+        remote_gpu_builds,
+        remote_not_found_message,
+        remote_server_binary,
+    )
+    from ...core.utils import resolve_local_path
+    from ...ui.connection_ops import (
+        NATIVE_PATH_FIELDS,
+        REMOTE_SERVER_TYPES,
+        SERVER_TYPE_BACKENDS,
+    )
+
+    # Read straight off the scene, as list_solver_gpus does: a list_ tool is
+    # annotated read-only, and _get_connection_state defaults the project name.
+    props = get_addon_data(bpy.context.scene).ssh_state
+    server_type = props.server_type
+    device, gpu_backend = props.native_device, props.native_gpu_backend
+    answer = {
+        "server_type": server_type,
+        "device": device,
+        "gpu_backend": gpu_backend,
+    }
+    if server_type in NATIVE_PATH_FIELDS:
+        backend_type = SERVER_TYPE_BACKENDS[server_type]
+        resolver, _, builds, resolve_root = native_resolvers(backend_type)
+        path = resolve_local_path(getattr(props, NATIVE_PATH_FIELDS[server_type]) or "")
+        path = path.rstrip("/\\")
+        root = (resolve_root(path) or path) if path else ""
+        if not root:
+            raise MCPError(
+                f"The {server_type} Solver Path is empty; set it with "
+                f"connect_{backend_type}, which takes the path"
+            )
+        answer.update({
+            "location": "local",
+            "root": root,
+            "probed": True,
+            "probe_error": None,
+            "builds": {d: resolver(root, d) for d in (DEVICE_GPU, DEVICE_CPU)},
+            "gpu_backends": dict(builds(root)),
+            "selection_refused": native_path_check(backend_type, root, device, gpu_backend),
+        })
+        return answer
+    if server_type not in REMOTE_SERVER_TYPES:
+        raise MCPError(f"Server type {server_type} has no solver builds to list")
+    if not com.is_connected():
+        raise MCPError(
+            "A remote solver host is asked which builds it holds when the "
+            "connection is made; connect first"
+        )
+    error = remote_builds.probe_error() or None
+    probed = remote_builds.has_probed()
+    root = remote_builds.probed_root() if probed else None
+    listing = remote_builds.cached_builds() if probed else None
+    answer.update({
+        "location": "remote",
+        "root": root,
+        "probed": probed,
+        "probe_error": error,
+        "builds": (
+            {d: remote_server_binary(root, listing, d) for d in (DEVICE_GPU, DEVICE_CPU)}
+            if probed else None
+        ),
+        "gpu_backends": dict(remote_gpu_builds(root, listing)) if probed else None,
+        "selection_refused": (
+            remote_not_found_message(root, listing, device, gpu_backend) if probed else None
+        ),
+    })
+    return answer
+
+
+@mcp_handler
+def force_terminate_server():
+    """End the ppf-cts-server process on the configured port, whether or not
+    this add-on started it.
+
+    This is the Force Terminate Process button. Not connected, with a native
+    server type, the process listening on the loopback port is killed at
+    once and the connection state is reset as disconnect resets it, which
+    clears a native Connect refused because a server from an earlier session
+    still holds the port; the result carries `kill_report`. Connected, with
+    any server type, the kill goes through the connection as Stop Server's
+    does and the connection stays up; it returns once the kill has started,
+    and get_remote_status reports `server_running` and the `kill_report`.
+
+    Refused while a transfer, a connection attempt, a server start or stop,
+    or another abortable operation is in progress, and for a remote server
+    type with no connection to act through.
+    """
+    from ...ui.connection_ops import force_terminate_refusal, terminate_local_server
+
+    reason = force_terminate_refusal(bpy.context)
+    if reason is not None:
+        raise MCPError(f"Cannot force terminate the server: {reason}")
+    if com.is_connected():
+        # The button's own path: the kill runs on the worker thread, and the
+        # operator's modal reports the outcome in the panel when it lands.
+        status = bpy.ops.solver.force_terminate_port()
+        if "CANCELLED" in status:
+            raise MCPError(
+                "Cannot force terminate the server: the connection is busy, "
+                "try again"
+            )
+        return {
+            "message": "Server kill initiated through the connection",
+            "connected": True,
+        }
+    report = terminate_local_server(bpy.context)
+    return {
+        "message": report.describe(),
+        "connected": False,
+        "kill_report": _kill_report(report),
     }

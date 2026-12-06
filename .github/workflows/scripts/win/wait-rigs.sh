@@ -164,6 +164,8 @@ while [ "$(date +%s)" -lt "$END" ]; do
         echo "Every rig has reported."
         exit 0
     fi
-    sleep 45
+    # 15 s: the round itself is one ssh per still-running rig, and at 45 s
+    # the last rig to finish sat reported-but-unseen for up to 45 s more.
+    sleep 15
 done
 echo "This window of $MINUTES minutes ended with $(( ${#RIGS[@]} - $(wc -l < "$RC_FILE") )) rig(s) still running."

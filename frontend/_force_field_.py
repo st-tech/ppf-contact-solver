@@ -40,6 +40,8 @@ not come from here.
 
 from __future__ import annotations
 
+from . import _disk_
+
 import ast
 import hashlib
 import json
@@ -1109,9 +1111,9 @@ def _frame_digest(table, bricks) -> str:
 
 def _under(path: str, directory: str) -> bool:
     """Whether ``path`` lies inside ``directory``."""
-    root = os.path.realpath(directory)
+    root = _disk_.realpath(directory)
     try:
-        return os.path.commonpath([root, os.path.realpath(path)]) == root
+        return os.path.commonpath([root, _disk_.realpath(path)]) == root
     except ValueError:  # different drives
         return False
 
@@ -1124,7 +1126,7 @@ def _inside(place: tuple, directory: str) -> bool:
 
 def _same_place(a: tuple, b: tuple) -> bool:
     """Whether two ``(table path, bricks path)`` name the same files."""
-    return all(os.path.realpath(p) == os.path.realpath(q) for p, q in zip(a, b, strict=True))
+    return all(_disk_.realpath(p) == _disk_.realpath(q) for p, q in zip(a, b, strict=True))
 
 
 def _read_only(array):
@@ -1173,11 +1175,11 @@ def _file_holds(path: str, array) -> bool:
     contiguous array in the byte order it was written in."""
     expected = array.reshape(-1).view(np.uint8)
     try:
-        if os.path.getsize(path) != expected.size:
+        if _disk_.getsize(path) != expected.size:
             return False
         chunk = np.empty(min(expected.size, _COMPARE_CHUNK), dtype=np.uint8)
         at = 0
-        with open(path, "rb") as f:
+        with _disk_.open(path, "rb") as f:
             while at < expected.size:
                 n = f.readinto(chunk)
                 if not n:
@@ -1249,13 +1251,13 @@ class _FluidFrames:
         table_bytes, bricks_bytes, digest = self._written[k]
         for path, size in zip(place, (table_bytes, bricks_bytes), strict=True):
             try:
-                actual = os.path.getsize(path)
+                actual = _disk_.getsize(path)
             except OSError:
                 return None, f"{path} is gone"
             if actual != size:
                 return None, f"{path} holds {actual} bytes, not {size}"
-        table = np.fromfile(place[0], dtype="<u4")
-        bricks = np.fromfile(place[1], dtype="<f4").reshape(-1, _BRICK_CELLS, 4)
+        table = _disk_.np_fromfile(place[0], dtype="<u4")
+        bricks = _disk_.np_fromfile(place[1], dtype="<f4").reshape(-1, _BRICK_CELLS, 4)
         if _frame_digest(table, bricks) != digest:
             return None, f"{place[0]} and {place[1]} hold other values"
         return (_read_only(table), _read_only(bricks)), None
@@ -2334,15 +2336,15 @@ def write_session(session_path: str, fields, scripts, weight=None, mask=None) ->
     directory = os.path.join(session_path, FIELD_DIR)
     if not fields and not scripts:
         return
-    os.makedirs(directory, exist_ok=True)
+    _disk_.makedirs(directory, exist_ok=True)
     lines = []
     for i, (f, bit) in enumerate(fields):
         origin = f"field-{i}-origin.bin"
         track = f"field-{i}-track.bin"
         # The origin in DOUBLE: the solver rounds it once, after World
         # Scaling.
-        np.ascontiguousarray(f["position"], dtype="<f8").tofile(os.path.join(directory, origin))
-        track_array(f).tofile(os.path.join(directory, track))
+        _disk_.tofile(np.ascontiguousarray(f["position"], dtype="<f8"), os.path.join(directory, origin))
+        _disk_.tofile(track_array(f), os.path.join(directory, track))
         lines += [
             "[[field]]",
             f'type = "{f["type"]}"',
@@ -2366,7 +2368,7 @@ def write_session(session_path: str, fields, scripts, weight=None, mask=None) ->
         if f["type"] == "fluid":
             vol = f["fluid"]
             sub = f"field-{i}-fluid"
-            os.makedirs(os.path.join(directory, sub), exist_ok=True)
+            _disk_.makedirs(os.path.join(directory, sub), exist_ok=True)
             frames = len(vol["tables"])
             # Per frame: the corner, the axes as columns, and the cell along
             # each axis (FLUID_TRANSFORM_FLOATS in the solver).
@@ -2377,8 +2379,7 @@ def write_session(session_path: str, fields, scripts, weight=None, mask=None) ->
                  np.transpose(np.asarray(vol["axes"], dtype=np.float64),
                               (0, 2, 1)).reshape(frames, 9),
                  cell], axis=1)
-            np.ascontiguousarray(transform, dtype="<f8").tofile(
-                os.path.join(directory, sub, "transform.bin"))
+            _disk_.tofile(np.ascontiguousarray(transform, dtype="<f8"), os.path.join(directory, sub, "transform.bin"))
             source = vol["tables"]._frames if isinstance(vol["tables"], _FrameColumn) else None
             tables, bricks = [], []
             for k in range(frames):
@@ -2386,8 +2387,8 @@ def write_session(session_path: str, fields, scripts, weight=None, mask=None) ->
                 bricks.append(f"{sub}/bricks-{k:05d}.bin")
                 table = np.ascontiguousarray(vol["tables"][k], dtype="<u4")
                 brick = np.ascontiguousarray(vol["bricks"][k], dtype="<f4")
-                table.tofile(os.path.join(directory, tables[-1]))
-                brick.tofile(os.path.join(directory, bricks[-1]))
+                _disk_.tofile(table, os.path.join(directory, tables[-1]))
+                _disk_.tofile(brick, os.path.join(directory, bricks[-1]))
                 if source is not None:
                     source.bind(k, os.path.join(directory, tables[-1]),
                                 os.path.join(directory, bricks[-1]), table, brick)
@@ -2406,7 +2407,7 @@ def write_session(session_path: str, fields, scripts, weight=None, mask=None) ->
         if f["type"] == "texture":
             image = f"field-{i}-image.bin"
             img = np.asarray(f["image"])
-            np.ascontiguousarray(img, dtype="<f4").tofile(os.path.join(directory, image))
+            _disk_.tofile(np.ascontiguousarray(img, dtype="<f4"), os.path.join(directory, image))
             lines[-1:-1] = [
                 "[field.texture]",
                 f'image = "{image}"',
@@ -2419,11 +2420,9 @@ def write_session(session_path: str, fields, scripts, weight=None, mask=None) ->
                 f"z_up = {str(bool(f['z_up'])).lower()}",
             ]
     for i, (script, bit) in enumerate(scripts):
-        np.asarray(script.code, dtype="<u4").tofile(os.path.join(directory, f"script-{i}-code.bin"))
-        np.asarray(script.constants, dtype="<f4").tofile(
-            os.path.join(directory, f"script-{i}-constants.bin")
-        )
-        with open(os.path.join(directory, f"script-{i}.py"), "w", encoding="utf-8") as f:
+        _disk_.tofile(np.asarray(script.code, dtype="<u4"), os.path.join(directory, f"script-{i}-code.bin"))
+        _disk_.tofile(np.asarray(script.constants, dtype="<f4"), os.path.join(directory, f"script-{i}-constants.bin"))
+        with _disk_.open(os.path.join(directory, f"script-{i}.py"), "w", encoding="utf-8") as f:
             f.write(script.source)
         lines += [
             "[[script]]",
@@ -2435,12 +2434,12 @@ def write_session(session_path: str, fields, scripts, weight=None, mask=None) ->
             "",
         ]
     if weight is not None:
-        np.asarray(weight, dtype="<f4").tofile(os.path.join(directory, "weight.bin"))
+        _disk_.tofile(np.asarray(weight, dtype="<f4"), os.path.join(directory, "weight.bin"))
         lines += ["[weight]", 'data = "weight.bin"', ""]
     if mask is not None:
-        np.asarray(mask, dtype="<u4").tofile(os.path.join(directory, "targets.bin"))
+        _disk_.tofile(np.asarray(mask, dtype="<u4"), os.path.join(directory, "targets.bin"))
         lines += ["[targets]", 'data = "targets.bin"', ""]
-    with open(os.path.join(directory, "force_field.toml"), "w", encoding="utf-8") as f:
+    with _disk_.open(os.path.join(directory, "force_field.toml"), "w", encoding="utf-8") as f:
         f.write("\n".join(lines))
 
 

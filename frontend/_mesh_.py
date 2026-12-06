@@ -19,6 +19,7 @@
 #   * `hashlib.sha256` for cache-key digesting.
 #   * `np.load` / `np.savez` for `.npz` cache I/O (numpy lib).
 
+from . import _disk_
 import hashlib
 import os
 import sys
@@ -41,6 +42,35 @@ _SHELL_NOT_SOLID_HINT = (
     "Assign thin, open, coplanar, or non-manifold surfaces to a SHELL "
     "group instead of SOLID, or use the fTetWild backend."
 )
+
+
+def _savez_atomic(path: str, **arrays) -> None:
+    """``np.savez(path, **arrays)``, published whole or not at all.
+
+    Every cache file here is probed by existence, so a reader in another
+    process (a second notebook kernel, or a suite running scenes side by
+    side) that finds the file mid-write loads a truncated archive. The
+    arrays go to a temporary file named for this process, next to the
+    target, which then replaces the target in one step. The final name is
+    the one ``np.savez`` gives: ``.npz`` is appended unless already there.
+
+    Windows refuses to replace a file another process holds open, and an
+    ``np.load`` holds it open. Every name here is keyed by its content, so
+    a copy already in place is the same data, and it is kept.
+    """
+    final = path if str(path).endswith(".npz") else f"{path}.npz"
+    tmp = f"{final}.{os.getpid()}.tmp"
+    try:
+        with _disk_.open(tmp, "wb") as f:
+            _disk_.np_savez(f, **arrays)
+        try:
+            _disk_.replace(tmp, final)
+        except PermissionError:
+            if not _disk_.exists(final):
+                raise
+    finally:
+        if _disk_.exists(tmp):
+            _disk_.remove(tmp)
 
 
 def _refuse_ftetwild_where_unshipped():
@@ -127,7 +157,7 @@ def _cache_probe(path: str) -> bool:
     function to catch a path-length fault on such a host.
     """
     try:
-        os.stat(path)
+        _disk_.stat(path)
     except FileNotFoundError:
         return False
     except OSError as exc:
@@ -238,6 +268,7 @@ class MeshManager:
     """
 
     def __init__(self, cache_dir: str):
+        cache_dir = _disk_.output(cache_dir)
         self._cache_dir = cache_dir
         self._create = CreateManager(cache_dir)
 
@@ -253,11 +284,13 @@ class MeshManager:
         updating ``self._cache_dir`` alone would leave the tetra cache pointed
         at the original location.
         """
+        path = _disk_.output(path)
         self._cache_dir = path
         self._create._cache_dir = path
 
     def export(self, V: np.ndarray, F: np.ndarray, path: str):
         """Export a mesh given by vertices ``V`` and faces ``F`` to a file."""
+        path = _disk_.output(path)
         import trimesh
 
         mesh = trimesh.Trimesh(vertices=V, faces=F, process=False)
@@ -473,6 +506,7 @@ class MeshManager:
 
     def load_tri(self, path: str) -> "TriMesh":
         """Load a triangle mesh from a file."""
+        path = _disk_.user_input(path)
         import trimesh
 
         mesh = trimesh.load_mesh(path, process=False)
@@ -505,12 +539,13 @@ class MeshManager:
                 V, F, T = app.mesh.load_tet("bunny.mesh")
                 app.asset.add.tet("bunny", V, F, T)
         """
+        path = _disk_.user_input(path)
         # Fields per record, EXCLUDING the trailing reference tag.
         widths = {"Vertices": 3, "Edges": 2, "Triangles": 3, "Tetrahedra": 4}
 
         # `#` runs to end of line, so comments have to go before the stream is
         # flattened; real files use them as section banners.
-        with open(path) as handle:
+        with _disk_.open(path) as handle:
             tokens = [
                 tok
                 for line in handle
@@ -581,7 +616,7 @@ class MeshManager:
         # (`<cache_dir>/preset__<name>.npz`).
         cache_name = _rust.mesh_cache_path(self._cache_dir, "preset", name)
         if _cache_probe(cache_name):
-            data = np.load(cache_name)
+            data = _disk_.np_load(cache_name)
             return TriMesh.create(data["vert"], data["tri"], self._cache_dir)
 
         # Resolve preset filename + URL via Rust (raises ValueError on
@@ -601,7 +636,7 @@ class MeshManager:
         tri = np.asarray(mesh.faces)
 
         self.make_cache_dir()
-        np.savez(cache_name, vert=vert, tri=tri)
+        _savez_atomic(cache_name, vert=vert, tri=tri)
 
         return TriMesh.create(vert, tri, self._cache_dir)
 
@@ -621,6 +656,7 @@ class CreateManager:
     """
 
     def __init__(self, cache_dir: str):
+        cache_dir = _disk_.output(cache_dir)
         self._cache_dir = cache_dir
 
     def rod(self, vert: np.ndarray, edge: np.ndarray) -> "Rod":
@@ -744,6 +780,7 @@ class TriMesh(tuple[np.ndarray, np.ndarray]):
     @staticmethod
     def create(vert: np.ndarray, elm: np.ndarray, cache_dir: str) -> "TriMesh":
         """Create a triangle mesh, recompute its hash, and bind the given cache directory."""
+        cache_dir = _disk_.output(cache_dir)
         return TriMesh((vert, elm)).recompute_hash().set_cache_dir(cache_dir)
 
     def _make_trimesh(self):
@@ -754,6 +791,7 @@ class TriMesh(tuple[np.ndarray, np.ndarray]):
 
     def export(self, path):
         """Export the mesh to a file using ``trimesh``."""
+        path = _disk_.output(path)
         mesh = self._make_trimesh()
         mesh.export(path)
 
@@ -917,7 +955,7 @@ class TriMesh(tuple[np.ndarray, np.ndarray]):
         if _cache_probe(cache_path):
             if status_callback is not None:
                 status_callback("loading cached tetra mesh")
-            data = np.load(cache_path)
+            data = _disk_.np_load(cache_path)
             self._assert_tetra_cache_key(data, cache_path, cache_key)
             tri = data["tri"] if "tri" in data else self[1]
             tet_mesh = TetMesh((data["vert"], tri, data["tet"]))
@@ -937,7 +975,7 @@ class TriMesh(tuple[np.ndarray, np.ndarray]):
                     self[0], data["vert"], tri
                 )
                 tet_mesh.set_surface_mapping(new_tri_indices, new_coefs)
-                np.savez(
+                _savez_atomic(
                     cache_path,
                     vert=data["vert"],
                     tet=data["tet"],
@@ -979,7 +1017,7 @@ class TriMesh(tuple[np.ndarray, np.ndarray]):
 
             tri_indices, coefs = _frame_mapping(self[0], vert, tri)
 
-            np.savez(
+            _savez_atomic(
                 cache_path,
                 vert=vert,
                 tet=tet,
@@ -1014,9 +1052,7 @@ class TriMesh(tuple[np.ndarray, np.ndarray]):
         """
         _refuse_ftetwild_where_unshipped()
         # Run fTetWild in a subprocess to avoid holding the GIL.
-        import tempfile as _tf
-
-        with _tf.NamedTemporaryFile(suffix=".npz", delete=False) as _in_f:
+        with _disk_.named_temporary_file(suffix=".npz", delete=False) as _in_f:
             input_path = _in_f.name
         output_path = input_path + ".out.npz"
 
@@ -1024,7 +1060,7 @@ class TriMesh(tuple[np.ndarray, np.ndarray]):
         # call; _run_ftetwild_subprocess assigns it once the child spawns.
         self._ftw_proc = None
         try:
-            np.savez(input_path, vert=self[0], tri=self[1])
+            _disk_.np_savez(input_path, vert=self[0], tri=self[1])
             return self._run_ftetwild_subprocess(
                 input_path,
                 output_path,
@@ -1060,8 +1096,8 @@ class TriMesh(tuple[np.ndarray, np.ndarray]):
             self._ftw_proc = None
             for p in (input_path, output_path):
                 try:
-                    if os.path.exists(p):
-                        os.unlink(p)
+                    if _disk_.exists(p):
+                        _disk_.unlink(p)
                 except OSError as e:
                     _warn(
                         f"could not remove the fTetWild temp file {p}: "
@@ -1184,7 +1220,7 @@ np.savez({output_path!r}, vert=vert, tet=tet)
             # NpzFile keeps the .npz open (a ZipFile handle); on Windows that
             # blocks unlink with WinError 32. Use `with` so the handle is
             # closed before the caller's finally tries to delete the file.
-            with np.load(output_path) as out_data:
+            with _disk_.np_load(output_path) as out_data:
                 vert = out_data["vert"]
                 tet = out_data["tet"]
 
@@ -1231,7 +1267,7 @@ np.savez({output_path!r}, vert=vert, tet=tet)
                 result = tg.tetrahedralize(**tg_kwargs)
             else:
                 # Suppress verbose C++ output from TetGen, matching fTetWild.
-                devnull_fd = os.open(os.devnull, os.O_WRONLY)
+                devnull_fd = _disk_.os_open(os.devnull, os.O_WRONLY)
                 old1, old2 = os.dup(1), os.dup(2)
                 try:
                     os.dup2(devnull_fd, 1)
@@ -1310,6 +1346,7 @@ np.savez({output_path!r}, vert=vert, tet=tet)
 
     def set_cache_dir(self, cache_dir: str) -> "TriMesh":
         """Set the cache directory used by this mesh."""
+        cache_dir = _disk_.output(cache_dir)
         self.cache_dir = cache_dir
         return self
 
@@ -1319,7 +1356,8 @@ np.savez({output_path!r}, vert=vert, tet=tet)
 
     def save_cache(self, path: str) -> "TriMesh":
         """Save the mesh's vertex and triangle arrays to the given ``.npz`` path."""
-        np.savez(
+        path = _disk_.output(path)
+        _savez_atomic(
             path,
             vert=self[0],
             tri=self[1],
@@ -1333,8 +1371,9 @@ np.savez({output_path!r}, vert=vert, tet=tet)
         rather than reading as a miss, since the write that follows a miss
         goes to the same path and would fail there anyway.
         """
+        path = _disk_.user_input(path)
         if _cache_probe(path):
-            data = np.load(path)
+            data = _disk_.np_load(path)
             return TriMesh.create(data["vert"], data["tri"], self.cache_dir)
         else:
             return None

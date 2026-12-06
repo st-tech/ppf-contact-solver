@@ -9,15 +9,14 @@
 # the SAND group's input representation. The seeding logic (BVH
 # closest-surface erosion) mirrors the validated prototype.
 
-import math
-
 import bmesh  # pyright: ignore
 import bpy  # pyright: ignore
 import numpy as np
-from bpy.app.translations import pgettext_iface as iface_, pgettext_tip as tip_
+from bpy.app.translations import pgettext_iface as iface_
 from bpy.types import Operator  # pyright: ignore
 from mathutils import Vector  # pyright: ignore
 from mathutils.bvhtree import BVHTree  # pyright: ignore
+from ...core.availability import refuse_when_unavailable
 
 
 # Poisson-disk seeding constants. Grains are placed by blue-noise elimination
@@ -70,7 +69,6 @@ def seed_inside_eroded(obj, radius, extra_spacing, rng_seed=0):
     co = co.reshape(-1, 3)
     mn = co.min(0)
     mx = co.max(0)
-    Vbox = float(np.prod(mx - mn))
 
     # Probe a point far outside the bounding box to learn the surface
     # orientation. If the nearest normal points away from the probe the
@@ -280,6 +278,7 @@ def _is_convertible_solid_mesh(obj):
     )
 
 
+@refuse_when_unavailable
 class OBJECT_OT_ConvertToParticleMesh(Operator):
     """Replace this solid mesh with a faceless cloud of loose vertices
     (grain centers) plus a render-only Particle Mesh modifier. Destructive:

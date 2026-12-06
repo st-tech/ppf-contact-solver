@@ -9,7 +9,7 @@ import bpy  # pyright: ignore
 import numpy  # pyright: ignore
 
 from bpy.types import Operator  # pyright: ignore
-from bpy.app.translations import pgettext_iface as iface_, pgettext_tip as tip_  # pyright: ignore
+from bpy.app.translations import pgettext_iface as iface_  # pyright: ignore
 
 from ...core.client import communicator as com
 from ...core.derived import is_server_busy_from_response as is_running
@@ -29,7 +29,13 @@ from ...core.pc2 import (
 from ...core.utils import _get_fcurves, redraw_all_areas, set_linear_interpolation
 from ...models.collection_utils import safe_update_index
 from ..state import iterate_active_object_groups
-from .utils import cleanup_group_references_for_object, get_group_from_index, reset_object_display
+from .utils import (
+    cleanup_group_references_for_object,
+    get_group_from_index,
+    reset_object_display,
+    unregister_classes,
+)
+from ...core.availability import refuse_when_unavailable
 
 
 # ---------------------------------------------------------------------------
@@ -167,16 +173,28 @@ def _has_unfetched_frames(scene) -> bool:
     ask the user to fetch first. Mirrors the render-time and panel
     warnings (see ``warn_missing_frames_on_render`` in ``core/pc2.py``).
     """
-    try:
-        response = com.info.response
-        remote_frames = int(response.get("frame", 0)) if response else 0
-        if remote_frames <= 0 or is_running(response):
-            return False
-        from ...models.groups import get_addon_data
-        fetched = get_addon_data(scene).state.convert_fetched_frames_to_list()
-        return (remote_frames - len(fetched)) > 0
-    except Exception:
+    response = com.info.response
+    remote_frames = int(response.get("frame", 0)) if response else 0
+    if remote_frames <= 0 or is_running(response):
         return False
+    from ...models.groups import get_addon_data
+    fetched = get_addon_data(scene).state.convert_fetched_frames_to_list()
+    return (remote_frames - len(fetched)) > 0
+
+
+def _refuse_unfetched_frames(op, context) -> bool:
+    """Report on *op* and return True when the run has frames not fetched yet,
+    which the Bake Animation operators must not commit."""
+    if _has_unfetched_frames(context.scene):
+        op.report(
+            {"ERROR"},
+            iface_(
+                "Unfetched animation frames exist. "
+                "Fetch all animation frames first."
+            ),
+        )
+        return True
+    return False
 
 
 # ---------------------------------------------------------------------------
@@ -431,9 +449,27 @@ def _check_mesh_shape_keys(queue: list) -> list[str]:
 # ---------------------------------------------------------------------------
 
 
+def _bake_refusal() -> str:
+    """Why a bake cannot start because a bake or a capture is running, or
+    "" when none is. Shared by the bake buttons' polls and ``_start_job``."""
+    from .static_deform_ops import capture_refusal
+    return capture_refusal("BAKE")
+
+
+def _bake_poll_refused(cls) -> bool:
+    """True (with the reason set as the greyed button's tooltip) when a bake
+    operator's poll must fail because ``_start_job`` would refuse."""
+    refusal = _bake_refusal()
+    if refusal:
+        cls.poll_message_set(refusal)
+        return True
+    return False
+
+
 def _start_job(queue: list, kind: str) -> tuple[bool, str]:
-    if _bake_job["active"]:
-        return False, iface_("Another bake job is in progress")
+    refusal = _bake_refusal()
+    if refusal:
+        return False, refusal
     if not queue:
         return False, iface_("No bakeable objects")
 
@@ -759,6 +795,10 @@ class _ModalBakeBase:
         raise NotImplementedError
 
     def execute(self, context):
+        # Checked here as well as in invoke(): the MCP tools and the scripting
+        # API run the operator without its dialog, so invoke() never runs.
+        if _refuse_unfetched_frames(self, context):
+            return {"CANCELLED"}
         group_index = getattr(self, "group_index", None) if self._kind == "single" else None
         self._hair_left = _hair_curves_left_on_cache(context, group_index)
         if self._kind == "single" and self._hair_left:
@@ -838,6 +878,7 @@ class _ModalBakeBase:
 # ---------------------------------------------------------------------------
 
 
+@refuse_when_unavailable
 class OBJECT_OT_BakeAnimation(_ModalBakeBase, Operator):
     """Bake animation for the selected object and remove it from the group"""
 
@@ -850,17 +891,10 @@ class OBJECT_OT_BakeAnimation(_ModalBakeBase, Operator):
 
     @classmethod
     def poll(cls, context):
-        return not _bake_job["active"]
+        return not _bake_poll_refused(cls)
 
     def invoke(self, context, event):
-        if _has_unfetched_frames(context.scene):
-            self.report(
-                {"ERROR"},
-                iface_(
-                    "Unfetched animation frames exist. "
-                    "Fetch all animation frames first."
-                ),
-            )
+        if _refuse_unfetched_frames(self, context):
             return {"CANCELLED"}
         from ...core.uuid_registry import get_object_by_uuid
         queue = self._build_queue_for(context)
@@ -889,6 +923,7 @@ class OBJECT_OT_BakeAnimation(_ModalBakeBase, Operator):
 # ---------------------------------------------------------------------------
 
 
+@refuse_when_unavailable
 class OBJECT_OT_BakeSingleFrame(Operator):
     """Bake current frame as Frame 1 and remove object from the group"""
 
@@ -900,7 +935,7 @@ class OBJECT_OT_BakeSingleFrame(Operator):
 
     @classmethod
     def poll(cls, context):
-        return not _bake_job["active"]
+        return not _bake_poll_refused(cls)
 
     def invoke(self, context, event):
         obj = self._resolve_target_obj(context)
@@ -991,6 +1026,7 @@ class OBJECT_OT_BakeSingleFrame(Operator):
 # ---------------------------------------------------------------------------
 
 
+@refuse_when_unavailable
 class SOLVER_OT_BakeAllAnimation(_ModalBakeBase, Operator):
     """Bake animation for all objects and remove them from their groups"""
 
@@ -1001,19 +1037,12 @@ class SOLVER_OT_BakeAllAnimation(_ModalBakeBase, Operator):
 
     @classmethod
     def poll(cls, context):
-        if _bake_job["active"]:
+        if _bake_poll_refused(cls):
             return False
         return _has_animated_objects(context)
 
     def invoke(self, context, event):
-        if _has_unfetched_frames(context.scene):
-            self.report(
-                {"ERROR"},
-                iface_(
-                    "Unfetched animation frames exist. "
-                    "Fetch all animation frames first."
-                ),
-            )
+        if _refuse_unfetched_frames(self, context):
             return {"CANCELLED"}
         from ...core.uuid_registry import get_object_by_uuid
         queue = self._build_queue_for(context)
@@ -1043,6 +1072,7 @@ class SOLVER_OT_BakeAllAnimation(_ModalBakeBase, Operator):
 # ---------------------------------------------------------------------------
 
 
+@refuse_when_unavailable
 class SOLVER_OT_BakeAllSingleFrame(Operator):
     """Bake current frame as Frame 1 for all objects and remove them from their groups"""
 
@@ -1052,7 +1082,7 @@ class SOLVER_OT_BakeAllSingleFrame(Operator):
 
     @classmethod
     def poll(cls, context):
-        if _bake_job["active"]:
+        if _bake_poll_refused(cls):
             return False
         return _has_animated_objects(context)
 
@@ -1109,6 +1139,16 @@ class SOLVER_OT_BakeAllSingleFrame(Operator):
                 else:
                     captured[uid] = ("CURVE", _capture_curve_pose(eval_obj.data))
 
+        # With nothing but hair carrying a solve there is nothing to bake, and
+        # the hair is the reason: refused as Bake Animation refuses it, before
+        # the timeline moves.
+        if not captured and not failed:
+            self.report({"WARNING"}, iface_("No bakeable objects"))
+            _report_hair_curves_left_on_cache(
+                self, _hair_curves_left_on_cache(context),
+            )
+            return {"CANCELLED"}
+
         # Tear down existing caches and apply the captured pose at frame 1.
         from ...core.uuid_registry import resolve_assigned as _resolve2
         scene.frame_set(_resolve_bake_start_frame())
@@ -1155,6 +1195,7 @@ class SOLVER_OT_BakeAllSingleFrame(Operator):
 # ---------------------------------------------------------------------------
 
 
+@refuse_when_unavailable
 class SOLVER_OT_BakeAbort(Operator):
     """Abort the running bake and revert any partially-inserted keyframes"""
 
@@ -1188,5 +1229,4 @@ def register():
 
 
 def unregister():
-    for cls in reversed(classes):
-        bpy.utils.unregister_class(cls)
+    unregister_classes(classes)

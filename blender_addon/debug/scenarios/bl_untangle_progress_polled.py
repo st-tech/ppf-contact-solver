@@ -12,9 +12,9 @@
 # On Windows a file Python opened cannot be replaced until it is closed, so a
 # replace that lands during a read is refused with WinError 5, and that one
 # refusal ended the whole run. At the modal's own pace the two meet only now
-# and then (`bl_resolve_all_intersections` part H never saw it); here Blender
-# reads the progress in a loop for the whole run, which fails every run within
-# a second on Windows when the progress file is written in place.
+# and then (`bl_resolve_all_intersections_writes` part H never saw it); here
+# Blender reads the progress in a loop for the whole run, which fails every
+# run within a second on Windows when the progress file is written in place.
 #
 #   `A_runs_finish_while_progress_is_read_in_a_loop`: three runs, each read in
 #       a loop until it ends, all finish, converge, and give what the same

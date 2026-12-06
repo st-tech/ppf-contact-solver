@@ -456,8 +456,19 @@ pub unsafe fn advance<D: Device>(
     // Safety: the scene is live and holds `locked_groups` records.
     let locked_records: &[crate::data::TranslationLock] =
         super::scene::slice(&data.translation_lock);
+    // A SCENE WITH NO FREE VERTEX STILL TAKES ITS FULL STEP. Every object may be
+    // static (a fully pinned, still object is built as a collider), and then
+    // there is nothing to solve, but the clock must still move: the host's loop
+    // ends on the frame count, and a step that returned the time it opened with
+    // would repeat forever at that time. With no vertex nothing can cut the
+    // step, so the commit is STEP C3's with the whole target step.
+    //
     if vertices == 0 {
-        result.time = prm.time;
+        let dt = prm.dt * prm.playback;
+        (*param).prev_dt = dt;
+        (*param).time += f64::from(dt / prm.playback);
+        (*param).time_f32 = (*param).time as f32;
+        result.time = (*param).time;
         return Ok(result);
     }
     if data.vertex.curr.size as usize != vertices || data.vertex.prev.size as usize != vertices {
@@ -1348,6 +1359,7 @@ pub unsafe fn advance<D: Device>(
                     grain_angular: grain_angular_buffer,
                     grain_coupling: grain_coupling_buffer,
                     grain_rotational: grain_rotational_buffer,
+                    restitution,
                     ..
                 } = &mut *state;
                 let grain_angular = grain_angular_buffer.handle();
@@ -1382,6 +1394,13 @@ pub unsafe fn advance<D: Device>(
                     statistics,
                     memory,
                 );
+                // WHAT THE WALLS ADDED, kept apart for a restitution body's
+                // energy guard (`driver/restitution.rs`).
+                if outcome.is_ok() {
+                    if let Some(restitution) = restitution.as_mut() {
+                        outcome = restitution.snapshot_walls(device, force, 3 * vertices);
+                    }
+                }
                 if outcome.is_ok() && !prm.disable_contact {
                     if let Some(contact) = contact_state.as_mut() {
                         outcome = contact.assemble_collision_mesh_prepared(
@@ -1398,6 +1417,11 @@ pub unsafe fn advance<D: Device>(
                             statistics,
                             memory,
                         );
+                    }
+                }
+                if outcome.is_ok() {
+                    if let Some(restitution) = restitution.as_mut() {
+                        outcome = restitution.snapshot_meshes(device, force, 3 * vertices);
                     }
                 }
                 outcome
@@ -3445,12 +3469,13 @@ pub unsafe fn advance<D: Device>(
             // A BODY WHOSE IMPACT JUST ENDED takes its coefficient now, as a
             // change to the velocity `target` is about to carry.
             {
-                let SolverState { restitution, positions, positions_prev, eval_x, target, .. } =
-                    &mut *state;
+                let SolverState {
+                    restitution, positions, positions_prev, eval_x, target, fix_index, field, ..
+                } = &mut *state;
                 if let Some(restitution) = restitution.as_mut() {
                     restitution.commit(
-                        device, positions, positions_prev, eval_x, target, prm.prev_dt, dt,
-                        prm.gravity,
+                        device, positions, positions_prev, eval_x, target, fix_index,
+                        prm.prev_dt, dt, prm.gravity, field.is_installed(),
                     )?;
                 }
             }
@@ -3745,6 +3770,47 @@ pub(super) fn scene_has_friction(data: &DataSet) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_scene_with_no_free_vertex_advances_its_clock_by_the_full_step() {
+        use crate::data::ParamSet;
+        use crate::driver::launch::host_device;
+        use crate::driver::state::SolverState;
+        use crate::driver::test_scene::TestScene;
+        // A fully pinned, still plane is built as a collider and leaves the
+        // solver no vertex at all. Its run used to repeat the step at time 0
+        // forever, writing a log line pair per step and never a frame.
+        let scene = TestScene::new(0);
+        let mut state = SolverState::default();
+        let mut device = host_device();
+        // Safety: `ParamSet` is a repr(C) record of floats, integers, bools and
+        // C-like enums whose first variant is zero.
+        let mut param: ParamSet = unsafe { std::mem::zeroed() };
+        param.dt = 0.01;
+        param.playback = 0.5;
+        let (fps, frames) = (100.0f64, 3);
+        let mut steps = 0;
+        let mut time = 0.0f64;
+        while (time * fps).floor() < frames as f64 {
+            // Safety: the scene is live and the state was sized for it (zero
+            // vertices, so nothing is allocated).
+            let result =
+                unsafe { super::advance(&mut device, &scene.data, &mut param, &mut state) }
+                    .expect("the step runs");
+            assert!(result.success());
+            assert!(result.time > time, "step {steps} left the clock at {time}");
+            assert_eq!(result.time, param.time);
+            time = result.time;
+            steps += 1;
+            assert!(steps <= 10, "{frames} frames took more than 10 steps");
+        }
+        // The configured step is the clock's step whatever the playback rate,
+        // and `prev_dt` records the playback-scaled step as a solved one does.
+        assert_eq!(param.prev_dt, 0.01f32 * 0.5);
+        let step = f64::from(0.01f32 * 0.5 / 0.5);
+        assert_eq!(param.time, (0..steps).fold(0.0, |t, _| t + step));
+        assert_eq!(param.time_f32, param.time as f32);
+    }
+
     #[test]
     fn a_held_step_is_described_in_the_index_space_its_slot_is_in() {
         use crate::data::{VertexProp, NO_OBJECT_INDEX};

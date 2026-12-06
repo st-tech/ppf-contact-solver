@@ -21,6 +21,7 @@
 //     paths (they don't gate engine effects).
 //   * `dict_to_html_table`: display-only HTML formatter.
 
+use ppf_cts_disk::PathExt as _;
 use std::path::{Path, PathBuf};
 // Only the CUDA arm of `check_gpu` shells out via `Command` outside of
 // tests (the Metal arm queries the device directly, no subprocess), so
@@ -168,9 +169,9 @@ pub fn set_fast_check(enabled: bool) {
 /// place that reliably knows it: `current_dir()` is wherever the user happened
 /// to run from, and a cdylib's `current_exe()` is the interpreter.
 pub fn get_cache_dir(base_dir: &Path) -> PathBuf {
-    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let home = crate::datamodel::app::home_dir();
     let dir = crate::datamodel::app::default_cache_dir(base_dir, home.as_deref());
-    let _ = std::fs::create_dir_all(&dir);
+    let _ = ppf_cts_disk::create_dir_all(&dir);
     dir
 }
 
@@ -1034,10 +1035,10 @@ pub fn dict_to_html_table(columns: &[(String, Vec<String>)], classes: &str) -> S
 /// but is empty.
 pub fn ci_name(frontend_dir: &std::path::Path) -> Result<Option<String>, &'static str> {
     let path = frontend_dir.join(".CI");
-    if !path.exists() {
+    if !path.disk_exists() {
         return Ok(None);
     }
-    let content = std::fs::read_to_string(&path).map_err(|_| "could not read .CI file")?;
+    let content = ppf_cts_disk::read_to_string(&path).map_err(|_| "could not read .CI file")?;
     let last = content.lines().last().unwrap_or("").trim().to_string();
     if last.is_empty() {
         return Err("The .CI file is empty. Please add the name of the CI environment.");
@@ -1058,7 +1059,7 @@ pub fn get_ci_dir(base_dir: &Path, ci_name: &str) -> PathBuf {
 /// True if a `.CLI` or `.CI` marker file is present. Used as the
 /// notebook-detection short-circuit.
 pub fn has_cli_or_ci_marker(frontend_dir: &std::path::Path) -> bool {
-    frontend_dir.join(".CLI").exists() || frontend_dir.join(".CI").exists()
+    frontend_dir.join(".CLI").disk_exists() || frontend_dir.join(".CI").disk_exists()
 }
 
 /// Terminate every non-zombie process whose name contains
@@ -1122,9 +1123,194 @@ pub fn terminate_solver_descendants_only() {
     }
 }
 
+/// A live solver process, and the session output directory it was started
+/// on when its command line says so.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LiveSolver {
+    pub pid: u32,
+    /// The absolute `--output` the launcher passed (`<root>/session/output`).
+    /// `None` when the command line cannot be read or does not carry one.
+    pub output_dir: Option<PathBuf>,
+}
+
+impl LiveSolver {
+    /// The name of the project the solver runs, which is the name of the
+    /// directory holding its `session/output`.
+    pub fn project(&self) -> Option<String> {
+        let root = self.output_dir.as_deref()?.parent()?.parent()?;
+        Some(root.file_name()?.to_string_lossy().into_owned())
+    }
+}
+
+/// The `--output` directory on a solver's command line, when it is absolute.
+/// A relative one names a directory only against a working directory this
+/// side does not know, so it counts as not given.
+fn output_arg(cmd: &[std::ffi::OsString]) -> Option<PathBuf> {
+    let mut args = cmd.iter().map(|a| a.to_string_lossy());
+    while let Some(arg) = args.next() {
+        let value = if arg == "--output" {
+            args.next().map(|v| v.into_owned())
+        } else {
+            arg.strip_prefix("--output=").map(str::to_owned)
+        };
+        if let Some(value) = value {
+            let path = PathBuf::from(value);
+            return path.is_absolute().then_some(path);
+        }
+    }
+    None
+}
+
+/// Whether two paths name one directory. Compared resolved where they
+/// exist, and without regard to case on Windows.
+pub fn same_dir(a: &Path, b: &Path) -> bool {
+    let resolve = |p: &Path| p.disk_canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    let (a, b) = (resolve(a), resolve(b));
+    if cfg!(windows) {
+        a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
+    } else {
+        a == b
+    }
+}
+
+/// The live solver PROCESSES a scan sees: every one on the host by default,
+/// this process's descendants under `PPF_SOLVER_SCAN_DESCENDANTS` (the scope
+/// [`solver_busy`] and [`terminate_solver`] use), in pid order. Threads are
+/// left out: Linux lists each thread of a solver under the solver's name
+/// with an id of its own, and a caller that sets one solver apart from the
+/// rest would count its threads as other solvers.
+pub fn live_solvers() -> Vec<LiveSolver> {
+    let sys = scan_solver_commands();
+    solvers_in(&sys, worker_scoped_scan())
+}
+
+/// A process snapshot carrying each process's command line.
+fn scan_solver_commands() -> System {
+    let mut sys = System::new_with_specifics(RefreshKind::new().with_processes(
+        ProcessRefreshKind::new().with_cmd(sysinfo::UpdateKind::Always),
+    ));
+    sys.refresh_processes_specifics(
+        ProcessesToUpdate::All,
+        true,
+        ProcessRefreshKind::new().with_cmd(sysinfo::UpdateKind::Always),
+    );
+    sys
+}
+
+/// The live solver processes of `sys` (threads left out), this process's
+/// descendants alone when `scoped`, in pid order.
+fn solvers_in(sys: &System, scoped: bool) -> Vec<LiveSolver> {
+    let solver = |pid: &sysinfo::Pid| {
+        let p = sys.process(*pid)?;
+        (is_live_solver(p) && p.thread_kind().is_none()).then(|| LiveSolver {
+            pid: pid.as_u32(),
+            output_dir: output_arg(p.cmd()),
+        })
+    };
+    let mut solvers: Vec<LiveSolver> = if scoped {
+        solver_descendant_pids(sys).iter().filter_map(solver).collect()
+    } else {
+        sys.processes().keys().filter_map(solver).collect()
+    };
+    solvers.sort_unstable_by_key(|s| s.pid);
+    solvers
+}
+
+/// The live solvers running the project whose session output is `output`:
+/// those whose command line names it ([`other_solvers`]' rule), on the whole
+/// host whatever the scan's scope, in pid order.
+///
+/// A scan narrowed to this process's descendants keeps a worker from taking
+/// another worker's solver for its own. A solver that names this output is
+/// this project's run whoever started it (the session's run script, a
+/// notebook), and no other worker's: so the narrowing has nothing to keep out
+/// here, and applied it would hide the project's own run started outside.
+pub fn project_solvers(output: &Path) -> Vec<u32> {
+    project_solvers_in(&scan_solver_commands(), output)
+}
+
+fn project_solvers_in(sys: &System, output: &Path) -> Vec<u32> {
+    solvers_in(sys, false)
+        .into_iter()
+        .filter(|s| s.output_dir.as_deref().is_some_and(|o| same_dir(o, output)))
+        .map(|s| s.pid)
+        .collect()
+}
+
+/// Terminate the solvers [`project_solvers`] lists for `output`, from one
+/// scan, signalled as [`terminate_solver`] signals; their pids.
+pub fn terminate_project_solvers(output: &Path) -> Vec<u32> {
+    let sys = scan_solver_commands();
+    let pids = project_solvers_in(&sys, output);
+    for pid in &pids {
+        if let Some(proc) = sys.process(sysinfo::Pid::from_u32(*pid)) {
+            #[cfg(unix)]
+            let _ = proc.kill_with(Signal::Term);
+            #[cfg(windows)]
+            let _ = proc.kill();
+        }
+    }
+    pids
+}
+
+/// [`live_solvers`], by pid.
+pub fn live_solver_pids() -> Vec<u32> {
+    live_solvers().into_iter().map(|s| s.pid).collect()
+}
+
+/// The live solvers that are not the one running on `own_output`: a run an
+/// earlier session left behind, another project's, or one started elsewhere.
+///
+/// ONE RULE: a solver is the caller's own exactly when the `--output`
+/// directory on its command line is `own_output`. Every launch this code
+/// base makes passes that directory, absolute, and a process carries its
+/// command line from the moment it starts, so the rule needs nothing the
+/// caller knows about its own run and has no second way to decide. A
+/// solver whose command line names another directory, or none, is listed.
+pub fn other_solvers(own_output: &Path) -> Vec<LiveSolver> {
+    live_solvers()
+        .into_iter()
+        .filter(|s| !s.output_dir.as_deref().is_some_and(|out| same_dir(out, own_output)))
+        .collect()
+}
+
+/// Terminate the solvers among `pids`, signalled as [`terminate_solver`]
+/// signals. A pid that no longer names a live solver in the scan's scope is
+/// skipped, so one recycled since the caller listed it is never signalled.
+/// Returns how many were signalled.
+pub fn terminate_solver_pids(pids: &[u32]) -> usize {
+    let sys = scan_solver_system();
+    let in_scope: Option<Vec<sysinfo::Pid>> =
+        worker_scoped_scan().then(|| solver_descendant_pids(&sys));
+    let mut signalled = 0;
+    for pid in pids.iter().map(|p| sysinfo::Pid::from_u32(*p)) {
+        if in_scope.as_ref().is_some_and(|s| !s.contains(&pid)) {
+            continue;
+        }
+        let Some(proc) = sys.process(pid).filter(|p| is_live_solver(p)) else {
+            continue;
+        };
+        #[cfg(unix)]
+        let _ = proc.kill_with(Signal::Term);
+        #[cfg(windows)]
+        let _ = proc.kill();
+        signalled += 1;
+    }
+    signalled
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Held by every test that spawns a solver-named process or ends this
+    /// process's solver descendants: the terminator reaches every such
+    /// descendant, another test's included, and the tests run in parallel.
+    static SOLVER_PROCESSES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn solver_processes() -> std::sync::MutexGuard<'static, ()> {
+        SOLVER_PROCESSES.lock().unwrap_or_else(|e| e.into_inner())
+    }
 
     /// The generic targets must have been EXPANDED, not copied through.
     ///
@@ -1207,7 +1393,7 @@ mod tests {
     fn cache_dir_returns_directory() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = get_cache_dir(tmp.path());
-        assert!(dir.exists() || dir.parent().map(|p| p.exists()).unwrap_or(false));
+        assert!(dir.disk_exists() || dir.parent().map(|p| p.disk_exists()).unwrap_or(false));
     }
 
     #[test]
@@ -1216,7 +1402,7 @@ mod tests {
         // because the two must agree for a packaged tree, and export, CI and
         // render-temp all come through here.
         let tmp = tempfile::tempdir().unwrap();
-        std::fs::write(
+        ppf_cts_disk::write(
             tmp.path()
                 .join(crate::datamodel::app::SELFCONTAINED_MARKER),
             "",
@@ -1238,6 +1424,7 @@ mod tests {
 
     #[test]
     fn terminate_solver_descendants_only_runs_to_completion() {
+        let _solvers = solver_processes();
         // No solver descendant in a test context; the terminator must
         // complete without error and signal nothing.
         terminate_solver_descendants_only();
@@ -1256,7 +1443,7 @@ mod tests {
         let sleep_bin = ["/bin/sleep", "/usr/bin/sleep"]
             .iter()
             .map(std::path::PathBuf::from)
-            .find(|p| p.exists())?;
+            .find(|p| p.disk_exists())?;
         let dir = tempfile::tempdir().ok()?;
         let bin = dir.path().join("ppf-contact-sibling");
         // COPIED BY A CHILD `cp`, NOT BY THIS PROCESS: a file this process
@@ -1271,7 +1458,7 @@ mod tests {
         if !copied.success() {
             return None;
         }
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).ok()?;
+        ppf_cts_disk::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).ok()?;
         Some((dir, bin))
     }
 
@@ -1291,6 +1478,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn descendant_terminator_spares_non_descendant_solver() {
+        let _solvers = solver_processes();
         use std::process::Command;
 
         // A solver-named binary running OUTSIDE our descendant tree must
@@ -1315,7 +1503,7 @@ mod tests {
         }
         // Let the orphan be reparented and appear in the process table.
         std::thread::sleep(std::time::Duration::from_millis(200));
-        let pid = match std::fs::read_to_string(&pidfile)
+        let pid = match ppf_cts_disk::read_to_string(&pidfile)
             .ok()
             .and_then(|s| s.trim().parse::<i32>().ok())
         {
@@ -1350,9 +1538,154 @@ mod tests {
         );
     }
 
+    // Two solvers, listed once each (a pid per process, none per thread),
+    // and a kill by pid that reaches the one named and not the other.
+    #[cfg(unix)]
+    #[test]
+    fn solvers_are_listed_and_ended_by_pid() {
+        let _solvers = solver_processes();
+        use std::process::{Command, Stdio};
+
+        let Some((_dir, bin)) = clone_solver_named_sleep() else { return };
+        let spawn = || {
+            Command::new(&bin)
+                .arg("30")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+        };
+        let (Ok(mut a), Ok(mut b)) = (spawn(), spawn()) else { return };
+        std::thread::sleep(std::time::Duration::from_millis(200));
+
+        let live = live_solver_pids();
+        assert_eq!(live.iter().filter(|p| **p == a.id()).count(), 1, "{live:?}");
+        assert_eq!(live.iter().filter(|p| **p == b.id()).count(), 1, "{live:?}");
+        // Not a solver, so not signalled even when named.
+        assert_eq!(terminate_solver_pids(&[std::process::id()]), 0);
+
+        assert_eq!(terminate_solver_pids(&[a.id()]), 1);
+        let mut exited = false;
+        for _ in 0..50 {
+            if matches!(a.try_wait(), Ok(Some(_))) {
+                exited = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        let other_alive = matches!(b.try_wait(), Ok(None));
+        let after = live_solver_pids();
+        let _ = b.kill();
+        let _ = b.wait();
+        let _ = a.kill();
+        let _ = a.wait();
+        assert!(exited, "the solver named was not ended");
+        assert!(other_alive, "a solver not named was ended");
+        assert!(!after.contains(&a.id()) && after.contains(&b.id()), "{after:?}");
+    }
+
+    #[test]
+    fn a_solver_names_its_project_on_its_command_line() {
+        let cmd = |args: &[&str]| -> Vec<std::ffi::OsString> {
+            args.iter().map(std::ffi::OsString::from).collect()
+        };
+        let abs = if cfg!(windows) { r"C:\data\shirt\session\output" } else { "/data/shirt/session/output" };
+        assert_eq!(
+            output_arg(&cmd(&["solver", "--path", "x", "--output", abs, "--load", "3"])),
+            Some(PathBuf::from(abs))
+        );
+        assert_eq!(output_arg(&cmd(&["solver", &format!("--output={abs}")])), Some(PathBuf::from(abs)));
+        // Relative, missing, or cut off: not a directory this side can name.
+        assert_eq!(output_arg(&cmd(&["solver", "--output", "session/output"])), None);
+        assert_eq!(output_arg(&cmd(&["solver", "--path", abs])), None);
+        assert_eq!(output_arg(&cmd(&["solver", "--output"])), None);
+
+        let solver = LiveSolver { pid: 7, output_dir: Some(PathBuf::from(abs)) };
+        assert_eq!(solver.project().as_deref(), Some("shirt"));
+        assert_eq!(LiveSolver { pid: 7, output_dir: None }.project(), None);
+    }
+
+    // Two solvers started on two projects' output directories. Each is told
+    // apart by its command line alone: no lock held, no status record, and
+    // nothing said about whether the project runs.
+    #[test]
+    fn a_solver_is_this_projects_by_its_command_line() {
+        use std::process::{Command, Stdio};
+        let _solvers = solver_processes();
+
+        let dir = tempfile::tempdir().unwrap();
+        // A process under a solver's name that keeps the arguments it is
+        // given and waits on its stdin: the scan sees the name, and the
+        // arguments after it. On Unix a script; on Windows a copy of the
+        // command interpreter, told to run a comment and then wait.
+        #[cfg(unix)]
+        let (program, lead): (PathBuf, Vec<&str>) = {
+            use std::os::unix::fs::PermissionsExt;
+            let script = dir.path().join("ppf-contact-args");
+            let written = Command::new("sh")
+                .arg("-c")
+                .arg(format!("printf '#!/bin/sh\\nread line\\n' > '{}'", script.display()))
+                .status();
+            if !written.is_ok_and(|s| s.success()) {
+                return;
+            }
+            ppf_cts_disk::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+            (script, vec![])
+        };
+        #[cfg(windows)]
+        let (program, lead): (PathBuf, Vec<&str>) = {
+            let exe = dir.path().join("ppf-contact-args.exe");
+            let comspec = std::env::var_os("ComSpec").expect("ComSpec is set on Windows");
+            ppf_cts_disk::copy(comspec, &exe).unwrap();
+            (exe, vec!["/k", "rem"])
+        };
+        let script = program;
+        let out = |name: &str| dir.path().join(name).join("session").join("output");
+        for name in ["shirt", "skirt"] {
+            ppf_cts_disk::create_dir_all(out(name)).unwrap();
+        }
+        let spawn = |name: &str| {
+            Command::new(&script)
+                .args(&lead)
+                .arg("--output")
+                .arg(out(name))
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+        };
+        let (Ok(mut shirt), Ok(mut skirt)) = (spawn("shirt"), spawn("skirt")) else { return };
+        std::thread::sleep(std::time::Duration::from_millis(300));
+
+        let seen = live_solvers();
+        let from_shirt = other_solvers(&out("shirt"));
+        let from_hat = other_solvers(&out("hat"));
+        for c in [&mut shirt, &mut skirt] {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+        // (Linux and macOS report a script under its own name; were one
+        // not to, this fails, which is what should be known.)
+        assert!(seen.iter().any(|s| s.pid == shirt.id()), "the scan did not see the solver: {seen:?}");
+        let mine = |list: &[LiveSolver]| -> Vec<(u32, Option<String>)> {
+            list.iter()
+                .filter(|s| s.pid == shirt.id() || s.pid == skirt.id())
+                .map(|s| (s.pid, s.project()))
+                .collect()
+        };
+        assert_eq!(mine(&from_shirt), vec![(skirt.id(), Some("skirt".to_string()))]);
+        let mut both = vec![
+            (shirt.id(), Some("shirt".to_string())),
+            (skirt.id(), Some("skirt".to_string())),
+        ];
+        both.sort();
+        assert_eq!(mine(&from_hat), both);
+    }
+
     #[cfg(unix)]
     #[test]
     fn descendant_terminator_kills_descendant_solver() {
+        let _solvers = solver_processes();
         use std::process::{Command, Stdio};
 
         // A solver-named DIRECT CHILD of this test process is inside our
@@ -1529,7 +1862,7 @@ mod tests {
     #[test]
     fn ci_name_present_returns_last_line() {
         let tmp = tempfile::tempdir().unwrap();
-        std::fs::write(tmp.path().join(".CI"), "first\ngithub-actions\n").unwrap();
+        ppf_cts_disk::write(tmp.path().join(".CI"), "first\ngithub-actions\n").unwrap();
         let r = ci_name(tmp.path()).unwrap();
         assert_eq!(r.as_deref(), Some("github-actions"));
     }
@@ -1537,7 +1870,7 @@ mod tests {
     #[test]
     fn ci_name_empty_errors() {
         let tmp = tempfile::tempdir().unwrap();
-        std::fs::write(tmp.path().join(".CI"), "").unwrap();
+        ppf_cts_disk::write(tmp.path().join(".CI"), "").unwrap();
         let r = ci_name(tmp.path());
         assert!(r.is_err());
     }

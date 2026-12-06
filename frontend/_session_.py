@@ -16,12 +16,12 @@ tests, and Blender integration import names directly from
 ``frontend._session_``).
 """
 
+from . import _disk_
 import asyncio
 import contextlib
 import os
 import pickle
 import platform
-import shutil
 import signal
 import subprocess
 import threading
@@ -56,6 +56,10 @@ if TYPE_CHECKING:
 # Shared default cadence (seconds) for the FixedSession UI poll loops
 # (preview render, table refresh, terminal log stream).
 UI_POLL_INTERVAL_SEC = 0.1
+
+# How often a blocking start() checks the solver it launched (initialized
+# yet, finished yet). Each check is a poll() plus a small file read.
+_SOLVER_POLL_S = 0.2
 
 
 # How long a solver gets to exit after SIGTERM before it is killed.
@@ -172,6 +176,9 @@ class SessionManager:
             proj_root (str): The root directory of the project.
             data_dirpath (str): The data directory path.
         """
+        app_root = _disk_.output(app_root)
+        proj_root = _disk_.user_input(proj_root)
+        data_dirpath = _disk_.output(data_dirpath)
         self._app_name = app_name
         self._app_root = app_root
         self._proj_root = proj_root
@@ -358,6 +365,7 @@ class SessionInfo:
                 info.set_path("/data/sessions/my_run")
                 print(info.path)
         """
+        path = _disk_.output(path)
         self._path = path
         return self
 
@@ -416,6 +424,8 @@ class FixedSession:
 
         Raises:
             ValueError: If the parent session has no fixed scene.
+            RuntimeError: If a solver runs in the session and the build would
+                wipe its output (``preserve_output`` False).
         """
         self._session = session
         self._process: Optional[subprocess.Popen] = None
@@ -436,6 +446,23 @@ class FixedSession:
             "stitch": False,
         }
         if self.fixed_scene is not None:
+            # A run of this session writes into the output this export is
+            # about to wipe: one started since the build began (from a
+            # notebook, or command.sh) would go on writing frames and
+            # checkpoints past the wipe. The build is refused instead,
+            # leaving that run and its output alone. A run starting after
+            # this check is not seen. A build that keeps the output
+            # (preserve_output) is refused the same way: it still clears the
+            # session folder and writes the scene input and command.sh again
+            # under that run.
+            #
+            # A solver holds the lock until its process is gone, also once its
+            # run has ended: a crash is reported while the crashed solver may
+            # still be exiting. The refusal then says so, rather than naming
+            # a run in progress beside a crash.
+            refusal = _rust.build_refusal(self.output.path)
+            if refusal:
+                raise RuntimeError(refusal)
             # A fluid the scene reads back from this session's files must
             # outlive the directory being cleared, and one that no copy holds
             # any more fails here, before the session is deleted.
@@ -564,6 +591,117 @@ class FixedSession:
         # Fall back to Utils.busy() for cases where process was started externally
         return Utils.busy()
 
+    def other_solvers(self) -> list[int]:
+        """List the solvers running on this host that are not this session's.
+
+        One is there when an earlier notebook or Blender session quit and
+        left its run going, or when another project is being simulated. This
+        session's own solver is never listed.
+
+        Returns:
+            list[int]: Their process ids, empty when there is none.
+
+        Example:
+            Look for a solver left behind before starting a run::
+
+                if session.other_solvers():
+                    session.terminate_other_solvers()
+                session.start()
+        """
+        return list(_rust.other_solver_pids(self.output.path))
+
+    def terminate_other_solvers(self) -> int:
+        """Stop the solvers running on this host that are not this session's.
+
+        This session's own solver, if it runs, is left running. Use it to
+        clear a run an earlier session left behind; :meth:`start` and
+        :meth:`run` do not launch beside one.
+
+        Returns:
+            int: How many solvers were told to stop.
+
+        Example:
+            Stop a stale solver, then run this session::
+
+                stopped = session.terminate_other_solvers()
+                print(f"stopped {stopped} other solver(s)")
+                session.run()
+        """
+        return int(_rust.terminate_solver_pids(self.other_solvers()))
+
+    # How long a solver told to stop has to exit before it is killed.
+    _RELEASE_GRACE_S = 3.0
+
+    def _await_session_released(self, previous) -> None:
+        """Wait until this session's previous solver has exited and nothing
+        holds the session's liveness lock (``status.lock``), after it was
+        told to stop. No time limit: a solver still there a grace after it was
+        told is killed (its process group with SIGKILL when this session
+        started it, otherwise told to stop again), which releases its lock.
+
+        Raises:
+            RuntimeError: the lock is held with no solver left to wait for (a
+                process that is not a solver holds it), which no wait ends.
+        """
+        told = time.monotonic()
+        announced = False
+        while True:
+            exited = previous is None or previous.poll() is not None
+            held = _rust.build_refusal(self.output.path)
+            if exited and not held:
+                return
+            if exited and not Utils.busy():
+                raise RuntimeError(
+                    f"{os.path.join(self.output.path, 'status.lock')} is held by a process "
+                    f"that is not a solver ({held}); nothing was started. End that process, "
+                    "then start again."
+                )
+            if not announced:
+                self.print("Waiting for the previous solver of this session to exit...")
+                announced = True
+            if time.monotonic() - told >= self._RELEASE_GRACE_S:
+                if previous is not None and not exited and os.name == "posix":
+                    # start() makes every solver it launches the leader of a
+                    # session of its own, so its group is it and its shell.
+                    with contextlib.suppress(ProcessLookupError):
+                        os.killpg(previous.pid, signal.SIGKILL)
+                elif previous is not None and not exited:
+                    previous.kill()
+                else:
+                    Utils.terminate()
+                told = time.monotonic()
+            time.sleep(0.05)
+
+    def _report_other_solvers(self) -> bool:
+        """Say that the solver running is not this session's, and offer to
+        stop it. False when every running solver is this session's own."""
+        others = self.other_solvers()
+        if not others:
+            return False
+        pids = ", ".join(str(p) for p in others)
+        self.print(
+            f"Another solver is running on this host (pid {pids}) and is not "
+            "this session's: a run left behind by an earlier session, or "
+            "another project. This session was not started. Stop it with "
+            "session.terminate_other_solvers(), then start again."
+        )
+        if Utils.in_jupyter_notebook():
+            import ipywidgets as widgets
+            from IPython.display import display
+
+            def _stop(button):
+                button.disabled = True
+                n = self.terminate_other_solvers()
+                button.description = f"Stopped {n} solver(s)"
+
+            button = widgets.Button(
+                description="Stop Other Solvers",
+                layout=widgets.Layout(width="auto"),
+            )
+            button.on_click(_stop)
+            display(button)
+        return True
+
     def run(self, blocking: Optional[bool] = None) -> "FixedSession":
         """Idempotent launcher: ensure the solver is running.
 
@@ -590,6 +728,9 @@ class FixedSession:
                 session.run(blocking=True)
         """
         if self.is_running():
+            # Not this session's: say so, since returning as if this
+            # session ran would leave the caller waiting on another run.
+            self._report_other_solvers()
             return self
         # force=True here bypasses start()'s auto-resume branch so we
         # always begin from frame 0. It won't terminate anything because
@@ -779,7 +920,7 @@ class FixedSession:
                 raise ValueError(err)
 
             nvidia_smi_dir = os.path.join(self.info.path, "nvidia-smi")
-            os.makedirs(nvidia_smi_dir, exist_ok=True)
+            _disk_.makedirs(nvidia_smi_dir, exist_ok=True)
 
             def _dump_nvidia_smi(args: list[str], out_filename: str):
                 out_path = os.path.join(nvidia_smi_dir, out_filename)
@@ -788,18 +929,29 @@ class FixedSession:
                         args, capture_output=True, text=True, timeout=10
                     )
                     if result.returncode == 0:
-                        with open(out_path, "w") as f:
+                        with _disk_.open(out_path, "w") as f:
                             f.write(result.stdout)
                 except (subprocess.TimeoutExpired, FileNotFoundError) as e:
                     print(
                         f"Warning: Could not export {' '.join(args)} output: {e}"
                     )
 
-            _dump_nvidia_smi(["nvidia-smi"], "nvidia-smi.txt")
-            _dump_nvidia_smi(["nvidia-smi", "-q"], "nvidia-smi-q.txt")
+            # Diagnostics only (read on demand by the session inspector, which
+            # reports a missing file), so they are written beside the solve
+            # rather than before it: `nvidia-smi -q` alone can take seconds,
+            # Windows above all, and every blocking start() paid both calls
+            # before its solver launched. Not a daemon, so an interpreter
+            # that exits right after a short solve still finishes the files.
+            def _dump_both():
+                _dump_nvidia_smi(["nvidia-smi"], "nvidia-smi.txt")
+                _dump_nvidia_smi(["nvidia-smi", "-q"], "nvidia-smi-q.txt")
 
-        if os.path.exists(self.save_and_quit_file_path()):
-            os.remove(self.save_and_quit_file_path())
+            threading.Thread(
+                target=_dump_both, name="nvidia-smi-dump", daemon=False
+            ).start()
+
+        if _disk_.exists(self.save_and_quit_file_path()):
+            _disk_.remove(self.save_and_quit_file_path())
         # Frame-step control files from an earlier run. A hold this call's
         # own `run_until_frame` just wrote is kept; any other would stop the
         # run at a frame nobody asked for.
@@ -807,15 +959,22 @@ class FixedSession:
             () if getattr(self, "_hold_pending", False) else ("hold_at_frame",)
         ):
             stale_path = os.path.join(self.output.path, stale)
-            if os.path.exists(stale_path):
-                os.remove(stale_path)
+            if _disk_.exists(stale_path):
+                _disk_.remove(stale_path)
         self._hold_pending = False
         self._check_ready()
         if self.is_running():
             if force:
+                previous = self._process
                 Utils.terminate()
                 self._process = None
+                # The solver refuses to start while another of the session
+                # holds its liveness lock, so the new one is launched only
+                # once the old one has let go.
+                self._await_session_released(previous)
             else:
+                if self._report_other_solvers():
+                    return self
                 from IPython.display import display
 
                 self.print("Solver is already running. Terminate first.")
@@ -834,13 +993,13 @@ class FixedSession:
                     self._session.app_name,
                     self.info.name,
                 )
-                if os.path.exists(export_path):
-                    shutil.rmtree(export_path)
+                if _disk_.exists(export_path):
+                    _disk_.rmtree(export_path)
 
             log_path, err_path = _rust.stdout_error_log_paths(self.info.path)
             which = Utils.platform_which()
             command = _rust.solver_subprocess_command(self._cmd_path, load, which)
-            with open(log_path, "w") as stdout_file, open(err_path, "w") as stderr_file:
+            with _disk_.open(log_path, "w") as stdout_file, _disk_.open(err_path, "w") as stderr_file:
                 if platform.system() == "Windows":  # Windows
                     self._process = subprocess.Popen(
                         command,
@@ -926,11 +1085,15 @@ class FixedSession:
             else:
                 raise ValueError("Solver failed to start")
         else:
-            time.sleep(1)
+            # Polled at _SOLVER_POLL_S rather than once a second: each check
+            # is a poll() and a small file read, and the coarse interval cost
+            # every blocking solve up to two idle seconds after the solver
+            # had already initialized, and again after it had finished.
+            time.sleep(_SOLVER_POLL_S)
             while self.is_running():
                 if self.initialize_finished():
                     break
-                time.sleep(1)
+                time.sleep(_SOLVER_POLL_S)
             if not self.initialize_finished():
                 log_lines = _rust.read_lines_with_newlines(log_path)
                 err_lines = _rust.read_lines_with_newlines(err_path)
@@ -960,7 +1123,7 @@ class FixedSession:
                 if frame > last_frame:
                     pbar.update(frame - last_frame)
                     last_frame = frame
-                time.sleep(1)
+                time.sleep(_SOLVER_POLL_S)
         # The loop above ended because the child exited, so its status
         # is available and it is the authoritative verdict: the solver
         # exits 0 on a clean finish and non-zero on every abort,
@@ -1179,8 +1342,8 @@ class FixedSession:
                 log_path, err_path = _rust.stdout_error_log_paths(self.info.path)
                 tail = ""
                 for p in (err_path, log_path):
-                    if os.path.exists(p):
-                        with open(p, encoding="utf-8", errors="replace") as f:
+                    if _disk_.exists(p):
+                        with _disk_.open(p, encoding="utf-8", errors="replace") as f:
                             tail += "".join(f.readlines()[-20:])
                 raise RuntimeError(
                     f"the solver exited before holding at frame {frame}:\n{tail}"
@@ -1235,8 +1398,8 @@ class FixedSession:
                 session.release()   # a script waits here for the last frame
         """
         path = os.path.join(self.output.path, "hold_at_frame")
-        if os.path.exists(path):
-            os.remove(path)
+        if _disk_.exists(path):
+            _disk_.remove(path)
         if blocking is None:
             blocking = not Utils.in_jupyter_notebook()
         if blocking:
@@ -1252,8 +1415,8 @@ class FixedSession:
                 log_path, err_path = _rust.stdout_error_log_paths(self.info.path)
                 tail = ""
                 for p in (err_path, log_path):
-                    if os.path.exists(p):
-                        with open(p, encoding="utf-8", errors="replace") as f:
+                    if _disk_.exists(p):
+                        with _disk_.open(p, encoding="utf-8", errors="replace") as f:
                             tail += "".join(f.readlines()[-20:])
                 raise RuntimeError(f"the released run ended without finishing:\n{tail}")
         return self
@@ -1267,7 +1430,7 @@ class FixedSession:
         return held
 
     def _mark_inputs_updated(self) -> None:
-        with open(os.path.join(self.output.path, "inputs_updated"), "w") as f:
+        with _disk_.open(os.path.join(self.output.path, "inputs_updated"), "w") as f:
             f.write("")
 
     def update_force_field(self, field) -> "FixedSession":
@@ -1347,8 +1510,8 @@ class FixedSession:
         # field's or the built scene's, must outlive them; every frame is
         # checked before anything is removed.
         hold_fluid_frames(list(fields) + list(built), directory)
-        if os.path.isdir(directory):
-            shutil.rmtree(directory)
+        if _disk_.isdir(directory):
+            _disk_.rmtree(directory)
         _write_force_field(self.info.path, fields, scripts, weight, mask)
         self._mark_inputs_updated()
         if resave:
@@ -1614,90 +1777,87 @@ class FixedSession:
                     show_slider=False,
                     engine=engine,
                 )
-                try:
-                    if fixed_scene is not None:
-                        # Wait for at least one frame to be ready
+                if fixed_scene is not None:
+                    # Wait for at least one frame to be ready
+                    frame_count = self.get.latest_frame()
+                    if frame_count == 0:
+                        print(
+                            "Waiting for simulation to generate at least one frame..."
+                        )
+                        while self.get.latest_frame() == 0:
+                            if not self.is_running():
+                                print(
+                                    "Simulation finished but no frames were generated."
+                                )
+                                return self
+                            time.sleep(0.5)
                         frame_count = self.get.latest_frame()
-                        if frame_count == 0:
-                            print(
-                                "Waiting for simulation to generate at least one frame..."
-                            )
-                            while self.get.latest_frame() == 0:
-                                if not self.is_running():
-                                    print(
-                                        "Simulation finished but no frames were generated."
-                                    )
-                                    return self
-                                time.sleep(0.5)
-                            frame_count = self.get.latest_frame()
-                            print(f"Found {frame_count} frame(s). Loading animation...")
+                        print(f"Found {frame_count} frame(s). Loading animation...")
 
-                        vert_list = []
-                        for i in tqdm(range(frame_count), desc="loading frames"):
-                            result = self.get.vertex(i)
-                            if result is not None:
-                                vert, _ = result
-                                vert_list.append(vert)
+                    vert_list = []
+                    for i in tqdm(range(frame_count), desc="loading frames"):
+                        result = self.get.vertex(i)
+                        if result is not None:
+                            vert, _ = result
+                            vert_list.append(vert)
 
-                        # Create status label and reload button
-                        status_label = widgets.Label(
-                            value=f"Loaded {len(vert_list)} frames"
+                    # Create status label and reload button
+                    status_label = widgets.Label(
+                        value=f"Loaded {len(vert_list)} frames"
+                    )
+                    reload_button = widgets.Button(description="Reload")
+                    display(widgets.HBox([reload_button, status_label]))
+
+                    def update(frame=1):
+                        nonlocal vert_list
+                        nonlocal plot
+                        assert plot is not None
+                        if fixed_scene is not None and frame - 1 < len(vert_list):
+                            vert = vert_list[frame - 1]
+                            color = fixed_scene.color(vert, options)
+                            # Always recompute normals for correct lighting
+                            plot.update(vert, color, recompute_normals=True)
+
+                    # Create the interactive slider
+                    slider = widgets.IntSlider(
+                        min=1, max=frame_count, step=1, value=1, description="frame"
+                    )
+                    output = widgets.interactive_output(update, {"frame": slider})
+
+                    def _reload(button):
+                        self._reload_animation(
+                            button, vert_list, slider, status_label
                         )
-                        reload_button = widgets.Button(description="Reload")
-                        display(widgets.HBox([reload_button, status_label]))
 
-                        def update(frame=1):
-                            nonlocal vert_list
-                            nonlocal plot
-                            assert plot is not None
-                            if fixed_scene is not None and frame - 1 < len(vert_list):
-                                vert = vert_list[frame - 1]
-                                color = fixed_scene.color(vert, options)
-                                # Always recompute normals for correct lighting
-                                plot.update(vert, color, recompute_normals=True)
+                    reload_button.on_click(_reload)
 
-                        # Create the interactive slider
-                        slider = widgets.IntSlider(
-                            min=1, max=frame_count, step=1, value=1, description="frame"
-                        )
-                        output = widgets.interactive_output(update, {"frame": slider})
-
-                        def _reload(button):
-                            nonlocal vert_list
-                            nonlocal slider
-                            nonlocal status_label
-                            button.disabled = True
-                            button.description = "Reloading..."
-                            try:
-                                # Reload frames from disk
-                                new_frame_count = self.get.latest_frame()
-                                if new_frame_count > len(vert_list):
-                                    for i in range(len(vert_list), new_frame_count):
-                                        result = self.get.vertex(i)
-                                        if result is not None:
-                                            vert, _ = result
-                                            vert_list.append(vert)
-
-                                    # Update the slider range
-                                    slider.max = new_frame_count
-
-                                    # Update status label
-                                    status_label.value = (
-                                        f"Loaded {len(vert_list)} frames"
-                                    )
-                                button.description = "Reload"
-                            except Exception:
-                                button.description = "Reload"
-                            finally:
-                                button.disabled = False
-
-                        reload_button.on_click(_reload)
-
-                        # Display slider and output
-                        display(slider, output)
-                except Exception as _:
-                    pass
+                    # Display slider and output
+                    display(slider, output)
         return self
+
+    def _reload_animation(self, button, vert_list, slider, status_label) -> None:
+        """Pull the frames written since the last load into ``vert_list``.
+
+        A failed read is shown in ``status_label``; the button is released
+        either way.
+        """
+        button.disabled = True
+        button.description = "Reloading..."
+        try:
+            new_frame_count = self.get.latest_frame()
+            if new_frame_count > len(vert_list):
+                for i in range(len(vert_list), new_frame_count):
+                    result = self.get.vertex(i)
+                    if result is not None:
+                        vert, _ = result
+                        vert_list.append(vert)
+                slider.max = new_frame_count
+                status_label.value = f"Loaded {len(vert_list)} frames"
+        except Exception as e:
+            status_label.value = f"Reload failed: {e}"
+        finally:
+            button.description = "Reload"
+            button.disabled = False
 
     def stream(self, n_lines=40) -> "FixedSession":
         """Stream the tail of the session stdout log inside a Jupyter notebook.
@@ -1736,7 +1896,7 @@ class FixedSession:
 
             stop = False
             log_path, err_path = _rust.stdout_error_log_paths(self.info.path)
-            if os.path.exists(log_path):
+            if _disk_.exists(log_path):
 
                 def live_stream(self):
                     nonlocal stop
@@ -1855,6 +2015,9 @@ class Session:
             name (str): The name of the session.
             autogenerated (Optional[int]): Counter value if autogenerated, None otherwise.
         """
+        app_root = _disk_.output(app_root)
+        proj_root = _disk_.user_input(proj_root)
+        data_dirpath = _disk_.output(data_dirpath)
         self._app_name = app_name
         self._name = name
         self._app_root = app_root
@@ -2056,24 +2219,24 @@ class Session:
         # has no schema-level CBOR representation today.
         pickled = pickle.dumps(fixed_session)
         payload = fixed_session_to_cbor_dict(fixed_session, pickled)
-        with open(session_path, "wb") as f:
+        with _disk_.open(session_path, "wb") as f:
             f.write(_cbor.dumps_envelope(_cbor.KIND_FIXED_SESSION, payload))
 
         if name:
             symlink_path = _rust.session_symlink_target_path(self._data_dirpath, name)
-            os.makedirs(os.path.dirname(symlink_path), exist_ok=True)
+            _disk_.makedirs(os.path.dirname(symlink_path), exist_ok=True)
 
-            if os.path.islink(symlink_path):
-                os.unlink(symlink_path)
-            elif os.path.exists(symlink_path):
-                os.remove(symlink_path)
+            if _disk_.islink(symlink_path):
+                _disk_.unlink(symlink_path)
+            elif _disk_.exists(symlink_path):
+                _disk_.remove(symlink_path)
 
             try:
-                os.symlink(fixed_session.info.path, symlink_path)
+                _disk_.symlink(fixed_session.info.path, symlink_path)
             except OSError:
                 # On Windows, symlinks may require elevated privileges
                 # Fall back to writing a text file with the path
-                with open(symlink_path + ".txt", "w") as f:
+                with _disk_.open(symlink_path + ".txt", "w") as f:
                     f.write(fixed_session.info.path)
 
 
@@ -2092,24 +2255,14 @@ def fixed_session_to_cbor_dict(
     """
     from . import _cbor_bridge_ as _cbor
     params: dict[str, Any] = {}
-    try:
-        for key, val in fixed_session.session.param.items():
-            # Only keep CBOR-friendly scalar metadata; complex values
-            # (arrays, schedule tuples) survive via ``pickle_blob``.
-            if isinstance(val, (bool, int, float, str, type(None))):
-                params[str(key)] = val
-    except Exception:
-        # Param introspection is metadata-only; failing here would
-        # block the whole save. The pickle_blob still carries the
-        # authoritative state.
-        params = {}
+    for key, val in fixed_session.session.param.items():
+        # Only keep CBOR-friendly scalar metadata; complex values
+        # (arrays, schedule tuples) survive via ``pickle_blob``.
+        if isinstance(val, (bool, int, float, str, type(None))):
+            params[str(key)] = val
 
     info = fixed_session.info
-    output_path = ""
-    try:
-        output_path = fixed_session.output.path
-    except Exception:
-        output_path = ""
+    output_path = fixed_session.output.path
 
     return {
         "info_name": info.name,

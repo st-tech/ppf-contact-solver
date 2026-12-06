@@ -1,0 +1,31 @@
+# File: crates/ppf-cts-disk/Cargo.toml
+# Code: Claude Code
+# Review: Ryoichi Ando (ryoichi.ando@zozo.com)
+# License: Apache v2.0
+#
+# THE ONE WAY THE SERVER, THE SOLVER, THE CORE, THE FORMATS AND THE PYTHON
+# BINDINGS TOUCH THE DISK. Every file and directory operation those crates
+# perform goes through this crate, which holds the rule a packaged
+# distribution lives by (it reads and writes only inside its own folder) and is
+# the single place any later policy on disk access goes. It depends on nothing
+# else in the workspace, so every crate can use it; `tokio` is optional, for
+# the server's asynchronous operations.
+
+[package]
+name = "ppf-cts-disk"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+tokio = { workspace = true, optional = true }
+
+[features]
+default = []
+tokio = ["dep:tokio"]
+
+[dev-dependencies]
+tempfile = "3.13"
+
+[lints]
+workspace = true

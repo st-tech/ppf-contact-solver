@@ -23,6 +23,7 @@ class Console:
         self.console_name = get_category_name()
         self.messages = []
         self.lock = Lock()
+        self._reported = set()
 
     def get_or_create(self):
         """Get or create the console text object."""
@@ -67,29 +68,45 @@ class Console:
             else:
                 self.messages.append(message)
 
+    def write_once(self, message):
+        """Add a message unless this exact message was already written.
+
+        For a cause that a redraw or a poll meets on every call: it is
+        reported when it first appears, not once per redraw.
+        """
+        with self.lock:
+            if message in self._reported:
+                return
+            self._reported.add(message)
+        self.write(message)
+
     def process_messages(self):
         """Write messages to the console text."""
         with self.lock:
             if self.messages:
                 console_text = self.get_or_create()
-                while self.messages:
-                    message = self.messages.pop(0)
+                addon_data = get_addon_data(bpy.context.scene)
+                state = getattr(addon_data, "state", None) if addon_data else None
+                log_path = getattr(state, "log_file_path", "") if state else ""
+                messages = self.messages
+                self.messages = []
+                for message in messages:
                     console_text.write(f"{message}\n")
-                    scene = bpy.context.scene
-                    addon_data = get_addon_data(scene)
-                    state = getattr(addon_data, "state", None) if addon_data else None
-                    log_path = getattr(state, "log_file_path", "") if state else ""
-                    if log_path:
-                        try:
-                            import os
-                            log_dir = os.path.dirname(log_path)
-                            if log_dir and not os.path.exists(log_dir):
-                                os.makedirs(log_dir, exist_ok=True)
+                if log_path:
+                    # One open for the whole batch: every close of a written
+                    # file is a scan under real-time antivirus protection, so
+                    # opening per message multiplies that cost by the batch.
+                    try:
+                        import os
+                        log_dir = os.path.dirname(log_path)
+                        if log_dir and not os.path.exists(log_dir):
+                            os.makedirs(log_dir, exist_ok=True)
 
-                            with open(log_path, "a", encoding="utf-8") as f:
+                        with open(log_path, "a", encoding="utf-8") as f:
+                            for message in messages:
                                 f.write(f"{message}\n")
-                        except Exception as e:
-                            print(f"[Console] Failed to write log: {e}")
+                    except Exception as e:
+                        print(f"[Console] Failed to write log: {e}")
 
                 max_lines = get_addon_data(bpy.context.scene).state.max_console_lines + 1
                 if len(console_text.lines) > max_lines:

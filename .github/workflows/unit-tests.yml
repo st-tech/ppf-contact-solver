@@ -84,11 +84,11 @@ on:
       instance_type:
         description: 'EC2 instance type (cuda-kernels only)'
         required: true
-        default: 'g6.xlarge'
+        default: 'g4dn.2xlarge'
         type: choice
         options:
-          # L4 (sm_89), minimal single-GPU current gen. g4dn (T4, sm_75)
-          # is listed because the shipped cubins now include sm_75, confirmed
+          # The T4 default (g4dn, sm_75, the oldest architecture shipped);
+          # g6 carries an L4 (sm_89). The T4 runs because the shipped cubins include sm_75, confirmed
           # on the self-hosted T4 by the Getting Started workflow; before that
           # it would have failed "named symbol not found". The cubins are the
           # ones in crates/ppf-cts-compute/cuda/cuda_arch.txt and there is
@@ -98,10 +98,11 @@ on:
           - g6.2xlarge
           - g6e.2xlarge
           - g4dn.xlarge
+          - g4dn.2xlarge
       region:
         description: 'AWS Region (cuda-kernels only)'
         required: true
-        default: 'ap-northeast-1'
+        default: 'us-east-2'
         type: choice
         options:
           - us-east-1
@@ -109,6 +110,10 @@ on:
           - ap-northeast-1
           - ap-northeast-3
           - ap-northeast-2
+
+env:
+  # Reserves, launches on and releases the EC2 capacity of the run.
+  CAPACITY_PY: .github/workflows/scripts/aws/capacity.py
 
 permissions:
   contents: read
@@ -123,6 +128,22 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Every EC2 instance this workflow launches, reserved before any job runs
+  # (capacity.yml; scripts/aws/capacity.py describes the plan).
+  capacity:
+    name: Reserve EC2 capacity
+    uses: ./.github/workflows/capacity.yml
+    permissions:
+      id-token: write
+      contents: read
+    secrets: inherit
+    with:
+      region: ${{ inputs.region }}
+      inputs: ${{ toJSON(inputs) }}
+      plan: |
+        # key  type  platform  count  [conditions]
+        cuda-kernels   $instance_type  linux    1  legs=cuda-kernels,all
+
   # ====================================================================
   # Unit tier - free GitHub-hosted runners, one leg per platform.
   # ====================================================================
@@ -176,6 +197,8 @@ jobs:
       - uses: actions/checkout@v5
 
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -201,6 +224,10 @@ jobs:
         # deterministic. The cbor2 pin is read from the add-on's own wheel
         # manifest so it cannot drift from what Blender ships.
         #
+        # jsonschema validates the MCP server's real responses against the
+        # upstream schemas vendored in addon_host_tests/mcp_spec; without it
+        # _mcp_protocol_.py skips its schema conformance tests.
+        #
         # paramiko is here for one suite. The add-on installs it at run time
         # rather than bundling it, so nothing else in this tier imports it,
         # and without it _ssh_jump_transport_.py skips every run: it opens a
@@ -214,7 +241,7 @@ jobs:
           python -m pip install pytest \
             numpy scipy trimesh pywavefront plyfile pillow \
             matplotlib tqdm pythreejs tabulate requests psutil tomli paramiko \
-            "$(python blender_addon/wheels/fetch.py --pin)"
+            jsonschema "$(python blender_addon/wheels/fetch.py --pin)"
 
       # Debug, not release: these are correctness tests and this tier
       # makes no timing claim. It also builds exactly one profile, so the
@@ -244,6 +271,21 @@ jobs:
       - name: Solver crate tests (CPU backend)
         if: matrix.os != 'windows-2025'
         run: cargo test -p ppf-cts-solver --no-default-features --features cpu
+
+      # EVERY DISK ACCESS GOES THROUGH ppf-cts-disk. clippy.toml forbids
+      # std::fs, tokio::fs and the Path methods that read the disk everywhere
+      # but that crate (build scripts and tests allow them with a reason), and
+      # this step makes the rule fail the leg: only the two disallowed lints are
+      # denied, every other clippy lint stays as it is. It runs on every leg
+      # because Windows-only and macOS-only code is only compiled there. The
+      # release workflow's source scan (check-bundle-paths.py) holds the call
+      # forms it can see without types on every source file as well.
+      - name: Every disk access goes through ppf-cts-disk
+        run: |
+          cargo clippy --workspace --exclude ppf-cts-solver --all-targets -- \
+            -A clippy::all -D clippy::disallowed_methods -D clippy::disallowed_types
+          cargo clippy -p ppf-cts-solver --no-default-features --features cpu --all-targets -- \
+            -A clippy::all -D clippy::disallowed_methods -D clippy::disallowed_types
 
       - name: Solver crate tests (not run on Windows)
         if: matrix.os == 'windows-2025'
@@ -308,13 +350,15 @@ jobs:
   # Reads crates/ppf-cts-compute/cuda/tests; see the header.
   cuda-kernels:
     name: CUDA kernels (L4, real)
-    if: inputs.legs == 'cuda-kernels' || inputs.legs == 'all'
+    needs: capacity
+    if: ${{ fromJSON(needs.capacity.outputs.GROUPS)['cuda-kernels'] > 0 }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
       id-token: write
       contents: read
     env:
+      CAPACITY: ${{ needs.capacity.outputs.CAPACITY }}
       AWS_REGION: ${{ inputs.region }}
       INSTANCE_TYPE: ${{ inputs.instance_type }}
       WORKDIR: /home/ubuntu
@@ -375,6 +419,12 @@ jobs:
           SSH_PUBKEY=$(cat /tmp/ec2key.pub)
           cat > /tmp/user-data.sh << EOF
           #!/bin/bash
+          # The six-hour self-destruct: launched with
+          # --instance-initiated-shutdown-behavior terminate, so this ends the
+          # instance even when no cleanup of its run ever reached it (a run
+          # cancelled mid-launch once left two running for weeks). Past every
+          # job timeout, with margin.
+          shutdown -h +360 "CI self-destruct: this instance outlived its workflow"
           set -x
           exec > >(tee /var/log/user-data.log) 2>&1
           sleep 5
@@ -396,33 +446,15 @@ jobs:
           # between releases; a request below it fails at launch with
           # InvalidBlockDeviceMapping. 100 GB matches the release and Windows
           # legs and leaves room for the build.
-          # A subnet pins the availability zone, and a zone may not offer this
-          # instance type at all or may have no capacity for it right now, while
-          # another zone in the same VPC would take it. Try each subnet in turn, and
-          # report every refusal if none launches.
-          INSTANCE_ID=""
-          for SUBNET in ${{ steps.setup.outputs.SUBNET_IDS }}; do
-            if INSTANCE_ID=$(aws ec2 run-instances \
+          INSTANCE_ID=$(python3 "$CAPACITY_PY" launch cuda-kernels "${{ steps.setup.outputs.SUBNET_IDS }}" -- \
               --image-id "${{ steps.setup.outputs.AMI_ID }}" \
-              --instance-type "$INSTANCE_TYPE" \
-              --subnet-id "$SUBNET" \
               --security-group-ids "${{ steps.setup.outputs.SG_ID }}" \
               --associate-public-ip-address \
               --user-data "$USER_DATA" \
               --block-device-mappings "DeviceName=/dev/sda1,Ebs={VolumeSize=100,VolumeType=gp3,DeleteOnTermination=true}" \
               --tag-specifications \
                 "ResourceType=instance,Tags=[{Key=Name,Value=tests-cuda-kernels-${{ steps.ids.outputs.TIMESTAMP }}},{Key=ManagedBy,Value=GitHubActions},{Key=Purpose,Value=CudaKernelTests},{Key=RunId,Value=${{ github.run_id }}}]" \
-              --instance-initiated-shutdown-behavior terminate \
-              --query 'Instances[0].InstanceId' --region "$AWS_REGION" --output text 2>/tmp/run-instances.err); then
-              break
-            fi
-            cat /tmp/run-instances.err
-            INSTANCE_ID=""
-          done
-          if [ -z "$INSTANCE_ID" ]; then
-            echo "ERROR: no subnet in the VPC could launch the instance in $AWS_REGION"
-            exit 1
-          fi
+              --instance-initiated-shutdown-behavior terminate) || exit 1
           echo "INSTANCE_ID=$INSTANCE_ID" >> $GITHUB_OUTPUT
           echo "$INSTANCE_ID" > /tmp/instance_id.txt
 
@@ -531,3 +563,18 @@ jobs:
             aws ec2 terminate-instances --instance-ids "${{ steps.instance.outputs.INSTANCE_ID }}" --region "$AWS_REGION" || true
           fi
           rm -f /tmp/ec2key /tmp/ec2key.pub /tmp/instance_id.txt
+
+  # After every job that launches, however the run went (passed, failed or
+  # cancelled): cancel any reservation still open, then confirm none is.
+  capacity-release:
+    name: Release EC2 capacity
+    needs: [capacity, cuda-kernels]
+    if: ${{ always() }}
+    uses: ./.github/workflows/capacity.yml
+    permissions:
+      id-token: write
+      contents: read
+    secrets: inherit
+    with:
+      region: ${{ inputs.region }}
+      release: true

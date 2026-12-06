@@ -129,53 +129,81 @@ def _stopped_in_window(server: _Server, last_answer: float) -> dict:
     }
 
 
+def _check_a(ctx: r.ScenarioContext, servers: list) -> dict:
+    """A: untouched after its readiness query."""
+    a = _Server(ctx, "a", TIMEOUT_S)
+    servers.append(a)
+    response, answered = a.ready()
+    detail = _stopped_in_window(a, answered)
+    detail["idle_timeout_s"] = response.get("idle_timeout_s")
+    return {"ok": detail.pop("ok") and response.get("idle_timeout_s") == TIMEOUT_S,
+            "details": detail}
+
+
+def _check_b(ctx: r.ScenarioContext, servers: list) -> dict:
+    """B: a query every second holds it up."""
+    b = _Server(ctx, "b", TIMEOUT_S)
+    servers.append(b)
+    _, answered = b.ready()
+    down_after = []
+    for i in range(8):
+        time.sleep(1.0)
+        if b.proc.poll() is not None:
+            down_after.append(i)
+            break
+        _, answered = b.query()
+    detail = {"down_during_queries": down_after}
+    held = not down_after
+    if held:
+        detail.update(_stopped_in_window(b, answered))
+    return {"ok": held and detail.pop("ok", False), "details": detail}
+
+
+def _check_c(ctx: r.ScenarioContext, servers: list) -> dict:
+    """C: 0 never stops."""
+    c = _Server(ctx, "c", 0)
+    servers.append(c)
+    response, _ = c.ready()
+    time.sleep(6.0)
+    alive = c.proc.poll() is None
+    answered_again = None
+    if alive:
+        answered_again, _ = c.query()
+    return {
+        "ok": alive and answered_again is not None and response.get("idle_timeout_s") == 0,
+        "details": {"alive_after_6_s": alive, "idle_timeout_s": response.get("idle_timeout_s"),
+                    "log": c.log_path},
+    }
+
+
 def run(ctx: r.ScenarioContext) -> dict:
+    # The three servers are separate processes on ports, data roots and logs
+    # of their own, and each check times only its own server, so they run at
+    # once: the scenario takes as long as B, not A, B and C one after another.
+    import threading
+
     checks: dict = {}
     servers: list[_Server] = []
+
+    def guarded(name, check):
+        try:
+            checks[name] = check(ctx, servers)
+        except Exception as exc:
+            checks[name] = {"ok": False, "details": f"{type(exc).__name__}: {exc}"}
+
+    threads = [
+        threading.Thread(target=guarded, args=(name, check))
+        for name, check in (
+            ("A_an_untouched_server_stops_at_the_timeout", _check_a),
+            ("B_requests_keep_it_up", _check_b),
+            ("C_zero_never_stops", _check_c),
+        )
+    ]
     try:
-        # A: untouched after its readiness query.
-        a = _Server(ctx, "a", TIMEOUT_S)
-        servers.append(a)
-        response, answered = a.ready()
-        detail = _stopped_in_window(a, answered)
-        detail["idle_timeout_s"] = response.get("idle_timeout_s")
-        checks["A_an_untouched_server_stops_at_the_timeout"] = {
-            "ok": detail.pop("ok") and response.get("idle_timeout_s") == TIMEOUT_S,
-            "details": detail,
-        }
-
-        # B: a query every second holds it up.
-        b = _Server(ctx, "b", TIMEOUT_S)
-        servers.append(b)
-        _, answered = b.ready()
-        down_after = []
-        for i in range(8):
-            time.sleep(1.0)
-            if b.proc.poll() is not None:
-                down_after.append(i)
-                break
-            _, answered = b.query()
-        detail = {"down_during_queries": down_after}
-        held = not down_after
-        if held:
-            detail.update(_stopped_in_window(b, answered))
-        checks["B_requests_keep_it_up"] = {"ok": held and detail.pop("ok", False),
-                                           "details": detail}
-
-        # C: 0 never stops.
-        c = _Server(ctx, "c", 0)
-        servers.append(c)
-        response, _ = c.ready()
-        time.sleep(6.0)
-        alive = c.proc.poll() is None
-        answered_again = None
-        if alive:
-            answered_again, _ = c.query()
-        checks["C_zero_never_stops"] = {
-            "ok": alive and answered_again is not None and response.get("idle_timeout_s") == 0,
-            "details": {"alive_after_6_s": alive, "idle_timeout_s": response.get("idle_timeout_s"),
-                        "log": c.log_path},
-        }
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
     finally:
         for server in servers:
             server.close()

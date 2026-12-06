@@ -9,9 +9,12 @@
 # return a result dict.  All business logic and locking is in the
 # mutation module; this file is a one-line-per-call translation.
 
+from typing import Optional
+
 import bpy  # pyright: ignore
 
 from ..decorators import MCPError, mcp_handler
+from ._helpers import refuse_cancelled as _refuse_cancelled
 from ...core import mutation
 
 
@@ -76,7 +79,13 @@ def add_invisible_sphere(
 
 @mcp_handler
 def list_invisible_colliders():
-    """Return a list of all invisible colliders currently in the scene."""
+    """Return a list of all invisible colliders currently in the scene.
+
+    Each carries its type, name, position, contact gap, friction, thickness
+    and active duration (enable_active_duration, active_duration), and a
+    wall its normal or a sphere its radius, invert and hemisphere: the
+    settings set_collider_properties writes, under its names.
+    """
     out = []
     for item in bpy.context.scene.zozo_contact_solver.state.invisible_colliders:
         entry = {
@@ -87,6 +96,8 @@ def list_invisible_colliders():
             "contact_gap": float(item.contact_gap),
             "friction": float(item.friction),
             "thickness": float(item.thickness),
+            "enable_active_duration": bool(item.enable_active_duration),
+            "active_duration": int(item.active_duration),
         }
         if item.collider_type == "WALL":
             entry["normal"] = list(item.normal)
@@ -251,14 +262,23 @@ def bake_all_animation():
     # Call via bpy.ops so the operator's modal/confirm flow runs in the
     # correct context; the operator itself skips the confirm dialog when
     # invoked programmatically ('EXEC_DEFAULT').
-    bpy.ops.solver.bake_all_animation("EXEC_DEFAULT")
+    _refuse_cancelled(
+        bpy.ops.solver.bake_all_animation("EXEC_DEFAULT"),
+        "Bake did not start: no object in an active group can be baked "
+        "(a Hair Curves object keeps its solver cache).",
+    )
     return "Bake-all initiated"
 
 
 @mcp_handler
 def bake_all_single_frame():
     """Bake the current frame as frame 1 for every dynamic group."""
-    bpy.ops.solver.bake_all_single_frame("EXEC_DEFAULT")
+    _refuse_cancelled(
+        bpy.ops.solver.bake_all_single_frame("EXEC_DEFAULT"),
+        "Nothing was baked: no object in an active group carries simulated "
+        "animation that can be baked (a Hair Curves object keeps its solver "
+        "cache).",
+    )
     return "Bake-all-single-frame initiated"
 
 
@@ -374,12 +394,12 @@ def _resolve_merge_pair(object_a: str, object_b: str):
 
     name_a, uuid_a = _resolve_name_to_uuid(object_a)
     name_b, uuid_b = _resolve_name_to_uuid(object_b)
+    from ...models.collection_utils import find_merge_pair_index
+
     state = get_addon_data(bpy.context.scene).state
-    for pair in state.merge_pairs:
-        if (pair.object_a_uuid == uuid_a and pair.object_b_uuid == uuid_b) or (
-            pair.object_a_uuid == uuid_b and pair.object_b_uuid == uuid_a
-        ):
-            return pair
+    index = find_merge_pair_index(state.merge_pairs, uuid_a, uuid_b)
+    if index >= 0:
+        return state.merge_pairs[index]
     raise MCPError(f"No merge pair exists between '{name_a}' and '{name_b}'")
 
 
@@ -389,10 +409,9 @@ def _checked_stitch_stiffness(value) -> float:
     ``MergePairItem.stitch_stiffness`` declares ``min=0.0``, and Blender
     clamps a write below a property's minimum without reporting it, so a
     negative value would land as 0.0 and read back as a number the caller
-    never asked for.
+    never asked for. The value's type is settled before the handler runs:
+    the argument hint holds it to a float, and show_stitch to a bool.
     """
-    if isinstance(value, bool) or not isinstance(value, int | float):
-        raise MCPError(f"stitch_stiffness must be a number, got {value!r}")
     number = float(value)
     if number < 0.0:
         raise MCPError(f"stitch_stiffness must be 0 or greater, got {number}")
@@ -429,8 +448,6 @@ def set_merge_pair_properties(
         raise MCPError("Nothing to set: pass stitch_stiffness, show_stitch, or both")
     # Validate every argument before writing any of them, so a rejected value
     # cannot leave the pair half updated.
-    if show_stitch is not None and not isinstance(show_stitch, bool):
-        raise MCPError(f"show_stitch must be a boolean, got {show_stitch!r}")
     stiffness = (
         None
         if stitch_stiffness is None
@@ -528,4 +545,95 @@ def resnap_merge_pair(object_a: str, object_b: str):
         "object_b_uuid": pair.object_b_uuid,
         "stitch_row_count": pair_stitch_row_count(pair),
         "report": reports.messages("INFO"),
+    }
+
+
+# ---------------------------------------------------------------------------
+# Visualization
+# ---------------------------------------------------------------------------
+
+# The viewport's drawing switches for the whole scene: the Visualization
+# panel's master toggles, and the gravity and wind direction previews of the
+# Scene Configuration panel. None of them reaches the solver.
+_VISUALIZATION_SETTINGS = (
+    "hide_pins",
+    "hide_arrows",
+    "hide_overlay_colors",
+    "hide_snaps",
+    "hide_pin_operations",
+    "preview_gravity_direction",
+    "preview_wind_direction",
+)
+
+
+def _visualization_report(state) -> dict:
+    return {name: bool(getattr(state, name)) for name in _VISUALIZATION_SETTINGS}
+
+
+@mcp_handler
+def get_visualization_settings():
+    """Report the scene's viewport drawing switches.
+
+    The Visualization panel's master toggles (hide_pins, hide_arrows,
+    hide_overlay_colors, hide_snaps, hide_pin_operations) and the gravity and
+    wind direction previews (preview_gravity_direction,
+    preview_wind_direction). They change what the viewport draws, and so what
+    capture_viewport_image shows; none of them reaches the solver.
+    """
+    from ...models.groups import get_addon_data
+
+    return {"settings": _visualization_report(get_addon_data(bpy.context.scene).state)}
+
+
+@mcp_handler
+def set_visualization_settings(
+    hide_pins: Optional[bool] = None,
+    hide_arrows: Optional[bool] = None,
+    hide_overlay_colors: Optional[bool] = None,
+    hide_snaps: Optional[bool] = None,
+    hide_pin_operations: Optional[bool] = None,
+    preview_gravity_direction: Optional[bool] = None,
+    preview_wind_direction: Optional[bool] = None,
+):
+    """Set the scene's viewport drawing switches.
+
+    Only the switches passed are written; the rest keep their value. Each
+    takes effect in the viewport at once, as its panel checkbox does, and
+    none of them reaches the solver.
+
+    Args:
+        hide_pins: Hide pin vertex overlays across all groups
+        hide_arrows: Hide gravity, wind, and per-object velocity direction
+            arrows
+        hide_overlay_colors: Suppress per-group object color tinting in the
+            viewport
+        hide_snaps: Hide snap correspondence lines and merge-pair markers
+        hide_pin_operations: Hide pin operation overlays (spin circles,
+            move/scale trajectories, torque arcs)
+        preview_gravity_direction: Draw the gravity direction in the viewport
+        preview_wind_direction: Draw the wind direction in the viewport
+    """
+    from ...models.groups import get_addon_data
+
+    given = {
+        "hide_pins": hide_pins,
+        "hide_arrows": hide_arrows,
+        "hide_overlay_colors": hide_overlay_colors,
+        "hide_snaps": hide_snaps,
+        "hide_pin_operations": hide_pin_operations,
+        "preview_gravity_direction": preview_gravity_direction,
+        "preview_wind_direction": preview_wind_direction,
+    }
+    given = {name: value for name, value in given.items() if value is not None}
+    if not given:
+        raise MCPError(
+            "Nothing to set: pass one or more of " + ", ".join(_VISUALIZATION_SETTINGS)
+        )
+    state = get_addon_data(bpy.context.scene).state
+    for name, value in given.items():
+        # The property's own update redraws the overlays, as a click does.
+        setattr(state, name, value)
+    return {
+        "message": f"Updated {len(given)} visualization settings",
+        "settings": _visualization_report(state),
     }

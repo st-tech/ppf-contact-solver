@@ -14,6 +14,7 @@
 // bound. The launcher script
 // (`blender_addon/core/effect_runner.py`) greps for `SERVER_READY`.
 
+use ppf_cts_disk::PathExt as _;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -74,6 +75,14 @@ struct Args {
     /// server while it is connected.
     #[arg(long, default_value_t = 3600)]
     idle_timeout: u64,
+
+    /// Print `NAME=VALUE`, one per line, for every location variable a
+    /// packaged tree points inside itself (datamodel::app::TREE_ENV_DIRS),
+    /// creating the directories, and exit. The launchers read their
+    /// environment from this, so the list exists once. Refused outside a
+    /// packaged tree.
+    #[arg(long, default_value_t = false)]
+    tree_env: bool,
 }
 
 /// Append a single line to the progress file. Best-effort: a write
@@ -81,7 +90,7 @@ struct Args {
 /// to its overall timeout anyway.
 fn write_progress(path: &std::path::Path, line: &str) {
     use std::io::Write;
-    if let Ok(mut f) = std::fs::OpenOptions::new()
+    if let Ok(mut f) = ppf_cts_disk::OpenOptions::new()
         .create(true)
         .append(true)
         .open(path)
@@ -94,12 +103,43 @@ fn write_progress(path: &std::path::Path, line: &str) {
 /// `SERVER_READY` line can't fool the launcher into thinking we're
 /// already up.
 fn clear_progress(path: &std::path::Path) {
-    let _ = std::fs::remove_file(path);
+    let _ = ppf_cts_disk::remove_file(path);
 }
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
+fn main() -> anyhow::Result<()> {
     let args = Args::parse();
+    // A PACKAGED TREE'S SERVER WRITES ONLY INSIDE IT. The guard runs before the
+    // runtime starts any thread, since it sets this process's environment,
+    // which every build worker and solver this server starts inherits.
+    let progress_file = args.progress_file.clone();
+    // --tree-env writes no progress file, and a launcher asks it from wherever
+    // the user started it, so only the environment is checked then.
+    let writes: &[(&str, &std::path::Path)] = if args.tree_env {
+        &[]
+    } else {
+        &[("the --progress-file", progress_file.as_path())]
+    };
+    ppf_cts_core::datamodel::app::guard_packaged_process(writes).map_err(anyhow::Error::msg)?;
+    if args.tree_env {
+        let Some(root) = ppf_cts_core::datamodel::app::current_packaged_root() else {
+            anyhow::bail!("--tree-env answers only for a packaged distribution");
+        };
+        // The guard above already pointed this process's variables inside the
+        // tree and created their directories; this reads them back.
+        let env = ppf_cts_core::datamodel::app::resolve_tree_env(&root, |name| std::env::var_os(name))
+            .map_err(anyhow::Error::msg)?;
+        for (name, value) in env {
+            println!("{name}={}", value.display());
+        }
+        return Ok(());
+    }
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?
+        .block_on(serve(args))
+}
+
+async fn serve(args: Args) -> anyhow::Result<()> {
 
     let log_level = if args.debug {
         log::LevelFilter::Debug
@@ -162,7 +202,14 @@ async fn main() -> anyhow::Result<()> {
     // Which build this server's runs will use, reported on every response so
     // an add-on attaching to this server can refuse it when it is not the
     // build the add-on's device selection names.
-    let solver = ppf_cts_server::executor::solver_build();
+    let solver = match ppf_cts_server::executor::solver_build() {
+        Ok(solver) => solver,
+        Err(reason) => {
+            log::error!(target: "ppf::serve", "{reason}");
+            eprintln!("ppf-cts-server: {reason}");
+            std::process::exit(1);
+        }
+    };
     log::info!(
         target: "ppf::serve",
         "solver build: target_dir={} backend={}",
@@ -194,11 +241,11 @@ async fn main() -> anyhow::Result<()> {
         if let Ok(cwd) = std::env::current_dir() {
             probe_bases.push(cwd);
         }
-        // Walk up from the binary: `<root>/target/release/<bin>` ->
-        // `<root>`. Three parents (file -> release -> target -> root).
+        // Walk up from the binary to the tree it belongs to:
+        // `<root>/target/release/<bin>` in a checkout, and
+        // `<root>/target/<backend>/release/<bin>` in a distribution.
         if let Ok(exe) = std::env::current_exe() {
-            if let Some(root) = exe.parent().and_then(|p| p.parent()).and_then(|p| p.parent()) {
-                let root = root.to_path_buf();
+            if let Some(root) = ppf_cts_core::datamodel::app::tree_root_of_exe(&exe) {
                 if !probe_bases.contains(&root) {
                     probe_bases.push(root);
                 }
@@ -227,7 +274,7 @@ async fn main() -> anyhow::Result<()> {
     let mut merged: std::collections::BTreeMap<String, String> =
         std::collections::BTreeMap::new();
     for root in &src_roots {
-        if !root.is_dir() {
+        if !root.disk_is_dir() {
             continue;
         }
         let docstrings = ppf_cts_core::parsers::get_logging_docstrings(root);

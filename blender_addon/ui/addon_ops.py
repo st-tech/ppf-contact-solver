@@ -5,7 +5,7 @@
 #
 # Reload server lifecycle operators.
 
-from bpy.app.translations import pgettext_iface as iface_, pgettext_tip as tip_
+from bpy.app.translations import pgettext_iface as iface_
 from bpy.types import Operator  # pyright: ignore
 
 from ..models.groups import get_addon_data

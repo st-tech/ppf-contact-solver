@@ -78,6 +78,7 @@ from .intersection_ops import (
     HELD_UNSELECTED,
     abort_requested,
     clear_abort,
+    clear_last_report as clear_rigid_report,
     clearance_note,
     get_busy,
     push_undo_before,
@@ -86,6 +87,7 @@ from .intersection_ops import (
     set_busy,
     volumetric_entries,
 )
+from ..core.availability import refuse_when_unavailable
 
 SHELL_TYPE = "SHELL"
 # Held surfaces: they take no part in the deformation and push the cloth.
@@ -498,6 +500,7 @@ def _shell_report(scene: Scene, rep, moved: dict, canceled: bool, passes: int = 
     }
 
 
+@refuse_when_unavailable
 class OBJECT_OT_ResolveAllIntersections(Operator):
     """Open every overlap in the scene so Transfer accepts it. SOLID and PDRD
     objects are pushed apart first, as rigid bodies, and then SHELL meshes are
@@ -553,6 +556,10 @@ class OBJECT_OT_ResolveAllIntersections(Operator):
         to run and ``status`` is then what the operator returns.
         """
         global _last_report
+        # Both reports of the Mesh Repair panel describe the last press: a
+        # press that is refused or fails leaves no earlier run's outcome.
+        _last_report = None
+        clear_rigid_report()
         rigid, stopped = None, None
         try:
             rigid, stopped = run_rigid(
@@ -1015,6 +1022,7 @@ def draw_shell_intersection_correction(layout, context):
         )
 
 
+@refuse_when_unavailable
 class OBJECT_OT_ResolveAllIntersectionsAbort(Operator):
     """Stop Resolve All Intersections. In the first step the shells stay as they
     were; in the second step the surfaces keep the state reached so far"""
@@ -1048,6 +1056,7 @@ def register():
 
 
 def unregister():
-    for cls in reversed(classes):
-        bpy.utils.unregister_class(cls)
+    from ..ui.dynamics.utils import unregister_classes
+
+    unregister_classes(classes)
     clear_last_report()

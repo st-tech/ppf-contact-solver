@@ -740,7 +740,7 @@ pub fn write_ply_to_file(
     colors_flat: &[f32],
     faces: &[i32],
 ) -> std::io::Result<()> {
-    let f = std::fs::File::create(path)?;
+    let f = ppf_cts_disk::File::create(path)?;
     let mut buf = std::io::BufWriter::new(f);
     write_ply_binary(&mut buf, verts_flat, colors_flat, faces)?;
     Ok(())
@@ -990,7 +990,7 @@ mod tests {
         let colors: Vec<f32> = vec![0.5, 0.5, 0.5];
         let faces: Vec<i32> = vec![];
         write_ply_to_file(&p, &verts, &colors, &faces).unwrap();
-        let body = std::fs::read(&p).unwrap();
+        let body = ppf_cts_disk::read(&p).unwrap();
         assert!(body.starts_with(b"ply\n"));
     }
 }

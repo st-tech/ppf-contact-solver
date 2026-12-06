@@ -1,0 +1,70 @@
+# File: clippy.toml
+# Code: Claude Code
+# Review: Ryoichi Ando (ryoichi.ando@zozo.com)
+# License: Apache v2.0
+#
+# EVERY FILESYSTEM OPERATION GOES THROUGH ppf-cts-disk. That crate holds the
+# rule a packaged distribution lives by (it reads and writes only inside its own
+# folder) and is the one place any later rule on disk access goes, so nothing
+# else in the workspace names std::fs, tokio::fs, or a Path method that reads
+# the disk. Each entry below has a twin in ppf_cts_disk with the same name and
+# signature (`std::fs::write` is `ppf_cts_disk::write`, `path.exists()` is
+# `ppf_cts_disk::exists(path)`). ppf-cts-disk itself is the only module that
+# allows these lints; a test module may allow them too, since a test writes
+# its own scratch directories. CI denies them (unit-tests.yml, "Every disk
+# access goes through ppf-cts-disk"), and the release workflow's source scan
+# (check-bundle-paths.py) checks the call forms on every source file.
+disallowed-methods = [
+    { path = "std::fs::read", reason = "use ppf_cts_disk::read" },
+    { path = "std::fs::read_to_string", reason = "use ppf_cts_disk::read_to_string" },
+    { path = "std::fs::write", reason = "use ppf_cts_disk::write" },
+    { path = "std::fs::create_dir", reason = "use ppf_cts_disk::create_dir" },
+    { path = "std::fs::create_dir_all", reason = "use ppf_cts_disk::create_dir_all" },
+    { path = "std::fs::read_dir", reason = "use ppf_cts_disk::read_dir" },
+    { path = "std::fs::metadata", reason = "use ppf_cts_disk::metadata" },
+    { path = "std::fs::symlink_metadata", reason = "use ppf_cts_disk::symlink_metadata" },
+    { path = "std::fs::rename", reason = "use ppf_cts_disk::rename" },
+    { path = "std::fs::remove_file", reason = "use ppf_cts_disk::remove_file" },
+    { path = "std::fs::remove_dir", reason = "use ppf_cts_disk::remove_dir" },
+    { path = "std::fs::remove_dir_all", reason = "use ppf_cts_disk::remove_dir_all" },
+    { path = "std::fs::copy", reason = "use ppf_cts_disk::copy" },
+    { path = "std::fs::hard_link", reason = "use ppf_cts_disk::hard_link" },
+    { path = "std::fs::canonicalize", reason = "use ppf_cts_disk::canonicalize" },
+    { path = "std::fs::read_link", reason = "use ppf_cts_disk::read_link" },
+    { path = "std::fs::set_permissions", reason = "use ppf_cts_disk::set_permissions" },
+    { path = "std::fs::File::open", reason = "use ppf_cts_disk::File::open" },
+    { path = "std::fs::File::create", reason = "use ppf_cts_disk::File::create" },
+    { path = "std::fs::File::create_new", reason = "use ppf_cts_disk::File::create_new" },
+    { path = "std::fs::File::options", reason = "use ppf_cts_disk::OpenOptions::new" },
+    { path = "std::fs::OpenOptions::new", reason = "use ppf_cts_disk::OpenOptions::new" },
+    { path = "std::fs::OpenOptions::open", reason = "use ppf_cts_disk::OpenOptions" },
+    { path = "std::os::unix::fs::symlink", reason = "use ppf_cts_disk::symlink", allow-invalid = true },
+    { path = "std::os::windows::fs::symlink_file", reason = "use ppf_cts_disk::symlink_file", allow-invalid = true },
+    { path = "std::os::windows::fs::symlink_dir", reason = "use ppf_cts_disk::symlink_dir", allow-invalid = true },
+    { path = "std::path::Path::exists", reason = "use ppf_cts_disk::exists" },
+    { path = "std::path::Path::try_exists", reason = "use ppf_cts_disk::try_exists" },
+    { path = "std::path::Path::is_file", reason = "use ppf_cts_disk::is_file" },
+    { path = "std::path::Path::is_dir", reason = "use ppf_cts_disk::is_dir" },
+    { path = "std::path::Path::metadata", reason = "use ppf_cts_disk::metadata" },
+    { path = "std::path::Path::symlink_metadata", reason = "use ppf_cts_disk::symlink_metadata" },
+    { path = "std::path::Path::read_dir", reason = "use ppf_cts_disk::read_dir" },
+    { path = "std::path::Path::canonicalize", reason = "use ppf_cts_disk::canonicalize" },
+    { path = "std::path::Path::read_link", reason = "use ppf_cts_disk::read_link" },
+    { path = "std::env::temp_dir", reason = "use ppf_cts_disk::temp_dir; a packaged tree points it inside" },
+    { path = "std::env::home_dir", reason = "use ppf_cts_core::datamodel::app::home_dir, the one reader of HOME" },
+    { path = "tokio::fs::read", reason = "use ppf_cts_disk::tokio::read", allow-invalid = true },
+    { path = "tokio::fs::read_to_string", reason = "use ppf_cts_disk::tokio::read_to_string", allow-invalid = true },
+    { path = "tokio::fs::write", reason = "use ppf_cts_disk::tokio::write", allow-invalid = true },
+    { path = "tokio::fs::create_dir", reason = "use ppf_cts_disk::tokio::create_dir_all", allow-invalid = true },
+    { path = "tokio::fs::create_dir_all", reason = "use ppf_cts_disk::tokio::create_dir_all", allow-invalid = true },
+    { path = "tokio::fs::read_dir", reason = "use ppf_cts_disk::tokio::read_dir", allow-invalid = true },
+    { path = "tokio::fs::metadata", reason = "use ppf_cts_disk::tokio::metadata", allow-invalid = true },
+    { path = "tokio::fs::rename", reason = "use ppf_cts_disk::tokio::rename", allow-invalid = true },
+    { path = "tokio::fs::remove_file", reason = "use ppf_cts_disk::tokio::remove_file", allow-invalid = true },
+    { path = "tokio::fs::remove_dir_all", reason = "use ppf_cts_disk::tokio::remove_dir_all", allow-invalid = true },
+    { path = "tokio::fs::canonicalize", reason = "use ppf_cts_disk::tokio::canonicalize", allow-invalid = true },
+    { path = "tokio::fs::copy", reason = "use ppf_cts_disk", allow-invalid = true },
+    { path = "tokio::fs::File::open", reason = "use ppf_cts_disk::tokio::File::open", allow-invalid = true },
+    { path = "tokio::fs::File::create", reason = "use ppf_cts_disk::tokio::File::create", allow-invalid = true },
+    { path = "tokio::fs::OpenOptions::new", reason = "use ppf_cts_disk", allow-invalid = true },
+]

@@ -5,25 +5,17 @@
 import numpy as np
 
 
-def extract_mesh_to_numpy(mesh):
-    """Extract Blender mesh data to NumPy arrays.
+def mesh_vertex_positions(mesh):
+    """The mesh's local vertex positions as an ``(N, 3)`` ``float32`` array.
 
-    Args:
-        mesh: Blender mesh object
-
-    Returns:
-        tuple: (vertices, faces) where vertices is (N, 3) and faces is (M, k)
-               where k varies based on face vertex count
+    Blender stores them as 32-bit floats, so the values are copied as they
+    are. A mesh with no vertices gives an empty array of shape ``(0,)``, the
+    shape the encoder has always shipped for one.
     """
-    # Extract vertices
-    vertices = np.array([v.co[:] for v in mesh.vertices], dtype=np.float32)
-
-    # Extract faces (polygons)
-    faces = []
-    for poly in mesh.polygons:
-        faces.append(list(poly.vertices))
-
-    return vertices, faces
+    n = len(mesh.vertices)
+    co = np.empty(n * 3, dtype=np.float32)
+    mesh.vertices.foreach_get("co", co)
+    return co.reshape(n, 3) if n else co
 
 
 def loop_triangle_indices(mesh):

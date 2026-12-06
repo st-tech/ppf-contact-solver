@@ -384,9 +384,15 @@ for name in sorted(built):
     return "$bad"
 }
 
-# suite BACKEND SCENES: run_suite.py through the launcher's own environment. The
-# CPU run names this distribution's CPU build, the one CARGO_TARGET_DIR value the
-# launcher keeps.
+# suite BACKEND SCENES [JOBS]: run_suite.py through the launcher's own
+# environment. The CPU run names this distribution's CPU build, the one
+# CARGO_TARGET_DIR value the launcher keeps.
+#
+# JOBS scenes run at once (default 1). The GPU suite runs three: its time is
+# mostly CPU-side mesh setup before each first frame (tetrahedralizing
+# `codim`'s armadillo alone was 839 of 1862 s on a T4), which overlaps well,
+# and every scene still runs and is judged as it would be alone. The CPU suite
+# stays one at a time, since its scenes are CPU-bound throughout.
 #
 # THE HARNESS TRAVELS BESIDE THIS SCRIPT AND IS NOT IN THE ARCHIVE. It lives in
 # the repository under `tools/`, which no distribution ships, so whoever
@@ -394,7 +400,7 @@ for name in sorted(built):
 # `--root` then names the tree under test, which is the distribution rather than
 # the repository the harness came from.
 suite() {
-    local backend="$1" scenes="$2"
+    local backend="$1" scenes="$2" jobs="${3:-1}"
     local -a only=() selector=()
     if [ "$scenes" != "all" ]; then
         # shellcheck disable=SC2206 # a space-separated list of scene names
@@ -413,13 +419,26 @@ suite() {
     # is unattached or drained privately leaves every gate green while the
     # guarantee-class checks report nothing, and the failure a firing check then
     # produces is an illegal-address fault naming no cause.
-    selector=(env "CARGO_TARGET_DIR=$DIST/target/$backend" "PPF_DIAG_SELFTEST=1")
+    # THE HARNESS RUNS IN THE DISTRIBUTION'S OWN PYTHON, which carries the disk
+    # guard in a .pth file, so it may write only inside the distribution too.
+    # Its scratch directory, its temporary files and its result file therefore
+    # go under local/ (outside the tree check), and the result file is copied
+    # to the report directory afterwards, by this shell and not by the harness.
+    local scratch="$DIST/local/verify-suite" rc=0
+    mkdir -p "$scratch/tmp" || return 1
+    selector=(env "CARGO_TARGET_DIR=$DIST/target/$backend" "PPF_DIAG_SELFTEST=1" \
+        "PPF_SUITE_WORK=$scratch/work" "TMPDIR=$scratch/tmp")
     (cd "$DIST" && env -u PPF_CTS_VENV "${selector[@]}" "$LAUNCHER" python "$RUN_SUITE" \
         --backend "$backend" --fast-check --shape-gate off \
         --python "$DIST/python/bin/python3" \
         --root "$DIST" \
         --data-root "$DIST/local/share/ppf-cts" \
-        --out "$REPORT_DIR/suite-$backend.json" "${only[@]}")
+        --jobs "$jobs" \
+        --out "$scratch/suite-$backend.json" "${only[@]}") || rc=$?
+    if [ -f "$scratch/suite-$backend.json" ]; then
+        cp "$scratch/suite-$backend.json" "$REPORT_DIR/suite-$backend.json" || rc=1
+    fi
+    return "$rc"
 }
 
 # Samples the shared libraries every running CUDA solver of this distribution has
@@ -588,7 +607,7 @@ if [ "$CUDA_SCENES" != "none" ]; then
             _ "$BACKENDS"
     else
         start_sampler
-        check "$SUITE_BACKEND-suite" suite "$SUITE_BACKEND" "$CUDA_SCENES"
+        check "$SUITE_BACKEND-suite" suite "$SUITE_BACKEND" "$CUDA_SCENES" 3
         stop_sampler
         check mapped-libraries mapped_libraries
     fi

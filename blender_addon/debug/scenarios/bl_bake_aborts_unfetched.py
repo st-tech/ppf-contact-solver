@@ -23,6 +23,10 @@
 #         the object is still in its group (not baked away).
 #   C. bake_object_aborts_when_unfetched: object.bake_animation also
 #         returns CANCELLED in the same state.
+#   E. mcp_bake_refuses_when_unfetched: the MCP tools (which the
+#         scripting API reaches too) run the operators without their
+#         dialogs, and they refuse the same state with the same reason,
+#         leaving the object in its group.
 #   D. guard_clears_after_refetch: restoring the fetched record clears
 #         the guard again.
 
@@ -186,6 +190,27 @@ try:
         c_ok,
         {"poll_enabled": all_poll, "error": all_err,
          "objs": len(group.assigned_objects)},
+    )
+
+    # ---- E: the MCP tools refuse the same state ----------------------
+    scene_tools = __import__(pkg + ".mcp.handlers.scene",
+                             fromlist=["bake_all_animation"])
+    group_tools = __import__(pkg + ".mcp.handlers.group",
+                             fromlist=["bake_group_animation"])
+    mcp_all = scene_tools.bake_all_animation({})
+    mcp_obj = group_tools.bake_group_animation(
+        {"group_uuid": shell.uuid, "object_name": plane.name})
+    dh.record(
+        "E_mcp_bake_refuses_when_unfetched",
+        guard_unfetched
+        # The all-object tool meets the operator's poll first, as C does.
+        and mcp_all.get("status") == "error"
+        and ((not all_poll) or EXPECTED in mcp_all.get("message", ""))
+        and mcp_obj.get("status") == "error"
+        and EXPECTED in mcp_obj.get("message", "")
+        and len(group.assigned_objects) == n_before,
+        {"bake_all": mcp_all, "bake_group": mcp_obj, "all_poll": all_poll,
+         "objs_before": n_before, "objs_after": len(group.assigned_objects)},
     )
 
     # ---- D: re-fetch -> guard clears ---------------------------------

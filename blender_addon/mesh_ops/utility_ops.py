@@ -17,8 +17,10 @@ import bmesh  # pyright: ignore
 import bpy  # pyright: ignore
 from bpy.app.translations import pgettext_iface as iface_, pgettext_tip as tip_
 from bpy.types import Operator  # pyright: ignore
+from ..core.availability import refuse_when_unavailable
 
 
+@refuse_when_unavailable
 class OBJECT_OT_SymmetricTriangulate(Operator):
     """Symmetrically triangulate the selected mesh objects by poking each
     face (insert a center vertex and fan it into triangles). Unlike a
@@ -37,6 +39,14 @@ class OBJECT_OT_SymmetricTriangulate(Operator):
         )
 
     def execute(self, context):
+        from .cleaning_ops import edit_mode_refusal
+
+        refusal = edit_mode_refusal(
+            [o for o in context.selected_objects if o.type == "MESH"]
+        )
+        if refusal:
+            self.report({"ERROR"}, refusal)
+            return {"CANCELLED"}
         seen_data = set()
         n_obj = 0
         for obj in context.selected_objects:
@@ -45,10 +55,12 @@ class OBJECT_OT_SymmetricTriangulate(Operator):
             n_obj += 1
             me = obj.data
             # Objects sharing one mesh data-block (linked duplicates) would
-            # otherwise be poked once per user; poke the data only once.
-            if me.name in seen_data:
+            # otherwise be poked once per user; poke the data only once. Keyed
+            # by the data-block, not its name: a local mesh and one linked
+            # from a library can share a name.
+            if me in seen_data:
                 continue
-            seen_data.add(me.name)
+            seen_data.add(me)
             bm = bmesh.new()
             try:
                 bm.from_mesh(me)

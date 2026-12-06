@@ -1,0 +1,366 @@
+# File: full-deploy.yml
+# Code: Claude Code
+# Review: Ryoichi Ando (ryoichi.ando@zozo.com)
+# License: Apache v2.0
+#
+# FULL DEPLOY: every check and every build, side by side, and the deliveries
+# only at the end, only if all of them passed.
+#
+# The stages run at once rather than each after the one before: none reads
+# another's output (Deliver alone gathers them), and nothing leaves the run
+# before Deliver, so a stage passing beside one that fails delivers nothing.
+# Run in a chain they took about 1 h 50 min; side by side the run is as long
+# as its longest stage (Build Release). That also shortens how long the
+# up-front reservations below sit unused. Each stage's own cleanup ends only
+# its own instances (by their Purpose tag and key pair name), since all of
+# them share this run's id.
+#
+# The build stages run dry here and keep what they made as this run's
+# artifacts. The image is the exception: a multi-gigabyte image cannot be kept
+# as an artifact, so on a run that delivers the image stage 4 pushes it under
+# `candidate-<run id>`, which nothing points users at, and Deliver moves
+# `latest` onto that exact image (same digest, no rebuild). If another stage
+# fails, the candidate tag is left behind and `latest` is untouched.
+#
+# The EC2 capacity of every stage is reserved before the first one starts
+# (the `capacity` job reads each stage's own plan; see capacity.yml), so a
+# region short of one instance type fails the run in minutes, before any
+# stage has launched. Each stage launches on what was
+# reserved for it, and capacity-release cancels whatever is left at the end,
+# however the run ended.
+#
+# A run delivers when `dry_run` is unchecked, in a public repository or a
+# private one: the release and the add-on are published in the repository
+# the run is in. The image is the one delivery a private repository does not
+# make (build-docker.yml never pushes from one), so there stage 4 runs dry
+# and Deliver leaves the image alone.
+#
+# Each stage takes its workflow's own defaults; only what differs here is
+# passed.
+
+name: Full Deploy
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Dry run: run every stage, deliver nothing (unchecked: publish the release and the add-on; the image too in a public repository)'
+        required: true
+        type: boolean
+        default: false
+      instance_type:
+        description: 'EC2 instance type for the GPU stages'
+        required: true
+        # The T4, as Blender CI's own default (blender.yml says why).
+        default: 'g4dn.2xlarge'
+        type: choice
+        options:
+          - g6.2xlarge
+          - g6e.2xlarge
+          - g4dn.2xlarge
+      region:
+        description: 'AWS Region'
+        required: true
+        # us-east-2, beside the T4 (g4dn.2xlarge) default: it has had T4
+        # capacity in the CI network's zones when Tokyo's one zone had none.
+        # The Windows builds download its toolchain from a CDN whose copies
+        # once failed an MSVC manifest hash here twice (release.yml records
+        # it); if that recurs, run in ap-northeast-1.
+        default: 'us-east-2'
+        type: choice
+        options:
+          - us-east-1
+          - us-east-2
+          - ap-northeast-1
+          - ap-northeast-3
+          - ap-northeast-2
+      arm64_region:
+        # Build Release's aarch64 GPU verification needs a g5g, which some
+        # regions do not offer in the CI network's zones (us-east-2 has
+        # none); that one job runs and reserves here.
+        description: 'AWS Region for the aarch64 GPU verification (a g5g)'
+        required: true
+        default: 'ap-northeast-1'
+        type: choice
+        options:
+          - us-east-1
+          - us-east-2
+          - ap-northeast-1
+          - ap-northeast-3
+          - ap-northeast-2
+
+# One deploy at a time per repository; a second one waits rather than racing
+# the first to the release tags.
+concurrency:
+  group: full-deploy-${{ github.repository }}
+  cancel-in-progress: false
+
+env:
+  # The release steps release.yml and release-extension.yml publish with, so
+  # a delivery here is the same delivery those make.
+  RELEASE_SCRIPTS: .github/workflows/scripts/release
+
+permissions:
+  contents: read
+
+jobs:
+  mode:
+    name: Decide whether this run delivers
+    runs-on: ubuntu-latest
+    outputs:
+      DELIVER: ${{ steps.mode.outputs.DELIVER }}
+      DELIVER_IMAGE: ${{ steps.mode.outputs.DELIVER_IMAGE }}
+    steps:
+      - name: Decide
+        id: mode
+        env:
+          PRIVATE: ${{ github.event.repository.private }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          if [ "$DRY_RUN" = "true" ]; then
+            DELIVER=false
+            WHY="dry_run is checked"
+          else
+            DELIVER=true
+            WHY="dry_run is unchecked"
+          fi
+          # The image: only where build-docker.yml pushes one, which is never
+          # a private repository nor one named *-private.
+          if [ "$DELIVER" != "true" ]; then
+            DELIVER_IMAGE=false
+            WHY_IMAGE="the run delivers nothing"
+          elif [ "$PRIVATE" != "false" ]; then
+            DELIVER_IMAGE=false
+            WHY_IMAGE="the repository is private (visibility: '$PRIVATE')"
+          elif [[ "$GITHUB_REPOSITORY" == *-private ]]; then
+            DELIVER_IMAGE=false
+            WHY_IMAGE="the repository's name ends with '-private'"
+          else
+            DELIVER_IMAGE=true
+            WHY_IMAGE="the repository is public"
+          fi
+          echo "DELIVER=$DELIVER" >> "$GITHUB_OUTPUT"
+          echo "DELIVER_IMAGE=$DELIVER_IMAGE" >> "$GITHUB_OUTPUT"
+          echo "Deliver: $DELIVER ($WHY)"
+          echo "Deliver the image: $DELIVER_IMAGE ($WHY_IMAGE)"
+          {
+            echo "## Full Deploy"
+            echo "- Commit: \`$GITHUB_SHA\` on \`$GITHUB_REF_NAME\`"
+            echo "- Deliver the release and the add-on: **$DELIVER** ($WHY)"
+            echo "- Deliver the image: **$DELIVER_IMAGE** ($WHY_IMAGE)"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  capacity:
+    name: Reserve EC2 capacity for every stage
+    needs: mode
+    uses: ./.github/workflows/capacity.yml
+    permissions:
+      id-token: write
+      contents: read
+    secrets: inherit
+    with:
+      region: ${{ inputs.region }}
+      extra_regions: ${{ inputs.arm64_region }}
+      # Each stage's plan, evaluated with its defaults and the inputs this
+      # workflow passes on under the same names (instance_type, region).
+      workflows: blender.yml getting-started.yml release.yml build-docker.yml
+      inputs: ${{ toJSON(inputs) }}
+
+  # Beside the jobs: at the first failed job, release what is still reserved
+  # rather than at the end (capacity-watch.yml).
+  capacity-watch:
+    name: Watch EC2 capacity
+    needs: capacity
+    uses: ./.github/workflows/capacity-watch.yml
+    permissions:
+      id-token: write
+      contents: read
+      actions: read
+    secrets: inherit
+    with:
+      region: ${{ inputs.region }}
+      extra_regions: ${{ inputs.arm64_region }}
+
+  blender-ci:
+    name: 1 Blender CI
+    needs: capacity
+    uses: ./.github/workflows/blender.yml
+    permissions:
+      id-token: write
+      contents: read
+    with:
+      capacity: ${{ toJSON(fromJSON(needs.capacity.outputs.CAPACITY)['blender.yml']) }}
+      instance_type: ${{ inputs.instance_type }}
+      region: ${{ inputs.region }}
+    secrets: inherit
+
+  getting-started:
+    name: 2 Getting Started
+    needs: capacity
+    uses: ./.github/workflows/getting-started.yml
+    permissions:
+      id-token: write
+      contents: read
+    with:
+      capacity: ${{ toJSON(fromJSON(needs.capacity.outputs.CAPACITY)['getting-started.yml']) }}
+      instance_type: ${{ inputs.instance_type }}
+      region: ${{ inputs.region }}
+    secrets: inherit
+
+  build-release:
+    name: 3 Build Release
+    needs: capacity
+    uses: ./.github/workflows/release.yml
+    # Its own publishing steps are off (dry_run: true), but the jobs still
+    # declare the permissions they would publish with, and a called job may
+    # not ask for more than its caller grants.
+    permissions:
+      id-token: write
+      contents: write
+      actions: write
+    with:
+      capacity: ${{ toJSON(fromJSON(needs.capacity.outputs.CAPACITY)['release.yml']) }}
+      # Written out although it is the default: delivering here early is the
+      # one thing this workflow exists to prevent.
+      dry_run: true
+      region: ${{ inputs.region }}
+      instance_type: ${{ inputs.instance_type }}
+      arm64_region: ${{ inputs.arm64_region }}
+    secrets: inherit
+
+  build-docker:
+    name: 4 Docker Build
+    needs: [mode, capacity]
+    uses: ./.github/workflows/build-docker.yml
+    permissions:
+      id-token: write
+      contents: read
+      packages: write
+    with:
+      capacity: ${{ toJSON(fromJSON(needs.capacity.outputs.CAPACITY)['build-docker.yml']) }}
+      dry_run: ${{ needs.mode.outputs.DELIVER_IMAGE != 'true' }}
+      image_tag: candidate-${{ github.run_id }}
+      instance_type: ${{ inputs.instance_type }}
+      region: ${{ inputs.region }}
+    secrets: inherit
+
+  addon-release:
+    name: 5 Add-on Release
+    needs: mode
+    uses: ./.github/workflows/release-extension.yml
+    permissions:
+      contents: write
+    with:
+      # Written out, as for stage 3.
+      dry_run: true
+    secrets: inherit
+
+  # The add-on state machine's checks (addon-state-machine.yml), which this
+  # run otherwise covers nowhere: it does not run unit-tests.yml. One free
+  # runner, no EC2, so nothing is reserved for it.
+  state-machine:
+    name: 6 Add-on State Machine
+    needs: mode
+    uses: ./.github/workflows/addon-state-machine.yml
+    permissions:
+      contents: read
+
+  deliver:
+    name: 7 Deliver
+    needs: [mode, blender-ci, getting-started, build-release, build-docker, addon-release, state-machine]
+    if: needs.mode.outputs.DELIVER == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+    defaults:
+      run:
+        shell: bash
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.build-release.outputs.VERSION }}
+      ADDON_TAG: ${{ needs.addon-release.outputs.TAG }}
+      ADDON_VERSION: ${{ needs.addon-release.outputs.VERSION }}
+      ADDON_ZIP: ${{ needs.addon-release.outputs.ZIP }}
+      # The image stage 4 built and pushed, named by build-docker.yml.
+      CANDIDATE: ${{ needs.build-docker.outputs.IMAGE }}
+      DELIVER_IMAGE: ${{ needs.mode.outputs.DELIVER_IMAGE }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Download the bundles stage 3 built
+        uses: actions/download-artifact@v6
+        with:
+          pattern: '*-bundle-*'
+          merge-multiple: true
+          path: assets
+
+      - name: Download the add-on stage 5 built
+        uses: actions/download-artifact@v6
+        with:
+          name: ${{ needs.addon-release.outputs.ARTIFACT }}
+          path: packages
+
+      - name: Log in to the image's registry
+        if: needs.mode.outputs.DELIVER_IMAGE == 'true'
+        run: echo "$GH_TOKEN" | docker login "${CANDIDATE%%/*}" -u "${{ github.actor }}" --password-stdin
+
+      # Everything is checked before anything is published, so a missing piece
+      # stops the run with nothing delivered rather than half of it.
+      - name: Check every delivery is in hand
+        run: |
+          set -euo pipefail
+          bash "$RELEASE_SCRIPTS/bundles.sh" assets "$VERSION" --all > /dev/null
+          bash "$RELEASE_SCRIPTS/addon.sh" check packages "$ADDON_TAG" "$ADDON_VERSION" "$ADDON_ZIP"
+          if [ "$DELIVER_IMAGE" = "true" ]; then
+            [ -n "$CANDIDATE" ] || { echo "ERROR: stage 4 reported no image"; exit 1; }
+            docker buildx imagetools inspect "$CANDIDATE" >/dev/null
+            echo "image $CANDIDATE is in hand."
+          else
+            echo "this run does not deliver the image."
+          fi
+
+      - name: Tag the release at this run's commit
+        run: bash "$RELEASE_SCRIPTS/tag.sh" create "$VERSION"
+
+      - name: Publish the release
+        run: bash "$RELEASE_SCRIPTS/publish.sh" assets "$VERSION"
+
+      - name: Publish the add-on
+        run: >-
+          bash "$RELEASE_SCRIPTS/addon.sh" publish packages
+          "$ADDON_TAG" "$ADDON_VERSION" "$ADDON_ZIP"
+
+      - name: Move the image's latest tag onto the tested candidate
+        if: needs.mode.outputs.DELIVER_IMAGE == 'true'
+        run: |
+          set -euo pipefail
+          LATEST="${CANDIDATE%:*}:latest"
+          docker buildx imagetools create --tag "$LATEST" "$CANDIDATE"
+          docker buildx imagetools inspect "$LATEST"
+          echo "Delivered: image \`$LATEST\`." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Summarize
+        run: |
+          echo "Delivered: release \`$VERSION\`, add-on \`$ADDON_TAG\`." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Log out of the image's registry
+        if: always() && needs.mode.outputs.DELIVER_IMAGE == 'true'
+        run: docker logout "${CANDIDATE%%/*}" || true
+
+  # However the run ended, once no stage can launch any more: cancel every
+  # reservation of the run still open, then confirm none is (capacity.yml).
+  capacity-release:
+    name: Release EC2 capacity
+    needs: [capacity, blender-ci, getting-started, build-release, build-docker]
+    if: ${{ always() }}
+    uses: ./.github/workflows/capacity.yml
+    permissions:
+      id-token: write
+      contents: read
+    secrets: inherit
+    with:
+      region: ${{ inputs.region }}
+      extra_regions: ${{ inputs.arm64_region }}
+      release: true

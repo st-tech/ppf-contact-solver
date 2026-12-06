@@ -12,13 +12,26 @@ from ..models.groups import iterate_active_object_groups
 
 
 def _member_types(scene) -> dict:
-    """Every object UUID assigned to an active group, mapped to its group type."""
+    """Every object UUID included in an active group, mapped to its group type.
+
+    An excluded entry is left out: the encoder ships no excluded object, so a
+    stitch naming one would reach the solver naming an object it does not have.
+    """
     types = {}
     for group in iterate_active_object_groups(scene):
         for obj_ref in group.assigned_objects:
-            if obj_ref.uuid:
+            if obj_ref.uuid and obj_ref.included:
                 types[obj_ref.uuid] = group.object_type
     return types
+
+
+def _excluded_from_active_group(scene, uuid) -> bool:
+    """True when *uuid* is assigned to an active group but excluded there."""
+    return any(
+        obj_ref.uuid == uuid and not obj_ref.included
+        for group in iterate_active_object_groups(scene)
+        for obj_ref in group.assigned_objects
+    )
 
 
 def pair_label(pair) -> str:
@@ -58,9 +71,15 @@ def merge_pair_problem(scene, pair, member_types=None):
                          (pair.object_b_uuid, pair.object_b)):
         if uuid not in member_types:
             obj = get_object_by_uuid(uuid)
+            name = obj.name if obj is not None else stored
+            if _excluded_from_active_group(scene, uuid):
+                return (
+                    f"'{name}' is excluded from its group; include it or "
+                    "remove the pair"
+                )
             return (
-                f"'{obj.name if obj is not None else stored}' is in no active "
-                "dynamics group; add it back or remove the pair"
+                f"'{name}' is in no active dynamics group; add it back or "
+                "remove the pair"
             )
     if not pair.cross_stitch_json:
         return "it has no stitch points; click Re-snap or remove the pair"
@@ -115,7 +134,8 @@ def pair_stitch_row_count(pair) -> int:
     """The number of stitch rows a merge pair's stored stitch carries.
 
     For the panel's count. Whether those rows can ship is
-    :func:`merge_pair_problem`'s question.
+    :func:`merge_pair_problem`'s question. A stored stitch that is not a JSON
+    object raises ``ValueError`` naming the pair; an empty one has no rows.
     """
     import json
 
@@ -123,10 +143,16 @@ def pair_stitch_row_count(pair) -> int:
         return 0
     try:
         data = json.loads(pair.cross_stitch_json)
-    except (ValueError, json.JSONDecodeError):
-        return 0
+    except ValueError as e:
+        raise ValueError(
+            f"merge pair {pair_label(pair)}: its stored stitch cannot be "
+            f"read ({e}); click Re-snap"
+        ) from e
     if not isinstance(data, dict):
-        return 0
+        raise ValueError(
+            f"merge pair {pair_label(pair)}: its stored stitch is not an "
+            "object; click Re-snap"
+        )
     ind = data.get("ind")
     return len(ind) if ind else 0
 

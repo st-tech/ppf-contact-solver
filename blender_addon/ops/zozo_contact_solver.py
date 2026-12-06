@@ -7,7 +7,7 @@ MCP handler, making them callable as bpy.ops.zozo_contact_solver.<handler_name>(
 
 import inspect
 import json
-from typing import Any, Union, get_type_hints
+from typing import Any, get_type_hints
 
 import bpy  # pyright: ignore
 from bpy.app.translations import pgettext_iface as iface_, pgettext_tip as tip_  # pyright: ignore
@@ -18,11 +18,19 @@ _generated_classes: list[type] = []
 
 
 def _get_base_type(python_type):
-    """Unwrap Optional[T] and return the base type."""
-    if hasattr(python_type, "__origin__") and python_type.__origin__ is Union:
-        args = python_type.__args__
-        if len(args) == 2 and type(None) in args:
-            return args[0] if args[1] is type(None) else args[1]
+    """Unwrap Optional[T] and ``T | None`` and return the base type.
+
+    Both spellings, through the decorator's own union test: a handler typed
+    ``list[int] | None`` is the PEP 604 form, a ``types.UnionType`` with no
+    ``typing.Union`` origin, and reading it as a plain type made its operator
+    property a string that was never decoded as JSON, so the handler received
+    the list as text.
+    """
+    from ..mcp.decorators import _union_args
+
+    args = _union_args(python_type)
+    if args is not None and len(args) == 2 and type(None) in args:
+        return args[0] if args[1] is type(None) else args[1]
     return python_type
 
 

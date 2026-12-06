@@ -3,8 +3,8 @@
 # Review: Ryoichi Ando (ryoichi.ando@zozo.com)
 # License: Apache v2.0
 
+from . import _disk_
 import os
-import shutil
 
 from typing import Optional
 
@@ -54,15 +54,15 @@ class MitsubaRenderer:
         self._args = None
         if args is None:
             args = {}
-        assert shutil.which("mitsuba") is not None
+        assert _disk_.which("mitsuba") is not None
         update_default_args(args)
         self._args = args
 
     def __del__(self):
         """Remove the temporary PLY file written during rendering, if any."""
         args = getattr(self, "_args", None)
-        if args is not None and os.path.exists(args["tmp_path"]):
-            os.remove(args["tmp_path"])
+        if args is not None and _disk_.exists(args["tmp_path"]):
+            _disk_.remove(args["tmp_path"])
 
     def render(
         self,
@@ -228,19 +228,19 @@ if __name__ == "__main__":
         print(f"loading mesh {ply_path}")
         mesh = trimesh.load_mesh(ply_path)
         segpath = os.path.splitext(ply_path)[0] + ".seg"
-        if os.path.exists(segpath):
-            seg = np.loadtxt(segpath, dtype=np.uint32).reshape((-1, 2))
+        if _disk_.exists(segpath):
+            seg = _disk_.np_loadtxt(segpath, dtype=np.uint32).reshape((-1, 2))
         else:
             seg = np.zeros((0, 2), dtype=np.uint32)
         color = mesh.visual.vertex_colors  # type: ignore
         color = color[:, :3] / 255.0
         return mesh.vertices, color, seg, mesh.faces
 
-    if os.path.isdir(args.input):
-        if not os.path.exists(args.output):
-            os.makedirs(args.output)
+    if _disk_.isdir(args.input):
+        if not _disk_.exists(args.output):
+            _disk_.makedirs(args.output)
         entries = []
-        for filename in os.listdir(args.input):
+        for filename in _disk_.listdir(args.input):
             if filename.endswith(".ply"):
                 filepath = os.path.join(args.input, filename)
                 vert, color, seg, face = load_mesh_entry(filepath)

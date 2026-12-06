@@ -7,6 +7,7 @@
 // monolithic `session.rs` and continue to exercise the same functions
 // via the re-exports in `super`.
 
+use ppf_cts_disk::PathExt as _;
 use super::*;
 use std::path::{Path, PathBuf};
 
@@ -14,9 +15,9 @@ use crate::datamodel::param_manager::ParamManager;
 
 fn write_text(path: &Path, body: &str) {
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).unwrap();
+        ppf_cts_disk::create_dir_all(parent).unwrap();
     }
-    std::fs::write(path, body).unwrap();
+    ppf_cts_disk::write(path, body).unwrap();
 }
 
 #[test]
@@ -125,7 +126,7 @@ fn unix_script_keeps_the_gpu_caches_inside_a_selfcontained_tree() {
     assert!(!checkout.contains("PPF_METAL_ARCHIVE_DIR"), "{checkout}");
     assert!(!checkout.contains("CUDA_CACHE_PATH"), "{checkout}");
 
-    std::fs::write(proj.join(crate::datamodel::app::SELFCONTAINED_MARKER), "").unwrap();
+    ppf_cts_disk::write(proj.join(crate::datamodel::app::SELFCONTAINED_MARKER), "").unwrap();
     let packaged = shell_command_script(&s, &fs, Platform::Unix, &proj.join("target/release"));
     let cache = proj.join("cache").join("ppf-cts");
     let solver = packaged.find("\"$SOLVER_PATH\" --path").expect("the solver exec line");
@@ -360,7 +361,7 @@ fn read_vertex_bin_roundtrips_floats() {
     for v in verts {
         bytes.extend_from_slice(&v.to_le_bytes());
     }
-    std::fs::write(&path, &bytes).unwrap();
+    ppf_cts_disk::write(&path, &bytes).unwrap();
     let got = read_vertex_bin(dir.path(), 7).unwrap();
     assert_eq!(got, verts);
 }
@@ -369,7 +370,7 @@ fn read_vertex_bin_roundtrips_floats() {
 fn read_vertex_bin_rejects_misaligned_buffers() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("vert_3.bin");
-    std::fs::write(&path, [0u8; 7]).unwrap();
+    ppf_cts_disk::write(&path, [0u8; 7]).unwrap();
     assert!(read_vertex_bin(dir.path(), 3).is_none());
 }
 
@@ -587,7 +588,7 @@ fn touch_save_and_quit_creates_sentinel() {
     let dir = tempfile::tempdir().unwrap();
     let p = touch_save_and_quit(dir.path()).unwrap();
     assert_eq!(p, save_and_quit_file_path(dir.path()));
-    assert!(p.exists());
+    assert!(p.disk_exists());
 }
 
 #[test]
@@ -608,7 +609,7 @@ fn project_resumable_when_state_file_exists() {
     let dir = tempfile::tempdir().unwrap();
     let project_root = dir.path();
     let output = project_root.join("session").join("output");
-    std::fs::create_dir_all(&output).unwrap();
+    ppf_cts_disk::create_dir_all(&output).unwrap();
     // No checkpoint: not resumable.
     assert!(!project_resumable(project_root));
     // Distractors should not flip the flag.
@@ -626,7 +627,7 @@ fn delete_session_dir_removes_tree() {
     let target = dir.path().join("session-x");
     write_text(&target.join("foo/bar.bin"), "data");
     delete_session_dir(&target).unwrap();
-    assert!(!target.exists());
+    assert!(!target.disk_exists());
     // No-op when path doesn't exist.
     delete_session_dir(&target).unwrap();
 }
@@ -645,13 +646,13 @@ fn delete_session_dir_keep_output_preserves_output_clears_input() {
     delete_session_dir_keep_output(&session).unwrap();
 
     // The session directory itself remains.
-    assert!(session.exists());
+    assert!(session.disk_exists());
     // Scene input is gone.
-    assert!(!session.join("bin").exists());
-    assert!(!session.join("param.toml").exists());
+    assert!(!session.join("bin").disk_exists());
+    assert!(!session.join("param.toml").disk_exists());
     // Output subtree (checkpoints + sentinel) survives.
-    assert!(session.join("output/state_5.bin.gz").exists());
-    assert!(session.join("output/save_and_quit").exists());
+    assert!(session.join("output/state_5.bin.gz").disk_exists());
+    assert!(session.join("output/save_and_quit").disk_exists());
 }
 
 #[test]
@@ -659,7 +660,7 @@ fn delete_session_dir_keep_output_missing_dir_is_noop() {
     let dir = tempfile::tempdir().unwrap();
     let session = dir.path().join("does-not-exist");
     delete_session_dir_keep_output(&session).unwrap();
-    assert!(!session.exists());
+    assert!(!session.disk_exists());
 }
 
 #[test]
@@ -671,8 +672,8 @@ fn delete_session_dir_keep_output_no_output_child_clears_all() {
     delete_session_dir_keep_output(&session).unwrap();
 
     // The session directory itself remains, but all children are gone.
-    assert!(session.exists());
-    assert!(!session.join("foo").exists());
+    assert!(session.disk_exists());
+    assert!(!session.join("foo").disk_exists());
 }
 
 #[test]
@@ -688,9 +689,9 @@ fn param_export_to_disk_writes_toml_and_dyn() {
     .unwrap();
 
     param_export_to_disk(dir.path(), &p, false).unwrap();
-    let toml = std::fs::read_to_string(dir.path().join("param.toml")).unwrap();
+    let toml = ppf_cts_disk::read_to_string(dir.path().join("param.toml")).unwrap();
     assert!(toml.contains("frames = 60"));
-    let dyn_body = std::fs::read_to_string(dir.path().join("dyn_param.txt")).unwrap();
+    let dyn_body = ppf_cts_disk::read_to_string(dir.path().join("dyn_param.txt")).unwrap();
     assert!(dyn_body.contains("[playback]"));
 }
 
@@ -699,8 +700,8 @@ fn param_export_to_disk_skips_dyn_file_when_no_overrides() {
     let dir = tempfile::tempdir().unwrap();
     let p = ParamManager::new();
     param_export_to_disk(dir.path(), &p, false).unwrap();
-    assert!(dir.path().join("param.toml").exists());
-    assert!(!dir.path().join("dyn_param.txt").exists());
+    assert!(dir.path().join("param.toml").disk_exists());
+    assert!(!dir.path().join("dyn_param.txt").disk_exists());
 }
 
 #[test]
@@ -753,12 +754,12 @@ fn log_tail_path_chooses_correct_log() {
 fn read_log_numbers_squashed_dedup_int_float() {
     let dir = tempfile::tempdir().unwrap();
     let p = dir.path().join("data.out");
-    write_text(&p, "0 1.5\n1 2\n2 3.14\n");
+    write_text(&p, "0 1.5\n1 2\n2 3.25\n");
     let got = super::log::read_log_numbers_squashed(&p);
     assert_eq!(got.len(), 3);
     assert_eq!(got[0], (0.0, 1.5, true, false));
     assert_eq!(got[1], (1.0, 2.0, true, true));
-    assert_eq!(got[2], (2.0, 3.14, true, false));
+    assert_eq!(got[2], (2.0, 3.25, true, false));
 }
 
 #[test]
@@ -784,7 +785,7 @@ fn param_export_to_disk_fast_check_forces_one_frame() {
     let mut p = ParamManager::new();
     p.set("frames", Some(ParamValue::Int(300))).unwrap();
     param_export_to_disk(dir.path(), &p, true).unwrap();
-    let toml = std::fs::read_to_string(dir.path().join("param.toml")).unwrap();
+    let toml = ppf_cts_disk::read_to_string(dir.path().join("param.toml")).unwrap();
     assert!(toml.contains("frames = 1"));
 }
 
@@ -834,7 +835,7 @@ fn write_shell_command_script_produces_persisted_file() {
     let dir = tempfile::tempdir().unwrap();
     let session_path = dir.path().join("session-x");
     let output_path = session_path.join("output");
-    std::fs::create_dir_all(&output_path).unwrap();
+    ppf_cts_disk::create_dir_all(&output_path).unwrap();
     let proj_root = dir.path().join("proj");
     let p = write_shell_command_script(
         &session_path,
@@ -845,13 +846,13 @@ fn write_shell_command_script_produces_persisted_file() {
     )
     .unwrap();
     assert!(p.ends_with("command.sh"));
-    let body = std::fs::read_to_string(&p).unwrap();
+    let body = ppf_cts_disk::read_to_string(&p).unwrap();
     assert!(body.starts_with("#!/bin/bash"));
     assert!(body.contains(session_path.to_str().unwrap()));
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let mode = std::fs::metadata(&p).unwrap().permissions().mode() & 0o777;
+        let mode = ppf_cts_disk::metadata(&p).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o755);
     }
 }
@@ -952,7 +953,7 @@ fn prepare_zip_target_removes_existing_zip() {
     write_text(&zip, "old");
     let got = prepare_zip_target(&target).unwrap();
     assert_eq!(got, zip);
-    assert!(!zip.exists());
+    assert!(!zip.disk_exists());
 }
 
 #[test]
@@ -1081,10 +1082,10 @@ fn unix_script_passes_a_special_character_root_verbatim() {
         .path()
         .join("ppf (1) & O'Brien's 100% [x] {y} ^ #! $HOME `id` \"q\" \\b ;");
     let solver_dir = root.join("target").join("release");
-    std::fs::create_dir_all(&solver_dir).unwrap();
+    ppf_cts_disk::create_dir_all(&solver_dir).unwrap();
     let argv = tmp.path().join("argv.txt");
     let fake = solver_dir.join("ppf-contact-solver");
-    std::fs::write(
+    ppf_cts_disk::write(
         &fake,
         format!(
             "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done > '{}'\n",
@@ -1092,20 +1093,20 @@ fn unix_script_passes_a_special_character_root_verbatim() {
         ),
     )
     .unwrap();
-    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    ppf_cts_disk::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
     let s = Session::new("app", "demo", root.clone(), root.join("proj"), root.join("data"));
     let fs = FixedSession::from_session(&s);
-    std::fs::create_dir_all(&fs.info.path).unwrap();
+    ppf_cts_disk::create_dir_all(&fs.info.path).unwrap();
     let script = shell_command_script(&s, &fs, Platform::Unix, &solver_dir);
     let cmd = fs.info.path.join("command.sh");
-    std::fs::write(&cmd, &script).unwrap();
+    ppf_cts_disk::write(&cmd, &script).unwrap();
     let status = std::process::Command::new("bash")
         .arg(&cmd)
         .arg("--load=0")
         .status()
         .unwrap();
     assert!(status.success(), "{script}");
-    let got: Vec<String> = std::fs::read_to_string(&argv)
+    let got: Vec<String> = ppf_cts_disk::read_to_string(&argv)
         .unwrap()
         .lines()
         .map(str::to_owned)
@@ -1134,12 +1135,12 @@ fn windows_script_passes_a_special_character_root_verbatim() {
         .path()
         .join("ppf (1) & O'Brien's 100% [x] {y} ^ #! $z ;");
     let solver_dir = root.join("target").join("release");
-    std::fs::create_dir_all(&solver_dir).unwrap();
+    ppf_cts_disk::create_dir_all(&solver_dir).unwrap();
     let src = tmp.path().join("echo.rs");
-    std::fs::write(
+    ppf_cts_disk::write(
         &src,
         "fn main() { let a: Vec<String> = std::env::args().skip(1).collect(); \
-         std::fs::write(std::env::var(\"PPF_ARGV_OUT\").unwrap(), a.join(\"\\n\")).unwrap(); }",
+         ppf_cts_disk::write(std::env::var(\"PPF_ARGV_OUT\").unwrap(), a.join(\"\\n\")).unwrap(); }",
     )
     .unwrap();
     let fake = solver_dir.join("ppf-contact-solver.exe");
@@ -1153,10 +1154,10 @@ fn windows_script_passes_a_special_character_root_verbatim() {
     let argv = tmp.path().join("argv.txt");
     let s = Session::new("app", "demo", root.clone(), root.join("proj"), root.join("data"));
     let fs = FixedSession::from_session(&s);
-    std::fs::create_dir_all(&fs.info.path).unwrap();
+    ppf_cts_disk::create_dir_all(&fs.info.path).unwrap();
     let script = shell_command_script(&s, &fs, Platform::Windows, &solver_dir);
     let cmd = fs.info.path.join("command.bat");
-    std::fs::write(&cmd, &script).unwrap();
+    ppf_cts_disk::write(&cmd, &script).unwrap();
     // Launched exactly as the server launches it (`executor/solver.rs`): the
     // .bat itself is the program.
     let status = std::process::Command::new(&cmd)
@@ -1165,7 +1166,7 @@ fn windows_script_passes_a_special_character_root_verbatim() {
         .status()
         .unwrap();
     assert!(status.success(), "{script}");
-    let got: Vec<String> = std::fs::read_to_string(&argv)
+    let got: Vec<String> = ppf_cts_disk::read_to_string(&argv)
         .unwrap()
         .lines()
         .map(str::to_owned)

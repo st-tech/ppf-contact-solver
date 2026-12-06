@@ -2,8 +2,33 @@
 # Code: Claude Code and Codex
 # Review: Ryoichi Ando (ryoichi.ando@zozo.com)
 # License: GPL-3.0-or-later
+import bpy  # pyright: ignore
+
 from ...models.groups import get_addon_data
 from ..state import ObjectGroup
+
+
+def unregister_classes(classes) -> None:
+    """Unregister *classes* in reverse order, ending their running modals first.
+
+    Blender frees a running modal operator when its class is unregistered
+    without calling its cancel(), leaving the cleanup to whoever
+    unregisters. Disabling or reloading the add-on mid-operation then left
+    the operator's event timer sending TIMER events into the window for the
+    rest of the session, and the job it drove marked as running, with
+    whatever it had suspended or moved left that way. So every attached
+    operator of these classes that has a cancel() runs it here, with its own
+    window in the context, as a file load or a closing window would.
+    """
+    running_types = tuple(classes)
+    context = bpy.context
+    for window in context.window_manager.windows:
+        for op in list(window.modal_operators):
+            if isinstance(op, running_types) and hasattr(type(op), "cancel"):
+                with context.temp_override(window=window):
+                    op.cancel(bpy.context)
+    for cls in reversed(classes):
+        bpy.utils.unregister_class(cls)
 
 
 def get_group_from_index(scene, group_index: int) -> ObjectGroup | None:

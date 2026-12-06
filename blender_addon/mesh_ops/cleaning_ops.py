@@ -34,11 +34,14 @@ import math
 
 import bmesh  # pyright: ignore
 import bpy  # pyright: ignore
+import numpy as np
 from bpy.app.translations import pgettext_iface as iface_
 from bpy.types import Operator  # pyright: ignore
+from mathutils import Vector  # pyright: ignore
 from mathutils.kdtree import KDTree  # pyright: ignore
 
 from ..core.utils import count_duplicate_faces, find_linked_duplicate_siblings
+from ..core.availability import refuse_when_unavailable
 
 
 #: Default weld / degeneracy distance in LOCAL mesh units. Matches Blender's
@@ -51,19 +54,23 @@ DEFAULT_MERGE_THRESHOLD = 1e-4
 # Scan report cache
 # ---------------------------------------------------------------------------
 #
-# Keyed by object name. Deliberately module-level and NOT a PropertyGroup: a
-# scan is transient diagnostic state, not authored data that belongs in the
-# .blend. It also keeps the panel draw free of mesh traversal, since the draw
-# only formats an already-computed report.
-_scan_cache: dict[str, dict] = {}
+# Keyed by object name, and each report carries the ``session_uid`` of the
+# object it describes: a name is reused by another object once the scanned
+# one is deleted or renamed, or a file is opened, and the session uid is not.
+# Deliberately module-level and NOT a PropertyGroup: a scan is transient
+# diagnostic state, not authored data that belongs in the .blend. It also
+# keeps the panel draw free of mesh traversal, since the draw only formats an
+# already-computed report.
+_scan_cache: dict[str, tuple[int, dict]] = {}
 
 
 def get_scan_report(obj_name: str) -> dict | None:
     """Return the cached scan report for *obj_name*, or None if none is valid.
 
-    A report is discarded when the mesh's vertex or polygon count no longer
-    matches the scanned counts, which covers every repair in this module since
-    each one changes at least one of the two.
+    A report is discarded when the object now called *obj_name* is not the
+    one that was scanned, and when the mesh's vertex or polygon count no
+    longer matches the scanned counts, which covers every repair in this
+    module since each one changes at least one of the two.
 
     It does NOT detect a count-preserving edit: moving a vertex in Edit Mode
     leaves both counts intact, so a report can survive an edit that changes
@@ -72,11 +79,17 @@ def get_scan_report(obj_name: str) -> dict | None:
     is hashing the coordinates, which is O(verts) work on a path the panel
     draw calls once per selected object per redraw.
     """
-    report = _scan_cache.get(obj_name)
-    if report is None:
+    cached = _scan_cache.get(obj_name)
+    if cached is None:
         return None
+    session_uid, report = cached
     obj = bpy.data.objects.get(obj_name)
-    if obj is None or obj.type != "MESH" or obj.data is None:
+    if (
+        obj is None
+        or obj.session_uid != session_uid
+        or obj.type != "MESH"
+        or obj.data is None
+    ):
         _scan_cache.pop(obj_name, None)
         return None
     if (
@@ -211,6 +224,11 @@ def find_surface_defects(mesh) -> dict:
     Winding is the one part that IS repairable, via Recalculate Outside. It
     is detected by walking each manifold edge: two consistently wound
     neighbors traverse their shared edge in opposite directions.
+
+    A polygon that repeats a vertex runs along one edge twice, and BMesh
+    then lists that polygon twice among the edge's faces. Such an edge has
+    one polygon folded onto itself rather than two neighbors, so it is
+    non-manifold, and no rewinding can change it.
     """
     bm = bmesh.new()
     try:
@@ -226,7 +244,9 @@ def find_surface_defects(mesh) -> dict:
                 non_manifold += 1
             elif n_faces == 2:
                 fa, fb = edge.link_faces
-                if _edge_direction_in_face(edge, fa) == _edge_direction_in_face(
+                if fa == fb:
+                    non_manifold += 1
+                elif _edge_direction_in_face(edge, fa) == _edge_direction_in_face(
                     edge, fb
                 ):
                     bad_winding += 1
@@ -241,21 +261,15 @@ def find_surface_defects(mesh) -> dict:
     }
 
 
-def _quad_fold_angle(mesh, poly) -> float | None:
-    """Angle between the two triangles of *poly*'s default 0-2 split, degrees.
+def _quad_fold_angle(p0, p1, p2, p3) -> float | None:
+    """Angle between the two triangles of a face's default 0-2 split, degrees.
 
-    This is the quantity Blender's flip test thresholds at 90 degrees. For a
-    face with more than 4 corners it measures the first four corners, which
-    is indicative rather than exact, because n-gons are ear-clipped rather
-    than split on a single diagonal.
+    *p0* to *p3* are the face's first four corners. This is the quantity
+    Blender's flip test thresholds at 90 degrees. For a face with more than 4
+    corners it measures the first four corners, which is indicative rather
+    than exact, because n-gons are ear-clipped rather than split on a single
+    diagonal.
     """
-    vids = list(poly.vertices)
-    if len(vids) < 4:
-        return None
-    p0 = mesh.vertices[vids[0]].co
-    p1 = mesh.vertices[vids[1]].co
-    p2 = mesh.vertices[vids[2]].co
-    p3 = mesh.vertices[vids[3]].co
     n_a = (p1 - p0).cross(p2 - p0)
     n_b = (p2 - p0).cross(p3 - p0)
     if n_a.length == 0.0 or n_b.length == 0.0:
@@ -285,22 +299,37 @@ def find_resplittable_faces(mesh) -> dict:
     ``max_fold_deg`` is the largest current normal separation across the 0-2
     diagonal, and ``past_flip`` counts faces already beyond 90 degrees.
     """
-    count = 0
+    n_polys = len(mesh.polygons)
+    loop_total = np.empty(n_polys, dtype=np.int32)
+    mesh.polygons.foreach_get("loop_total", loop_total)
+    big = np.flatnonzero(loop_total > 3)
+    if big.size == 0:
+        return {"count": 0}
+    loop_start = np.empty(n_polys, dtype=np.int32)
+    mesh.polygons.foreach_get("loop_start", loop_start)
+    loop_vert = np.empty(len(mesh.loops), dtype=np.int32)
+    mesh.loops.foreach_get("vertex_index", loop_vert)
+    # The float32 coordinates Blender stores, read once in bulk instead of
+    # one RNA lookup per corner. A Vector built from them holds the same
+    # values as ``mesh.vertices[i].co``, so every angle below is unchanged.
+    co = np.empty(len(mesh.vertices) * 3, dtype=np.float32)
+    mesh.vertices.foreach_get("co", co)
+    co = co.reshape(-1, 3).tolist()
+    corners = loop_vert[loop_start[big][:, None] + np.arange(4)].tolist()
+
+    count = int(big.size)
     past_flip = 0
     max_fold = 0.0
-    for poly in mesh.polygons:
-        if poly.loop_total <= 3:
-            continue
-        count += 1
-        fold = _quad_fold_angle(mesh, poly)
+    for i0, i1, i2, i3 in corners:
+        fold = _quad_fold_angle(
+            Vector(co[i0]), Vector(co[i1]), Vector(co[i2]), Vector(co[i3])
+        )
         if fold is None:
             continue
         if fold > max_fold:
             max_fold = fold
         if fold > 90.0:
             past_flip += 1
-    if count == 0:
-        return {"count": 0}
     return {"count": count, "max_fold_deg": max_fold, "past_flip": past_flip}
 
 
@@ -317,6 +346,10 @@ def pinned_vertices_for(obj) -> set:
     so a face-less pinned vertex (a sewn curtain hook) is valid rather than
     stray. Reusing the encoder's own resolver keeps this scan's verdict and
     the Transfer's verdict identical.
+
+    A SOLID's pins exempt nothing, as in the encoder: a SOLID is rebuilt as
+    tetrahedra from its faces alone, so a face-less vertex is not in the
+    simulated mesh whether pinned or not, and the Transfer refuses it.
     """
     from ..core.encoder.mesh import _group_pinned_vertex_indices
     from ..core.uuid_registry import resolve_assigned
@@ -324,7 +357,7 @@ def pinned_vertices_for(obj) -> set:
 
     pinned: set = set()
     for group in iterate_object_groups(bpy.context.scene):
-        if not group.active:
+        if not group.active or group.object_type == "SOLID":
             continue
         for assigned in group.assigned_objects:
             resolved = resolve_assigned(assigned)
@@ -346,9 +379,8 @@ def is_particle_mesh(obj) -> bool:
     centers), so EVERY vertex is legitimately in no face. Running the
     isolated / hanging-vertex checks on one would report the whole cloud as
     broken, which is why the encoder skips its own face-based validators for
-    SAND. Same predicate as the SAND assignment guard in
-    ui/dynamics/group_ops.py, so the two cannot disagree about what counts as
-    a particle mesh.
+    SAND. The SAND assignment guard (core/utils.py ``assignment_refusal``)
+    decides with this predicate too.
     """
     return bool(
         obj.type == "MESH"
@@ -476,6 +508,26 @@ def scan_object(obj, *, merge_threshold: float, area_eps: float) -> dict:
 # ---------------------------------------------------------------------------
 
 
+def _active_groups_holding(obj):
+    """Active groups with an assigned entry resolving to *obj*, in slot order.
+
+    Each group's entries are resolved in order up to the first one naming
+    *obj* and no further. A resolve can sync stored names, so where it stops
+    is part of what this does.
+    """
+    from ..core.uuid_registry import resolve_assigned
+    from ..models.groups import iterate_object_groups
+
+    for group in iterate_object_groups(bpy.context.scene):
+        if not group.active:
+            continue
+        for assigned in group.assigned_objects:
+            resolved = resolve_assigned(assigned)
+            if resolved is not None and resolved.name == obj.name:
+                yield group
+                break
+
+
 def vertex_count_dependents(obj) -> list[str]:
     """Names of what a vertex-count change on *obj* affects.
 
@@ -495,34 +547,18 @@ def vertex_count_dependents(obj) -> list[str]:
     mismatch surface at the next Transfer.
     """
     from ..core.pc2 import get_static_deform_cache
-    from ..core.uuid_registry import resolve_assigned
-    from ..models.groups import iterate_object_groups
 
     dependents: list[str] = []
 
     if any(m.type == "MESH_CACHE" for m in obj.modifiers):
         dependents.append(iface_("Display cache (PC2)"))
 
-    try:
-        if get_static_deform_cache(obj) is not None:
-            dependents.append(iface_("Capture Deformation cache"))
-    except Exception:
-        # A missing / unreadable cache file is not this tool's problem to
-        # report; treat it as absent.
-        pass
+    if get_static_deform_cache(obj) is not None:
+        dependents.append(iface_("Capture Deformation cache"))
 
     n_pins = 0
-    for group in iterate_object_groups(bpy.context.scene):
-        if not group.active:
-            continue
-        in_group = False
-        for assigned in group.assigned_objects:
-            resolved = resolve_assigned(assigned)
-            if resolved is not None and resolved.name == obj.name:
-                in_group = True
-                break
-        if in_group:
-            n_pins += len(group.pin_vertex_groups)
+    for group in _active_groups_holding(obj):
+        n_pins += len(group.pin_vertex_groups)
     if n_pins:
         dependents.append(
             iface_("{count} pin group(s): membership may shift").format(
@@ -569,6 +605,24 @@ def _unique_mesh_targets(objects) -> list:
     return targets
 
 
+def edit_mode_refusal(objects) -> str:
+    """Why the meshes of *objects* cannot be rewritten now, or "" if they can.
+
+    Blender refuses to write a mesh while it is in Edit Mode. ``context.mode``
+    and the switch to Object Mode reach only the active object, and an object
+    stays in Edit Mode when another one becomes active, so a repair relying on
+    them alone fails on that mesh partway through, after rewriting the meshes
+    before it. Checking every target first refuses the whole repair instead.
+    """
+    held = [obj.name for obj in objects if obj.data.is_editmode]
+    if not held:
+        return ""
+    return iface_(
+        "Switch {objects} to Object Mode before repairing: Blender cannot "
+        "rewrite a mesh that is in Edit Mode."
+    ).format(objects=", ".join(held))
+
+
 def _edit_bmesh(obj):
     """Context manager yielding a BMesh bound to *obj*'s mesh datablock."""
 
@@ -590,6 +644,7 @@ def _edit_bmesh(obj):
     return _Ctx()
 
 
+@refuse_when_unavailable
 class _RepairBase(Operator):
     """Shared execute() shape for the repair operators.
 
@@ -670,6 +725,10 @@ class _RepairBase(Operator):
         targets = _unique_mesh_targets(selected_meshes(context))
         if not targets:
             self.report({"WARNING"}, iface_("Select one or more mesh objects"))
+            return {"CANCELLED"}
+        refusal = edit_mode_refusal(targets)
+        if refusal:
+            self.report({"ERROR"}, refusal)
             return {"CANCELLED"}
 
         if self.changes_vertex_count and not self.acknowledge:
@@ -760,24 +819,11 @@ def refresh_pin_vg_hashes(obj) -> int:
 
     Returns how many pin items were re-stamped.
     """
-    from ..core.uuid_registry import compute_vg_hash, resolve_assigned
-    from ..models.groups import (
-        decode_vertex_group_identifier,
-        iterate_object_groups,
-    )
+    from ..core.uuid_registry import compute_vg_hash
+    from ..models.groups import decode_vertex_group_identifier
 
     n = 0
-    for group in iterate_object_groups(bpy.context.scene):
-        if not group.active:
-            continue
-        in_group = False
-        for assigned in group.assigned_objects:
-            resolved = resolve_assigned(assigned)
-            if resolved is not None and resolved.name == obj.name:
-                in_group = True
-                break
-        if not in_group:
-            continue
+    for group in _active_groups_holding(obj):
         for pin_item in group.pin_vertex_groups:
             obj_name, vg_name = decode_vertex_group_identifier(pin_item.name)
             if obj_name != obj.name or not vg_name:
@@ -818,11 +864,7 @@ def clear_stale_vertex_caches(obj) -> list[str]:
         cleanup_mesh_cache(obj)
         cleared.append(iface_("Display cache (PC2)"))
 
-    try:
-        had_capture = get_static_deform_cache(obj) is not None
-    except Exception:
-        had_capture = False
-    if had_capture:
+    if get_static_deform_cache(obj) is not None:
         remove_static_deform_pc2(obj)
         cleared.append(iface_("Capture Deformation cache"))
 
@@ -863,6 +905,7 @@ class _CountChangingRepair(_RepairBase):
 # ---------------------------------------------------------------------------
 
 
+@refuse_when_unavailable
 class MESH_OT_PPFScanMeshes(Operator):
     """Scan the selected mesh objects for geometry the solver rejects or
     chokes on, and report what was found. Reads the meshes only, nothing is
@@ -915,7 +958,7 @@ class MESH_OT_PPFScanMeshes(Operator):
                 merge_threshold=self.merge_threshold,
                 area_eps=self.area_eps,
             )
-            _scan_cache[obj.name] = report
+            _scan_cache[obj.name] = (obj.session_uid, report)
             # Only error-class findings count as needing attention; an open
             # quad surface is normal for cloth and must not read as a problem.
             if report["n_errors"]:
@@ -978,8 +1021,9 @@ class MESH_OT_PPFMergeByDistance(_CountChangingRepair):
 class MESH_OT_PPFRemoveLooseVertices(_CountChangingRepair):
     """Delete vertices that belong to no face, together with their loose
     edges. The solver averages a vertex's contact parameters over its
-    incident faces and aborts when a vertex has none. Pinned vertices are
-    kept, since a pin holds them regardless. Changes the vertex count"""
+    incident faces and aborts when a vertex has none. Pinned vertices of a
+    Shell are kept, since a pin holds them regardless. Changes the vertex
+    count"""
 
     bl_idname = "object.remove_loose_vertices"
     bl_label = "Remove Loose Vertices"

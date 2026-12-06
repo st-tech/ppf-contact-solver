@@ -8,6 +8,7 @@
 // spawns the worker, parses line-oriented progress + error markers
 // from its stdout, and forwards a SIGTERM on cooperative cancel.
 
+use ppf_cts_disk::PathExt as _;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -66,6 +67,24 @@ const POST_EXIT_DRAIN_GRACE: Duration = Duration::from_millis(500);
 /// language boundary.
 pub(super) const MAX_ERROR_DETAIL_BYTES: usize = 8192;
 
+/// How long a build waits for a terminated solver to release its lock.
+const LIVE_RUN_GRACE: Duration = Duration::from_secs(3);
+
+/// Why a build of `root`'s session is refused, when a solver still holds its
+/// liveness lock after [`LIVE_RUN_GRACE`]: a run in progress, or one that
+/// has ended (a crash the state reports) and is still exiting.
+async fn run_holds_project(root: &str) -> Option<String> {
+    let out = ppf_cts_formats::files::session_output_dir(Path::new(root));
+    let deadline = tokio::time::Instant::now() + LIVE_RUN_GRACE;
+    loop {
+        let refusal = ppf_cts_formats::status::build_refusal(&out)?;
+        if tokio::time::Instant::now() >= deadline {
+            return Some(refusal);
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
 /// Spawn the build task and install a cancel handle on the engine.
 /// The body runs the build in a Python subprocess
 /// (`frontend/build_worker.py`) via `run_build_pipeline` ->
@@ -73,7 +92,7 @@ pub(super) const MAX_ERROR_DETAIL_BYTES: usize = 8192;
 /// PROGRESS/META/ERROR markers into `BuildProgress`/`BuildMetadata`/
 /// `BuildFailed` events and forwarding a SIGTERM on cooperative cancel.
 pub(super) fn spawn_build_task(engine: &ServerEngine, preserve_output: bool) {
-    let cancel = engine.install_cancel_handle();
+    let (cancel, ticket) = engine.install_build_cancel();
     let engine = engine.clone();
 
     tokio::spawn(async move {
@@ -88,17 +107,63 @@ pub(super) fn spawn_build_task(engine: &ServerEngine, preserve_output: bool) {
             let s = engine.state();
             (s.name, s.root)
         };
-        clear_build_violations(&root);
-        // The same for Allow Existing Intersections' record of what a build
+        // A run of this project the monitor has not adopted yet (started
+        // outside the server a moment ago) holds its session's liveness
+        // lock. The state cannot refuse the build, having not seen the run,
+        // so the build refuses here, before it clears the run's status
+        // record and rewrites the app the solver is running. A kill sends
+        // SIGTERM without waiting, so a solver just terminated may still
+        // hold the lock while it writes its record: the lock gets a short
+        // grace to free before the build reads it as a live run. So may a
+        // crashed solver, its crash already reported (an Update Params right
+        // after it): the refusal then says that run has ended and is exiting.
+        let refusal = if root.is_empty() { None } else { run_holds_project(&root).await };
+        if let Some(refusal) = refusal {
+            let exiting_run = refusal == ppf_cts_formats::status::EXITING_RUN_REFUSAL;
+            let error = refusal.to_string();
+            dispatch_re_entrant(
+                &engine,
+                Event::BuildFailed { error, violations: vec![], exiting_run },
+            )
+            .await;
+            engine.clear_cancel_handle(ticket);
+            return;
+        }
+        // A sidecar or marker that cannot be removed refuses the build: left,
+        // it would be read as the record of this build.
+        let cleared = clear_build_violations(&root).and_then(|()| {
+            // The same for Allow Existing Intersections' record of what a build
         // exempted: a build that exempts nothing writes no file, so a stale
         // one would draw a previous build's tangle over this one.
-        clear_sidecar(&root, BUILD_EXEMPTIONS);
+            clear_sidecar(&root, BUILD_EXEMPTIONS)?;
+            // And the previous build's marker: until this build completes, the
+            // project is not built, as the state reports it from now on, so a
+            // selection of it from another project (or by a restarted server)
+            // does not read back the build this one is replacing.
+            if !root.is_empty() {
+                clear_file(&build_marker(Path::new(&root)))?;
+            }
+            Ok(())
+        });
+        if let Err(e) = cleared {
+            let error = format!("the earlier build's records could not be removed: {e}; the build was not started");
+            dispatch_re_entrant(&engine, Event::BuildFailed { error, violations: vec![], exiting_run: false }).await;
+            engine.clear_cancel_handle(ticket);
+            return;
+        }
         // Drop a prior run's status record so the post-rebuild status reads
         // READY/RESUMABLE, not the stale "Failed" a reconnect would
         // otherwise reconstruct from a previous run's status.cbor between
         // build-done and the next run. The next launch scrubs it again;
         // clearing here closes the build-done .. run window.
-        clear_stale_status(&root);
+        if let Err(e) = clear_stale_status(&root) {
+            // Left, the earlier run's record would be read as the state of
+            // the project this build leaves: the build is refused.
+            let error = format!("the earlier run's status record could not be removed: {e}; the build was not started");
+            dispatch_re_entrant(&engine, Event::BuildFailed { error, violations: vec![], exiting_run: false }).await;
+            engine.clear_cancel_handle(ticket);
+            return;
+        }
 
         let result =
             run_build_pipeline(&engine, cancel.clone(), &name, &root, preserve_output).await;
@@ -108,10 +173,18 @@ pub(super) fn spawn_build_task(engine: &ServerEngine, preserve_output: bool) {
         // falling back to a fresh `DefaultExecutor` for tests that
         // drive the build pipeline in isolation.
         match result {
-            BuildOutcome::Completed => {
-                let exemptions = read_build_exemptions(&root);
-                dispatch_re_entrant(&engine, Event::BuildCompleted { exemptions }).await;
-            }
+            BuildOutcome::Completed => match read_build_exemptions(&root) {
+                Ok(exemptions) => {
+                    dispatch_re_entrant(&engine, Event::BuildCompleted { exemptions }).await;
+                }
+                // The build's record of what it exempted cannot be read: the
+                // build is not reported as complete beside a record that
+                // reads as none.
+                Err(e) => {
+                    let error = format!("the build finished but its exemptions record is unusable: {e}");
+                    dispatch_re_entrant(&engine, Event::BuildFailed { error, violations: vec![], exiting_run: false }).await;
+                }
+            },
             BuildOutcome::Cancelled => {
                 log::info!(target: "ppf::build", "[BUILD] cancelled by user");
                 dispatch_re_entrant(&engine, Event::BuildCancelledEvent).await;
@@ -120,8 +193,11 @@ pub(super) fn spawn_build_task(engine: &ServerEngine, preserve_output: bool) {
                 // The worker persists ValidationError's structured
                 // geometry to a sidecar; pull it in so the add-on can
                 // highlight the offending faces in the viewport.
-                let violations = read_build_violations(&root);
-                dispatch_re_entrant(&engine, Event::BuildFailed { error, violations }).await;
+                let (error, violations) = match read_build_violations(&root) {
+                    Ok(violations) => (error, violations),
+                    Err(e) => (format!("{error}; the build's violations record is unusable: {e}"), vec![]),
+                };
+                dispatch_re_entrant(&engine, Event::BuildFailed { error, violations, exiting_run: false }).await;
             }
             BuildOutcome::AlreadyDispatched => {
                 // Pipeline body owns the terminal dispatch (e.g.
@@ -129,7 +205,7 @@ pub(super) fn spawn_build_task(engine: &ServerEngine, preserve_output: bool) {
             }
         }
 
-        engine.clear_cancel_handle();
+        engine.clear_cancel_handle(ticket);
     });
 }
 
@@ -141,42 +217,59 @@ pub(crate) const BUILD_EXEMPTIONS: &str = "build_exemptions.json";
 /// Remove a stale `<root>/build_violations.json` before a build runs so
 /// a later failure that produces no structured violations can't inherit
 /// the geometry from a previous self-intersection failure.
-fn clear_build_violations(root: &str) {
-    clear_sidecar(root, "build_violations.json");
+fn clear_build_violations(root: &str) -> std::io::Result<()> {
+    clear_sidecar(root, "build_violations.json")
 }
 
-/// Remove one of the build worker's sidecars from `<root>`, best-effort.
-fn clear_sidecar(root: &str, file: &str) {
+/// What a successful build leaves at `root` (`BlenderApp.make()` writes it
+/// last): a selection of the project reads the project as built while it is
+/// there (`wire::reconcile_project_from_disk`). The upload that replaces the
+/// payload it was made from removes it (`Staged::supersede_build`), and so
+/// does the next build as it begins.
+pub(crate) fn build_marker(root: &Path) -> PathBuf {
+    ppf_cts_core::datamodel::decoder::app_state_persist_paths(root).final_path
+}
+
+/// Remove one of the build worker's sidecars from `<root>`; one that is not
+/// there needs nothing done.
+fn clear_sidecar(root: &str, file: &str) -> std::io::Result<()> {
     if root.is_empty() {
-        return;
+        return Ok(());
     }
-    let path = Path::new(root).join(file);
-    match std::fs::remove_file(&path) {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => log::warn!(
-            target: "ppf::build",
-            "[BUILD] could not clear {file}: {e}",
-        ),
+    clear_file(&Path::new(root).join(file))
+}
+
+/// Remove `path`: its absence needs nothing done, any other failure is the
+/// error.
+fn clear_file(path: &Path) -> std::io::Result<()> {
+    match ppf_cts_disk::remove_file(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            Err(std::io::Error::new(e.kind(), format!("{}: {e}", path.display())))
+        }
+        _ => Ok(()),
     }
 }
 
 /// Remove stale status markers (`status.cbor`, `terminate_request`) before a
 /// build runs so a clean
 /// rebuild doesn't leave a reconnect reconstructing `Solver::Failed` from
-/// a previous run's status record. Best-effort, mirrors
-/// `clear_build_violations`.
-fn clear_stale_status(root: &str) {
+/// a previous run's status record. A marker that is not there needs nothing
+/// done; one that cannot be removed is an error, and the build is refused.
+fn clear_stale_status(root: &str) -> std::io::Result<()> {
     if root.is_empty() {
-        return;
+        return Ok(());
     }
     let out = ppf_cts_formats::files::session_output_dir(Path::new(root));
     for f in [
         ppf_cts_formats::files::STATUS_RECORD,
         ppf_cts_formats::files::TERMINATE_REQUEST,
     ] {
-        let _ = std::fs::remove_file(out.join(f));
+        match ppf_cts_disk::remove_file(out.join(f)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
     }
+    Ok(())
 }
 
 /// Read the structured violation payload the worker wrote to
@@ -185,10 +278,10 @@ fn clear_stale_status(root: &str) {
 /// violations as `Vec<String>` (opaque payload), so each violation dict
 /// is JSON-encoded into one entry; the response builder
 /// (`response::shape::violations_to_json`) re-parses them into nested
-/// JSON the add-on's overlay consumes. Best-effort: any I/O or parse
-/// error yields an empty list so the build still fails cleanly with its
-/// error message, just without the viewport highlight.
-fn read_build_violations(root: &str) -> Vec<String> {
+/// JSON the add-on's overlay consumes. A build that failed without
+/// structured violations wrote no file: empty. A file that cannot be read
+/// or parsed is an error the caller reports.
+fn read_build_violations(root: &str) -> Result<Vec<String>, String> {
     read_sidecar_records(root, "build_violations.json", "violations")
 }
 
@@ -196,39 +289,31 @@ fn read_build_violations(root: &str) -> Vec<String> {
 /// successful build wrote; empty when it wrote none. Read on completion by the
 /// build task, and on a re-select of a built project by
 /// `wire::reconcile_project_from_disk`, so a reconnect keeps the overlay.
-pub(crate) fn read_build_exemptions(root: &str) -> Vec<String> {
+pub(crate) fn read_build_exemptions(root: &str) -> Result<Vec<String>, String> {
     read_sidecar_records(root, BUILD_EXEMPTIONS, "exemptions")
 }
 
 /// One sidecar's records under `key`, each re-encoded as a JSON string, the
-/// opaque shape the state machine carries. Best-effort, as
-/// `read_build_violations` states.
-fn read_sidecar_records(root: &str, file: &str, key: &str) -> Vec<String> {
+/// opaque shape the state machine carries. No file is the modelled empty
+/// answer; a file that cannot be read, is not JSON, or lacks its list of
+/// records is an error.
+fn read_sidecar_records(root: &str, file: &str, key: &str) -> Result<Vec<String>, String> {
     if root.is_empty() {
-        return vec![];
+        return Ok(vec![]);
     }
     let path = Path::new(root).join(file);
-    let body = match std::fs::read_to_string(&path) {
+    let body = match ppf_cts_disk::read_to_string(&path) {
         Ok(b) => b,
-        Err(_) => return vec![],
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+        Err(e) => return Err(format!("{}: {e}", path.display())),
     };
-    let parsed: serde_json::Value = match serde_json::from_str(&body) {
-        Ok(v) => v,
-        Err(e) => {
-            log::warn!(target: "ppf::build", "[BUILD] malformed {file}: {e}");
-            return vec![];
-        }
-    };
-    parsed
+    let parsed: serde_json::Value =
+        serde_json::from_str(&body).map_err(|e| format!("malformed {}: {e}", path.display()))?;
+    let items = parsed
         .get(key)
         .and_then(|v| v.as_array())
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(|rec| serde_json::to_string(rec).ok())
-                .collect()
-        })
-        .unwrap_or_default()
+        .ok_or_else(|| format!("{} has no `{key}` list", path.display()))?;
+    Ok(items.iter().map(|rec| rec.to_string()).collect())
 }
 
 pub(super) enum BuildOutcome {
@@ -302,7 +387,10 @@ async fn run_build_pipeline(
             );
         }
     };
-    let (python, source) = python_executable();
+    let (python, source) = match python_executable() {
+        Ok(found) => found,
+        Err(reason) => return BuildOutcome::Failed(reason),
+    };
     let outcome =
         drive_build_worker(engine, cancel, &python, &worker, name, root, preserve_output).await;
     // Rewrite a bare missing-dependency failure into an actionable
@@ -411,10 +499,15 @@ pub(super) async fn drive_build_worker(
     // worker saying when it died", the dump answers "where did it die",
     // and only the second survives being truncated from the front.
     let crash_dump = Arc::new(Mutex::new(Vec::<String>::new()));
+    // Why the drain did not see the whole of stderr (a read that failed, a
+    // join that ran out of time), so a failure report that quotes the tail
+    // says it is not complete.
+    let drain_issue = Arc::new(Mutex::new(None::<String>));
     let stderr_task = stderr.map(|err| {
         let name = name.to_string();
         let tail = stderr_tail.clone();
         let dump = crash_dump.clone();
+        let issue = drain_issue.clone();
         tokio::spawn(async move {
             let mut reader = BufReader::new(err);
             let mut buf: Vec<u8> = Vec::new();
@@ -432,6 +525,8 @@ pub(super) async fn drive_build_worker(
                             target: "ppf::build",
                             "[BUILD] {name}: stderr read error: {e}",
                         );
+                        *issue.lock().unwrap_or_else(|e| e.into_inner()) =
+                            Some(format!("reading it failed: {e}"));
                         break;
                     }
                 }
@@ -498,7 +593,11 @@ pub(super) async fn drive_build_worker(
                     target: "ppf::build",
                     "[BUILD] {name}: cancel observed; signaling worker pid={pid:?}",
                 );
-                send_cancel_signal(&mut child).await;
+                if let Err(reason) = send_cancel_signal(&mut child).await {
+                    return BuildOutcome::Failed(format!(
+                        "the cancel could not be delivered to the build worker: {reason}"
+                    ));
+                }
                 sigterm_sent = true;
                 // Don't return yet: keep draining stdout so the
                 // worker has a chance to flush a final ERROR line
@@ -506,8 +605,15 @@ pub(super) async fn drive_build_worker(
             }
             read = reader.read_until(b'\n', &mut line_buf) => {
                 if let Err(e) = read {
-                    log::warn!(target: "ppf::build", "[BUILD] {name}: stdout read error: {e}");
-                    break;
+                    // Markers the worker wrote are lost: its exit status
+                    // alone cannot say the build is complete.
+                    let stopped = match child.start_kill() {
+                        Ok(()) => String::new(),
+                        Err(k) => format!("; the worker could not be stopped: {k}"),
+                    };
+                    return BuildOutcome::Failed(format!(
+                        "reading the build worker's output failed: {e}{stopped}"
+                    ));
                 }
                 // `read_until` hands back whatever it holds when the stream
                 // ends without a delimiter, so an unterminated final line
@@ -575,11 +681,9 @@ pub(super) async fn drive_build_worker(
                         Ok(Some(status)) => worker_exit = Some(status),
                         Ok(None) => {}
                         Err(e) => {
-                            log::warn!(
-                                target: "ppf::build",
-                                "[BUILD] {name}: could not poll worker exit: {e}",
-                            );
-                            break;
+                            return BuildOutcome::Failed(format!(
+                                "could not poll the build worker's exit: {e}"
+                            ));
                         }
                     }
                 } else {
@@ -622,7 +726,19 @@ pub(super) async fn drive_build_worker(
     // server log; what the bound spends is their place in this failure's
     // stderr tail.
     if let Some(task) = stderr_task {
-        let _ = tokio::time::timeout(STDERR_DRAIN_JOIN_TIMEOUT, task).await;
+        match tokio::time::timeout(STDERR_DRAIN_JOIN_TIMEOUT, task).await {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => {
+                *drain_issue.lock().unwrap_or_else(|e| e.into_inner()) =
+                    Some(format!("its reader stopped: {e}"));
+            }
+            Err(_) => {
+                *drain_issue.lock().unwrap_or_else(|e| e.into_inner()) = Some(format!(
+                    "a process the worker left behind still holds it open after {}s",
+                    STDERR_DRAIN_JOIN_TIMEOUT.as_secs()
+                ));
+            }
+        }
     }
 
     if sigterm_sent || cancel.is_cancelled() {
@@ -666,6 +782,10 @@ pub(super) async fn drive_build_worker(
                 "\n--- Build Worker native crash (from the {} banner, up to {CRASH_DUMP_MAX_LINES} lines) ---\n{dump}",
                 "faulthandler",
             ));
+        }
+        let issue = drain_issue.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if let Some(issue) = issue {
+            reason.push_str(&format!("\n--- Build Worker stderr is incomplete: {issue} ---"));
         }
         let tail = {
             let kept = stderr_tail.lock().unwrap_or_else(|e| e.into_inner());
@@ -731,9 +851,9 @@ pub(crate) enum PythonSource {
     /// `VIRTUAL_ENV`'s interpreter (the addon launcher activates it).
     Venv,
     /// Bare `python3` / `python.exe` from PATH: neither the override nor
-    /// a usable `VIRTUAL_ENV` was set. The likely cause of a missing
+    /// `VIRTUAL_ENV` was set. The likely cause of a missing
     /// frontend dependency, since the project deps live in the venv.
-    PathFallback,
+    PathDefault,
 }
 
 impl PythonSource {
@@ -741,8 +861,8 @@ impl PythonSource {
         match self {
             PythonSource::Explicit => "PPF_CTS_BUILD_PYTHON",
             PythonSource::Venv => "the active VIRTUAL_ENV",
-            PythonSource::PathFallback => {
-                "PATH (neither PPF_CTS_BUILD_PYTHON nor a usable VIRTUAL_ENV was set)"
+            PythonSource::PathDefault => {
+                "PATH (neither PPF_CTS_BUILD_PYTHON nor VIRTUAL_ENV was set)"
             }
         }
     }
@@ -753,42 +873,50 @@ impl PythonSource {
 ///   1. `PPF_CTS_BUILD_PYTHON` env var (explicit deployment/override;
 ///      honored first when non-empty).
 ///   2. `VIRTUAL_ENV`'s `bin/python` (Unix) or `Scripts/python.exe`
-///      (Windows) when that file exists. The launcher script in
+///      (Windows). The launcher script in
 ///      `blender_addon/core/effect_runner.py` activates the project
 ///      venv before exec'ing the Rust binary, so this keeps the worker
-///      on the same interpreter the addon expects.
-///   3. A bare `python3` / `python.exe` resolved through PATH.
-pub(crate) fn python_executable() -> (PathBuf, PythonSource) {
-    if let Ok(p) = std::env::var("PPF_CTS_BUILD_PYTHON") {
-        if !p.is_empty() {
-            return (PathBuf::from(p), PythonSource::Explicit);
-        }
+///      on the same interpreter the addon expects. A `VIRTUAL_ENV` that
+///      is set but whose interpreter is missing is an ERROR naming it:
+///      the launcher named an environment and it is broken, so running
+///      some other interpreter would build against the wrong packages.
+///   3. Only when neither selector is set (a server started by hand,
+///      outside the launcher): the configured default `python3` /
+///      `python.exe`, resolved by the OS through PATH.
+pub(crate) fn python_executable() -> Result<(PathBuf, PythonSource), String> {
+    resolve_python(
+        std::env::var_os("PPF_CTS_BUILD_PYTHON"),
+        std::env::var_os("VIRTUAL_ENV"),
+    )
+}
+
+fn resolve_python(
+    explicit: Option<std::ffi::OsString>,
+    venv: Option<std::ffi::OsString>,
+) -> Result<(PathBuf, PythonSource), String> {
+    if let Some(p) = explicit.filter(|p| !p.is_empty()) {
+        return Ok((PathBuf::from(p), PythonSource::Explicit));
     }
-    if let Ok(venv) = std::env::var("VIRTUAL_ENV") {
-        if !venv.is_empty() {
-            #[cfg(target_os = "windows")]
-            let candidate = PathBuf::from(&venv).join("Scripts").join("python.exe");
-            #[cfg(not(target_os = "windows"))]
-            let candidate = PathBuf::from(&venv).join("bin").join("python");
-            if candidate.exists() {
-                return (candidate, PythonSource::Venv);
-            }
-            // VIRTUAL_ENV is set but its interpreter is missing: a
-            // misconfiguration worth surfacing rather than silently
-            // dropping to PATH.
-            log::warn!(
-                target: "ppf::build",
-                "[BUILD] VIRTUAL_ENV={venv} set but {} does not exist; falling back to PATH",
-                candidate.display(),
-            );
+    if let Some(venv) = venv.filter(|v| !v.is_empty()) {
+        #[cfg(target_os = "windows")]
+        let candidate = PathBuf::from(&venv).join("Scripts").join("python.exe");
+        #[cfg(not(target_os = "windows"))]
+        let candidate = PathBuf::from(&venv).join("bin").join("python");
+        if candidate.disk_exists() {
+            return Ok((candidate, PythonSource::Venv));
         }
+        return Err(format!(
+            "VIRTUAL_ENV={} is set but its interpreter {} does not exist; repair or \
+             unset that environment, or point PPF_CTS_BUILD_PYTHON at a Python",
+            PathBuf::from(&venv).display(),
+            candidate.display(),
+        ));
     }
-    // Fall back to the bare command; the OS resolves it through PATH.
     #[cfg(target_os = "windows")]
-    let bare = PathBuf::from("python.exe");
+    let default = PathBuf::from("python.exe");
     #[cfg(not(target_os = "windows"))]
-    let bare = PathBuf::from("python3");
-    (bare, PythonSource::PathFallback)
+    let default = PathBuf::from("python3");
+    Ok((default, PythonSource::PathDefault))
 }
 
 /// Detect a Python import failure in a worker's error text.
@@ -856,7 +984,7 @@ fn missing_module_name(headline: &str) -> Option<String> {
 ///
 /// THE REMEDY DEPENDS ON WHETHER THE INTERPRETER WAS CHOSEN OR FALLEN
 /// BACK TO, and getting that wrong costs the reader the whole message.
-/// `PathFallback` means no venv was in play, so the fix is to put the
+/// `PathDefault` means no venv was in play, so the fix is to put the
 /// build on the project venv and the message says how. `Explicit` and
 /// `Venv` mean the build is ALREADY running the interpreter it was
 /// pointed at, and telling that reader to point `PPF_CTS_BUILD_PYTHON`
@@ -889,7 +1017,7 @@ fn enrich_build_failure(reason: String, python: &Path, source: PythonSource) -> 
         // Nothing selected this interpreter; it is whatever PATH had.
         // The project deps live in the venv, so the fix is to get the
         // build onto it.
-        PythonSource::PathFallback => "The frontend deps (numpy, scipy, pytetwild, ...) live \
+        PythonSource::PathDefault => "The frontend deps (numpy, scipy, pytetwild, ...) live \
              in the ppf-cts venv, and this interpreter is not it: it came off PATH because \
              nothing named one. Point PPF_CTS_BUILD_PYTHON at that venv's interpreter (e.g. \
              <data-root>/venv/bin/python) or launch the server with the venv activated so \
@@ -945,20 +1073,20 @@ fn enrich_build_failure(reason: String, python: &Path, source: PythonSource) -> 
 pub(crate) fn locate_build_worker() -> Option<PathBuf> {
     if let Ok(p) = std::env::var("PPF_CTS_BUILD_WORKER") {
         let path = PathBuf::from(p);
-        if path.is_file() {
+        if path.disk_is_file() {
             return Some(path);
         }
     }
     if let Ok(cwd) = std::env::current_dir() {
         let p = cwd.join("frontend").join("build_worker.py");
-        if p.is_file() {
+        if p.disk_is_file() {
             return Some(p);
         }
     }
     if let Ok(exe) = std::env::current_exe() {
         for ancestor in exe.ancestors() {
             let p = ancestor.join("frontend").join("build_worker.py");
-            if p.is_file() {
+            if p.disk_is_file() {
                 return Some(p);
             }
         }
@@ -991,36 +1119,49 @@ pub struct SolverBuild {
 }
 
 /// Resolve [`SolverBuild`] for this process, once, at startup.
-pub fn solver_build() -> SolverBuild {
+///
+/// An EMPTY `backend` means exactly one thing: there is no solver binary in
+/// the target directory (nothing to ask). A solver that is there and cannot
+/// be asked (it does not start, does not answer, exits non-zero, prints
+/// nothing) is an `Err` naming the cause, and the server does not start.
+pub fn solver_build() -> Result<SolverBuild, String> {
     let Some(worker) = locate_build_worker() else {
-        return SolverBuild::default();
+        return Ok(SolverBuild::default());
     };
     // `<tree>/frontend/build_worker.py`: the worker puts `<tree>` on the
     // interpreter's path, so that tree's `frontend` is the one that decides.
     let Some(tree) = worker.parent().and_then(Path::parent) else {
-        return SolverBuild::default();
+        return Err(format!("{} has no repository root", worker.display()));
     };
     let tree = if tree.is_absolute() {
         tree.to_path_buf()
     } else {
         match std::env::current_dir() {
             Ok(cwd) => cwd.join(tree),
-            Err(_) => return SolverBuild::default(),
+            Err(e) => {
+                return Err(format!(
+                    "the working directory is unreadable, so {} cannot be made absolute: {e}",
+                    tree.display()
+                ))
+            }
         }
     };
     let target = target_dir_for(&tree, std::env::var_os("CARGO_TARGET_DIR").as_deref());
-    let backend = ask_solver_backend(&target, &tree).unwrap_or_else(|reason| {
-        log::warn!(
-            target: "ppf::serve",
+    let asked = ask_solver_backend(&target, &tree).map_err(|reason| {
+        format!(
             "could not ask the solver under {} which backend it is: {reason}",
             target.display()
-        );
-        String::new()
-    });
-    SolverBuild {
+        )
+    })?;
+    let backend = match asked {
+        Some(backend) => backend,
+        // No solver binary there: the documented empty answer.
+        None => String::new(),
+    };
+    Ok(SolverBuild {
         target_dir: target.to_string_lossy().into_owned(),
         backend,
-    }
+    })
 }
 
 /// The rule `frontend._target_dirs` applies, restated for the one caller that
@@ -1054,18 +1195,16 @@ const SOLVER_EXE: &str = if cfg!(windows) {
 /// BOUNDED, because this runs before the server accepts a connection, and a
 /// binary that does not exit would hold startup with it.
 ///
-/// A FAILURE HERE IS NOT EVIDENCE ABOUT THE BUILD, only that the question
-/// could not be asked, which is why the caller reports it as an empty answer
-/// with a logged reason and the add-on never compares it: the attach check
-/// compares target directories.
-fn ask_solver_backend(target_dir: &Path, tree: &Path) -> Result<String, String> {
+/// `Ok(None)` is the one defined empty answer: no solver binary exists in
+/// either profile directory. Every other failure to ask is an `Err`.
+fn ask_solver_backend(target_dir: &Path, tree: &Path) -> Result<Option<String>, String> {
     use std::io::Read;
     let Some(solver) = ["release", "debug"]
         .iter()
         .map(|profile| target_dir.join(profile).join(SOLVER_EXE))
-        .find(|path| path.is_file())
+        .find(|path| path.disk_is_file())
     else {
-        return Err(format!("no {SOLVER_EXE} in its release or debug directory"));
+        return Ok(None);
     };
     let mut command = std::process::Command::new(&solver);
     command
@@ -1088,9 +1227,9 @@ fn ask_solver_backend(target_dir: &Path, tree: &Path) -> Result<String, String> 
         if let Some(existing) = std::env::var_os("PATH") {
             search.extend(std::env::split_paths(&existing));
         }
-        if let Ok(joined) = std::env::join_paths(search) {
-            command.env("PATH", joined);
-        }
+        let joined = std::env::join_paths(search)
+            .map_err(|e| format!("the solver's library search path cannot be joined: {e}"))?;
+        command.env("PATH", joined);
     }
     let mut child = command
         .spawn()
@@ -1112,7 +1251,9 @@ fn ask_solver_backend(target_dir: &Path, tree: &Path) -> Result<String, String> 
     };
     let mut answer = String::new();
     if let Some(mut stdout) = child.stdout.take() {
-        let _ = stdout.read_to_string(&mut answer);
+        stdout
+            .read_to_string(&mut answer)
+            .map_err(|e| format!("reading the answer of {} failed: {e}", solver.display()))?;
     }
     if !status.success() {
         return Err(format!("{} exited with {status}", solver.display()));
@@ -1121,7 +1262,7 @@ fn ask_solver_backend(target_dir: &Path, tree: &Path) -> Result<String, String> 
     if answer.is_empty() {
         return Err(format!("{} printed nothing", solver.display()));
     }
-    Ok(answer.to_string())
+    Ok(Some(answer.to_string()))
 }
 
 /// Deliver a cancel signal to the build worker.
@@ -1142,31 +1283,60 @@ fn ask_solver_backend(target_dir: &Path, tree: &Path) -> Result<String, String> 
 /// a build on a Windows host, click Cancel, verify the addon
 /// transitions out of Building (engine emits `BuildCancelledEvent`).
 #[cfg(unix)]
-async fn send_cancel_signal(child: &mut Child) {
-    // SAFETY: kill(2) with SIGTERM is harmless on a non-existent pid
-    // (returns ESRCH); we only care about the side-effect on our
-    // child. We don't read errno because the loss of the signal is
-    // covered by the subsequent wait().
-    if let Some(pid) = child.id() {
-        unsafe {
-            libc::kill(pid as libc::pid_t, libc::SIGTERM);
-        }
+async fn send_cancel_signal(child: &mut Child) -> Result<(), String> {
+    cancel_signal_unix(child.id())
+}
+
+/// SIGTERM to *pid*. A child whose pid is gone, or a kill(2) the OS refuses,
+/// is an error naming it: a cancel that did not reach the worker must not
+/// read as one that did.
+#[cfg(unix)]
+fn cancel_signal_unix(pid: Option<u32>) -> Result<(), String> {
+    let Some(pid) = pid else {
+        return Err("the worker has no process id (it already exited)".to_string());
+    };
+    // SAFETY: kill(2) with SIGTERM only signals the pid we name.
+    let rc = unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) };
+    if rc != 0 {
+        return Err(format!(
+            "kill({pid}, SIGTERM) failed: {}",
+            std::io::Error::last_os_error()
+        ));
     }
+    Ok(())
 }
 
 #[cfg(not(unix))]
-async fn send_cancel_signal(child: &mut Child) {
+async fn send_cancel_signal(child: &mut Child) -> Result<(), String> {
     // `start_kill` issues TerminateProcess on Windows. The worker
     // cannot intercept it, so Python frames do not unwind, but the
     // process exits and `child.wait()` returns. That is enough for
     // the caller to surface `BuildOutcome::Cancelled`.
-    if let Err(e) = child.start_kill() {
-        log::warn!(target: "ppf::build", "[BUILD] start_kill failed on cancel: {}", e);
-    }
+    child
+        .start_kill()
+        .map_err(|e| format!("TerminateProcess failed: {e}"))
 }
 
 #[cfg(test)]
 mod tests {
+    /// A stale status record or terminate request that cannot be removed is an
+    /// error the build refuses on; one that is not there is nothing to do.
+    #[test]
+    fn clearing_stale_status_reports_what_it_cannot_remove() {
+        use ppf_cts_formats::files::{session_output_dir, STATUS_RECORD, TERMINATE_REQUEST};
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_str().unwrap();
+        let out = session_output_dir(dir.path());
+        ppf_cts_disk::create_dir_all(&out).unwrap();
+        clear_stale_status(root).unwrap();
+        ppf_cts_disk::write(out.join(STATUS_RECORD), b"x").unwrap();
+        ppf_cts_disk::write(out.join(TERMINATE_REQUEST), b"").unwrap();
+        clear_stale_status(root).unwrap();
+        assert!(!out.join(STATUS_RECORD).disk_exists() && !out.join(TERMINATE_REQUEST).disk_exists());
+        ppf_cts_disk::create_dir_all(out.join(STATUS_RECORD).join("inner")).unwrap();
+        assert!(clear_stale_status(root).is_err());
+    }
+
     use super::*;
 
     #[test]
@@ -1174,7 +1344,7 @@ mod tests {
         let msg = enrich_build_failure(
             "ModuleNotFoundError: No module named 'pythreejs'".to_string(),
             Path::new("/usr/bin/python3"),
-            PythonSource::PathFallback,
+            PythonSource::PathDefault,
         );
         // Names the interpreter, the resolution source, the missing dep,
         // and the venv remedy.
@@ -1223,7 +1393,7 @@ mod tests {
         let msg = enrich_build_failure(
             "ModuleNotFoundError: No module named 'pytetwild'".to_string(),
             Path::new("/usr/bin/python3"),
-            PythonSource::PathFallback,
+            PythonSource::PathDefault,
         );
         assert!(msg.contains("PPF_CTS_BUILD_PYTHON"), "{msg:?}");
         assert!(msg.contains("VIRTUAL_ENV"), "{msg:?}");
@@ -1420,7 +1590,7 @@ mod tests {
             )
             .to_string(),
             Path::new("/usr/bin/python3"),
-            PythonSource::PathFallback,
+            PythonSource::PathDefault,
         );
         assert!(msg.contains("pytetwild"), "lost the module: {msg:?}");
         assert!(msg.contains("venv"), "lost the remedy: {msg:?}");
@@ -1442,7 +1612,7 @@ mod tests {
         let msg = enrich_build_failure(
             original,
             Path::new("/usr/bin/python3"),
-            PythonSource::PathFallback,
+            PythonSource::PathDefault,
         );
         let mut lines = msg.split('\n');
         let head = lines.next().unwrap();
@@ -1461,13 +1631,13 @@ mod tests {
     fn read_build_violations_parses_sidecar_into_json_strings() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().to_string_lossy().into_owned();
-        std::fs::write(
+        ppf_cts_disk::write(
             dir.path().join("build_violations.json"),
             r#"{"violations":[{"type":"self_intersection","count":2,"tris":[[[0,0,0],[1,0,0],[0,1,0]],[[0,0,1],[1,0,1],[0,1,1]]]}]}"#,
         )
         .unwrap();
 
-        let out = read_build_violations(&root);
+        let out = read_build_violations(&root).unwrap();
         assert_eq!(out.len(), 1);
         // Each entry round-trips back into a violation dict the response
         // builder can re-parse and the add-on overlay can draw.
@@ -1478,37 +1648,55 @@ mod tests {
     }
 
     #[test]
-    fn read_build_violations_absent_or_malformed_yields_empty() {
+    fn read_build_violations_absent_is_empty_and_unusable_is_an_error() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().to_string_lossy().into_owned();
-        // No file yet.
-        assert!(read_build_violations(&root).is_empty());
-        // Malformed JSON degrades to empty rather than erroring.
-        std::fs::write(dir.path().join("build_violations.json"), "{not json").unwrap();
-        assert!(read_build_violations(&root).is_empty());
+        // No file: a build that failed without structured violations.
+        assert!(read_build_violations(&root).unwrap().is_empty());
+        // Malformed JSON, a file with no list and an unreadable file are
+        // errors, not an empty list.
+        ppf_cts_disk::write(dir.path().join("build_violations.json"), "{not json").unwrap();
+        assert!(read_build_violations(&root).is_err());
+        ppf_cts_disk::write(dir.path().join("build_violations.json"), "{}").unwrap();
+        assert!(read_build_violations(&root).is_err());
+        ppf_cts_disk::remove_file(dir.path().join("build_violations.json")).unwrap();
+        ppf_cts_disk::create_dir_all(dir.path().join("build_violations.json")).unwrap();
+        assert!(read_build_violations(&root).is_err());
         // Empty root short-circuits.
-        assert!(read_build_violations("").is_empty());
+        assert!(read_build_violations("").unwrap().is_empty());
+    }
+
+    // A sidecar or marker of the earlier build that cannot be removed is an
+    // error the build refuses on.
+    #[test]
+    fn clearing_the_earlier_builds_records_reports_what_it_cannot_remove() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_string_lossy().into_owned();
+        clear_sidecar(&root, BUILD_EXEMPTIONS).unwrap();
+        ppf_cts_disk::create_dir_all(dir.path().join(BUILD_EXEMPTIONS).join("inner")).unwrap();
+        assert!(clear_sidecar(&root, BUILD_EXEMPTIONS).is_err());
+        clear_file(&dir.path().join("absent")).unwrap();
     }
 
     #[test]
     fn read_build_exemptions_reads_its_own_sidecar_and_key() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().to_string_lossy().into_owned();
-        assert!(read_build_exemptions(&root).is_empty());
-        std::fs::write(
+        assert!(read_build_exemptions(&root).unwrap().is_empty());
+        ppf_cts_disk::write(
             dir.path().join(BUILD_EXEMPTIONS),
             r#"{"exemptions":[{"type":"existing_intersection","count":3,"pairs":[{"a":[[0,0,0],[1,0,0],[0,1,0]],"b":[[0,0,1],[1,0,1]]}]}]}"#,
         )
         .unwrap();
-        let out = read_build_exemptions(&root);
+        let out = read_build_exemptions(&root).unwrap();
         assert_eq!(out.len(), 1);
         let v: serde_json::Value = serde_json::from_str(&out[0]).unwrap();
         assert_eq!(v["type"], "existing_intersection");
         assert_eq!(v["count"], 3);
         // The violations reader does not see it, and clearing removes it.
-        assert!(read_build_violations(&root).is_empty());
-        clear_sidecar(&root, BUILD_EXEMPTIONS);
-        assert!(read_build_exemptions(&root).is_empty());
+        assert!(read_build_violations(&root).unwrap().is_empty());
+        clear_sidecar(&root, BUILD_EXEMPTIONS).unwrap();
+        assert!(read_build_exemptions(&root).unwrap().is_empty());
     }
 
     #[test]
@@ -1516,12 +1704,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().to_string_lossy().into_owned();
         let path = dir.path().join("build_violations.json");
-        std::fs::write(&path, r#"{"violations":[]}"#).unwrap();
-        assert!(path.exists());
-        clear_build_violations(&root);
-        assert!(!path.exists());
+        ppf_cts_disk::write(&path, r#"{"violations":[]}"#).unwrap();
+        assert!(path.disk_exists());
+        clear_build_violations(&root).unwrap();
+        assert!(!path.disk_exists());
         // Idempotent: clearing an already-absent file is a no-op.
-        clear_build_violations(&root);
+        clear_build_violations(&root).unwrap();
     }
 
     #[test]
@@ -1543,7 +1731,7 @@ mod tests {
             target_dir_for(tree, Some(std::ffi::OsStr::new("target/cpu"))),
             tree.join("target").join("cpu")
         );
-        let elsewhere = std::env::temp_dir().join("elsewhere");
+        let elsewhere = ppf_cts_disk::temp_dir().join("elsewhere");
         assert_eq!(
             target_dir_for(tree, Some(elsewhere.as_os_str())),
             elsewhere
@@ -1551,10 +1739,53 @@ mod tests {
     }
 
     #[test]
+    fn a_set_virtual_env_without_its_interpreter_is_an_error_naming_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let venv = dir.path().as_os_str().to_owned();
+        let err = resolve_python(None, Some(venv.clone())).unwrap_err();
+        assert!(err.contains("VIRTUAL_ENV") && err.contains(&*dir.path().to_string_lossy()), "{err}");
+        // The explicit override still wins, and neither selector set is the
+        // documented default.
+        assert_eq!(
+            resolve_python(Some("/x/python".into()), Some(venv)).unwrap().1,
+            PythonSource::Explicit
+        );
+        assert_eq!(resolve_python(None, None).unwrap().1, PythonSource::PathDefault);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_cancel_signal_that_fails_is_an_error() {
+        assert!(cancel_signal_unix(None).is_err());
+        // pid 0x7ffffffe is far above any pid_max: kill(2) answers ESRCH.
+        let err = cancel_signal_unix(Some(0x7fff_fffe)).unwrap_err();
+        assert!(err.contains("SIGTERM"), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_solver_that_cannot_be_asked_is_an_error_not_an_empty_backend() {
+        let dir = tempfile::tempdir().unwrap();
+        let release = dir.path().join("release");
+        ppf_cts_disk::create_dir_all(&release).unwrap();
+        // A directory where the binary should be is not a solver; a file that
+        // is not executable cannot start.
+        let solver = release.join(SOLVER_EXE);
+        let written = std::process::Command::new("sh")
+            .arg("-c")
+            .arg("printf 'x' > \"$0\" && chmod 644 \"$0\"")
+            .arg(&solver)
+            .status()
+            .unwrap();
+        assert!(written.success());
+        let err = ask_solver_backend(dir.path(), dir.path()).unwrap_err();
+        assert!(err.contains("did not start"), "{err}");
+    }
+
+    #[test]
     fn a_target_dir_with_no_solver_cannot_say_its_backend() {
         let dir = tempfile::tempdir().unwrap();
-        let err = ask_solver_backend(dir.path(), dir.path()).unwrap_err();
-        assert!(err.contains(SOLVER_EXE), "{err}");
+        assert_eq!(ask_solver_backend(dir.path(), dir.path()).unwrap(), None);
     }
 
     #[cfg(unix)]
@@ -1572,7 +1803,7 @@ mod tests {
         // it ever exists in this process to be inherited.
         for (profile, word) in [("release", "cpu"), ("debug", "cuda")] {
             let profile_dir = dir.path().join(profile);
-            std::fs::create_dir_all(&profile_dir).unwrap();
+            ppf_cts_disk::create_dir_all(&profile_dir).unwrap();
             let solver = profile_dir.join(SOLVER_EXE);
             let written = std::process::Command::new("sh")
                 .arg("-c")
@@ -1582,14 +1813,17 @@ mod tests {
                 .unwrap();
             assert!(written.success(), "writing the fake solver failed: {written}");
         }
-        assert_eq!(ask_solver_backend(dir.path(), dir.path()).unwrap(), "cpu");
+        assert_eq!(
+            ask_solver_backend(dir.path(), dir.path()).unwrap().as_deref(),
+            Some("cpu")
+        );
     }
 
     #[test]
     fn locate_build_worker_honors_env_override() {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("custom_worker.py");
-        std::fs::write(&p, "# stub").unwrap();
+        ppf_cts_disk::write(&p, "# stub").unwrap();
 
         // Save + restore so we don't leak into other tests.
         let prior = std::env::var_os("PPF_CTS_BUILD_WORKER");
@@ -1600,6 +1834,235 @@ mod tests {
             None => std::env::remove_var("PPF_CTS_BUILD_WORKER"),
         }
         assert_eq!(found.as_deref(), Some(p.as_path()));
+    }
+
+    // The other solvers are every solver but the one whose command line
+    // names the project's session output. That is the whole rule: a solver
+    // naming another directory, or none, is one of the others.
+    #[cfg(unix)]
+    #[test]
+    fn other_solvers_are_all_but_the_projects_own() {
+        let _slot = super::super::solver::exit_watch::TEST_LOCK.blocking_lock();
+        use super::super::solver::other_solvers;
+        use ppf_cts_formats::files::session_output_dir;
+        use std::os::unix::fs::PermissionsExt;
+        use std::process::{Command, Stdio};
+
+        // A solver-named process that keeps its arguments: a script, which
+        // runs under its own name and waits on its input.
+        let bin_dir = tempfile::tempdir().unwrap();
+        let bin = bin_dir.path().join("ppf-contact-other");
+        let written = Command::new("sh")
+            .arg("-c")
+            .arg(format!("printf '#!/bin/sh\\nread line\\n' > '{}'", bin.display()))
+            .status();
+        if !written.is_ok_and(|s| s.success()) {
+            return;
+        }
+        ppf_cts_disk::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let p = tempfile::tempdir().unwrap();
+        let q = tempfile::tempdir().unwrap();
+        let r = tempfile::tempdir().unwrap();
+        for d in [&p, &q] {
+            ppf_cts_disk::create_dir_all(session_output_dir(d.path())).unwrap();
+        }
+        let spawn = |output: Option<std::path::PathBuf>| {
+            let mut cmd = Command::new(&bin);
+            if let Some(output) = output {
+                cmd.arg("--output").arg(output);
+            }
+            cmd.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()
+        };
+        let (Ok(mut own), Ok(mut stale), Ok(mut unnamed)) = (
+            spawn(Some(session_output_dir(p.path()))),
+            spawn(Some(session_output_dir(q.path()))),
+            spawn(None),
+        ) else {
+            return;
+        };
+        std::thread::sleep(std::time::Duration::from_millis(300));
+
+        let pids = |root: &std::path::Path| -> Vec<u32> {
+            other_solvers(root.to_str().unwrap()).iter().map(|s| s.pid).collect()
+        };
+        let from_p = pids(p.path());
+        let from_r = pids(r.path());
+        let ids = [own.id(), stale.id(), unnamed.id()];
+        for c in [&mut own, &mut stale, &mut unnamed] {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+        if !ids.iter().all(|id| from_r.contains(id)) {
+            // This host does not report a script under its own name.
+            return;
+        }
+        assert!(!from_p.contains(&ids[0]), "the project's own solver was listed: {from_p:?}");
+        assert!(from_p.contains(&ids[1]) && from_p.contains(&ids[2]), "{from_p:?}");
+    }
+
+    // A run of this project the monitor has not adopted yet holds the
+    // session's lock: the build refuses, and leaves the run's status record.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_build_refuses_a_live_run_of_its_project() {
+        use crate::config::EngineConfig;
+        use ppf_cts_core::state::Build;
+        use ppf_cts_formats::files::{session_output_dir, STATUS_RECORD};
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_str().unwrap().to_string();
+        let out = session_output_dir(dir.path());
+        ppf_cts_disk::create_dir_all(&out).unwrap();
+        ppf_cts_disk::write(out.join(STATUS_RECORD), b"live run").unwrap();
+        let _held = ppf_cts_formats::status::lock::acquire(&out).unwrap();
+
+        let engine = ServerEngine::new(EngineConfig::default());
+        engine.dispatch(crate::engine::select_project("p", &root));
+        engine.dispatch(Event::UploadLanded {
+            upload_id: "u1".into(),
+            data_hash: "h".into(),
+            param_hash: "h".into(),
+            has_data: true,
+            has_param: true,
+        });
+        engine.dispatch(Event::BuildRequested { preserve_output: false });
+        assert_eq!(engine.state().build, Build::Building);
+
+        spawn_build_task(&engine, false);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while engine.state().build == Build::Building {
+            assert!(std::time::Instant::now() < deadline, "the build never ended");
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        let s = engine.state();
+        assert_eq!(s.build, Build::Failed);
+        assert!(s.error.contains("A run of this project is in progress"), "{}", s.error);
+        assert!(out.join(STATUS_RECORD).disk_exists(), "the build cleared the live run's record");
+    }
+
+    // The crashed run's solver still holds the session's lock while it exits:
+    // the build is refused, and the refusal names Terminate. A Terminate
+    // ends that solver, and the refusal goes with it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_terminate_ends_the_refusal_over_an_exiting_solver() {
+        use crate::config::EngineConfig;
+        use ppf_cts_core::state::Build;
+        use ppf_cts_formats::files::session_output_dir;
+        use ppf_cts_formats::status;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_str().unwrap().to_string();
+        let out = session_output_dir(dir.path());
+        ppf_cts_disk::create_dir_all(&out).unwrap();
+        let crashed = status::RunStatus {
+            phase: status::Phase::Ended,
+            frame: 3,
+            sim_time: 0.0,
+            resumable: false,
+            outcome: Some(status::Outcome::Crashed {
+                sub_kind: status::CrashKind::Ccd,
+                detail: "the crash".into(),
+            }),
+            seq: 4,
+            pid: std::process::id(),
+            launch_id: "crashed00000".into(),
+            start_frame: Some(0),
+            parent_launch_id: String::new(),
+        };
+        status::write_terminal(&out, &crashed).unwrap();
+        let held = status::lock::acquire(&out).unwrap();
+
+        let engine = ServerEngine::new(EngineConfig::default());
+        engine.dispatch(crate::engine::select_project("p", &root));
+        engine.dispatch(Event::UploadLanded {
+            upload_id: "u1".into(),
+            data_hash: "h".into(),
+            param_hash: "h".into(),
+            has_data: true,
+            has_param: true,
+        });
+        engine.dispatch(Event::BuildRequested { preserve_output: false });
+        spawn_build_task(&engine, false);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while engine.state().build == Build::Building {
+            assert!(std::time::Instant::now() < deadline, "the build never ended");
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        let refused = engine.state();
+        engine.dispatch(Event::TerminateRequested);
+        drop(held);
+        let after = engine.state();
+        assert_eq!(refused.error, status::EXITING_RUN_REFUSAL);
+        assert!(after.error.is_empty(), "the refusal outlived the Terminate: {}", after.error);
+    }
+
+    // A build ends by dispatching its verdict, which frees the state for the
+    // next build; another connection can request one at once. The build that
+    // ended must not then take the new build's cancel away.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_build_that_ended_keeps_its_hands_off_the_next_builds_cancel() {
+        use crate::config::EngineConfig;
+        use crate::executor::{DefaultExecutor, EffectExecutor};
+        use async_trait::async_trait;
+        use ppf_cts_core::cancel::CancelHandle;
+        use ppf_cts_core::effects::Effect;
+        use ppf_cts_core::state::Build;
+        use ppf_cts_formats::files::session_output_dir;
+        use std::sync::Arc;
+
+        type Next = Arc<parking_lot::Mutex<Option<CancelHandle>>>;
+        /// When the first build's verdict is logged, a second client asks for
+        /// a build, and that build starts (its cancel handle is installed).
+        struct SecondBuildOnVerdict {
+            next: Next,
+        }
+        #[async_trait]
+        impl EffectExecutor for SecondBuildOnVerdict {
+            async fn execute(&self, effect: Effect, engine: &ServerEngine) {
+                let verdict = matches!(&effect, Effect::DoLog { message }
+                    if message.starts_with("Build failed"));
+                if verdict && self.next.lock().is_none() {
+                    let fx = engine.dispatch(Event::BuildRequested { preserve_output: false });
+                    assert!(fx.iter().any(|e| matches!(e, Effect::DoSpawnBuild { .. })));
+                    *self.next.lock() = Some(engine.install_cancel_handle());
+                }
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_str().unwrap().to_string();
+        let out = session_output_dir(dir.path());
+        ppf_cts_disk::create_dir_all(&out).unwrap();
+        // The first build is refused (a run holds the session), which is the
+        // quickest way to a verdict; every verdict is followed the same way.
+        let _held = ppf_cts_formats::status::lock::acquire(&out).unwrap();
+
+        let engine = ServerEngine::new(EngineConfig::default());
+        let next: Next = Arc::new(parking_lot::Mutex::new(None));
+        let exec: Arc<dyn EffectExecutor> = Arc::new(SecondBuildOnVerdict { next: next.clone() });
+        engine.attach_executor(&exec);
+        engine.land_upload("p", &root, Event::upload_landed("u1"), || Ok(())).unwrap();
+        engine.dispatch(Event::BuildRequested { preserve_output: false });
+        spawn_build_task(&engine, false);
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while next.lock().is_none() {
+            assert!(std::time::Instant::now() < deadline, "the first build never ended");
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        // The first build's task has finished with it.
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert_eq!(engine.state().build, Build::Building);
+
+        // The artist cancels the second build.
+        for fx in engine.dispatch(Event::CancelBuildRequested) {
+            DefaultExecutor::new().execute(fx, &engine).await;
+        }
+        let second = next.lock().clone().unwrap();
+        assert!(second.is_cancelled(), "the cancel of the second build was lost");
     }
 
     /// A descendant that inherited the worker's stderr holds the write
@@ -1620,7 +2083,7 @@ mod tests {
         // loop still reaches EOF and the run gets as far as the join. It
         // outlives the bound below by enough that the join cannot be the
         // thing that ends it.
-        std::fs::write(
+        ppf_cts_disk::write(
             &script,
             "#!/bin/sh\n\
              sleep 20 >/dev/null &\n\
@@ -1628,9 +2091,9 @@ mod tests {
              exit 1\n",
         )
         .unwrap();
-        let mut perms = std::fs::metadata(&script).unwrap().permissions();
+        let mut perms = ppf_cts_disk::metadata(&script).unwrap().permissions();
         perms.set_mode(0o755);
-        std::fs::set_permissions(&script, perms).unwrap();
+        ppf_cts_disk::set_permissions(&script, perms).unwrap();
 
         let engine = ServerEngine::new(EngineConfig::default());
         let cancel = engine.install_cancel_handle();
@@ -1657,6 +2120,50 @@ mod tests {
         }
     }
 
+    /// A failure with no ERROR line quotes the stderr tail; when a descendant
+    /// held the pipe past the join bound, the report says the tail is not
+    /// complete instead of passing it off as the whole.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_unfinished_stderr_drain_is_named_in_the_failure() {
+        use crate::config::EngineConfig;
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("mock_silent_exit.sh");
+        ppf_cts_disk::write(
+            &script,
+            "#!/bin/sh\n\
+             sleep 20 >/dev/null &\n\
+             echo 'late words' >&2\n\
+             exit 1\n",
+        )
+        .unwrap();
+        let mut perms = ppf_cts_disk::metadata(&script).unwrap().permissions();
+        perms.set_mode(0o755);
+        ppf_cts_disk::set_permissions(&script, perms).unwrap();
+
+        let engine = ServerEngine::new(EngineConfig::default());
+        let cancel = engine.install_cancel_handle();
+        let outcome = drive_build_worker(
+            &engine,
+            cancel,
+            Path::new("/bin/sh"),
+            &script,
+            "demo",
+            "/tmp/demo",
+            false,
+        )
+        .await;
+        match outcome {
+            BuildOutcome::Failed(msg) => {
+                assert!(msg.contains("stderr is incomplete"), "{msg}");
+                assert!(msg.contains("late words"), "{msg}");
+            }
+            _ => panic!("expected Failed"),
+        }
+    }
+
     /// Windows-only smoke for the TerminateProcess path. Spawns a
     /// long-running native command and verifies `send_cancel_signal`
     /// causes it to exit. Cannot share the `/bin/sh` mock harness
@@ -1678,7 +2185,7 @@ mod tests {
             .spawn()
             .expect("cmd ping must spawn on Windows");
 
-        send_cancel_signal(&mut child).await;
+        send_cancel_signal(&mut child).await.unwrap();
         // wait() must return; if TerminateProcess didn't take, the
         // test would hang and CI would flag it.
         let status = tokio::time::timeout(Duration::from_secs(5), child.wait())

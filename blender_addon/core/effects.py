@@ -89,9 +89,11 @@ class DoQuery(Effect):
 
 @dataclass(frozen=True)
 class DoSendData(Effect):
-    """Send binary data to *remote_path* on the server."""
+    """Send binary data to *remote_path* on the server; the report
+    (``SendDataComplete``) carries ``command_id``."""
     remote_path: str = ""
     data: bytes = b""
+    command_id: int = 0
 
 
 @dataclass(frozen=True)
@@ -110,16 +112,21 @@ class DoUploadAtomic(Effect):
     param: bytes = b""
     data_hash: str = ""
     param_hash: str = ""
+    # The request's id, and whether it is a Transfer's: the report of the
+    # upload carries both (``UploadPipelineComplete``).
+    upload_id: int = 0
+    pipeline: bool = False
 
 
 @dataclass(frozen=True)
 class DoReceiveData(Effect):
     """Receive binary data from *remote_path* on the server.
 
-    The result is dispatched as ``ReceiveDataComplete(data=...)`` so that the
-    caller can pick it up.
+    The result is dispatched as ``ReceiveDataComplete(data=...)``, with
+    ``command_id``, so that the caller can pick it up.
     """
     remote_path: str = ""
+    command_id: int = 0
 
 
 # ---------------------------------------------------------------------------
@@ -128,8 +135,10 @@ class DoReceiveData(Effect):
 
 @dataclass(frozen=True)
 class DoFetchMap(Effect):
-    """Download map.pickle and surface_map.pickle from the remote."""
+    """Download map.pickle and surface_map.pickle from the remote, for the
+    Fetch All ``fetch_id``."""
     root: str = ""
+    fetch_id: int = 0
 
 
 @dataclass(frozen=True)
@@ -137,12 +146,14 @@ class DoFetchFrames(Effect):
     """Download vertex data for a range of frames.
 
     If *only_latest* is True, only the most recent frame is fetched (used
-    during live simulation polling).
+    during live simulation polling). Otherwise it is the download of the
+    Fetch All ``fetch_id``, whose reports carry that id.
     """
     root: str = ""
     frame_count: int = 0
     already_fetched: list[int] = field(default_factory=list)
     only_latest: bool = False
+    fetch_id: int = 0
 
 
 # ---------------------------------------------------------------------------
@@ -151,9 +162,11 @@ class DoFetchFrames(Effect):
 
 @dataclass(frozen=True)
 class DoExec(Effect):
-    """Execute a shell command on the remote."""
+    """Execute a shell command on the remote; the report (``ExecComplete``)
+    carries ``command_id``."""
     command: str = ""
     shell: bool = False
+    command_id: int = 0
 
 
 # ---------------------------------------------------------------------------
@@ -175,8 +188,59 @@ class DoClearInterrupt(Effect):
 # ---------------------------------------------------------------------------
 
 @dataclass(frozen=True)
+class DoSetFetchedFrames(Effect):
+    """Give the runner a new list of fetched frames (``frames``), or keep its
+    list (``None``). A fetch job queued before it sees the list replaced and
+    drops what it would have added."""
+    frames: tuple[int, ...] | None = None
+
+
+@dataclass(frozen=True)
 class DoClearAnimation(Effect):
     """Clear the animation frame buffer."""
+
+
+@dataclass(frozen=True)
+class DoClearFetchedRecord(Effect):
+    """Clear the scene's record of fetched frames: they came from an upload
+    the server no longer holds."""
+
+
+@dataclass(frozen=True)
+class DoKeepFetchedUpTo(Effect):
+    """Keep the fetched frames up to ``frame`` and drop those after it, in
+    the scene's record (whose entries are then stamped with ``run``) and in
+    the runner's list, which becomes what the record keeps: a run resumed
+    from the run the frames are of, at ``frame``, rewrites only the frames
+    after it."""
+    frame: int = 0
+    run: str = ""
+
+
+@dataclass(frozen=True)
+class DoDropFetchedAfter(Effect):
+    """Drop the frames after ``frame`` from the scene's record of fetched
+    frames: the run this add-on resumed from ``frame`` rewrites them. The
+    runner's list was handed the frames up to it with the request."""
+    frame: int = 0
+
+
+@dataclass(frozen=True)
+class DoRunTakenUp(Effect):
+    """The Run this add-on asked for is settled and not turned down: clear
+    the scene's record of fetched frames and run the facade's
+    ``on_taken_up`` hook of that Run (the scene's animation is cleared
+    there), since the new run rewrites every frame."""
+
+
+@dataclass(frozen=True)
+class DoUploadLanded(Effect):
+    """The upload of a Transfer's pipeline reached the server and landed:
+    run the facade's ``on_landed`` hook of the request ``upload_id`` names
+    (the scene records the transfer and clears its fetched animation there).
+    The hook runs whether or not an Abort or a Terminate gave the upload up
+    before its report came."""
+    upload_id: int = 0
 
 
 @dataclass(frozen=True)

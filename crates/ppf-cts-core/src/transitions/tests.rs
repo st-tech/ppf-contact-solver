@@ -34,6 +34,9 @@ fn new_project_no_data() {
             has_app: false,
             is_resumable: false,
             crash: None,
+            run_id: String::new(),
+            run_start_frame: None,
+            run_parent_id: String::new(),
             upload_id: String::new(),
             data_hash: String::new(),
             param_hash: String::new(),
@@ -60,6 +63,9 @@ fn new_project_with_data() {
             has_app: false,
             is_resumable: false,
             crash: None,
+            run_id: String::new(),
+            run_start_frame: None,
+            run_parent_id: String::new(),
             upload_id: String::new(),
             data_hash: String::new(),
             param_hash: String::new(),
@@ -85,6 +91,9 @@ fn new_project_with_existing_app() {
             has_app: true,
             is_resumable: true,
             crash: None,
+            run_id: String::new(),
+            run_start_frame: None,
+            run_parent_id: String::new(),
             upload_id: String::new(),
             data_hash: String::new(),
             param_hash: String::new(),
@@ -116,7 +125,11 @@ fn reconnect_after_crash_reconstructs_failed() {
             crash: Some(ReconciledCrash {
                 kind_tag: "ccd".into(),
                 rendered: "Continuous collision detection failed: toi collapsed".into(),
+                violations: vec![],
             }),
+            run_id: "l1".into(),
+            run_start_frame: None,
+            run_parent_id: String::new(),
             upload_id: String::new(),
             data_hash: String::new(),
             param_hash: String::new(),
@@ -135,7 +148,8 @@ fn reconnect_after_crash_reconstructs_failed() {
     assert_eq!(
         s2.error,
         "Continuous collision detection failed: toi collapsed"
-    );
+    );    // The record it was rebuilt from is no news to the state.
+    assert_eq!(s2.run_id, "l1");
 }
 
 #[test]
@@ -155,7 +169,11 @@ fn reconnect_crash_without_build_stays_idle() {
             crash: Some(ReconciledCrash {
                 kind_tag: "ccd".into(),
                 rendered: "Continuous collision detection failed: toi collapsed".into(),
+                violations: vec![],
             }),
+            run_id: "l1".into(),
+            run_start_frame: None,
+            run_parent_id: String::new(),
             upload_id: String::new(),
             data_hash: String::new(),
             param_hash: String::new(),
@@ -164,6 +182,8 @@ fn reconnect_crash_without_build_stays_idle() {
         },
     );
     assert_eq!(s2.solver, Solver::Idle);
+    // Not rebuilt, so the record is news to the state at rest.
+    assert_eq!(s2.run_id, "");
 }
 
 #[test]
@@ -187,6 +207,9 @@ fn same_project_refreshes_data() {
             has_app: false,
             is_resumable: false,
             crash: None,
+            run_id: String::new(),
+            run_start_frame: None,
+            run_parent_id: String::new(),
             upload_id: String::new(),
             data_hash: String::new(),
             param_hash: String::new(),
@@ -211,6 +234,9 @@ fn project_selected_stamps_upload_id() {
             has_app: false,
             is_resumable: false,
             crash: None,
+            run_id: String::new(),
+            run_start_frame: None,
+            run_parent_id: String::new(),
             upload_id: "abc123".into(),
             data_hash: String::new(),
             param_hash: String::new(),
@@ -240,6 +266,9 @@ fn same_project_refreshes_upload_id() {
             has_app: false,
             is_resumable: false,
             crash: None,
+            run_id: String::new(),
+            run_start_frame: None,
+            run_parent_id: String::new(),
             upload_id: "new".into(),
             data_hash: String::new(),
             param_hash: String::new(),
@@ -365,37 +394,76 @@ fn a_build_request_drops_the_previous_verdict_violations() {
 }
 
 #[test]
-fn upload_during_building_keeps_the_in_flight_build_and_its_state() {
-    // An in-flight build is not invalidated, so nothing of it is dropped.
-    let s = ServerState {
+fn a_run_request_drops_the_crashed_runs_violations() {
+    // A run crashed over intersections. Starting or resuming clears the
+    // crash's error, and the violations reported with it go the same way:
+    // a client draws whatever a response carries, so the crashed run's
+    // markers would stay over the new run.
+    let crashed = ServerState {
         name: "p".into(),
         root: "/tmp/p".into(),
         data: Data::Uploaded,
-        build: Build::Building,
-        upload_id: "old".into(),
-        error: "left alone".into(),
-        violations: vec!["left alone".into()],
+        build: Build::Built,
+        solver: Solver::Failed,
+        resumable: true,
+        error: "the run's failure".into(),
+        crash_kind: "intersection".into(),
+        violations: vec!["two triangles".into()],
         ..Default::default()
     };
-    let (s2, _) = transition(s, Event::upload_landed("new"));
-    assert_eq!(s2.build, Build::Building);
-    assert_eq!(s2.error, "left alone");
-    assert_eq!(s2.violations, vec!["left alone".to_string()]);
+    for event in [
+        Event::StartRequested,
+        Event::ResumeRequested { from_frame: None, latest_saved: 4 },
+    ] {
+        let (s2, _) = transition(crashed.clone(), event.clone());
+        assert_eq!(s2.solver, Solver::Running, "{event:?}");
+        assert!(s2.error.is_empty(), "{event:?}");
+        assert!(s2.violations.is_empty(), "{event:?} kept {:?}", s2.violations);
+    }
 }
 
 #[test]
-fn upload_during_building_preserves_build_state() {
-    let s = ServerState {
+fn a_later_verdict_or_adoption_drops_an_earlier_crash() {
+    // A run crashed over intersections. A Terminate, a run's end, a run
+    // found running and a build's failure each say what the server does now:
+    // the crash's message, its tag and its markers are no longer news, and a
+    // client would draw them beside a live or ended run they do not belong to.
+    let crashed = ServerState {
         name: "p".into(),
         root: "/tmp/p".into(),
         data: Data::Uploaded,
-        build: Build::Building,
-        upload_id: "old".into(),
+        build: Build::Built,
+        solver: Solver::Failed,
+        error: "the run's failure".into(),
+        crash_kind: "intersection".into(),
+        violations: vec!["two triangles".into()],
         ..Default::default()
     };
-    let (s2, _) = transition(s, Event::upload_landed("new"));
-    assert_eq!(s2.upload_id, "new");
-    assert_eq!(s2.build, Build::Building);
+    let at_rest = ServerState { solver: Solver::Idle, ..crashed.clone() };
+    for (from, event) in [
+        (&crashed, Event::TerminateRequested),
+        (&crashed, Event::SolverFinished { resumable: false }),
+        (&at_rest, Event::SolverFinished { resumable: true }),
+        (&at_rest, Event::ExternalSolverAdopted { has_data_on_disk: true, has_app_on_disk: true }),
+        (&crashed, Event::ExternalSolverAdopted { has_data_on_disk: true, has_app_on_disk: true }),
+        (&crashed, Event::BuildFailed { error: "refused".into(), violations: vec![], exiting_run: false }),
+    ] {
+        let (s2, _) = transition(from.clone(), event.clone());
+        assert!(s2.crash_kind.is_empty(), "{event:?} kept {:?}", s2.crash_kind);
+        assert!(s2.violations.is_empty(), "{event:?} kept {:?}", s2.violations);
+        assert_ne!(s2.error, "the run's failure", "{event:?}");
+    }
+    // A launch that started nothing ends with its own error, then the run's
+    // end: that error is the launch's, not an earlier crash's, and stays.
+    let launching = ServerState {
+        solver: Solver::Running,
+        error: "solver run script not found".into(),
+        crash_kind: String::new(),
+        violations: vec![],
+        ..crashed
+    };
+    let (s2, _) = transition(launching, Event::SolverFinished { resumable: false });
+    assert_eq!(s2.error, "solver run script not found");
 }
 
 // ---------------------------------------------------------------------------
@@ -496,6 +564,7 @@ fn build_failed() {
         Event::BuildFailed {
             error: "decode error".into(),
             violations: vec![],
+            exiting_run: false,
         },
     );
     assert_eq!(s2.build, Build::Failed);
@@ -578,13 +647,14 @@ fn resume() {
         resumable: true,
         ..Default::default()
     };
-    let (s2, fx) = transition(s, Event::ResumeRequested { from_frame: None });
+    let (s2, fx) = transition(s, Event::ResumeRequested { from_frame: None, latest_saved: 6 });
     assert_eq!(s2.solver, Solver::Running);
     let launch = fx.iter().find_map(|e| match e {
         Effect::DoLaunchSolver { resume_from } => Some(*resume_from),
         _ => None,
     });
-    assert_eq!(launch, Some(Some(-1)));
+    // The latest checkpoint at the request, resolved there.
+    assert_eq!(launch, Some(Some(6)));
 }
 
 #[test]
@@ -595,13 +665,79 @@ fn resume_from_specific_frame() {
         resumable: true,
         ..Default::default()
     };
-    let (s2, fx) = transition(s, Event::ResumeRequested { from_frame: Some(80) });
+    let (s2, fx) = transition(s, Event::ResumeRequested { from_frame: Some(80), latest_saved: 90 });
     assert_eq!(s2.solver, Solver::Running);
     let launch = fx.iter().find_map(|e| match e {
         Effect::DoLaunchSolver { resume_from } => Some(*resume_from),
         _ => None,
     });
     assert_eq!(launch, Some(Some(80)));
+}
+
+// A run reached frame 9 with checkpoints up to 7. The resumed run discards
+// every frame past the one it resumes from, so the state names that frame:
+// the one asked for, or the latest checkpoint for none (as a negative load
+// is read). A frame past the latest checkpoint has none to load.
+#[test]
+fn resume_names_the_frame_it_resumes_from() {
+    let s = ServerState {
+        build: Build::Built,
+        solver: Solver::Idle,
+        resumable: true,
+        frame: 9,
+        ..Default::default()
+    };
+    for (from_frame, resumed_from) in [(Some(3), 3), (None, 7), (Some(-1), 7), (Some(0), 0), (Some(8), 7)] {
+        let (s2, fx) =
+            transition(s.clone(), Event::ResumeRequested { from_frame, latest_saved: 7 });
+        assert_eq!(s2.frame, resumed_from, "{from_frame:?}");
+        // And the launch loads that frame, not the latest checkpoint or the
+        // frame asked for as read at the launch: a run started outside may
+        // save a later one in between, and the run would then load past the
+        // frame the state names.
+        assert!(
+            fx.contains(&Effect::DoLaunchSolver { resume_from: Some(resumed_from) }),
+            "{from_frame:?}: {fx:?}"
+        );
+    }
+}
+
+// A run saved and quit before its first step leaves one checkpoint, at frame
+// 0: a Resume over it is taken up, names frame 0 and loads it.
+#[test]
+fn a_resume_over_only_a_frame_zero_checkpoint_loads_it() {
+    let s = ServerState {
+        build: Build::Built,
+        solver: Solver::Idle,
+        resumable: true,
+        ..Default::default()
+    };
+    for from_frame in [None, Some(0), Some(5)] {
+        let (s2, fx) = transition(s.clone(), Event::ResumeRequested { from_frame, latest_saved: 0 });
+        assert_eq!((s2.solver, s2.frame), (Solver::Running, 0), "{from_frame:?}");
+        assert!(fx.contains(&Effect::DoLaunchSolver { resume_from: Some(0) }), "{from_frame:?}: {fx:?}");
+    }
+}
+
+// With no checkpoint on disk at the request there is nothing to resume
+// from: the Resume is refused and says so, rather than launched to load
+// whatever checkpoint the launch finds.
+#[test]
+fn a_resume_over_no_checkpoint_is_refused() {
+    let s = ServerState {
+        build: Build::Built,
+        solver: Solver::Idle,
+        resumable: true,
+        ..Default::default()
+    };
+    for from_frame in [None, Some(3)] {
+        let (s2, fx) = transition(s.clone(), Event::ResumeRequested { from_frame, latest_saved: -1 });
+        assert_eq!(s2, s);
+        assert!(
+            matches!(fx.as_slice(), [Effect::DoRefuseLaunch { reason }] if reason.contains("no saved state")),
+            "{fx:?}"
+        );
+    }
 }
 
 #[test]
@@ -614,7 +750,7 @@ fn resume_after_failed_simulation() {
         resumable: true,
         ..Default::default()
     };
-    let (s2, fx) = transition(s, Event::ResumeRequested { from_frame: Some(20) });
+    let (s2, fx) = transition(s, Event::ResumeRequested { from_frame: Some(20), latest_saved: 30 });
     assert_eq!(s2.solver, Solver::Running);
     let launch = fx.iter().find_map(|e| match e {
         Effect::DoLaunchSolver { resume_from } => Some(*resume_from),
@@ -631,8 +767,25 @@ fn resume_rejected_not_resumable() {
         resumable: false,
         ..Default::default()
     };
-    let (s2, _) = transition(s.clone(), Event::ResumeRequested { from_frame: None });
+    let (s2, _) = transition(s.clone(), Event::ResumeRequested { from_frame: None, latest_saved: 0 });
     assert_eq!(s2, s);
+}
+
+// Ending the other solvers leaves the selected project's run running: the
+// state does not move and the kill names the root whose solver it spares.
+#[test]
+fn killing_other_solvers_spares_the_selected_run() {
+    let s = ServerState {
+        name: "p".into(),
+        root: "/data/p".into(),
+        solver: Solver::Running,
+        frame: 3,
+        ..Default::default()
+    };
+    let (s2, fx) = transition(s.clone(), Event::KillOtherSolversRequested);
+    assert_eq!(s2, s);
+    assert_eq!(fx[0], Effect::DoKillOtherSolvers { root: "/data/p".into() });
+    assert!(!has_effect(&fx, |e| matches!(e, Effect::DoKillSolver { .. })));
 }
 
 #[test]
@@ -643,7 +796,7 @@ fn terminate() {
     };
     let (s2, fx) = transition(s, Event::TerminateRequested);
     assert_eq!(s2.solver, Solver::Idle);
-    assert!(has_effect(&fx, |e| matches!(e, Effect::DoKillSolver)));
+    assert!(has_effect(&fx, |e| matches!(e, Effect::DoKillSolver { .. })));
 }
 
 #[test]
@@ -654,7 +807,7 @@ fn terminate_while_saving() {
     };
     let (s2, fx) = transition(s, Event::TerminateRequested);
     assert_eq!(s2.solver, Solver::Idle);
-    assert!(has_effect(&fx, |e| matches!(e, Effect::DoKillSolver)));
+    assert!(has_effect(&fx, |e| matches!(e, Effect::DoKillSolver { .. })));
 }
 
 #[test]
@@ -665,7 +818,7 @@ fn terminate_idle_still_fires() {
     };
     let (s2, fx) = transition(s, Event::TerminateRequested);
     assert_eq!(s2.solver, Solver::Idle);
-    assert!(has_effect(&fx, |e| matches!(e, Effect::DoKillSolver)));
+    assert!(has_effect(&fx, |e| matches!(e, Effect::DoKillSolver { .. })));
 }
 
 #[test]
@@ -676,9 +829,12 @@ fn save_and_quit() {
     };
     let (s2, fx) = transition(s, Event::SaveAndQuitRequested);
     assert_eq!(s2.solver, Solver::Saving);
-    assert!(has_effect(&fx, |e| matches!(e, Effect::DoRequestSaveAndQuit)));
+    assert!(has_effect(&fx, |e| matches!(e, Effect::DoRequestSaveAndQuit { .. })));
 }
 
+// The request still goes out (a solver started outside may be running and
+// not adopted yet), but an idle server stays idle: Saving with no solver
+// behind it is a run the monitor then reports as a launch that crashed.
 #[test]
 fn save_and_quit_idle_still_fires() {
     let s = ServerState {
@@ -686,8 +842,87 @@ fn save_and_quit_idle_still_fires() {
         ..Default::default()
     };
     let (s2, fx) = transition(s, Event::SaveAndQuitRequested);
-    assert_eq!(s2.solver, Solver::Saving);
-    assert!(has_effect(&fx, |e| matches!(e, Effect::DoRequestSaveAndQuit)));
+    assert_eq!(s2.solver, Solver::Idle);
+    assert!(has_effect(&fx, |e| matches!(e, Effect::DoRequestSaveAndQuit { .. })));
+}
+
+#[test]
+fn save_and_quit_after_a_crash_keeps_the_failure() {
+    let s = ServerState {
+        solver: Solver::Failed,
+        error: "crashed".into(),
+        ..Default::default()
+    };
+    let (s2, _) = transition(s, Event::SaveAndQuitRequested);
+    assert_eq!(s2.solver, Solver::Failed);
+}
+
+fn built(name: &str) -> ServerState {
+    ServerState {
+        name: name.into(),
+        root: format!("/r/{name}"),
+        data: Data::Uploaded,
+        build: Build::Built,
+        ..Default::default()
+    }
+}
+
+fn select_project(name: &str) -> Event {
+    Event::ProjectSelected {
+        name: name.into(),
+        root: format!("/r/{name}"),
+        has_data: true,
+        has_param: true,
+        has_app: true,
+        is_resumable: false,
+        crash: None,
+        run_id: String::new(),
+        run_start_frame: None,
+        run_parent_id: String::new(),
+        upload_id: String::new(),
+        data_hash: String::new(),
+        param_hash: String::new(),
+        total_frames: 0,
+        exemptions: vec![],
+    }
+}
+
+// A build clears the run's status record and rewrites the app it runs.
+#[test]
+fn build_refused_during_a_run() {
+    for solver in [Solver::Running, Solver::Saving] {
+        let s = ServerState { solver, ..built("p") };
+        let (s2, fx) = transition(s.clone(), Event::BuildRequested { preserve_output: false });
+        assert_eq!(s2, s);
+        assert!(fx.is_empty());
+    }
+}
+
+// The worker would write into the deleted root, and its verdict would land on
+// the fresh state as a Built project with no data.
+#[test]
+fn delete_refused_during_a_build() {
+    let s = ServerState { build: Build::Building, ..built("p") };
+    let (s2, fx) = transition(s.clone(), Event::DeleteRequested);
+    assert_eq!(s2, s);
+    assert!(fx.is_empty());
+}
+
+// The server tracks one project: moving off a busy one would forget the build
+// worker or solver that goes on running.
+#[test]
+fn another_project_is_refused_while_busy() {
+    for busy in [
+        ServerState { build: Build::Building, ..built("p") },
+        ServerState { solver: Solver::Running, ..built("p") },
+        ServerState { solver: Solver::Saving, ..built("p") },
+    ] {
+        let (s2, fx) = transition(busy.clone(), select_project("q"));
+        assert_eq!(s2, busy);
+        assert!(fx.is_empty());
+    }
+    let (s2, _) = transition(built("p"), select_project("q"));
+    assert_eq!(s2.name, "q");
 }
 
 // ---------------------------------------------------------------------------
@@ -700,8 +935,9 @@ fn frame_update() {
         frame: 5,
         ..Default::default()
     };
-    let (s2, fx) = transition(s, Event::SolverFrameUpdated { frame: 6 });
+    let (s2, fx) = transition(s, Event::SolverFrameUpdated { frame: 6, run_id: "l1".into(), run_start_frame: Some(0), run_parent_id: String::new() });
     assert_eq!(s2.frame, 6);
+    assert_eq!(s2.run_id, "l1");
     assert!(fx.is_empty());
 }
 
@@ -717,6 +953,55 @@ fn solver_finished() {
     assert_eq!(s2.solver, Solver::Idle);
     assert!(s2.resumable);
     assert!(!s2.initialized, "finished resets initialized");
+}
+
+// A launch goes through three stages the client can tell apart: the program
+// loads (neither flag), sets the scene up (loaded), then steps frames
+// (initialized, which implies loaded).
+#[test]
+fn a_launch_loads_then_initializes() {
+    let built = ServerState {
+        data: Data::Uploaded,
+        build: Build::Built,
+        loaded: true,
+        initialized: true,
+        ..Default::default()
+    };
+    let (s, _) = transition(built, Event::StartRequested);
+    assert!(!s.loaded && !s.initialized, "a start is loading the program");
+    let (s, fx) = transition(s, Event::SolverLoaded);
+    assert!(s.loaded && !s.initialized && fx.is_empty());
+    let (s, _) = transition(s, Event::SolverInitialized);
+    assert!(s.loaded && s.initialized);
+    let (s, _) = transition(s, Event::SolverFinished { resumable: false });
+    assert!(!s.loaded && !s.initialized, "an ended run is neither");
+
+    // A solver seen past initialize() first (a coarse poll) has loaded too.
+    let running = ServerState { solver: Solver::Running, ..Default::default() };
+    let (s, _) = transition(running, Event::SolverInitialized);
+    assert!(s.loaded && s.initialized);
+}
+
+// The monitor's report of a run that a Terminate has already ended leaves
+// the server at rest as it is.
+#[test]
+fn a_late_report_does_not_mark_a_server_at_rest() {
+    let idle = ServerState::default();
+    for e in [Event::SolverLoaded, Event::SolverInitialized] {
+        let (s, fx) = transition(idle.clone(), e);
+        assert_eq!(s, idle);
+        assert!(fx.is_empty());
+    }
+}
+
+// An adopted solver is running, so it is past loading.
+#[test]
+fn an_adopted_solver_has_loaded() {
+    let (s, _) = transition(
+        ServerState::default(),
+        Event::ExternalSolverAdopted { has_data_on_disk: true, has_app_on_disk: true },
+    );
+    assert!(s.loaded && !s.initialized);
 }
 
 #[test]
@@ -758,7 +1043,7 @@ fn resume_resets_initialized() {
         initialized: true,
         ..Default::default()
     };
-    let (s2, _) = transition(s, Event::ResumeRequested { from_frame: None });
+    let (s2, _) = transition(s, Event::ResumeRequested { from_frame: None, latest_saved: 2 });
     assert_eq!(s2.solver, Solver::Running);
     assert!(!s2.initialized, "resume clears the prior run's initialized flag");
 }
@@ -847,7 +1132,7 @@ fn delete() {
     assert_eq!(s2.solver, Solver::Idle);
     assert_eq!(s2.frame, 0);
     assert_eq!(s2.name, "test");
-    assert!(has_effect(&fx, |e| matches!(e, Effect::DoKillSolver)));
+    assert!(has_effect(&fx, |e| matches!(e, Effect::DoKillSolver { .. })));
     assert!(has_effect(&fx, |e| matches!(e, Effect::DoDeleteProjectData { .. })));
 }
 
@@ -1012,11 +1297,41 @@ fn external_solver_adopt_promotes_to_running() {
         s,
         Event::ExternalSolverAdopted {
             has_data_on_disk: true,
+            has_app_on_disk: true,
         },
     );
     assert_eq!(s2.solver, Solver::Running);
     assert_eq!(s2.data, Data::Uploaded);
     assert_eq!(s2.build, Build::Built);
+}
+
+// A run crashed, and a notebook resumed the project from its last
+// checkpoint. That run is a new one: it is followed, and the crash's report
+// goes, as it does when a run is found running beside a server at rest.
+#[test]
+fn external_solver_adopt_follows_a_run_started_after_a_crash() {
+    let s = ServerState {
+        name: "p".into(),
+        root: "/tmp/p".into(),
+        data: Data::Uploaded,
+        build: Build::Built,
+        solver: Solver::Failed,
+        frame: 7,
+        error: "the run's failure".into(),
+        crash_kind: "intersection".into(),
+        violations: vec!["two triangles".into()],
+        ..ServerState::default()
+    };
+    let (s2, _) = transition(
+        s,
+        Event::ExternalSolverAdopted {
+            has_data_on_disk: true,
+            has_app_on_disk: true,
+        },
+    );
+    assert_eq!((s2.solver, s2.build), (Solver::Running, Build::Built));
+    assert!(s2.error.is_empty() && s2.crash_kind.is_empty() && s2.violations.is_empty(), "{s2:?}");
+    assert_eq!(s2.status_string(), "BUSY");
 }
 
 #[test]
@@ -1033,11 +1348,35 @@ fn external_solver_adopt_without_pickles_keeps_data_state() {
         s,
         Event::ExternalSolverAdopted {
             has_data_on_disk: false,
+            has_app_on_disk: false,
         },
     );
     assert_eq!(s2.solver, Solver::Running);
     assert_eq!(s2.data, Data::Empty);
     assert_eq!(s2.build, Build::None);
+}
+
+// An upload replaced the payload of an earlier build, and a run of that
+// build's session, started outside the server, is adopted. The payload is the
+// new one, so the data advances; the session is the earlier build's, so the
+// build does not: reported Built, it would be the new upload's build, and a
+// Start from a client whose hashes match would run the earlier scene.
+#[test]
+fn external_solver_adopt_without_the_build_marker_keeps_the_build() {
+    let s = ServerState {
+        name: "p".into(),
+        root: "/tmp/p".into(),
+        ..ServerState::default()
+    };
+    let (s, _) = transition(s, Event::upload_landed("u2"));
+    let (s, _) = transition(
+        s,
+        Event::ExternalSolverAdopted {
+            has_data_on_disk: true,
+            has_app_on_disk: false,
+        },
+    );
+    assert_eq!((s.solver, s.data, s.build), (Solver::Running, Data::Uploaded, Build::None));
 }
 
 #[test]
@@ -1055,6 +1394,7 @@ fn external_solver_adopt_skipped_while_building() {
         s,
         Event::ExternalSolverAdopted {
             has_data_on_disk: true,
+            has_app_on_disk: true,
         },
     );
     assert_eq!(s2.solver, Solver::Idle);
@@ -1076,6 +1416,7 @@ fn external_solver_adopt_skipped_when_solver_already_running() {
         s,
         Event::ExternalSolverAdopted {
             has_data_on_disk: true,
+            has_app_on_disk: true,
         },
     );
     assert_eq!(s2.solver, Solver::Running);
@@ -1113,6 +1454,9 @@ fn project_selected_carries_total_frames_for_new_project() {
             has_app: true,
             is_resumable: true,
             crash: None,
+            run_id: String::new(),
+            run_start_frame: None,
+            run_parent_id: String::new(),
             upload_id: String::new(),
             data_hash: String::new(),
             param_hash: String::new(),
@@ -1150,6 +1494,9 @@ fn project_selected_same_project_rehydrates_total_frames_when_lost() {
             has_app: true,
             is_resumable: true,
             crash: None,
+            run_id: String::new(),
+            run_start_frame: None,
+            run_parent_id: String::new(),
             upload_id: String::new(),
             data_hash: String::new(),
             param_hash: String::new(),
@@ -1185,6 +1532,9 @@ fn project_selected_same_project_does_not_clobber_live_total_frames() {
             has_app: true,
             is_resumable: true,
             crash: None,
+            run_id: String::new(),
+            run_start_frame: None,
+            run_parent_id: String::new(),
             upload_id: String::new(),
             data_hash: String::new(),
             param_hash: String::new(),
@@ -1207,6 +1557,9 @@ fn select(name: &str, has_app: bool, exemptions: Vec<String>) -> Event {
         has_app,
         is_resumable: false,
         crash: None,
+        run_id: String::new(),
+        run_start_frame: None,
+        run_parent_id: String::new(),
         upload_id: String::new(),
         data_hash: String::new(),
         param_hash: String::new(),
@@ -1229,6 +1582,22 @@ fn a_completed_build_carries_its_exemptions_and_the_next_build_clears_them() {
     assert!(s.exemptions.is_empty(), "a new build must not show the last one's");
 }
 
+// The exempted pairs are positions in the payload the build read: an upload
+// that replaces it takes them down, as it does the violations, and as a
+// selection of the project, which reads it as not built, shows none.
+#[test]
+fn an_upload_takes_down_the_last_builds_exemptions() {
+    let record = r#"{"type":"existing_intersection","count":1}"#.to_string();
+    let s = ServerState {
+        data: Data::Uploaded,
+        build: Build::Built,
+        exemptions: vec![record],
+        ..Default::default()
+    };
+    let (s, _) = transition(s, Event::upload_landed("u2"));
+    assert!(s.exemptions.is_empty(), "the replaced payload's exemptions are still drawn");
+}
+
 #[test]
 fn a_failed_build_shows_no_exemptions() {
     let s = ServerState {
@@ -1241,6 +1610,7 @@ fn a_failed_build_shows_no_exemptions() {
         Event::BuildFailed {
             error: "refused".into(),
             violations: vec![],
+            exiting_run: false,
         },
     );
     assert!(s.exemptions.is_empty());
@@ -1253,4 +1623,101 @@ fn a_reselected_built_project_restores_its_exemptions_and_an_unbuilt_one_does_no
     assert_eq!(s.exemptions, vec![record.clone()]);
     let (s, _) = transition(ServerState::default(), select("unbuilt", false, vec![record]));
     assert!(s.exemptions.is_empty());
+}
+
+// A fresh build re-exports the session, which removes the previous run's
+// output, frames included; a selection of the project reads frame 0 from
+// then on. The state must not go on reporting the run's last frame over a
+// session that holds none of its frames, which a client takes for frames it
+// has yet to fetch. A build that keeps the output keeps the frames, and the
+// frame with them.
+#[test]
+fn a_fresh_build_forgets_the_last_runs_frame_and_one_keeping_the_output_does_not() {
+    let s = ServerState {
+        data: Data::Uploaded,
+        build: Build::Built,
+        frame: 9,
+        ..Default::default()
+    };
+    let (fresh, _) = transition(s.clone(), Event::BuildRequested { preserve_output: false });
+    assert_eq!(fresh.frame, 0, "a fresh build reports the wiped run's frame");
+    let (kept, _) = transition(s, Event::BuildRequested { preserve_output: true });
+    assert_eq!(kept.frame, 9);
+}
+
+// Project p's run crashed over intersections. A selection of project q,
+// which did not fail, reports none of them: they are positions in p's
+// geometry, and a client draws what a response carries over its own scene.
+// A selection that reads a crash back from disk reports that crash's own.
+#[test]
+fn a_selection_of_another_project_reports_only_its_own_crashs_violations() {
+    let s = ServerState {
+        name: "p".into(),
+        root: "/tmp/p".into(),
+        ..Default::default()
+    };
+    let (s, _) = transition(
+        s,
+        Event::SolverCrashed {
+            error: "crashed".into(),
+            kind_tag: "ccd".into(),
+            violations: vec!["p's".into()],
+        },
+    );
+    let (q, _) = transition(s.clone(), select("q", true, vec![]));
+    assert!(q.violations.is_empty(), "q reports p's violations: {:?}", q.violations);
+
+    let crashed = Event::ProjectSelected {
+        crash: Some(ReconciledCrash {
+            kind_tag: "ccd".into(),
+            rendered: "q's crash".into(),
+            violations: vec!["q's".into()],
+        }),
+        run_id: "l1".into(),
+        run_start_frame: None,
+        run_parent_id: String::new(),
+        name: "q".into(),
+        root: "/tmp/q".into(),
+        has_data: true,
+        has_param: true,
+        has_app: true,
+        is_resumable: false,
+        upload_id: String::new(),
+        data_hash: String::new(),
+        param_hash: String::new(),
+        total_frames: 0,
+        exemptions: vec![],
+    };
+    let (q, _) = transition(s, crashed);
+    assert_eq!(q.violations, vec!["q's".to_string()]);
+}
+
+// A build refused over the exiting solver of a crashed run names Terminate;
+// a Terminate ends the refusal. Any other build error stays.
+#[test]
+fn terminate_clears_only_the_exiting_run_refusal() {
+    let built = ServerState {
+        data: Data::Uploaded,
+        build: Build::Building,
+        solver: Solver::Failed,
+        ..Default::default()
+    };
+    for (exiting_run, cleared) in [(true, true), (false, false)] {
+        let (refused, _) = transition(
+            built.clone(),
+            Event::BuildFailed { error: "refused".into(), violations: vec![], exiting_run },
+        );
+        assert_eq!(refused.exiting_refusal, exiting_run);
+        let (s, _) = transition(refused, Event::TerminateRequested);
+        assert_eq!(s.error.is_empty(), cleared, "exiting_run={exiting_run}: {s:?}");
+        assert!(!s.exiting_refusal);
+    }
+    // The mark goes with its error: another error over it is not cleared.
+    let (refused, _) = transition(
+        built,
+        Event::BuildFailed { error: "refused".into(), violations: vec![], exiting_run: true },
+    );
+    let (other, _) = transition(refused, Event::ErrorOccurred { error: "load failed".into() });
+    let (s, _) = transition(other, Event::TerminateRequested);
+    assert_eq!(s.error, "load failed");
 }

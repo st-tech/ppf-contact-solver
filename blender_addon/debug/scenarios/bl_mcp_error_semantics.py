@@ -40,9 +40,10 @@
 #      is 400 with -32602 for a string, a list and a number alike.
 #   E. ``missing_name_is_refused`` -- a tools/call with no "name" is refused
 #      in both eras. The legacy era mirrors no name header, so it reaches the
-#      params check and answers -32602; the modern era requires Mcp-Name to
-#      mirror the body, so the header contract refuses it first with -32020.
-#      Neither carries a result.
+#      params check and answers -32602, with HTTP 200 since that era fixes no
+#      status for a method's own error; the modern era requires Mcp-Name to
+#      mirror the body, so the header contract refuses it first with -32020
+#      and 400. Neither carries a result.
 #   F. ``empty_name_is_refused`` -- an empty name does mirror into Mcp-Name,
 #      so it reaches the params check in the modern era and is refused with
 #      -32602, which is the "non-empty string" half of the same rule.
@@ -215,8 +216,13 @@ try:
     # Legacy: no mirrored headers, so the same request reaches the params
     # check. The era needs a session, which only an initialize mints.
     env_init, resp_init = mcp_call(
-        pkg, url, "initialize", {}, request_id=6,
-        version=MCP_LEGACY_VERSION, meta=False,
+        pkg, url, "initialize",
+        {
+            "protocolVersion": MCP_LEGACY_VERSION,
+            "capabilities": {},
+            "clientInfo": {"name": "bl_mcp_error_semantics", "version": "0.1"},
+        },
+        request_id=6, version=MCP_LEGACY_VERSION, meta=False,
     )
     session_id = resp_init["headers"].get("Mcp-Session-Id", "")
     env_legacy, resp_legacy = mcp_call(
@@ -227,7 +233,7 @@ try:
     mcp_check(
         result, "E_missing_name_is_refused",
         bool(session_id)
-        and resp_legacy["status"] == 400
+        and resp_legacy["status"] == 200
         and (env_legacy.get("error") or {}).get("code") == -32602
         and "result" not in env_legacy
         and resp_modern["status"] == 400

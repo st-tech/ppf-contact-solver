@@ -8,13 +8,14 @@ import bpy  # pyright: ignore
 
 from bpy.types import Operator  # pyright: ignore
 
-from bpy.app.translations import pgettext_iface as iface_, pgettext_tip as tip_
+from bpy.app.translations import pgettext_iface as iface_
 
 from ...core.utils import get_vertices_in_group, redraw_all_areas
 from ...models.collection_utils import safe_update_index
 from ...models.enum_props import EnumProperty
 from ..state import iterate_active_object_groups
 from .utils import get_group_from_index
+from ...core.availability import refuse_when_unavailable
 
 
 def pin_already_exists(group, obj_uuid: str, vg_name: str) -> bool:
@@ -38,6 +39,7 @@ def pin_already_exists(group, obj_uuid: str, vg_name: str) -> bool:
     return False
 
 
+@refuse_when_unavailable
 class OBJECT_OT_CreatePinVertexGroup(Operator):
     """Create a vertex group from selected vertices and add it to the pin list"""
 
@@ -535,6 +537,7 @@ def _pin_select(operator, context, select):
     return {"FINISHED"}
 
 
+@refuse_when_unavailable
 class OBJECT_OT_SelectPinVertices(Operator):
     """Select vertices in the active pin vertex group"""
 
@@ -551,6 +554,7 @@ class OBJECT_OT_SelectPinVertices(Operator):
         return _pin_select(self, context, select=True)
 
 
+@refuse_when_unavailable
 class OBJECT_OT_DeselectPinVertices(Operator):
     """Deselect vertices in the active pin vertex group"""
 
@@ -1003,6 +1007,7 @@ class OBJECT_OT_MovePinOperation(Operator):
         return {"FINISHED"}
 
 
+@refuse_when_unavailable
 class OBJECT_OT_PickCenterFromSelected(Operator):
     """Set the absolute center from the centroid of selected vertices"""
 
@@ -1059,6 +1064,7 @@ class OBJECT_OT_PickCenterFromSelected(Operator):
         return {"FINISHED"}
 
 
+@refuse_when_unavailable
 class OBJECT_OT_PickVertexCenter(Operator):
     """Set the center vertex from a single selected vertex in Edit Mode"""
 

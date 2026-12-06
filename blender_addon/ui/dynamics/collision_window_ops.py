@@ -4,7 +4,7 @@
 # License: GPL-3.0-or-later
 import bpy  # pyright: ignore
 from bpy.types import Operator  # pyright: ignore
-from bpy.app.translations import pgettext_iface as iface_, pgettext_tip as tip_  # pyright: ignore
+from bpy.app.translations import pgettext_iface as iface_  # pyright: ignore
 
 from ...core.utils import redraw_all_areas
 from ...models.collection_utils import safe_update_index

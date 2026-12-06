@@ -27,6 +27,8 @@
 //! against 0 of 6620 under a std reader. The frontend therefore goes through
 //! these functions, and none of its own file calls.
 
+#[cfg(test)]
+use ppf_cts_disk::PathExt as _;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
@@ -39,11 +41,11 @@ use crate::files::{HELD, HOLD_AT_FRAME};
 /// The request is written to a sibling and renamed over the file, so the
 /// solver reads the old request or the new one, never part of one.
 pub fn write_hold_at_frame(output_dir: &Path, frame: i64, timeout: f64) -> std::io::Result<PathBuf> {
-    std::fs::create_dir_all(output_dir)?;
+    ppf_cts_disk::create_dir_all(output_dir)?;
     let path = output_dir.join(HOLD_AT_FRAME);
     let tmp = output_dir.join(format!("{HOLD_AT_FRAME}.tmp"));
-    std::fs::write(&tmp, format!("{frame} {timeout}\n"))?;
-    std::fs::rename(&tmp, &path)?;
+    ppf_cts_disk::write(&tmp, format!("{frame} {timeout}\n"))?;
+    ppf_cts_disk::rename(&tmp, &path)?;
     Ok(path)
 }
 
@@ -56,7 +58,7 @@ pub fn write_hold_at_frame(output_dir: &Path, frame: i64, timeout: f64) -> std::
 /// means the same thing here.
 pub fn read_held_frame(output_dir: &Path) -> std::io::Result<Option<i64>> {
     let path = output_dir.join(HELD);
-    let text = match std::fs::read_to_string(&path) {
+    let text = match ppf_cts_disk::read_to_string(&path) {
         Ok(text) => text,
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
         Err(e) if cfg!(windows) && e.kind() == ErrorKind::PermissionDenied => return Ok(None),
@@ -84,21 +86,21 @@ mod tests {
         let output = dir.path().join("output");
         let path = write_hold_at_frame(&output, 11, 3600.0).unwrap();
         assert_eq!(path, output.join(HOLD_AT_FRAME));
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "11 3600\n");
+        assert_eq!(ppf_cts_disk::read_to_string(&path).unwrap(), "11 3600\n");
         write_hold_at_frame(&output, 12, 0.5).unwrap();
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "12 0.5\n");
-        assert!(!output.join(format!("{HOLD_AT_FRAME}.tmp")).exists());
+        assert_eq!(ppf_cts_disk::read_to_string(&path).unwrap(), "12 0.5\n");
+        assert!(!output.join(format!("{HOLD_AT_FRAME}.tmp")).disk_exists());
     }
 
     #[test]
     fn held_reads_the_frame_or_none() {
         let dir = tempfile::tempdir().unwrap();
         assert_eq!(read_held_frame(dir.path()).unwrap(), None);
-        std::fs::write(dir.path().join(HELD), "").unwrap();
+        ppf_cts_disk::write(dir.path().join(HELD), "").unwrap();
         assert_eq!(read_held_frame(dir.path()).unwrap(), None);
-        std::fs::write(dir.path().join(HELD), "7\n").unwrap();
+        ppf_cts_disk::write(dir.path().join(HELD), "7\n").unwrap();
         assert_eq!(read_held_frame(dir.path()).unwrap(), Some(7));
-        std::fs::write(dir.path().join(HELD), "seven\n").unwrap();
+        ppf_cts_disk::write(dir.path().join(HELD), "seven\n").unwrap();
         assert_eq!(read_held_frame(dir.path()).unwrap_err().kind(), ErrorKind::InvalidData);
     }
 }

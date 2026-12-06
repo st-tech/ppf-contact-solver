@@ -26,11 +26,19 @@ from ...models.groups import (
     iterate_active_object_groups,
     iterate_object_groups,
 )
+from ...core.encoder.param_anim import keyable_material_props
+from ...models.material_locks import (
+    LOCKABLE_MATERIAL_PROPS,
+    is_locked,
+    lock_name,
+)
 from ..decorators import (
     MCPError,
     ValidationError,
     group_handler,
+    integer_argument,
 )
+from ._helpers import refuse_cancelled as _refuse_cancelled
 
 
 def get_active_group_by_uuid_helper(group_uuid: str):
@@ -101,6 +109,8 @@ def _serialize_group(group) -> dict:
         "object_count": len(group.assigned_objects),
         "pin_count": len(group.pin_vertex_groups),
         "show_overlay_color": bool(group.show_overlay_color),
+        "color": [float(c) for c in group.color],
+        "use_collision_windows": bool(group.use_collision_windows),
     }
 
 
@@ -155,8 +165,10 @@ def _add_pin_vertex_group_impl(
         import json
 
         try:
-            encoded_indices = [int(index) for index in indices]
-        except (TypeError, ValueError) as exc:
+            encoded_indices = [
+                integer_argument("indices", index) for index in indices
+            ]
+        except TypeError as exc:
             raise ValidationError(
                 "indices must be a list of integers for curve pins"
             ) from exc
@@ -214,8 +226,16 @@ def create_group(name: str = "", type: str = "SOLID"):
             f"Invalid type '{type}'. Valid types: {sorted(valid_types)}"
         )
 
-    # Use UI operator instead of direct manipulation
-    bpy.ops.object.create_group()
+    from ...models.groups import N_MAX_GROUPS
+
+    # Use UI operator instead of direct manipulation. With every slot taken
+    # it creates nothing and leaves the handle below naming the group made
+    # last, which would be renamed and retyped as if it were the new one.
+    _refuse_cancelled(
+        bpy.ops.object.create_group(),
+        f"No group was created: all {N_MAX_GROUPS} group slots are in use. "
+        "Delete a group first.",
+    )
 
     # Get the newly created group info
     scene = bpy.context.scene
@@ -359,7 +379,11 @@ def bake_group_animation(group_uuid: str, object_name: str):
     group_index = get_group_slot_index(bpy.context.scene, group_uuid)
     if group_index is None:
         raise MCPError(f"Group with UUID {group_uuid} has no slot")
-    bpy.ops.object.bake_animation("EXEC_DEFAULT", group_index=group_index)
+    _refuse_cancelled(
+        bpy.ops.object.bake_animation("EXEC_DEFAULT", group_index=group_index),
+        f"Bake did not start for '{object_name}': only a mesh or a curve "
+        "can be baked, and a Hair Curves object takes no keyframes.",
+    )
     return {
         "message": f"Baked animation for '{object_name}'",
         "group_uuid": group_uuid,
@@ -382,7 +406,11 @@ def bake_group_single_frame(group_uuid: str, object_name: str):
     group_index = get_group_slot_index(bpy.context.scene, group_uuid)
     if group_index is None:
         raise MCPError(f"Group with UUID {group_uuid} has no slot")
-    bpy.ops.object.bake_single_frame("EXEC_DEFAULT", group_index=group_index)
+    _refuse_cancelled(
+        bpy.ops.object.bake_single_frame("EXEC_DEFAULT", group_index=group_index),
+        f"Nothing was baked: '{object_name}' carries no simulated animation "
+        "to bake. Run and fetch the simulation first.",
+    )
     return {
         "message": f"Baked single frame for '{object_name}'",
         "group_uuid": group_uuid,
@@ -440,6 +468,34 @@ def get_active_groups():
     return {"groups": groups, "group_count": len(groups)}
 
 
+def _assignment_refusal(obj, group) -> str | None:
+    """The Add Objects operator's refusal of *obj* for *group*, worded for
+    an MCP client, or None."""
+    from ...core.utils import assignment_refusal
+
+    refusal = assignment_refusal(obj, group.object_type)
+    if refusal is None:
+        return None
+    kind, value = refusal
+    if kind == "not_particle_mesh":
+        return (
+            f"Object '{obj.name}' is not a particle mesh. Convert it with "
+            "convert_to_particle_mesh before adding it to a SAND group."
+        )
+    if kind == "linked_duplicate":
+        return (
+            f"Object '{obj.name}' is a Linked Duplicate (shares mesh data "
+            f"with {value!r}). Make it single-user (Object > Relations "
+            "> Make Single User > Object & Data) before assigning."
+        )
+    return (
+        f"Object '{obj.name}' has {value} duplicate face(s) (two "
+        "triangles sharing the same three vertices), usually from "
+        "doubled geometry. Merge by Distance, or delete the duplicate "
+        "faces, before assigning."
+    )
+
+
 @group_handler
 def add_objects_to_group(group_uuid: str, object_names: list[str]):
     """Add objects to a dynamics group.
@@ -447,6 +503,9 @@ def add_objects_to_group(group_uuid: str, object_names: list[str]):
     Every group type takes MESH objects. A ROD group also takes CURVE
     objects and Hair Curves objects (type CURVES), both simulated as rods;
     any other pairing is reported as a warning and the object is left out.
+    An object the panel refuses to assign (a Linked Duplicate, a mesh with
+    duplicate faces, or for a SAND group anything but a particle mesh)
+    refuses the whole call, and nothing is added.
 
     A Hair Curves point is a rod vertex, so point i of the object is vertex
     i everywhere a pin or a result names one. Every curve needs at least two
@@ -483,11 +542,10 @@ def add_objects_to_group(group_uuid: str, object_names: list[str]):
         if obj.uuid
     }
 
-    # Clear current selection
-    bpy.ops.object.select_all(action="DESELECT")
-
     valid_objects = []
+    to_select = []
     warnings = []
+    listed_uuids = set()
 
     # Resolve each caller-supplied name to its UUID, then work off UUID.
     for obj_name in object_names:
@@ -496,15 +554,9 @@ def add_objects_to_group(group_uuid: str, object_names: list[str]):
             warnings.append(f"Object '{obj_name}' not found")
             continue
 
-        # Mirror the UI operator's acceptance rule
-        # (ui/dynamics/group_ops.py::OBJECT_OT_AddObjectsToGroup): a
-        # ROD group also accepts curves and Hair Curves; every other
-        # group type is mesh-only.
-        is_acceptable = obj.type == "MESH" or (
-            obj.type in ("CURVE", "CURVES")
-            and target_group.object_type == "ROD"
-        )
-        if not is_acceptable:
+        from ...core.utils import accepts_object_type
+
+        if not accepts_object_type(obj, target_group.object_type):
             warnings.append(
                 f"Object '{obj_name}' has type {obj.type!r} which is not "
                 f"accepted by a {target_group.object_type} group"
@@ -525,12 +577,31 @@ def add_objects_to_group(group_uuid: str, object_names: list[str]):
                 f"Object '{obj.name}' (uuid={obj_uuid}) already assigned to a group"
             )
             continue
+        # A name given twice is assigned once by the operator, so the reply
+        # lists it once.
+        if obj_uuid in listed_uuids:
+            warnings.append(
+                f"Object '{obj.name}' is listed more than once; it is added once"
+            )
+            continue
+        listed_uuids.add(obj_uuid)
 
-        # Note: Triangulation is now handled during data transfer
+        # The UI operator refuses these with an error but still assigns the
+        # rest of the selection, so the call would answer with an error
+        # after changing the group. They are refused here, before anything
+        # is written, with the operator's own reasons.
+        refusal = _assignment_refusal(obj, target_group)
+        if refusal is not None:
+            raise MCPError(refusal)
 
-        # Select object for the UI operator
-        obj.select_set(True)
+        to_select.append(obj)
         valid_objects.append({"name": obj.name, "uuid": obj_uuid})
+
+    # Select the objects for the UI operator only once every name has been
+    # checked, so a refused call leaves the selection as it was.
+    bpy.ops.object.select_all(action="DESELECT")
+    for obj in to_select:
+        obj.select_set(True)
 
     if valid_objects:
         # Resolve UUID to the object_group_N slot the operator addresses
@@ -785,6 +856,7 @@ def _serialize_assigned_object(group, assigned, obj) -> dict:
             "pca_axis": int(assigned.pdrd_hinge_axis),
         },
         "bend_reference": _bend_reference(assigned),
+        "rest_shape_source": assigned.rest_shape_source,
         "intersection_allowances": _intersection_allowances(group, assigned),
         "tet": _tet_settings(assigned),
         "static_op_count": len(assigned.static_ops),
@@ -799,7 +871,8 @@ def get_group_objects(group_uuid: str):
 
     Every per-object field the object tools write is reported: "included"
     from set_object_included, "locks" from set_object_locks, "pdrd_hinge"
-    from set_pdrd_hinge, and "tet" from set_object_tet_settings. The three
+    from set_pdrd_hinge, "tet" from set_object_tet_settings and
+    "rest_shape_source" from set_rest_shape_source. The three
     counts say how many rows each per-object list holds; read the rows with
     list_static_ops, list_velocity_keyframes and list_collision_windows.
 
@@ -1094,8 +1167,8 @@ def _create_mesh_vertex_group(
     if not 0.0 <= weight <= 1.0:
         raise MCPError(f"weight must be in [0, 1]; got {weight}")
     try:
-        wanted = sorted({int(index) for index in indices})
-    except (TypeError, ValueError) as exc:
+        wanted = sorted({integer_argument("indices", index) for index in indices})
+    except TypeError as exc:
         raise MCPError(f"indices must be a list of integers: {exc}") from exc
 
     with _object_mode(obj):
@@ -1352,14 +1425,17 @@ def remove_pin_vertex_group(group_uuid: str, vertex_group_identifier: str):
 def list_pins(group_uuid: str):
     """List all pins in a dynamics group, in list order.
 
-    Where two pins share a vertex the later one in this order wins it. A pin
-    reported as ``weighted`` is a Hair Curves pin stored as a float point
-    attribute: once it pulls, each point is pulled with ``pull_strength``
-    times its own weight.
+    Each pin carries every setting set_pin_settings writes, under the name
+    that tool takes it by. Where two pins share a vertex the later one in
+    this order wins it. A pin reported as ``weighted`` is a Hair Curves pin
+    stored as a float point attribute: once it pulls, each point is pulled
+    with ``pull_strength`` times its own weight.
 
     Args:
         group_uuid: UUID of group
     """
+    from ..rna_bindings import written_values
+
     group = get_active_group_by_uuid_helper(group_uuid)
     pins = []
     for pin_item in group.pin_vertex_groups:
@@ -1370,10 +1446,8 @@ def list_pins(group_uuid: str):
                 "object_uuid": pin_item.object_uuid,
                 "vertex_group_name": vg_name,
                 "vertex_group_identifier": f"{obj_name}::{vg_name}",
-                "use_pin_duration": bool(pin_item.use_pin_duration),
-                "pin_duration": int(pin_item.pin_duration),
-                "use_pull": bool(pin_item.use_pull),
-                "pull_strength": float(pin_item.pull_strength),
+                # Every setting set_pin_settings writes, under its name there.
+                **written_values("set_pin_settings", pin_item),
                 "weighted": _pin_is_weighted(pin_item, vg_name),
                 "operation_count": len(pin_item.operations),
             }
@@ -1700,8 +1774,14 @@ def set_group_overlay_color(
     g: float,
     b: float,
     a: float = 1.0,
+    show: bool = True,
 ):
     """Set the viewport overlay color for a dynamics group.
+
+    The color tints every object of the group in the viewport while the
+    group's Show Overlay Color checkbox is on, which show sets; show false
+    keeps the color and turns the tint off. A channel outside [0, 1] is
+    refused rather than clamped.
 
     Args:
         group_uuid: UUID of group
@@ -1709,10 +1789,17 @@ def set_group_overlay_color(
         g: Green channel in [0, 1]
         b: Blue channel in [0, 1]
         a: Alpha channel in [0, 1]
+        show: Draw the tint (the group's Show Overlay Color checkbox)
     """
     group = get_active_group_by_uuid_helper(group_uuid)
-    group.color = (float(r), float(g), float(b), float(a))
-    group.show_overlay_color = True
+    from ..rna_bindings import value_refusal
+
+    color = [float(r), float(g), float(b), float(a)]
+    refusal = value_refusal(group.bl_rna.properties["color"], "r, g, b, a", color)
+    if refusal is not None:
+        raise ValidationError(refusal)
+    group.color = color
+    group.show_overlay_color = bool(show)
 
     from ...ui.dynamics.overlay import apply_object_overlays
 
@@ -1720,8 +1807,8 @@ def set_group_overlay_color(
     return {
         "message": f"Updated overlay color for group {group_uuid}",
         "group_uuid": group_uuid,
-        "color": [float(r), float(g), float(b), float(a)],
-        "show_overlay_color": True,
+        "color": [float(c) for c in group.color],
+        "show_overlay_color": bool(group.show_overlay_color),
     }
 
 
@@ -1793,6 +1880,9 @@ _MATERIAL_PROPERTIES_BY_TYPE: dict[str, set[str]] = {
         "enable_plasticity",
         "plasticity",
         "plasticity_threshold",
+        "enable_skin",
+        "skin_young_modulus",
+        "skin_poisson_ratio",
         "allow_self_intersection",
         "allow_self_intersection_all_objects",
         "allow_inter_object_intersection",
@@ -1837,12 +1927,12 @@ _MATERIAL_PROPERTIES_BY_TYPE: dict[str, set[str]] = {
         "allow_existing_intersection_all_objects",
         "allow_rest_proximity",
         "rest_proximity_distance",
+        # Absolute distances only: the panel draws no ratio pair and no mode
+        # switch for a ROD, since the box around a strand says nothing about
+        # how thick it is, and retyping a group to ROD turns the switch off.
         "contact_gap",
         "contact_offset",
-        "contact_gap_rat",
-        "contact_offset_rat",
         "contact_gap_limit_percent",
-        "use_group_bounding_box_diagonal",
     },
     "STATIC": {
         "friction",
@@ -1889,6 +1979,7 @@ _MATERIAL_PROPERTIES_BY_TYPE: dict[str, set[str]] = {
     },
     "SAND": {
         "force_field_weight",
+        # Reported, and refused as a write: see _SAND_GRAIN_RADIUS.
         "sand_grain_radius",
         "sand_particle_mass",
         "sand_friction",
@@ -1898,13 +1989,29 @@ _MATERIAL_PROPERTIES_BY_TYPE: dict[str, set[str]] = {
         "allow_inter_object_intersection_all_objects",
         "allow_inter_group_intersection",
         "allow_inter_group_intersection_all_objects",
+        # The gap alone. A grain's contact offset IS its radius whatever the
+        # group holds, so no offset, no ratio pair and no mode switch reaches
+        # the solver for a SAND group, and the panel draws none of them.
         "contact_gap",
-        "contact_offset",
-        "contact_gap_rat",
-        "contact_offset_rat",
-        "use_group_bounding_box_diagonal",
     },
 }
+
+# A SAND group's grain radius is fixed when its objects are converted:
+# convert_to_particle_mesh seeds the grains at a spacing derived from it and
+# stamps it on the object, and that stamped value is what the solver reads as
+# the grains' contact offset. The panel draws it disabled. It is reported as
+# the radius the group is solved at, with "fixed": true, and refused as a
+# write, since a written value would reach nothing.
+_SAND_GRAIN_RADIUS = "sand_grain_radius"
+_SAND_GRAIN_RADIUS_FIXED = (
+    "The grain radius the group is solved at, also the grains' contact "
+    "offset. It is fixed by convert_to_particle_mesh, which seeds the grains "
+    "at a spacing derived from it, so convert the mesh again to change it"
+)
+
+# The switch between the absolute and the ratio contact pair, for the types
+# whose panel draws it.
+_CONTACT_MODE_SWITCH = "use_group_bounding_box_diagonal"
 
 
 def _material_property(group, name: str):
@@ -1930,29 +2037,9 @@ def _offered_enum_identifiers(prop) -> list[str]:
     core/encoder/params.py refuses a group holding it when the scene is
     encoded, so it is not a model a caller can ask the solver to run.
     """
-    return [item.identifier for item in prop.enum_items if item.name]
+    from ..rna_bindings import offered_enum_identifiers
 
-
-def _material_property_description(prop) -> str:
-    """What a parameter means, for a caller that reads only this report.
-
-    A property registered without a description of its own carries an empty
-    one, which explains nothing to a caller who has no panel in front of
-    them. An enum's items each carry a description, so an enum falls back to
-    those, and any property falls back to the name its panel row is labeled
-    with.
-    """
-    if prop.description:
-        return prop.description
-    if prop.type == "ENUM":
-        described = [
-            f"{item.identifier}: {item.description}"
-            for item in prop.enum_items
-            if item.name and item.description
-        ]
-        if described:
-            return f"{prop.name}. {'; '.join(described)}"
-    return prop.name
+    return offered_enum_identifiers(prop)
 
 
 def _material_property_report(group, name: str) -> dict:
@@ -1963,41 +2050,38 @@ def _material_property_report(group, name: str) -> dict:
     also what set_group_material_properties holds a write to, so a caller
     reads the same limits a later write is subject to.
     """
-    prop = _material_property(group, name)
+    from ..rna_bindings import property_report
 
-    value = getattr(group, name)
-    report: dict = {
-        "type": prop.type.lower(),
-        "description": _material_property_description(prop),
-    }
-    if prop.type == "BOOLEAN":
-        report["value"] = bool(value)
-        report["default"] = bool(prop.default)
-    elif prop.type == "ENUM":
-        options = _offered_enum_identifiers(prop)
-        report["value"] = str(value)
-        report["default"] = str(prop.default)
-        report["options"] = options
-        # A group can hold an identifier the picker does not offer, loaded
-        # from a `.blend` that carries it. Report it as the value it is, and
-        # say that it is not among the options, so it is never advertised as
-        # a choice a caller could ask for.
-        report["value_withdrawn"] = report["value"] not in options
-    elif prop.type in ("FLOAT", "INT"):
-        cast = float if prop.type == "FLOAT" else int
-        report["value"] = cast(value)
-        report["default"] = cast(prop.default)
-        # The bounds the property itself enforces. A property declared with
-        # no bound reports the extreme its number type can hold.
-        report["min"] = cast(prop.hard_min)
-        report["max"] = cast(prop.hard_max)
-    else:
+    prop = _material_property(group, name)
+    report = property_report(group, prop)
+    if report is None:
         raise MCPError(
             f"Material parameter '{name}' is a {prop.type} property, which "
             "this tool has no reporting rule for. A material parameter is a "
             "number, a boolean or an enum."
         )
+    # The sliders the encoder samples for this group, which is exactly what
+    # set_group_material_keyframe keys.
+    report["animatable"] = name in keyable_material_props(group)
+    report["animated"] = _material_fcurve(group, name) is not None
+    if name in LOCKABLE_MATERIAL_PROPS:
+        report["locked"] = is_locked(group, name)
     return report
+
+
+def _material_fcurve(group, name: str):
+    """The F-curve keying material parameter *name* of *group*, or None.
+
+    The curve lives on the scene the group belongs to, under the parameter's
+    path from it, which is the path the encoder samples.
+    """
+    from ...core.utils import get_id_fcurves
+
+    path = group.path_from_id(name)
+    for fcurve in get_id_fcurves(group.id_data):
+        if fcurve.data_path == path:
+            return fcurve
+    return None
 
 
 def _property_image(prop, value: float) -> float:
@@ -2101,6 +2185,19 @@ def get_group_material_properties(group_uuid: str):
     this percentage of the room between its mesh neighbors, so the gap an
     element is solved at can be below the authored one.
 
+    A number whose stored value is in a unit carries "unit" (for example
+    "radians" for bend_plasticity_threshold, which the panel shows in
+    degrees, or "percent"). A parameter a padlock can guard carries "locked",
+    which set_group_material_locks writes; a locked parameter is refused by
+    set_group_material_properties, as the panel disables its field, and the
+    material presets and paste skip it. "animatable" says whether the
+    parameter can be keyframed (set_group_material_keyframe), and "animated"
+    whether it is: the solve then follows the keyframes, and
+    set_group_material_properties refuses a static value for it. On a SAND
+    group sand_grain_radius is reported with "fixed": true as the radius the
+    group is solved at, which convert_to_particle_mesh fixed, and it is
+    refused as a write.
+
     Per-object state (inclusion, locks, hinge, bending reference,
     tetrahedralizer) is reported by get_group_objects, and a parameter driven
     across the surface by a weight map is reported by list_material_maps.
@@ -2127,6 +2224,13 @@ def get_group_material_properties(group_uuid: str):
             report["default"] = True
             report["fixed"] = True
             report["description"] = f"{STATIC_SELF_ALWAYS_ALLOWED}."
+    if _SAND_GRAIN_RADIUS in properties:
+        from ...models.groups import sand_seeded_radius
+
+        report = properties[_SAND_GRAIN_RADIUS]
+        report["value"] = float(sand_seeded_radius(group))
+        report["fixed"] = True
+        report["description"] = _SAND_GRAIN_RADIUS_FIXED
     return {
         "group_uuid": group_uuid,
         "group_name": group.name,
@@ -2156,10 +2260,10 @@ def set_group_material_properties(group_uuid: str, properties: dict):
     Supported properties by group type:
 
     - SHELL: enable_strain_limit, strain_limit_percent, shell_density, shell_young_modulus, shell_poisson_ratio, shell_model, bend, bend_warp, bend_weft, shrink_x, shrink_y, deformation_damping, bending_damping, young_mod_density_normalized, friction, enable_inflate, inflate_pressure, stitch_stiffness, enable_plasticity, plasticity, plasticity_threshold, bend_rest_angle_source, enable_bend_plasticity, bend_plasticity, bend_plasticity_threshold
-    - SOLID: solid_density, solid_young_modulus, solid_poisson_ratio, solid_model, shrink, deformation_damping, young_mod_density_normalized, friction, stitch_stiffness, enable_plasticity, plasticity, plasticity_threshold
+    - SOLID: solid_density, solid_young_modulus, solid_poisson_ratio, solid_model, shrink, deformation_damping, young_mod_density_normalized, friction, stitch_stiffness, enable_plasticity, plasticity, plasticity_threshold, enable_skin, skin_young_modulus, skin_poisson_ratio
     - ROD: rod_density, rod_young_modulus, rod_model, deformation_damping, bending_damping, young_mod_density_normalized, friction, bend, length_factor, enable_strain_limit, strain_limit_percent, bend_rest_angle_source, enable_bend_plasticity, bend_plasticity, bend_plasticity_threshold
     - PDRD: pdrd_density, pdrd_restitution, friction (the hinge joint is per-object; use the set_pdrd_hinge tool)
-    - SAND: sand_grain_radius, sand_particle_mass, sand_friction (faceless granular body of loose grain-center vertices)
+    - SAND: sand_particle_mass, sand_friction (faceless granular body of loose grain-center vertices). Its grain radius is fixed by convert_to_particle_mesh and refused here; it is also the grains' contact offset, so a SAND group takes contact_gap and no other contact distance
     - STATIC: friction, enable_soft_constraint, soft_constraint_stiffness (a collider tracks its animation exactly unless soft constraints are on, which holds it with springs of that stiffness so contact can push it off its path)
 
     bend_rest_angle_source (Shell and Rod) is FLAT (a shell hinge rests flat,
@@ -2259,6 +2363,13 @@ def set_group_material_properties(group_uuid: str, properties: dict):
       The box is the object's and never the one around the group, whatever
       the flag's name says: how far apart the objects of a group were placed
       does not enter.
+    - A ROD group takes absolute mode only, and carries no switch: the box
+      around a strand says nothing about how thick it is.
+
+    A parameter whose padlock is on (set_group_material_locks), and one that
+    carries keyframes (set_group_material_keyframe), is refused by name and
+    nothing from the call is written; get_group_material_properties reports
+    both as "locked" and "animated".
 
     contact_gap_limit_percent (every type but SAND; 1 to 50, default 25)
     belongs to neither mode and combines with both. It caps each element's
@@ -2292,11 +2403,17 @@ def set_group_material_properties(group_uuid: str, properties: dict):
                 + "Use separate calls to switch contact modes."
             )
 
-        # Auto-set the mode flag based on which properties are provided
+        # Auto-set the mode flag based on which properties are provided, on
+        # a type that has the switch. A ROD and a SAND group author absolute
+        # distances only and carry no switch, so the ratio pair is refused
+        # for them below by name rather than turning a switch nobody sees.
+        offered = _MATERIAL_PROPERTIES_BY_TYPE.get(group.object_type, set())
+        if _CONTACT_MODE_SWITCH not in offered:
+            return
         if has_absolute:
-            props["use_group_bounding_box_diagonal"] = False
+            props[_CONTACT_MODE_SWITCH] = False
         elif has_relative:
-            props["use_group_bounding_box_diagonal"] = True
+            props[_CONTACT_MODE_SWITCH] = True
 
     def validate_properties_for_group_type(props: dict, object_type: str):
         """Validate that properties are appropriate for the group type."""
@@ -2305,6 +2422,11 @@ def set_group_material_properties(group_uuid: str, properties: dict):
             raise ValidationError(
                 f"{SELF_ALLOWANCE.enable_prop} cannot be set on a STATIC "
                 f"group: {STATIC_SELF_ALWAYS_ALLOWED}."
+            )
+        if object_type == "SAND" and _SAND_GRAIN_RADIUS in props:
+            raise ValidationError(
+                f"{_SAND_GRAIN_RADIUS} cannot be set on a SAND group. "
+                f"{_SAND_GRAIN_RADIUS_FIXED}."
             )
         invalid_props = set(props.keys()) - valid_props
 
@@ -2343,26 +2465,51 @@ def set_group_material_properties(group_uuid: str, properties: dict):
     for prop_name, value in props_to_set.items():
         _check_material_value(group, prop_name, value)
 
-    # Apply properties atomically
+    # A locked parameter's field is disabled in the panel, and a keyed one
+    # takes its value from its keyframes, which overwrite a static value at
+    # the next frame and are what the solve samples. Either write would be
+    # reported as done and reach nothing, so both are refused by name.
+    locked = sorted(name for name in props_to_set if is_locked(group, name))
+    if locked:
+        raise ValidationError(
+            f"Locked on group {group_uuid}: {', '.join(locked)}. The padlock "
+            "guards the value, as the panel's disabled field does; unlock it "
+            "with set_group_material_locks first."
+        )
+    keyed = sorted(
+        name for name in props_to_set if _material_fcurve(group, name) is not None
+    )
+    if keyed:
+        raise ValidationError(
+            f"Keyframed on group {group_uuid}: {', '.join(keyed)}. The solve "
+            "follows the keyframes, which replace a static value at the next "
+            "frame; change them with set_group_material_keyframe and "
+            "remove_group_material_keyframe instead."
+        )
+
+    # Apply properties atomically. A value of a type its property cannot
+    # take is refused by the assignment itself, after the parameters named
+    # before it have landed, so those are put back before the refusal is
+    # raised. Every material parameter is a scalar with no update callback,
+    # so the value read before the write restores it exactly.
+    previous = {name: getattr(group, name) for name in props_to_set}
     updated_props = []
+    written = []
     for prop_name, value in props_to_set.items():
         try:
-            # Get current value for logging
-            old_value = getattr(group, prop_name, None)
-
-            # Set new value (PropertyGroup validation will occur automatically)
             setattr(group, prop_name, value)
-
-            # Report what the group now holds, read back from the property,
-            # so the report is the stored value and not the requested one.
-            updated_props.append(
-                f"{prop_name}: {old_value} -> {getattr(group, prop_name)}"
-            )
-
         except Exception as e:
+            for name in reversed(written):
+                setattr(group, name, previous[name])
             raise ValidationError(
                 f"Failed to set property '{prop_name}' to '{value}': {str(e)}"
             ) from e
+        written.append(prop_name)
+        # Report what the group now holds, read back from the property,
+        # so the report is the stored value and not the requested one.
+        updated_props.append(
+            f"{prop_name}: {previous[prop_name]} -> {getattr(group, prop_name)}"
+        )
 
     return {
         "message": f"Updated {len(updated_props)} properties for group {group_uuid}",
@@ -2370,4 +2517,62 @@ def set_group_material_properties(group_uuid: str, properties: dict):
         "group_type": group.object_type,
         "properties_set": list(props_to_set.keys()),
         "updates": updated_props,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Material parameter locks and keyframes
+# ---------------------------------------------------------------------------
+
+
+@group_handler
+def set_group_material_locks(group_uuid: str, locks: dict):
+    """Lock or unlock material parameters of a group, as the panel's padlocks do.
+
+    A lock guards a parameter's value against being changed: the panel
+    disables a locked field, set_group_material_properties refuses it, and
+    the tools that overwrite a whole group at once, apply_material_preset and
+    paste_material_parameters, leave it as it is. A load_profile does not
+    honor a lock. A lock does not stop keyframes the parameter already
+    carries, and a locked parameter can still be keyframed at its current
+    value. get_group_material_properties reports each lockable parameter's
+    lock as "locked".
+
+    Only parameters the group's type carries and that have a padlock are
+    accepted, and a call naming any other is refused with nothing written.
+
+    Args:
+        group_uuid: UUID of the group.
+        locks: Dict of parameter name -> true to lock it, false to unlock it.
+    """
+    group = get_active_group_by_uuid_helper(group_uuid)
+    if not locks:
+        raise ValidationError("locks cannot be empty")
+    offered = _MATERIAL_PROPERTIES_BY_TYPE.get(group.object_type, set())
+    lockable = sorted(
+        name for name in offered
+        if name in LOCKABLE_MATERIAL_PROPS
+        and group.bl_rna.properties.get(lock_name(name)) is not None
+    )
+    unknown = sorted(name for name in locks if name not in lockable)
+    if unknown:
+        raise ValidationError(
+            f"No padlock on {', '.join(unknown)} for a {group.object_type} "
+            f"group. The parameters it can lock are: {', '.join(lockable)}."
+        )
+    wrong_type = sorted(
+        name for name, value in locks.items() if not isinstance(value, bool)
+    )
+    if wrong_type:
+        raise ValidationError(
+            f"A lock is true or false; got {', '.join(repr(locks[n]) for n in wrong_type)} "
+            f"for {', '.join(wrong_type)}."
+        )
+    for name, value in locks.items():
+        setattr(group, lock_name(name), value)
+    return {
+        "message": f"Updated {len(locks)} locks on group {group_uuid}",
+        "group_uuid": group_uuid,
+        "locks": {name: is_locked(group, name) for name in sorted(locks)},
+        "locked": sorted(name for name in lockable if is_locked(group, name)),
     }

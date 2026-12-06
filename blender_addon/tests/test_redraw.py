@@ -361,7 +361,7 @@ def test_on_material_profile_selected_calls_redraw():
     )
     with mock.patch("ppf_contact_solver.core.profile.apply_material_profile"), \
          mock.patch("ppf_contact_solver.core.profile.load_profiles",
-                    return_value={"my_profile": object()}), \
+                    return_value={"my_profile": {}}), \
          mock.patch.object(utils_mod, "redraw_all_areas") as redraw:
         object_group_mod._on_material_profile_selected(self_, _mock_context())
     assert redraw.called
@@ -403,6 +403,7 @@ from ppf_contact_solver.core.events import (
     ConnectRequested, Connected, ConnectionFailed, DisconnectRequested,
     StartServerRequested, ServerLaunched, StopServerRequested, ServerStopped,
     ServerLost, ServerPolled, AbortRequested, BuildRequested, PollTick,
+    FetchFailed,
 )
 from ppf_contact_solver.core.transitions import transition
 from ppf_contact_solver.core.protocol import PROTOCOL_VERSION
@@ -476,13 +477,16 @@ def test_transition_disconnect_while_server_running_clears_state():
 
 
 def test_transition_server_lost_while_simulating():
-    """ServerLost while Solver.RUNNING clears simulation activity back to IDLE."""
+    """ServerLost while a Fetch All runs keeps FETCHING until the fetch's own
+    report, which the worker always sends; that report then ends it."""
     s0 = AppState(
         phase=Phase.ONLINE, server=Server.RUNNING,
-        solver=Solver.RUNNING, activity=Activity.FETCHING,
+        solver=Solver.RUNNING, activity=Activity.FETCHING, fetch_id=1,
     )
     s, _ = _apply_events(s0, [ServerLost()])
     assert s.server == Server.UNKNOWN
+    assert s.activity == Activity.FETCHING
+    s, _ = _apply_events(s, [FetchFailed("rig", fetch_id=1)])
     assert s.activity == Activity.IDLE
 
 

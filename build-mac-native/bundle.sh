@@ -852,6 +852,15 @@ SITE="$("$PKG_PY" -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])'
     "the bundled interpreter could not report its site-packages path"
 [ -d "$STDLIB" ] || die "the interpreter reports a stdlib at $STDLIB, which is not there"
 
+# EVERY interpreter of the distribution loads the frontend's disk guard before
+# anything else runs, not only the ones that import the frontend: the Jupyter
+# server, a kernel before its first import, a user's own script under the
+# bundled `python`. One line in site-packages (frontend/ppf_disk_guard.pth)
+# loads frontend/_disk_.py by path and installs its audit hook, which refuses
+# and records any write outside this folder. Nothing in a checkout loads it.
+cp "$PKG/frontend/ppf_disk_guard.pth" "$SITE/ppf_disk_guard.pth" || die \
+    "could not install the disk guard into $SITE"
+
 # The only prune. It is certainly unused in production, it saves tens of
 # megabytes, and it removes the badsyntax_*.py files that would otherwise make
 # compileall report a failure in step 9.
@@ -1495,6 +1504,22 @@ export JUPYTER_CONFIG_DIR="$STATE/jupyter/config"
 export JUPYTER_DATA_DIR="$STATE/jupyter/data"
 export JUPYTER_RUNTIME_DIR="$STATE/jupyter/runtime"
 export IPYTHONDIR="$STATE/jupyter/ipython"
+# The locations a library picks for itself go inside this folder too: the
+# temporary directory (macOS sets a per-user one under /var/folders), the XDG
+# base directories, matplotlib's and numba's caches and the Metal pipeline
+# archive. THE LIST EXISTS ONCE, in the binaries
+# (datamodel::app::TREE_ENV_DIRS), which apply it to themselves; the server
+# prints it with every directory created, so a variable added there reaches
+# this launcher, and the Jupyter server it starts, with no edit here.
+TREE_SERVER="$ROOT/target/release/ppf-cts-server"
+TREE_ENV="$("$TREE_SERVER" --tree-env)" || die \
+    "could not set up the folders this program keeps inside itself" \
+    "  $ROOT/cache/ppf-cts" \
+    "This program keeps its state inside its own folder, so it needs that" \
+    "folder to be writable and to have room."
+while IFS='=' read -r name value; do
+    [ -n "$name" ] && export "$name=$value"
+done <<< "$TREE_ENV"
 if [ -n "${PPF_CTS_VENV:-}" ]; then
     export JUPYTER_PATH="$PPF_CTS_VENV/share/jupyter"
 else

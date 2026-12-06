@@ -256,6 +256,29 @@ pub fn terminate_solver() {
     utils::terminate_solver();
 }
 
+/// The live solvers that are not the run writing into `output_dir`, by pid:
+/// a run an earlier session left going, another project's, or one started
+/// elsewhere. The session's own solver is the one whose command line names
+/// `output_dir`, and only that one.
+#[pyfunction]
+pub fn other_solver_pids(output_dir: &str) -> Vec<u32> {
+    utils::other_solvers(std::path::Path::new(output_dir)).into_iter().map(|s| s.pid).collect()
+}
+
+/// Why a build of the session whose output is `output_dir` is refused, or
+/// None: a live process holds that output's liveness lock, either a run in
+/// progress or one that has ended and is still exiting (the reason says which).
+#[pyfunction]
+pub fn build_refusal(output_dir: &str) -> Option<String> {
+    ppf_cts_formats::status::build_refusal(std::path::Path::new(output_dir))
+}
+
+/// Terminate the solvers among `pids`; how many were signalled.
+#[pyfunction]
+pub fn terminate_solver_pids(pids: Vec<u32>) -> usize {
+    utils::terminate_solver_pids(&pids)
+}
+
 #[pyfunction]
 pub fn is_fast_check() -> bool {
     utils::is_fast_check()
@@ -339,7 +362,7 @@ pub fn has_cli_or_ci_marker(frontend_dir: &str) -> bool {
 /// included). Mirrors `os.makedirs(..., exist_ok=True)`.
 #[pyfunction]
 pub fn make_dir(path: &str) -> PyResult<()> {
-    std::fs::create_dir_all(PathBuf::from(path))
+    ppf_cts_disk::create_dir_all(PathBuf::from(path))
         .map_err(|e| PyOSError::new_err(format!("create_dir_all({path}) failed: {e}")))
 }
 

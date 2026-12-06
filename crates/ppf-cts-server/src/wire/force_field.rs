@@ -73,7 +73,7 @@ async fn run_worker(request: &Value) -> Result<Value, String> {
         .and_then(|p| p.parent())
         .ok_or_else(|| format!("{} has no repository root", worker.display()))?
         .to_path_buf();
-    let (python, _) = python_executable();
+    let (python, _) = python_executable()?;
     let mut cmd = Command::new(&python);
     cmd.arg("-m")
         .arg("frontend._force_field_")

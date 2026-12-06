@@ -27,6 +27,9 @@
 //! underflow they turn on is twenty decades below the smallest fp32 subnormal,
 //! so it is zero on any fp32 hardware, gradual or flushing.
 
+// An integration test writes its own scratch directories (clippy.toml).
+#![allow(clippy::disallowed_methods)]
+
 use std::path::PathBuf;
 use std::process::Command;
 

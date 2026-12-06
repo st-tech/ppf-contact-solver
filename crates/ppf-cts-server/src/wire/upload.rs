@@ -5,9 +5,10 @@
 //
 // Atomic upload sub-handler. Handles the `upload_atomic` JSON
 // request: receive optional `data.pickle` + `param.pickle` payloads,
-// stage them under tempfile names, rename into place, then dispatch
-// `UploadLanded` so the engine can advance.
+// stage them under tempfile names, then rename them into place and
+// dispatch `UploadLanded` together, so the engine can advance.
 
+use ppf_cts_disk::PathExt as _;
 use std::collections::HashMap;
 
 use ppf_cts_core::events::Event;
@@ -16,11 +17,30 @@ use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use super::{json_u64, write_response, MAX_PAYLOAD_BYTES};
-use crate::engine::ServerEngine;
+use crate::engine::{LandRefused, ServerEngine};
 use crate::error::ServerError;
-use crate::executor::{dispatch_with_executor, EffectExecutor};
+use crate::executor::EffectExecutor;
 use crate::protocol::read_exact_n_chunked;
 use crate::upload;
+
+/// Stage the hashes of the payloads this upload carries; one that cannot be
+/// staged fails the upload.
+fn stage_hashes(
+    staged: &mut upload::Staged,
+    root: &std::path::Path,
+    has_data: bool,
+    data_hash: &str,
+    has_param: bool,
+    param_hash: &str,
+) -> std::io::Result<()> {
+    if has_data {
+        staged.data_hash(root, data_hash)?;
+    }
+    if has_param {
+        staged.param_hash(root, param_hash)?;
+    }
+    Ok(())
+}
 
 pub(super) async fn handle_upload_atomic<R, W>(
     reader: &mut R,
@@ -43,8 +63,10 @@ where
     // status round-trip.
     let _path = req.get("path").and_then(Value::as_str).unwrap_or("");
     let name = req.get("name").and_then(Value::as_str).unwrap_or("");
-    let data_size = json_u64(req.get("data_size"));
-    let param_size = json_u64(req.get("param_size"));
+    let (data_size, param_size) = match (json_u64(req, "data_size"), json_u64(req, "param_size")) {
+        (Ok(data), Ok(param)) => (data, param),
+        (Err(e), _) | (_, Err(e)) => return write_response(writer, &e.into_response()).await,
+    };
     let data_hash = req
         .get("data_hash")
         .and_then(Value::as_str)
@@ -60,6 +82,10 @@ where
         let resp = ServerError::BadRequest("Missing name".into()).into_response();
         return write_response(writer, &resp).await;
     }
+    let project_root = match crate::upload::make_root(name, engine.config()) {
+        Ok(root) => root,
+        Err(e) => return write_response(writer, &ServerError::BadRequest(e).into_response()).await,
+    };
     if data_size == 0 && param_size == 0 {
         let resp = ServerError::BadRequest(
             "upload_atomic requires at least one of data_size or param_size to be positive".into(),
@@ -83,15 +109,16 @@ where
         return write_response(writer, &resp).await;
     }
     if engine.state().build == ppf_cts_core::state::Build::Building {
-        let resp = ServerError::Conflict(
-            "Cannot upload while a build is in progress. Abort the build first, then retry the upload.".into(),
-        )
-        .into_response();
+        return write_response(writer, &building_response()).await;
+    }
+    // Another project while the selected one builds or runs: an upload sets
+    // the project context, which would move the server off the project
+    // whose build or run is in flight (see `ServerState::is_busy`).
+    if let Some(resp) = busy_with_another(engine, name) {
         return write_response(writer, &resp).await;
     }
 
-    let project_root = crate::upload::make_root(name, engine.config());
-    if let Err(e) = tokio::fs::create_dir_all(&project_root).await {
+    if let Err(e) = ppf_cts_disk::tokio::create_dir_all(&project_root).await {
         let resp = ServerError::Internal(format!(
             "create_dir_all({}): {}",
             project_root.display(),
@@ -107,83 +134,53 @@ where
     let data_tmp = project_root.join(format!("{DATA_PICKLE}.tmp.{stamp}"));
     let param_tmp = project_root.join(format!("{PARAM_PICKLE}.tmp.{stamp}"));
 
-    let mut data_tmp_exists = false;
-    let mut param_tmp_exists = false;
-
+    // The payload is staged beside its place while it streams in, and put in
+    // place only as the upload lands; dropped, the staging removes it.
+    let mut staged = upload::Staged::default();
     let result: std::io::Result<()> = async {
         if data_size > 0 {
             let payload = read_exact_n_chunked(reader, data_size as usize).await?;
-            tokio::fs::write(&data_tmp, &payload).await?;
-            data_tmp_exists = true;
+            staged.payload(data_tmp.clone(), data_final.clone());
+            ppf_cts_disk::tokio::write(&data_tmp, &payload).await?;
         }
         if param_size > 0 {
             let payload = read_exact_n_chunked(reader, param_size as usize).await?;
-            tokio::fs::write(&param_tmp, &payload).await?;
-            param_tmp_exists = true;
-        }
-        if data_tmp_exists {
-            tokio::fs::rename(&data_tmp, &data_final).await?;
-            data_tmp_exists = false;
-        }
-        if param_tmp_exists {
-            tokio::fs::rename(&param_tmp, &param_final).await?;
-            param_tmp_exists = false;
+            staged.payload(param_tmp.clone(), param_final.clone());
+            ppf_cts_disk::tokio::write(&param_tmp, &payload).await?;
         }
         Ok(())
     }
     .await;
-
-    // Cleanup any remaining tempfile on the failure path.
-    if data_tmp_exists {
-        let _ = tokio::fs::remove_file(&data_tmp).await;
-    }
-    if param_tmp_exists {
-        let _ = tokio::fs::remove_file(&param_tmp).await;
-    }
 
     if let Err(e) = result {
         let resp = ServerError::Internal(format!("upload_atomic transfer: {e}")).into_response();
         return write_response(writer, &resp).await;
     }
 
-    // Mint the upload id + write hashes (only the side that uploaded)
+    // Mint the upload id + stage hashes (only the side that uploaded)
     let upload_id = upload::new_upload_id();
-    if let Err(e) = upload::write_upload_id(&project_root, &upload_id) {
+    if let Err(e) = staged.upload_id(&project_root, &upload_id) {
         let resp = ServerError::Internal(format!("write_upload_id: {e}")).into_response();
         return write_response(writer, &resp).await;
     }
-    if data_size > 0 {
-        if let Err(e) = upload::write_data_hash(&project_root, &data_hash) {
-            log::warn!(target: "ppf::wire", "{upload_id}: write_data_hash: {e}");
-        }
-    }
-    if param_size > 0 {
-        if let Err(e) = upload::write_param_hash(&project_root, &param_hash) {
-            log::warn!(target: "ppf::wire", "{upload_id}: write_param_hash: {e}");
-        }
+    if let Err(e) = stage_hashes(&mut staged, &project_root, data_size > 0, &data_hash, param_size > 0, &param_hash) {
+        let resp = ServerError::Internal(format!("write_hash: {e}")).into_response();
+        return write_response(writer, &resp).await;
     }
 
-    let has_data = data_final.exists();
-    let has_param = param_final.exists();
+    // What is on disk once the staged files are in place.
+    let has_data = data_size > 0 || data_final.disk_exists();
+    let has_param = param_size > 0 || param_final.disk_exists();
 
     // Refresh project context so the engine knows about this upload.
-    engine.set_project_context(name, project_root.to_str().unwrap_or(""));
-
-    dispatch_with_executor(
-        engine,
-        executor,
-        Event::UploadLanded {
-            upload_id,
-            data_hash,
-            param_hash,
-            has_data,
-            has_param,
-        },
-    )
-    .await;
-
-    writer.write_all(b"OK\n").await?;
-    Ok(())
+    let landed = Event::UploadLanded {
+        upload_id,
+        data_hash,
+        param_hash,
+        has_data,
+        has_param,
+    };
+    land(writer, engine, executor, name, &project_root, landed, staged).await
 }
 
 /// Handle the `upload_notify` JSON request: the co-located addon
@@ -235,22 +232,27 @@ where
                 .into_response();
         return write_response(writer, &resp).await;
     }
+    let project_root = match crate::upload::make_root(name, engine.config()) {
+        Ok(root) => root,
+        Err(e) => return write_response(writer, &ServerError::BadRequest(e).into_response()).await,
+    };
     if engine.state().build == ppf_cts_core::state::Build::Building {
-        let resp = ServerError::Conflict(
-            "Cannot upload while a build is in progress. Abort the build first, then retry the upload.".into(),
-        )
-        .into_response();
+        return write_response(writer, &building_response()).await;
+    }
+    // Another project while the selected one builds or runs: an upload sets
+    // the project context, which would move the server off the project
+    // whose build or run is in flight (see `ServerState::is_busy`).
+    if let Some(resp) = busy_with_another(engine, name) {
         return write_response(writer, &resp).await;
     }
 
     // The addon wrote to the canonical root; resolve the same path the
     // streamed handler uses and confirm the pickles actually landed
     // before we advance engine state.
-    let project_root = crate::upload::make_root(name, engine.config());
     let data_final = project_root.join(DATA_PICKLE);
     let param_final = project_root.join(PARAM_PICKLE);
-    let has_data = data_final.exists();
-    let has_param = param_final.exists();
+    let has_data = data_final.disk_exists();
+    let has_param = param_final.disk_exists();
 
     if !has_data && !has_param {
         let resp = ServerError::BadRequest(format!(
@@ -264,36 +266,167 @@ where
     // Stamp the addon-supplied id + hashes next to the pickles so a
     // later disk reconcile (server restart, status round-trip) reads
     // back the same identity the streamed path would have written.
-    if let Err(e) = upload::write_upload_id(&project_root, &upload_id) {
+    let mut staged = upload::Staged::default();
+    if let Err(e) = staged.upload_id(&project_root, &upload_id) {
         let resp = ServerError::Internal(format!("write_upload_id: {e}")).into_response();
         return write_response(writer, &resp).await;
     }
-    if has_data {
-        if let Err(e) = upload::write_data_hash(&project_root, &data_hash) {
-            log::warn!(target: "ppf::wire", "{upload_id}: write_data_hash: {e}");
-        }
-    }
-    if has_param {
-        if let Err(e) = upload::write_param_hash(&project_root, &param_hash) {
-            log::warn!(target: "ppf::wire", "{upload_id}: write_param_hash: {e}");
-        }
+    if let Err(e) = stage_hashes(&mut staged, &project_root, has_data, &data_hash, has_param, &param_hash) {
+        let resp = ServerError::Internal(format!("write_hash: {e}")).into_response();
+        return write_response(writer, &resp).await;
     }
 
-    engine.set_project_context(name, project_root.to_str().unwrap_or(""));
+    let landed = Event::UploadLanded {
+        upload_id,
+        data_hash,
+        param_hash,
+        has_data,
+        has_param,
+    };
+    land(writer, engine, executor, name, &project_root, landed, staged).await
+}
 
-    dispatch_with_executor(
-        engine,
-        executor,
-        Event::UploadLanded {
-            upload_id,
-            data_hash,
-            param_hash,
-            has_data,
-            has_param,
-        },
-    )
-    .await;
+/// Land an upload whose files are `staged` ([`ServerEngine::land_upload`]),
+/// carry out what it asks for, and answer.
+async fn land<W>(
+    writer: &mut W,
+    engine: &ServerEngine,
+    executor: &dyn EffectExecutor,
+    name: &str,
+    project_root: &std::path::Path,
+    landed: Event,
+    mut staged: upload::Staged,
+) -> std::io::Result<()>
+where
+    W: AsyncWriteExt + Unpin,
+{
+    let root = project_root.to_str().unwrap_or("");
+    staged.supersede_build(project_root);
+    match engine.land_upload(name, root, landed, || staged.commit()) {
+        Ok(effects) => {
+            for fx in effects {
+                executor.execute(fx, engine).await;
+            }
+        }
+        Err(LandRefused::Busy(busy)) => return write_response(writer, &busy_response(name, &busy)).await,
+        Err(LandRefused::Building) => return write_response(writer, &building_response()).await,
+        Err(LandRefused::Commit(e)) => {
+            let resp = ServerError::Internal(format!("upload commit: {e}")).into_response();
+            return write_response(writer, &resp).await;
+        }
+    }
 
     writer.write_all(b"OK\n").await?;
     Ok(())
+}
+
+/// The refusal for an upload naming another project while the selected one
+/// builds or runs, or None when the upload may proceed. Checked before the
+/// payload streams in, and again as it lands ([`ServerEngine::land_upload`]),
+/// since a build or run can start meanwhile.
+fn busy_with_another(engine: &ServerEngine, name: &str) -> Option<Value> {
+    let s = engine.state();
+    (s.is_busy() && s.name != name).then(|| busy_response(name, &s.name))
+}
+
+/// The refusal for an upload while a build runs. Checked before the payload
+/// streams in, and again as it lands ([`ServerEngine::land_upload`]).
+fn building_response() -> Value {
+    ServerError::Conflict(
+        "Cannot upload while a build is in progress. Abort the build first, then retry the upload.".into(),
+    )
+    .into_response()
+}
+
+fn busy_response(name: &str, busy: &str) -> Value {
+    ServerError::Conflict(format!(
+        "Cannot upload project '{name}' while the server is busy with project '{busy}'. \
+         Wait for its build or run to end, then retry the upload."
+    ))
+    .into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ppf_cts_core::state::Build;
+    use std::path::Path;
+
+    fn request(name: &str, data: &[u8], param: &[u8]) -> HashMap<String, Value> {
+        serde_json::from_value(serde_json::json!({
+            "name": name,
+            "data_size": data.len(),
+            "param_size": param.len(),
+            "data_hash": format!("d-{}", String::from_utf8_lossy(data)),
+            "param_hash": format!("p-{}", String::from_utf8_lossy(param)),
+        }))
+        .unwrap()
+    }
+
+    async fn upload(engine: &ServerEngine, name: &str, data: &[u8], param: &[u8]) -> String {
+        let mut reader = std::io::Cursor::new([data, param].concat());
+        let mut out = Vec::new();
+        let exec = crate::executor::DefaultExecutor::new();
+        handle_upload_atomic(&mut reader, &mut out, engine, &exec, &request(name, data, param))
+            .await
+            .unwrap();
+        String::from_utf8(out).unwrap()
+    }
+
+    fn files(root: &Path) -> Vec<String> {
+        let mut names: Vec<String> = ppf_cts_disk::read_dir(root)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    // Project p's payload "old" is uploaded. A second upload of p, "new",
+    // passes the build check and streams in; meanwhile another client's
+    // build of p starts, over "old". The new payload must not land under the
+    // build: its files would change while the build reads them, and the
+    // build's Built would be reported under the new upload's id and hashes,
+    // as current, for an app made from the old payload or from a mix.
+    #[tokio::test]
+    async fn an_upload_does_not_land_under_a_build_started_while_it_streamed() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = crate::EngineConfig {
+            data_root: Some(dir.path().to_path_buf()),
+            ..Default::default()
+        };
+        let engine = ServerEngine::new(config);
+        assert_eq!(upload(&engine, "p", b"old", b"old").await, "OK\n");
+        let root = dir.path().join("p");
+        let before = engine.state();
+        let on_disk = files(&root);
+
+        let (mut client, mut server) = tokio::io::duplex(4);
+        let streaming = {
+            let engine = engine.clone();
+            tokio::spawn(async move {
+                let mut out = Vec::new();
+                let exec = crate::executor::DefaultExecutor::new();
+                let req = request("p", b"new-data", b"new");
+                handle_upload_atomic(&mut server, &mut out, &engine, &exec, &req).await.unwrap();
+                String::from_utf8(out).unwrap()
+            })
+        };
+        // Past its four-byte buffer, the payload is taken only by the
+        // handler, which has made its checks by then.
+        client.write_all(b"new-").await.unwrap();
+        client.write_all(b"data").await.unwrap();
+        engine.dispatch(Event::BuildRequested { preserve_output: false });
+        assert_eq!(engine.state().build, Build::Building);
+        client.write_all(b"new").await.unwrap();
+        let answer = streaming.await.unwrap();
+
+        assert!(answer.contains("build is in progress"), "{answer}");
+        let s = engine.state();
+        assert_eq!(s.build, Build::Building);
+        assert_eq!((s.upload_id, s.data_hash, s.param_hash), (before.upload_id, before.data_hash, before.param_hash));
+        assert_eq!(ppf_cts_disk::read(root.join(DATA_PICKLE)).unwrap(), b"old", "the build's payload changed under it");
+        assert_eq!(ppf_cts_disk::read(root.join(PARAM_PICKLE)).unwrap(), b"old");
+        assert_eq!(files(&root), on_disk, "the refused upload left files behind");
+    }
 }

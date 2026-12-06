@@ -28,7 +28,7 @@ fn home_path_buf() -> Option<PathBuf> {
     // On Linux/macOS the Python source uses `os.path.expanduser('~')`
     // which reads `HOME`. On Windows the cache + data branches both
     // use a base_dir-relative path, so HOME is not consulted.
-    std::env::var_os("HOME").map(PathBuf::from)
+    core_app::home_dir()
 }
 
 /// Mirror `App.get_data_dirpath`. Reads `{base_dir}/.git/branch_name.txt`
@@ -87,6 +87,42 @@ pub fn clear_cache_dir(cache_dir: &str) -> PyResult<()> {
         .map_err(|e| PyOSError::new_err(e.to_string()))
 }
 
+/// Whether `base_dir` is a packaged tree that keeps its own state.
+#[pyfunction]
+#[pyo3(signature = (base_dir))]
+pub fn is_selfcontained(base_dir: &str) -> bool {
+    core_app::is_selfcontained(Path::new(base_dir))
+}
+
+/// The value each variable through which a library picks a location of its own
+/// takes in a process of the packaged tree at `base_dir`, given this process's
+/// environment: a value inside the tree is kept, any other is replaced by the
+/// tree's own directory, which exists on return. Raises `OSError` when the
+/// tree cannot hold them.
+#[pyfunction]
+#[pyo3(signature = (base_dir))]
+pub fn resolve_tree_env(base_dir: &str) -> PyResult<Vec<(String, String)>> {
+    // bundle-paths: allow -- reads the variables the guard then overrides
+    core_app::resolve_tree_env(Path::new(base_dir), |name| std::env::var_os(name))
+        .map(|pairs| {
+            pairs
+                .into_iter()
+                .map(|(name, path)| (name.to_string(), path.to_string_lossy().into_owned()))
+                .collect()
+        })
+        .map_err(PyOSError::new_err)
+}
+
+/// `path` resolved, when it lies inside the packaged tree at `base_dir`.
+/// Raises `PermissionError` naming both otherwise.
+#[pyfunction]
+#[pyo3(signature = (base_dir, path, what))]
+pub fn confine_to_tree(base_dir: &str, path: &str, what: &str) -> PyResult<String> {
+    core_app::confine_to_tree(Path::new(base_dir), Path::new(path), what)
+        .map(|p| p.to_string_lossy().into_owned())
+        .map_err(|e| pyo3::exceptions::PyPermissionError::new_err(e.to_string()))
+}
+
 /// Build the native CBOR map payload that `App.save` writes.
 /// Mirrors `App._to_cbor_dict`: top-level inspectable metadata
 /// (`name`, `root`, `asset_names`) plus the opaque `pickle_blob`.
@@ -117,6 +153,9 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(app_pickle_path, m)?)?;
     m.add_function(wrap_pyfunction!(recover_session_path, m)?)?;
     m.add_function(wrap_pyfunction!(clear_cache_dir, m)?)?;
+    m.add_function(wrap_pyfunction!(is_selfcontained, m)?)?;
+    m.add_function(wrap_pyfunction!(resolve_tree_env, m)?)?;
+    m.add_function(wrap_pyfunction!(confine_to_tree, m)?)?;
     m.add_function(wrap_pyfunction!(app_to_cbor_dict, m)?)?;
     Ok(())
 }

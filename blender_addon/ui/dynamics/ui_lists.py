@@ -6,7 +6,7 @@ import bpy  # pyright: ignore
 
 from bpy.types import UIList  # pyright: ignore
 
-from bpy.app.translations import pgettext_iface as iface_, pgettext_tip as tip_
+from bpy.app.translations import pgettext_iface as iface_
 
 from ...models.groups import GROUP_TYPE_ICONS
 from ..state import decode_vertex_group_identifier
@@ -298,13 +298,9 @@ class SOLVER_UL_CheckpointFrames(bpy.types.UIList):
 
     def draw_item(self, context, layout, data, item, icon, active_data, active_property, index):
         if self.layout_type in {"DEFAULT", "COMPACT"}:
-            # item.frame is the remote 0-based checkpoint index (kept raw for
-            # the solver's --load on resume). Display it as the Blender 1-based
-            # frame so it matches "Last Saved" in Scene Info.
-            from ..main_panel import remote_frame_to_blender
-            layout.label(
-                text=iface_("Frame {frame}").format(frame=remote_frame_to_blender(item.frame)), icon="KEYFRAME"
-            )
+            # item.frame is already the Blender frame the checkpoint saved,
+            # the number Save Checkpoints and "Last Saved" use.
+            layout.label(text=iface_("Frame {frame}").format(frame=item.frame), icon="KEYFRAME")
         elif self.layout_type == "GRID":
             layout.alignment = "CENTER"
             layout.label(text="", icon="KEYFRAME")

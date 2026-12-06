@@ -106,14 +106,9 @@ def remove_merge_pair(object_a: str, object_b: str) -> dict[str, Any]:
         _, uuid_b = _resolve_writable(object_b)
 
         # Check existence by UUID, not name; rename-safe.
+        from ..models.collection_utils import find_merge_pair_index
         state = get_addon_data(bpy.context.scene).state
-        found = False
-        for pair in state.merge_pairs:
-            if (pair.object_a_uuid == uuid_a and pair.object_b_uuid == uuid_b) or \
-               (pair.object_a_uuid == uuid_b and pair.object_b_uuid == uuid_a):
-                found = True
-                break
-        if not found:
+        if find_merge_pair_index(state.merge_pairs, uuid_a, uuid_b) < 0:
             raise MutationError(
                 f"no merge pair exists between '{object_a}' and '{object_b}'"
             )
@@ -287,12 +282,10 @@ def create_pin(group_uuid: str, object_name: str, vertex_group_name: str) -> dic
 def _raw_add_merge_pair(object_a: str, uuid_a: str, object_b: str, uuid_b: str) -> None:
     import bpy  # pyright: ignore
     from ..models.groups import get_addon_data
+    from ..models.collection_utils import find_merge_pair_index
     state = get_addon_data(bpy.context.scene).state
-    for pair in state.merge_pairs:
-        if (pair.object_a_uuid == uuid_a and pair.object_b_uuid == uuid_b) or (
-            pair.object_a_uuid == uuid_b and pair.object_b_uuid == uuid_a
-        ):
-            return
+    if find_merge_pair_index(state.merge_pairs, uuid_a, uuid_b) >= 0:
+        return
     item = state.merge_pairs.add()
     item.object_a = object_a
     item.object_b = object_b
@@ -306,21 +299,16 @@ def _raw_add_merge_pair(object_a: str, uuid_a: str, object_b: str, uuid_b: str) 
 def _raw_remove_merge_pair(object_a: str, uuid_a: str, object_b: str, uuid_b: str) -> None:
     import bpy  # pyright: ignore
     from ..models.groups import get_addon_data
-    from ..models.collection_utils import safe_update_index
+    from ..models.collection_utils import find_merge_pair_index, safe_update_index
     state = get_addon_data(bpy.context.scene).state
-    # Compare by UUID so the match is rename-safe.
-    for i in range(len(state.merge_pairs)):
-        pair = state.merge_pairs[i]
-        if (pair.object_a_uuid == uuid_a and pair.object_b_uuid == uuid_b) or (
-            pair.object_a_uuid == uuid_b and pair.object_b_uuid == uuid_a
-        ):
-            state.merge_pairs.remove(i)
-            state.merge_pairs_index = safe_update_index(
-                state.merge_pairs_index, len(state.merge_pairs)
-            )
-            from ..ui.dynamics.overlay import apply_object_overlays
-            apply_object_overlays()
-            return
+    i = find_merge_pair_index(state.merge_pairs, uuid_a, uuid_b)
+    if i >= 0:
+        state.merge_pairs.remove(i)
+        state.merge_pairs_index = safe_update_index(
+            state.merge_pairs_index, len(state.merge_pairs)
+        )
+        from ..ui.dynamics.overlay import apply_object_overlays
+        apply_object_overlays()
 
 
 def _raw_clear_merge_pairs() -> None:

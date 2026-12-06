@@ -46,6 +46,9 @@
 // the seam is on this link line. Without it the whole file is absent, which is
 // what keeps `cargo test` on a machine with no such library green rather than
 // red for a missing artifact.
+// An integration test writes its own scratch directories (clippy.toml).
+#![allow(clippy::disallowed_methods)]
+
 #![cfg(abi_backend_linked)]
 
 use std::sync::OnceLock;

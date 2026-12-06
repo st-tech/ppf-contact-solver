@@ -7,7 +7,7 @@ import os
 import bpy  # pyright: ignore
 
 from bpy.types import Panel  # pyright: ignore
-from bpy.app.translations import pgettext_iface as iface_, pgettext_tip as tip_
+from bpy.app.translations import pgettext_iface as iface_
 
 from ...core.utils import get_category_name
 from ...core.hair_curves import pin_is_weighted as _hair_pin_weighted
@@ -28,23 +28,33 @@ from ...models.material_locks import is_locked, lock_name
 from ...models.material_maps import pin_tracks_rest_shape, wants_anisotropic_bending
 
 
-# Cache `os.path.isfile(bpy.path.abspath(path))` per unique path string.
-# The panel draw consults this up to 3 paths per group per redraw (scene /
-# pin / material profile). We never invalidate — the profile operators
-# write to disk and set the path property, and a miss here only delays the
-# "profile is present" UI state by one redraw which any user-triggered
-# event will flush anyway.
-_profile_path_cache: dict[str, bool] = {}
-
-
 def _profile_path_exists(path: str) -> bool:
-    if not path:
-        return False
-    cached = _profile_path_cache.get(path)
-    if cached is None:
-        cached = os.path.isfile(bpy.path.abspath(path))
-        _profile_path_cache[path] = cached
-    return cached
+    # Asked on every redraw rather than remembered: Save creates the file at
+    # a path the row has already been drawn for, and a file can be deleted or
+    # created outside Blender, so a remembered answer goes stale. A stat opens
+    # no file, so it costs no antivirus scan.
+    return bool(path) and os.path.isfile(bpy.path.abspath(path))
+
+
+def _draw_profile_row(row, owner, kind, prefix, group_index=None):
+    """Draw a profile row for *owner*'s ``<kind>_profile_path``: the profile
+    dropdown with Open, Clear, Reload and Save when the file exists, else Open
+    Profile and Save. The operators are ``<prefix>.<verb>_<kind>_profile``;
+    each is pointed at *group_index* when one is given."""
+    def button(verb, **kw):
+        op = row.operator(f"{prefix}.{verb}_{kind}_profile", **kw)
+        if group_index is not None:
+            op.group_index = group_index
+
+    if _profile_path_exists(getattr(owner, f"{kind}_profile_path")):
+        row.prop(owner, f"{kind}_profile_selection", text="Profile")
+        button("open", text="", icon="FILEBROWSER")
+        button("clear", text="", icon="X")
+        button("reload", text="", icon="FILE_REFRESH")
+        button("save", text="", icon="FILE_TICK")
+    else:
+        button("open", text="Open Profile", icon="FILEBROWSER")
+        button("save", text="", icon="FILE_TICK")
 
 
 def _draw_velocity_keyframes(
@@ -1024,18 +1034,34 @@ def _draw_tetrahedralizer(param_box, group, actual_index):
             sub.prop(assigned, f"ftetwild_{field}")
 
 
-# Per-mesh cache: mesh.as_pointer() -> (topology_key, has_loose_edge).
-# topology_key is (n_verts, n_edges, n_polys, n_loops); any add/remove/merge
-# that matters to loose-edge detection changes at least one count.
-# Runs inside DYNAMICS_PT_Groups.draw() — redraws fire on every mouse move.
+# Per-mesh cache: mesh.session_uid -> (counts, has_loose_edge), where counts
+# is (n_verts, n_edges, n_polys, n_loops). Runs inside
+# DYNAMICS_PT_Groups.draw(), and redraws fire on every mouse move.
+#
+# Equal counts do not mean equal topology: filling a hole and deleting a face
+# elsewhere in one Edit Mode session leaves all four counts as they were while
+# turning the deleted face's border edges loose. So an entry is also dropped
+# whenever the depsgraph reports a geometry update of its mesh
+# (``_drop_stitch_cache_on_geometry_update``), which every topology edit
+# raises. The session id, unlike the address, is never handed to another mesh
+# after this one is freed.
 _stitch_cache: dict[int, tuple[tuple[int, int, int, int], bool]] = {}
+
+
+@bpy.app.handlers.persistent
+def _drop_stitch_cache_on_geometry_update(scene, depsgraph):
+    if not _stitch_cache:
+        return
+    for update in depsgraph.updates:
+        if update.is_updated_geometry and isinstance(update.id, bpy.types.Mesh):
+            _stitch_cache.pop(update.id.original.session_uid, None)
 
 
 def _mesh_has_loose_edge(mesh) -> bool:
     """Return True if `mesh` has any edge not referenced by a polygon loop.
 
     Result is cached per-mesh and invalidated whenever vertex/edge/poly/loop
-    counts change.
+    counts change or the mesh's geometry is updated.
     """
     import numpy as np
     n_verts = len(mesh.vertices)
@@ -1043,8 +1069,8 @@ def _mesh_has_loose_edge(mesh) -> bool:
     n_polys = len(mesh.polygons)
     n_loops = len(mesh.loops)
     key = (n_verts, n_edges, n_polys, n_loops)
-    ptr = mesh.as_pointer()
-    cached = _stitch_cache.get(ptr)
+    uid = mesh.session_uid
+    cached = _stitch_cache.get(uid)
     if cached is not None and cached[0] == key:
         return cached[1]
 
@@ -1059,7 +1085,7 @@ def _mesh_has_loose_edge(mesh) -> bool:
         hits[loop_edges] = 1
         has = bool(int(hits.sum()) < n_edges)
 
-    _stitch_cache[ptr] = (key, has)
+    _stitch_cache[uid] = (key, has)
     return has
 
 
@@ -1164,7 +1190,7 @@ def _draw_bend_reference(layout, group, actual_index):
             label = iface_("Missing: {name}").format(name=assigned.bend_ref_name or assigned.bend_ref_uuid[:8])
             icon = "ERROR"
         else:
-            label, icon = "No reference set: Transfer refuses this object", "ERROR"
+            label, icon = iface_("No reference set: Transfer refuses this object"), "ERROR"
 
         pick_row = ref_box.row(align=True)
         pick_row.label(text=label, icon=icon)
@@ -1174,6 +1200,46 @@ def _draw_bend_reference(layout, group, actual_index):
         clr = pick_row.operator("object.clear_bend_reference", text="", icon="X")
         clr.group_index = actual_index
         clr.object_uuid = assigned.uuid
+
+
+def _draw_rest_shape(layout, group):
+    """Draw the per-object elastic rest shape: a pulldown of the group's
+    objects and the selected object's Rest Shape source, with the status of a
+    shape-key mix and the refusals the Transfer applies to it.
+
+    Read from declarations only (``shape_key_mix_animated``), never by
+    stepping the timeline, since this runs in ``draw``.
+    """
+    from ...core.utils import shape_key_mix_animated, validate_bend_shape_key_mix
+    from ...core.uuid_registry import get_object_by_uuid
+
+    layout.label(text="Rest Shape (per object):")
+    layout.prop(group, "rest_shape_object_selection", text="")
+    assigned = get_assigned_by_selection_uuid(group, "rest_shape_object_selection")
+    if assigned is None:
+        layout.label(text="No objects in this group", icon="INFO")
+        return
+    layout.prop(assigned, "rest_shape_source", text="Source")
+    if assigned.rest_shape_source != "SHAPE_KEY_MIX":
+        return
+    obj = get_object_by_uuid(assigned.uuid) if assigned.uuid else None
+    ok, msg = validate_bend_shape_key_mix(obj)
+    if not ok:
+        layout.label(text=msg, icon="ERROR")
+        return
+    if group.object_type == "SHELL" and group.enable_strain_limit:
+        layout.label(text="Strain Limit is on: Transfer refuses this", icon="ERROR")
+        return
+    if group.enable_plasticity:
+        layout.label(text="Plasticity is on: Transfer refuses this", icon="ERROR")
+        return
+    if shape_key_mix_animated(obj):
+        layout.label(text="Mix is animated: the rest shape follows it", icon="ACTION")
+    else:
+        layout.label(
+            text="Mix is not animated: the rest shape is the current mix",
+            icon="SHAPEKEY_DATA",
+        )
 
 
 def _draw_bend_reference_shape_key_mix(layout, group, assigned):
@@ -1295,27 +1361,7 @@ class MAIN_PT_SceneConfiguration(Panel):
 
         # Scene param profile
         profile_row = layout.row(align=True)
-        if _profile_path_exists(params.scene_profile_path):
-            profile_row.prop(params, "scene_profile_selection", text="Profile")
-            profile_row.operator(
-                "scene.open_scene_profile", text="", icon="FILEBROWSER"
-            )
-            profile_row.operator(
-                "scene.clear_scene_profile", text="", icon="X"
-            )
-            profile_row.operator(
-                "scene.reload_scene_profile", text="", icon="FILE_REFRESH"
-            )
-            profile_row.operator(
-                "scene.save_scene_profile", text="", icon="FILE_TICK"
-            )
-        else:
-            profile_row.operator(
-                "scene.open_scene_profile", text="Open Profile", icon="FILEBROWSER"
-            )
-            profile_row.operator(
-                "scene.save_scene_profile", text="", icon="FILE_TICK"
-            )
+        _draw_profile_row(profile_row, params, "scene", "scene")
 
         # Always name the rate the solver will actually run at. The FPS field
         # keeps its last value while the scene override is on, so showing the
@@ -1675,14 +1721,14 @@ class DYNAMICS_PT_Groups(Panel):
                     from ...core.pc2 import has_mesh_cache
                     _sel_obj = _resolve(group.assigned_objects[group.assigned_objects_index])
                     has_anim = _sel_obj is not None and has_mesh_cache(_sel_obj)
-                from .bake_ops import is_bake_running as _is_bake_running
-                _bake_active = _is_bake_running()
+                # The bake operators' polls grey these while a bake or a
+                # capture runs.
                 col = row.column()
-                col.enabled = has_anim and not _bake_active
+                col.enabled = has_anim
                 bake_op = col.operator("object.bake_animation", icon="ACTION")
                 bake_op.group_index = actual_index
                 col = row.column()
-                col.enabled = has_anim and not _bake_active
+                col.enabled = has_anim
                 bake_frame_op = col.operator("object.bake_single_frame", icon="KEYFRAME")
                 bake_frame_op.group_index = actual_index
 
@@ -1692,18 +1738,14 @@ class DYNAMICS_PT_Groups(Panel):
                 # geometry nodes, drivers). Always renders for STATIC so
                 # the user can see the controls exist; per-button
                 # ``enabled`` flags grey them out when the preconditions
-                # aren't met (no selection, not deforming, no cache, or
-                # a job is already in flight).
+                # aren't met (no selection, not deforming, no cache), and
+                # each operator's poll does while a job is in flight.
                 if group.object_type == "STATIC":
                     from .static_deform_ops import (
-                        is_capture_running as _is_capture_running,
                         object_deformation_frame_count as _df_count,
                         object_has_deformation_cache as _has_df,
                         object_needs_deformation_capture as _needs_df,
                         static_capture_hint as _static_capture_hint,
-                    )
-                    from .pin_capture_ops import (
-                        is_pin_capture_running as _is_pin_capture_running,
                     )
                     from ...core.uuid_registry import resolve_assigned as _resolve_sd
                     _sd_obj = (
@@ -1711,8 +1753,6 @@ class DYNAMICS_PT_Groups(Panel):
                         if has_selection
                         else None
                     )
-                    _capture_active = _is_capture_running()
-                    _pin_capture_active = _is_pin_capture_running()
                     _deforms = (
                         _sd_obj is not None
                         and _needs_df(_sd_obj, context)
@@ -1720,19 +1760,14 @@ class DYNAMICS_PT_Groups(Panel):
                     _has_cache = _sd_obj is not None and _has_df(_sd_obj)
                     row = box.row()
                     col = row.column()
-                    col.enabled = (
-                        _deforms
-                        and not _capture_active
-                        and not _pin_capture_active
-                        and not _bake_active
-                    )
+                    col.enabled = _deforms
                     cap_op = col.operator(
                         "object.capture_static_deformation",
                         icon="REC",
                     )
                     cap_op.group_index = actual_index
                     col = row.column()
-                    col.enabled = _has_cache and not _capture_active
+                    col.enabled = _has_cache
                     clr_op = col.operator(
                         "object.clear_static_deformation",
                         icon="X",
@@ -1744,13 +1779,13 @@ class DYNAMICS_PT_Groups(Panel):
                             text=iface_("Deform cache: {count} frame(s)").format(count=n),
                             icon="FILE_CACHE",
                         )
-                    elif _static_capture_hint(_sd_obj, context) is not None:
+                    elif (_hint := _static_capture_hint(_sd_obj, context)) is not None:
                         # Capture stays available for any motion it can
                         # record, but only a mesh that changes SHAPE needs one
                         # to encode; say which case this object is, or a
                         # greyed-out or optional button reads as broken.
                         box.label(
-                            text=_static_capture_hint(_sd_obj, context),
+                            text=_hint,
                             icon="INFO",
                         )
                     elif not has_selection:
@@ -1921,7 +1956,6 @@ class DYNAMICS_PT_Groups(Panel):
                         # label below reports the live reason for the
                         # current enabled state.
                         from .pin_capture_ops import (
-                            is_pin_capture_running as _is_pin_capture_running,
                             pin_captured_frame_count as _pin_cap_count,
                             pin_has_captured_anim as _pin_has_cap,
                             pin_object_supports_capture as _pin_supports_cap,
@@ -1940,13 +1974,9 @@ class DYNAMICS_PT_Groups(Panel):
                             _pin_obj is not None and _pin_obj.type == "CURVES"
                         )
                         _pin_has_cache = _pin_has_cap(pin_item)
-                        _pin_capture_active = _is_pin_capture_running()
                         row = col.row(align=True)
                         sub = row.column()
-                        sub.enabled = (
-                            _pin_can_capture
-                            and not _pin_capture_active
-                        )
+                        sub.enabled = _pin_can_capture
                         cap_op = sub.operator(
                             "object.capture_pin_deformation",
                             icon="REC",
@@ -1954,9 +1984,7 @@ class DYNAMICS_PT_Groups(Panel):
                         cap_op.group_index = actual_index
                         cap_op.pin_index = pin_idx
                         sub = row.column()
-                        sub.enabled = (
-                            _pin_has_cache and not _pin_capture_active
-                        )
+                        sub.enabled = _pin_has_cache
                         clr_op = sub.operator(
                             "object.clear_pin_deformation",
                             icon="X",
@@ -2130,37 +2158,7 @@ class DYNAMICS_PT_Groups(Panel):
                         op.group_index = actual_index
                         # Pin operations profile
                         pin_prof_row = col.row(align=True)
-                        if _profile_path_exists(group.pin_profile_path):
-                            pin_prof_row.prop(
-                                group, "pin_profile_selection", text="Profile"
-                            )
-                            op = pin_prof_row.operator(
-                                "object.open_pin_profile", text="", icon="FILEBROWSER"
-                            )
-                            op.group_index = actual_index
-                            op = pin_prof_row.operator(
-                                "object.clear_pin_profile", text="", icon="X"
-                            )
-                            op.group_index = actual_index
-                            op = pin_prof_row.operator(
-                                "object.reload_pin_profile", text="", icon="FILE_REFRESH"
-                            )
-                            op.group_index = actual_index
-                            op = pin_prof_row.operator(
-                                "object.save_pin_profile", text="", icon="FILE_TICK"
-                            )
-                            op.group_index = actual_index
-                        else:
-                            op = pin_prof_row.operator(
-                                "object.open_pin_profile",
-                                text="Open Profile",
-                                icon="FILEBROWSER",
-                            )
-                            op.group_index = actual_index
-                            op = pin_prof_row.operator(
-                                "object.save_pin_profile", text="", icon="FILE_TICK"
-                            )
-                            op.group_index = actual_index
+                        _draw_profile_row(pin_prof_row, group, "pin", "object", actual_index)
                         col.template_list(
                             "OBJECT_UL_PinOperationsList", "",
                             pin_item, "operations",
@@ -2312,37 +2310,7 @@ class DYNAMICS_PT_Groups(Panel):
                     )
                 # Material param profile
                 mat_profile_row = param_box.row(align=True)
-                if _profile_path_exists(group.material_profile_path):
-                    mat_profile_row.prop(
-                        group, "material_profile_selection", text="Profile"
-                    )
-                    op = mat_profile_row.operator(
-                        "object.open_material_profile", text="", icon="FILEBROWSER"
-                    )
-                    op.group_index = actual_index
-                    op = mat_profile_row.operator(
-                        "object.clear_material_profile", text="", icon="X"
-                    )
-                    op.group_index = actual_index
-                    op = mat_profile_row.operator(
-                        "object.reload_material_profile", text="", icon="FILE_REFRESH"
-                    )
-                    op.group_index = actual_index
-                    op = mat_profile_row.operator(
-                        "object.save_material_profile", text="", icon="FILE_TICK"
-                    )
-                    op.group_index = actual_index
-                else:
-                    op = mat_profile_row.operator(
-                        "object.open_material_profile",
-                        text="Open Profile",
-                        icon="FILEBROWSER",
-                    )
-                    op.group_index = actual_index
-                    op = mat_profile_row.operator(
-                        "object.save_material_profile", text="", icon="FILE_TICK"
-                    )
-                    op.group_index = actual_index
+                _draw_profile_row(mat_profile_row, group, "material", "object", actual_index)
                 if group.show_parameters:
                     if group.object_type == "SOLID":
                         param_box.prop(group, "solid_model")
@@ -2367,6 +2335,12 @@ class DYNAMICS_PT_Groups(Panel):
                         if group.enable_plasticity:
                             _material_prop(plast_box, group, "plasticity")
                             _material_prop(plast_box, group, "plasticity_threshold")
+                        skin_box = param_box.box()
+                        skin_box.prop(group, "enable_skin")
+                        if group.enable_skin:
+                            _material_prop(skin_box, group, "skin_young_modulus")
+                            _material_prop(skin_box, group, "skin_poisson_ratio")
+                        _draw_rest_shape(param_box.box(), group)
                         _draw_velocity_keyframes(param_box, group, actual_index, show_angular=True)
                         _draw_lock_translation(param_box, group, actual_index)
                         _draw_tetrahedralizer(param_box, group, actual_index)
@@ -2431,6 +2405,7 @@ class DYNAMICS_PT_Groups(Panel):
                         if group.enable_plasticity:
                             _material_prop(plast_box, group, "plasticity")
                             _material_prop(plast_box, group, "plasticity_threshold")
+                        _draw_rest_shape(param_box.box(), group)
                         _draw_shell_bend_rest(param_box.box(), group, actual_index)
                         _draw_velocity_keyframes(param_box, group, actual_index, show_angular=True)
                         _draw_lock_translation(param_box, group, actual_index)
@@ -2765,11 +2740,26 @@ classes = (
 )
 
 
+def _remove_stitch_cache_handler():
+    # By name, so a copy left by an earlier generation of this module after a
+    # reload goes too.
+    handlers = bpy.app.handlers.depsgraph_update_post
+    for h in list(handlers):
+        if getattr(h, "__name__", "") == "_drop_stitch_cache_on_geometry_update":
+            handlers.remove(h)
+
+
 def register():
     for cls in classes:
         bpy.utils.register_class(cls)
+    _remove_stitch_cache_handler()
+    bpy.app.handlers.depsgraph_update_post.append(
+        _drop_stitch_cache_on_geometry_update
+    )
 
 
 def unregister():
+    _remove_stitch_cache_handler()
+    _stitch_cache.clear()
     for cls in reversed(classes):
         bpy.utils.unregister_class(cls)

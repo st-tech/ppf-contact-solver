@@ -17,6 +17,8 @@ from ...core.utils import redraw_all_areas
 from ...models import force_field_targets as targets
 from ...models.enum_props import EnumProperty, dynamic_enum_items
 from ...models.groups import get_addon_data, iterate_active_object_groups
+from .utils import unregister_classes
+from ...core.availability import refuse_when_unavailable
 
 SCRIPT_TEMPLATE = '''import math
 
@@ -104,6 +106,7 @@ class SCENE_OT_ForceFieldBuiltins(Operator):
                     grid.label(text=what)
 
 
+@refuse_when_unavailable
 class SOLVER_OT_ForceFieldCheck(AsyncOperator):
     """Compile the force field script on the connected server and report any
     error with its line, without transferring the scene"""
@@ -281,5 +284,4 @@ def register():
 
 
 def unregister():
-    for cls in reversed(classes):
-        bpy.utils.unregister_class(cls)
+    unregister_classes(classes)

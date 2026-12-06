@@ -1,0 +1,145 @@
+# File: capacity.yml
+# Code: Claude Code
+# Review: Ryoichi Ando (ryoichi.ando@zozo.com)
+# License: Apache v2.0
+#
+# THE EC2 CAPACITY OF A RUN: reserved before its first job, released after its
+# last. Every workflow that launches EC2 instances calls this twice:
+#
+#   capacity:          reserve its plan (scripts/aws/capacity.py says how a
+#                      plan is written); a refusal fails the run here, before
+#                      any instance is launched. Every job that launches
+#                      `needs:` it, reads CAPACITY for its instance, and gates
+#                      on GROUPS rather than restating which instances run.
+#   capacity-release:  `if: always()`, after every other job, with release:
+#                      true. Cancels whatever reservation of the run is still
+#                      open and terminates every instance tagged with the run's
+#                      id, on success, failure or cancellation alike, then asks
+#                      AWS again and fails if either is left. The jobs' own
+#                      cleanups terminate by the id they recorded, which a job
+#                      cancelled mid-launch never got to record.
+#
+# A workflow another one calls (full-deploy.yml) gets the caller's CAPACITY as
+# `capacity` and passes it through here unchanged; its own release job is
+# then skipped, since the reservations are the caller's to release.
+
+name: AWS capacity
+
+on:
+  workflow_call:
+    inputs:
+      region:
+        type: string
+        required: true
+      extra_regions:
+        description: "The run's other regions, space separated: where a plan's @region books, and what every cleanup sweeps besides `region`"
+        type: string
+        required: false
+        default: ''
+      plan:
+        description: "This workflow's plan"
+        type: string
+        required: false
+        default: ''
+      workflows:
+        description: 'Reserve these workflow files'' plans instead (a caller of them)'
+        type: string
+        required: false
+        default: ''
+      inputs:
+        description: "The calling workflow's inputs, as JSON (toJSON(inputs))"
+        type: string
+        required: false
+        default: '{}'
+      capacity:
+        description: 'CAPACITY a calling workflow reserved already: passed through'
+        type: string
+        required: false
+        default: ''
+      release:
+        description: "Cancel the run's open reservations instead"
+        type: boolean
+        required: false
+        default: false
+    outputs:
+      CAPACITY:
+        description: 'key -> group, type, platform, reservation'
+        value: ${{ jobs.capacity.outputs.CAPACITY }}
+      GROUPS:
+        description: 'group -> instance count, for the jobs'' if:'
+        value: ${{ jobs.capacity.outputs.GROUPS }}
+
+permissions:
+  contents: read
+
+jobs:
+  capacity:
+    name: ${{ inputs.release && 'Cancel every capacity reservation and instance of this run' || 'Reserve EC2 capacity' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      id-token: write
+      contents: read
+    outputs:
+      CAPACITY: ${{ steps.capacity.outputs.CAPACITY }}
+      GROUPS: ${{ steps.capacity.outputs.GROUPS }}
+    env:
+      AWS_REGION: ${{ inputs.region }}
+      EXTRA_REGIONS: ${{ inputs.extra_regions }}
+      CAPACITY_PY: .github/workflows/scripts/aws/capacity.py
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Configure AWS credentials via OIDC
+        if: ${{ inputs.capacity == '' }}
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          role-duration-seconds: 3600
+
+      - name: ${{ inputs.release && 'Cancel, then confirm none is left' || 'Reserve' }}
+        id: capacity
+        env:
+          PLAN: ${{ inputs.plan }}
+          WORKFLOWS: ${{ inputs.workflows }}
+          INPUTS: ${{ inputs.inputs }}
+          GIVEN: ${{ inputs.capacity }}
+          RELEASE: ${{ inputs.release }}
+        run: |
+          set -euo pipefail
+          if [ "$RELEASE" = "true" ]; then
+            python3 "$CAPACITY_PY" sweep --instances
+            exit 0
+          fi
+          if [ -n "$GIVEN" ]; then
+            echo "Reserved by the calling workflow; passed through."
+            CAPACITY="$GIVEN"
+          elif [ -n "$WORKFLOWS" ]; then
+            # Reading the workflow files takes PyYAML.
+            python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --user --break-system-packages --quiet pyyaml
+            # shellcheck disable=SC2086 # one file name per word
+            CAPACITY=$(python3 "$CAPACITY_PY" reserve --inputs "$INPUTS" \
+              --workflows $(printf '.github/workflows/%s ' $WORKFLOWS))
+          else
+            CAPACITY=$(python3 "$CAPACITY_PY" reserve --inputs "$INPUTS" --plan "$PLAN")
+          fi
+          # One line each, as GITHUB_OUTPUT takes them (a caller's toJSON is
+          # pretty-printed). Not GROUPS in the shell: bash ignores assignments
+          # to its own GROUPS array.
+          CAPACITY=$(jq -c . <<<"$CAPACITY")
+          COUNTS=$(jq -c '[.[] | .group? // empty] | group_by(.) | map({(.[0]): length}) | add // {}' <<<"$CAPACITY")
+          echo "CAPACITY=$CAPACITY" >> "$GITHUB_OUTPUT"
+          echo "GROUPS=$COUNTS" >> "$GITHUB_OUTPUT"
+          {
+            echo "### EC2 capacity"
+            jq -r 'to_entries[] | if (.value | has("type")) then [.key] + [.value] else (.key as $f | .value | to_entries[] | [$f + ": " + .key, .value]) end
+                   | "- \(.[0]): \(.[1].type) (\(.[1].platform)) \(.[1].reservation // "")"' <<<"$CAPACITY"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # The script cancels what it made when it fails, and this asks AWS again
+      # in case that cleanup itself was cut short (a cancelled run, a lost
+      # runner); a reservation left open costs as much as an idle instance.
+      - name: Cancel what this job reserved, if it did not finish
+        if: ${{ (failure() || cancelled()) && !inputs.release && inputs.capacity == '' }}
+        run: python3 "$CAPACITY_PY" sweep

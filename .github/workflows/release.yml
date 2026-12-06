@@ -80,7 +80,7 @@ on:
         description: 'Operating systems to build and publish'
         required: true
         type: choice
-        default: 'All'
+        default: &target 'All'
         options:
           - All
           - Windows
@@ -91,7 +91,7 @@ on:
         description: 'Dry run (build and verify only, no release)'
         required: true
         type: boolean
-        default: true
+        default: &dry_run true
       # MINUTES A TEST RUN WAITS BEFORE PUBLISHING, so a commit can be pushed
       # to the branch meanwhile and the publish then runs from a commit that
       # is no longer the branch head, which is the state every real run is in
@@ -102,7 +102,7 @@ on:
       hold_before_publish:
         description: 'Test only: minutes to wait before publishing (push a commit meanwhile to probe a non-head publish)'
         required: true
-        default: '0'
+        default: &hold_before_publish '0'
         type: choice
         options:
           - '0'
@@ -111,11 +111,35 @@ on:
         description: 'Build Release Add-on After Success (run the extension release when the build succeeds)'
         required: true
         type: boolean
-        default: false
+        default: &run_extension_release false
+      instance_type:
+        description: 'EC2 instance type for the GPU verifications (Linux x86_64 and Windows)'
+        required: true
+        default: &instance_type 'g4dn.2xlarge'
+        type: choice
+        options:
+          - g6.2xlarge
+          - g6e.2xlarge
+          - g4dn.2xlarge
       region:
         description: 'AWS Region for the GPU verifications'
         required: true
-        default: 'ap-northeast-1'
+        default: &region 'us-east-2'
+        type: choice
+        options:
+          - us-east-1
+          - us-east-2
+          - ap-northeast-1
+          - ap-northeast-3
+          - ap-northeast-2
+      arm64_region:
+        # The aarch64 GPU verification needs a g5g (Graviton with an NVIDIA
+        # T4G), the only arm64 GPU type, which some regions do not offer in
+        # the CI network's zones (us-east-2 has none). That one job, and its
+        # reservation, run here; everything else stays in `region`.
+        description: 'AWS Region for the aarch64 GPU verification (a g5g)'
+        required: true
+        default: &arm64_region 'ap-northeast-1'
         type: choice
         options:
           - us-east-1
@@ -127,22 +151,147 @@ on:
         description: 'Example notebooks run on the Linux x86_64 GPU, space separated; all for the whole suite, none to skip'
         required: true
         type: string
-        default: 'all'
+        default: &cuda_scenes 'all'
       cpu_scenes:
         description: 'Example notebooks run on the CPU in the glibc 2.28 container, for x86_64 and aarch64; none to skip'
         required: true
         type: string
-        default: 'drape'
+        default: &cpu_scenes 'drape'
       cuda_scenes_arm64:
         description: 'Example notebooks run on the aarch64 instance''s T4G, space separated; all for the whole suite, none to skip'
         required: true
         type: string
-        default: 'drape'
+        default: &cuda_scenes_arm64 'drape'
+  # Full Deploy (full-deploy.yml) calls this workflow as one of its stages,
+  # with these inputs; each default is the dispatch input's (`*name`).
+  workflow_call:
+    inputs:
+      target:
+        type: string
+        required: false
+        default: *target
+      dry_run:
+        type: boolean
+        required: false
+        default: *dry_run
+      hold_before_publish:
+        type: string
+        required: false
+        default: *hold_before_publish
+      run_extension_release:
+        type: boolean
+        required: false
+        default: *run_extension_release
+      instance_type:
+        type: string
+        required: false
+        default: *instance_type
+      region:
+        type: string
+        required: false
+        default: *region
+      arm64_region:
+        type: string
+        required: false
+        default: *arm64_region
+      cuda_scenes:
+        type: string
+        required: false
+        default: *cuda_scenes
+      cpu_scenes:
+        type: string
+        required: false
+        default: *cpu_scenes
+      cuda_scenes_arm64:
+        type: string
+        required: false
+        default: *cuda_scenes_arm64
+      capacity:
+        description: 'The EC2 capacity a caller reserved for this run (capacity.yml); empty: reserve it here'
+        type: string
+        required: false
+        default: ''
+    outputs:
+      VERSION:
+        description: 'The version this run stamped, which names its bundles'
+        value: ${{ jobs.version.outputs.VERSION }}
+
+env:
+  CAPACITY_PY: .github/workflows/scripts/aws/capacity.py
+  # The release steps shared with full-deploy.yml.
+  RELEASE_SCRIPTS: .github/workflows/scripts/release
+  # Selectable because the toolchain this build downloads is served by a
+  # CDN whose copies are not equally good: an MSVC .cab that failed its
+  # manifest hash twice in us-east-2 verified clean from ap-northeast-1,
+  # so the region can be the difference between a build and a dead run. The
+  # default is us-east-2 all the same, as every CI workflow's is now: it has
+  # had capacity in its CI zones when Tokyo's one zone had none. If that
+  # MSVC download fails again, run in ap-northeast-1. (The Windows build is
+  # the one that needs it.)
+  AWS_REGION: ${{ inputs.region }}
+  # glibc 2.28, the floor the Linux bundles are built on and verified against.
+  BUILD_IMAGE: almalinux:8.10
+  FLOOR_IMAGE: almalinux:8.10
+  # The oldest NVIDIA driver branch the Linux verifications install.
+  DRIVER_MIN_BRANCH: 580
+  TUNNEL: .github/workflows/scripts/linux/tunnel.sh
+  CPU_SCENES: ${{ inputs.cpu_scenes }}
 
 permissions:
   contents: read
 
 jobs:
+  # Every EC2 instance this workflow launches, reserved before any job runs
+  # (capacity.yml; scripts/aws/capacity.py describes the plan).
+  capacity:
+    name: Reserve EC2 capacity
+    uses: ./.github/workflows/capacity.yml
+    permissions:
+      id-token: write
+      contents: read
+    secrets: inherit
+    with:
+      region: ${{ inputs.region }}
+      extra_regions: ${{ inputs.arm64_region }}
+      inputs: ${{ toJSON(inputs) }}
+      capacity: ${{ inputs.capacity }}
+      plan: |
+        # key  type  platform  count  [conditions]
+        # Two instances per platform, sized for what each does. The builds
+        # need the CUDA and ROCm toolkits and cores, not a GPU: nothing in the
+        # build or bundle scripts opens a device (the GPU-related gates are
+        # static: `dumpbin /dependents`, and `--backend` reads a string out of
+        # the loaded library), so they run on compute instances with eight
+        # times the cores of a g6e.2xlarge. The verifications are the GPU half,
+        # on the instance_type input, which defaults to the T4 (g4dn.2xlarge):
+        # what they check is that the bundle runs with only the NVIDIA driver,
+        # and the T4 is the oldest architecture it ships (sm_75), on a type
+        # that has capacity where the L40S has none. An L40S runs the example
+        # notebooks of the Linux one faster. The arm64 one needs a g5g, the
+        # only arm64 GPU type.
+        linux-build         c7i.16xlarge  linux    1  target=All,Linux
+        linux-verify        $instance_type  linux    1  target=All,Linux
+        linux-arm64-verify  g5g.xlarge    linux    1  target=All,Linux  @$arm64_region
+        windows-build       c7i.16xlarge  windows  1  target=All,Windows
+        windows-verify      $instance_type  windows  1  target=All,Windows
+
+  # Beside the jobs: at the first failed job, release what is still reserved
+  # rather than at the end (capacity-watch.yml).
+  capacity-watch:
+    name: Watch EC2 capacity
+    needs: capacity
+    # A caller that reserved for this workflow watches it itself.
+    if: ${{ !inputs.capacity }}
+    uses: ./.github/workflows/capacity-watch.yml
+    permissions:
+      id-token: write
+      contents: read
+      actions: read
+    secrets: inherit
+    with:
+      region: ${{ inputs.region }}
+      extra_regions: ${{ inputs.arm64_region }}
+
   # ============================================================
   # THE STAMP EVERY ARCHIVE CARRIES, computed once. Every platform's jobs
   # take it from here, so all of one release's assets share one version and
@@ -214,36 +363,37 @@ jobs:
       # on a missing ref `gh api` exits 1 and writes the 404 body to STDOUT
       # even under --jq (measured on run 35078070344, which read that JSON as
       # a tag object id). A sha that is not forty hex digits is refused too.
+      - name: Checkout (for the release scripts)
+        if: inputs.dry_run != true
+        uses: actions/checkout@v5
+
+      # A NATIVE DISTRIBUTION WRITES ONLY INSIDE ITS OWN FOLDER, and this is
+      # the first of three guards on that, the one over the SOURCES: every
+      # expression in the server, the solver, the core, the Python bindings and
+      # the frontend that would resolve a location outside the tree (the home
+      # directory, the system temporary directory, the XDG directories) has to
+      # sit in the tree's one path resolver or carry a reviewed reason. It
+      # takes seconds, and every build job waits for this one, so a source that
+      # breaks the rule builds nothing. The self-test first plants one
+      # violation of each kind and requires each to be caught. The other two
+      # guards are the resolver's own refusal at run time and the sandboxed
+      # run of every fresh bundle below (bundle-confinement/run-confined.*).
+      - name: Checkout (for the bundle path scan, in a dry run)
+        if: inputs.dry_run == true
+        uses: actions/checkout@v5
+
+      - name: Check that no bundle process names a location outside its folder
+        run: |
+          set -euo pipefail
+          python3 .github/workflows/scripts/check-bundle-paths.py --self-test
+          python3 .github/workflows/scripts/check-bundle-paths.py
+
       - name: Create the version tag at the branch head
         if: inputs.dry_run != true
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.version.outputs.VERSION }}
-        run: |
-          set -euo pipefail
-          is_sha() { case "$1" in *[!0-9a-f]*|"") return 1 ;; esac; [ "${#1}" -eq 40 ]; }
-          if EXISTING=$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/$VERSION" \
-              --jq '.object.sha' 2>/dev/null); then
-            is_sha "$EXISTING" || { echo "ERROR: the ref lookup answered '$EXISTING', not a sha"; exit 1; }
-            if POINTS_AT=$(gh api "repos/${GITHUB_REPOSITORY}/git/tags/$EXISTING" \
-                --jq '.object.sha' 2>/dev/null); then
-              is_sha "$POINTS_AT" || { echo "ERROR: the tag object answered '$POINTS_AT', not a sha"; exit 1; }
-            else
-              POINTS_AT="$EXISTING"
-            fi
-            if [ "$POINTS_AT" = "$GITHUB_SHA" ]; then
-              echo "Tag $VERSION already exists at $GITHUB_SHA."
-            else
-              echo "ERROR: tag $VERSION already exists and names $POINTS_AT, not this run's $GITHUB_SHA."
-              echo "       Two commits cannot share one version. Re-dispatch to stamp a new one."
-              exit 1
-            fi
-          else
-            HEAD_NOW="$(gh api "repos/$GITHUB_REPOSITORY/branches/$GITHUB_REF_NAME" --jq .commit.sha || echo unknown)"
-            echo "creating tag $VERSION at $GITHUB_SHA ($GITHUB_REF_NAME is at $HEAD_NOW)"
-            gh api -X POST "repos/${GITHUB_REPOSITORY}/git/refs" \
-              -f ref="refs/tags/$VERSION" -f sha="$GITHUB_SHA" --jq '.ref + " -> " + .object.sha'
-          fi
+        run: bash "$RELEASE_SCRIPTS/tag.sh" create "$VERSION"
 
   # ============================================================
   # LINUX
@@ -258,7 +408,7 @@ jobs:
   # 35096146404): the three cargo builds alone took 12m14s + 18m34s + 5m09s
   # of a 47 minute job, and the verification job after it another 39, of
   # which 11 were the 645 MB archive crossing an ec2-instance-connect
-  # tunnel. Now a c7i.8xlarge (32 vCPU) builds while the g6e takes its
+  # tunnel. Now a c7i.8xlarge (32 vCPU) builds while the verifier takes its
   # driver, the builder pushes the archive to the verifier's private address
   # (the security group admits TCP 22, and one key pair serves both
   # instances), the verification runs detached through the same
@@ -267,8 +417,8 @@ jobs:
   # check overlaps it. The Windows x64 job has the same shape.
   build-linux:
     name: Build and Package Linux x86_64 (AlmaLinux 8)
-    if: ${{ inputs.target == 'All' || inputs.target == 'Linux' }}
-    needs: version
+    if: ${{ fromJSON(needs.capacity.outputs.GROUPS)['linux-build'] > 0 }}
+    needs: [capacity, version]
     runs-on: ubuntu-latest
     timeout-minutes: 240
     permissions:
@@ -278,18 +428,13 @@ jobs:
       run:
         shell: bash
     env:
-      AWS_REGION: ${{ inputs.region }}
+      CAPACITY: ${{ needs.capacity.outputs.CAPACITY }}
       VERSION: ${{ needs.version.outputs.VERSION }}
-      BUILD_IMAGE: almalinux:8.10
       # Where the checkout is mounted inside the container. bundle.sh searches
       # every shipped file for this path as text, so it has to be distinctive:
       # a path like /src occurs inside unrelated source paths and buries a hit.
       BUILD_MOUNT: /opt/ppf-release-build/ppf-contact-solver
-      BUILD_INSTANCE_TYPE: c7i.16xlarge
-      VERIFY_INSTANCE_TYPE: g6e.2xlarge
-      DRIVER_MIN_BRANCH: 580
       CUDA_SCENES: ${{ inputs.cuda_scenes }}
-      TUNNEL: .github/workflows/scripts/linux/tunnel.sh
     outputs:
       VERSION: ${{ steps.version.outputs.VERSION }}
       DRY_RUN: ${{ steps.version.outputs.DRY_RUN }}
@@ -404,13 +549,9 @@ jobs:
       - name: Launch the build instance
         run: |
           set -uo pipefail
-          INSTANCE_ID=""
-          for SUBNET in $SUBNET_IDS; do
-            if OUT=$(aws ec2 run-instances \
+          INSTANCE_ID=$(python3 "$CAPACITY_PY" launch linux-build "$SUBNET_IDS" -- \
                 --image-id "$AMI_ID" \
-                --instance-type "$BUILD_INSTANCE_TYPE" \
                 --key-name "$KEY_NAME" \
-                --subnet-id "$SUBNET" \
                 --security-group-ids "$SG_ID" \
                 --associate-public-ip-address \
                 --user-data file://.github/workflows/scripts/linux/user-data-build.sh \
@@ -418,22 +559,7 @@ jobs:
                 --tag-specifications \
                   "ResourceType=instance,Tags=[{Key=Name,Value=gpu-runner-linux-build-${VERSION}},{Key=ManagedBy,Value=GitHubActions},{Key=Purpose,Value=LinuxBundleBuild},{Key=Workflow,Value=${GITHUB_WORKFLOW}},{Key=RunId,Value=${GITHUB_RUN_ID}},{Key=Version,Value=${VERSION}}]" \
                   "ResourceType=volume,Tags=[{Key=Name,Value=gpu-runner-linux-build-${VERSION}-volume},{Key=ManagedBy,Value=GitHubActions},{Key=Purpose,Value=LinuxBundleBuild}]" \
-                --instance-initiated-shutdown-behavior terminate \
-                --query 'Instances[0].InstanceId' \
-                --region "$AWS_REGION" --output text 2>&1); then
-              INSTANCE_ID="$OUT"
-              break
-            fi
-            case "$OUT" in
-              *InsufficientInstanceCapacity* | *Unsupported*)
-                echo "No $BUILD_INSTANCE_TYPE capacity in one subnet; trying the next." ;;
-              *)
-                echo "$OUT"
-                echo "ERROR: run-instances failed for a reason other than capacity"
-                exit 1 ;;
-            esac
-          done
-          [ -n "$INSTANCE_ID" ] || { echo "ERROR: no subnet had $BUILD_INSTANCE_TYPE capacity"; exit 1; }
+                --instance-initiated-shutdown-behavior terminate) || exit 1
           echo "BUILD_INSTANCE_ID=$INSTANCE_ID" >> "$GITHUB_ENV"
           echo "build instance: $INSTANCE_ID"
           aws ec2 wait instance-running --instance-ids "$INSTANCE_ID" --region "$AWS_REGION"
@@ -441,13 +567,9 @@ jobs:
       - name: Launch the verification instance
         run: |
           set -uo pipefail
-          INSTANCE_ID=""
-          for SUBNET in $SUBNET_IDS; do
-            if OUT=$(aws ec2 run-instances \
+          INSTANCE_ID=$(python3 "$CAPACITY_PY" launch linux-verify "$SUBNET_IDS" -- \
                 --image-id "$AMI_ID" \
-                --instance-type "$VERIFY_INSTANCE_TYPE" \
                 --key-name "$KEY_NAME" \
-                --subnet-id "$SUBNET" \
                 --security-group-ids "$SG_ID" \
                 --associate-public-ip-address \
                 --user-data file://.github/workflows/scripts/linux/user-data-verify.sh \
@@ -455,22 +577,7 @@ jobs:
                 --tag-specifications \
                   "ResourceType=instance,Tags=[{Key=Name,Value=gpu-runner-linux-verify-${VERSION}},{Key=ManagedBy,Value=GitHubActions},{Key=Purpose,Value=LinuxBundleVerification},{Key=Workflow,Value=${GITHUB_WORKFLOW}},{Key=RunId,Value=${GITHUB_RUN_ID}},{Key=Version,Value=${VERSION}}]" \
                   "ResourceType=volume,Tags=[{Key=Name,Value=gpu-runner-linux-verify-${VERSION}-volume},{Key=ManagedBy,Value=GitHubActions},{Key=Purpose,Value=LinuxBundleVerification}]" \
-                --instance-initiated-shutdown-behavior terminate \
-                --query 'Instances[0].InstanceId' \
-                --region "$AWS_REGION" --output text 2>&1); then
-              INSTANCE_ID="$OUT"
-              break
-            fi
-            case "$OUT" in
-              *InsufficientInstanceCapacity* | *Unsupported*)
-                echo "No $VERIFY_INSTANCE_TYPE capacity in one subnet; trying the next." ;;
-              *)
-                echo "$OUT"
-                echo "ERROR: run-instances failed for a reason other than capacity"
-                exit 1 ;;
-            esac
-          done
-          [ -n "$INSTANCE_ID" ] || { echo "ERROR: no subnet had $VERIFY_INSTANCE_TYPE capacity"; exit 1; }
+                --instance-initiated-shutdown-behavior terminate) || exit 1
           echo "VERIFY_INSTANCE_ID=$INSTANCE_ID" >> "$GITHUB_ENV"
           echo "verification instance: $INSTANCE_ID"
           aws ec2 wait instance-running --instance-ids "$INSTANCE_ID" --region "$AWS_REGION"
@@ -692,8 +799,13 @@ jobs:
           set -euo pipefail
           . "$TUNNEL"
           trap close_tunnel EXIT
-          open_tunnel
-          from_remote "$ARCHIVE" .
+          # In three pieces over three tunnels, checked by SHA-256; one stream,
+          # as before, if that fails (fetch-parallel.sh says why).
+          if ! bash .github/workflows/scripts/fetch-parallel.sh linux ubuntu "$INSTANCE_ID" "$ARCHIVE" "$ARCHIVE" 3; then
+            echo "the download in pieces failed; fetching the archive whole"
+            open_tunnel
+            from_remote "$ARCHIVE" .
+          fi
           ls -lh "$ARCHIVE"
 
       - name: Re-authenticate AWS credentials
@@ -879,8 +991,6 @@ jobs:
     defaults:
       run:
         shell: bash
-    env:
-      BUILD_IMAGE: almalinux:8.10
     outputs:
       DIST_NAME: ${{ steps.name.outputs.DIST_NAME }}
       ARCHIVE: ${{ steps.archive.outputs.ARCHIVE }}
@@ -983,10 +1093,8 @@ jobs:
       run:
         shell: bash
     env:
-      FLOOR_IMAGE: almalinux:8.10
       DIST_NAME: ${{ needs.build-linux.outputs.DIST_NAME }}
       ARCHIVE: ${{ needs.build-linux.outputs.ARCHIVE }}
-      CPU_SCENES: ${{ inputs.cpu_scenes }}
     steps:
       # For verify-distribution.sh only; nothing is built here.
       - name: Checkout repository
@@ -1032,6 +1140,27 @@ jobs:
             "$FLOOR_IMAGE" bash /opt/verify-distribution.sh "/floor/$DIST_NAME" /floor/report \
               --cpu-scenes "$CPU_SCENES"
 
+      # THE BUNDLE WRITES NOTHING OUTSIDE ITS OWN FOLDER, ENFORCED BY THE
+      # KERNEL. The distribution's own server takes a scene upload, builds it
+      # through its Python build worker and runs a few solver frames, and the
+      # frontend API a notebook uses does the same with an export, all under a
+      # Landlock ruleset that denies every write outside the folder (and outside
+      # /dev and /proc), with HOME, TMPDIR and the XDG directories pointed at
+      # empty sentinels that must stay empty. A write outside fails at the call
+      # that made it, so this job fails and the release job, which needs it,
+      # publishes nothing. --require-sandbox makes a kernel without Landlock a
+      # failure rather than a sentinel-only pass. The launchers the archive
+      # ships are scanned for a location outside the folder as well.
+      - name: Run the distribution under a sandbox that denies writes outside it
+        run: |
+          set -euo pipefail
+          python3 .github/workflows/scripts/check-bundle-paths.py --dist "$RUNNER_TEMP/floor/$DIST_NAME"
+          docker run --rm \
+            -v "$RUNNER_TEMP/floor:/floor" \
+            -v "$GITHUB_WORKSPACE:/repo:ro" \
+            "$FLOOR_IMAGE" bash /repo/.github/workflows/scripts/bundle-confinement/run-confined.sh \
+              "/floor/$DIST_NAME" --require-sandbox
+
       - name: Upload the floor report
         if: always()
         continue-on-error: true
@@ -1051,10 +1180,8 @@ jobs:
       run:
         shell: bash
     env:
-      FLOOR_IMAGE: almalinux:8.10
       DIST_NAME: ${{ needs.build-linux-arm64.outputs.DIST_NAME }}
       ARCHIVE: ${{ needs.build-linux-arm64.outputs.ARCHIVE }}
-      CPU_SCENES: ${{ inputs.cpu_scenes }}
     steps:
       # For verify-distribution.sh only; nothing is built here.
       - name: Checkout repository
@@ -1097,6 +1224,27 @@ jobs:
             "$FLOOR_IMAGE" bash /opt/verify-distribution.sh "/floor/$DIST_NAME" /floor/report \
               --cpu-scenes "$CPU_SCENES"
 
+      # THE BUNDLE WRITES NOTHING OUTSIDE ITS OWN FOLDER, ENFORCED BY THE
+      # KERNEL. The distribution's own server takes a scene upload, builds it
+      # through its Python build worker and runs a few solver frames, and the
+      # frontend API a notebook uses does the same with an export, all under a
+      # Landlock ruleset that denies every write outside the folder (and outside
+      # /dev and /proc), with HOME, TMPDIR and the XDG directories pointed at
+      # empty sentinels that must stay empty. A write outside fails at the call
+      # that made it, so this job fails and the release job, which needs it,
+      # publishes nothing. --require-sandbox makes a kernel without Landlock a
+      # failure rather than a sentinel-only pass. The launchers the archive
+      # ships are scanned for a location outside the folder as well.
+      - name: Run the distribution under a sandbox that denies writes outside it
+        run: |
+          set -euo pipefail
+          python3 .github/workflows/scripts/check-bundle-paths.py --dist "$RUNNER_TEMP/floor/$DIST_NAME"
+          docker run --rm --platform linux/arm64 \
+            -v "$RUNNER_TEMP/floor:/floor" \
+            -v "$GITHUB_WORKSPACE:/repo:ro" \
+            "$FLOOR_IMAGE" bash /repo/.github/workflows/scripts/bundle-confinement/run-confined.sh \
+              "/floor/$DIST_NAME" --require-sandbox
+
       - name: Upload the floor report
         if: always()
         continue-on-error: true
@@ -1113,8 +1261,8 @@ jobs:
   # terminates only what that job launched.
   verify-linux-arm64:
     name: Verify aarch64 on a GPU instance with only the NVIDIA driver
-    if: ${{ inputs.target == 'All' || inputs.target == 'Linux' }}
-    needs: [version, build-linux-arm64]
+    if: ${{ fromJSON(needs.capacity.outputs.GROUPS)['linux-arm64-verify'] > 0 }}
+    needs: [capacity, version, build-linux-arm64]
     runs-on: ubuntu-latest
     timeout-minutes: 240
     permissions:
@@ -1124,14 +1272,14 @@ jobs:
       run:
         shell: bash
     env:
-      AWS_REGION: ${{ inputs.region }}
-      INSTANCE_TYPE: g5g.xlarge
-      DRIVER_MIN_BRANCH: 580
+      # Its own region: everything this job does in AWS (credentials, AMI,
+      # network, key pair, launch, cleanup) reads AWS_REGION.
+      AWS_REGION: ${{ inputs.arm64_region }}
+      CAPACITY: ${{ needs.capacity.outputs.CAPACITY }}
       DIST_NAME: ${{ needs.build-linux-arm64.outputs.DIST_NAME }}
       ARCHIVE: ${{ needs.build-linux-arm64.outputs.ARCHIVE }}
       VERSION: ${{ needs.version.outputs.VERSION }}
       CUDA_SCENES: ${{ inputs.cuda_scenes_arm64 }}
-      TUNNEL: .github/workflows/scripts/linux/tunnel.sh
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
@@ -1213,13 +1361,9 @@ jobs:
       - name: Launch the verification instance
         run: |
           set -uo pipefail
-          INSTANCE_ID=""
-          for SUBNET in $SUBNET_IDS; do
-            if OUT=$(aws ec2 run-instances \
+          INSTANCE_ID=$(python3 "$CAPACITY_PY" launch linux-arm64-verify "$SUBNET_IDS" -- \
                 --image-id "$AMI_ID" \
-                --instance-type "$INSTANCE_TYPE" \
                 --key-name "$KEY_NAME" \
-                --subnet-id "$SUBNET" \
                 --security-group-ids "$SG_ID" \
                 --associate-public-ip-address \
                 --user-data file://.github/workflows/scripts/linux/user-data-verify.sh \
@@ -1227,22 +1371,7 @@ jobs:
                 --tag-specifications \
                   "ResourceType=instance,Tags=[{Key=Name,Value=gpu-runner-linux-verify-arm64-${VERSION}},{Key=ManagedBy,Value=GitHubActions},{Key=Purpose,Value=LinuxArm64BundleVerification},{Key=Workflow,Value=${GITHUB_WORKFLOW}},{Key=RunId,Value=${GITHUB_RUN_ID}},{Key=Version,Value=${VERSION}}]" \
                   "ResourceType=volume,Tags=[{Key=Name,Value=gpu-runner-linux-verify-arm64-${VERSION}-volume},{Key=ManagedBy,Value=GitHubActions},{Key=Purpose,Value=LinuxArm64BundleVerification}]" \
-                --instance-initiated-shutdown-behavior terminate \
-                --query 'Instances[0].InstanceId' \
-                --region "$AWS_REGION" --output text 2>&1); then
-              INSTANCE_ID="$OUT"
-              break
-            fi
-            case "$OUT" in
-              *InsufficientInstanceCapacity* | *Unsupported*)
-                echo "No $INSTANCE_TYPE capacity in one subnet; trying the next." ;;
-              *)
-                echo "$OUT"
-                echo "ERROR: run-instances failed for a reason other than capacity"
-                exit 1 ;;
-            esac
-          done
-          [ -n "$INSTANCE_ID" ] || { echo "ERROR: no subnet had $INSTANCE_TYPE capacity"; exit 1; }
+                --instance-initiated-shutdown-behavior terminate) || exit 1
           echo "INSTANCE_ID=$INSTANCE_ID" >> "$GITHUB_ENV"
           echo "Instance: $INSTANCE_ID"
           aws ec2 wait instance-running --instance-ids "$INSTANCE_ID" --region "$AWS_REGION"
@@ -1406,8 +1535,8 @@ jobs:
   # ============================================================
   build-windows:
     name: Build and Release Windows Bundle
-    if: ${{ inputs.target == 'All' || inputs.target == 'Windows' }}
-    needs: version
+    if: ${{ fromJSON(needs.capacity.outputs.GROUPS)['windows-build'] > 0 }}
+    needs: [capacity, version]
     runs-on: ubuntu-latest
     # THE JOB IS TWO INSTANCES RUNNING SIDE BY SIDE: a compute instance that
     # builds and bundles, and a GPU instance, launched at the same time, that
@@ -1435,22 +1564,7 @@ jobs:
       contents: write
 
     env:
-      # Selectable because the toolchain this build downloads is served by a
-      # CDN whose copies are not equally good: an MSVC .cab that failed its
-      # manifest hash twice in us-east-2 verified clean from ap-northeast-1,
-      # so the region is the difference between a build and a dead run. That is
-      # also why the default is ap-northeast-1, which every workflow that
-      # launches an instance now shares; all three choices stay available.
-      AWS_REGION: ${{ inputs.region }}
-      # TWO INSTANCES, SIZED FOR WHAT EACH DOES. The build needs the CUDA and
-      # ROCm toolkits and cores, not a GPU: nothing in build.bat or bundle.bat
-      # opens a device (the one GPU-related gate is a static `dumpbin
-      # /dependents`, and `--backend` reads a string out of the loaded
-      # library), so it runs on a compute instance with eight times the cores
-      # of the g6e.2xlarge it used to share with the verification. The
-      # verification is the GPU half and stays on the g6e.
-      BUILD_INSTANCE_TYPE: c7i.16xlarge
-      VERIFY_INSTANCE_TYPE: g6e.2xlarge
+      CAPACITY: ${{ needs.capacity.outputs.CAPACITY }}
       WORKDIR: C:\ppf-contact-solver
       USER: Administrator
 
@@ -1470,7 +1584,6 @@ jobs:
           echo "Testing AWS authentication..."
           aws sts get-caller-identity
           echo "AWS Region: $AWS_REGION"
-          echo "Build instance type: $BUILD_INSTANCE_TYPE, verification instance type: $VERIFY_INSTANCE_TYPE"
           echo "Version: ${{ needs.version.outputs.VERSION }}"
 
       - name: Find Windows Server 2025 AMI
@@ -1583,17 +1696,9 @@ jobs:
         id: instance
         run: |
           echo "Launching Windows EC2 instance..."
-          # A subnet pins the availability zone, and a zone may not offer this
-          # instance type at all or may have no capacity for it right now, while
-          # another zone in the same VPC would take it. Try each subnet in turn, and
-          # report every refusal if none launches.
-          INSTANCE_ID=""
-          for SUBNET in ${{ steps.vpc.outputs.SUBNET_IDS }}; do
-            if INSTANCE_ID=$(aws ec2 run-instances \
+          INSTANCE_ID=$(python3 "$CAPACITY_PY" launch windows-build "${{ steps.vpc.outputs.SUBNET_IDS }}" -- \
               --image-id "${{ steps.ami.outputs.AMI_ID }}" \
-              --instance-type "$BUILD_INSTANCE_TYPE" \
               --key-name "${{ steps.keypair.outputs.KEY_NAME }}" \
-              --subnet-id "$SUBNET" \
               --security-group-ids "${{ steps.vpc.outputs.SG_ID }}" \
               --associate-public-ip-address \
               --user-data file:///tmp/user-data.ps1 \
@@ -1601,19 +1706,7 @@ jobs:
               --tag-specifications \
                 "ResourceType=instance,Tags=[{Key=Name,Value=gpu-runner-win-release-${{ needs.version.outputs.VERSION }}-${{ steps.ids.outputs.TIMESTAMP }}},{Key=ManagedBy,Value=GitHubActions},{Key=Purpose,Value=WindowsReleaseBuild},{Key=Workflow,Value=${{ github.workflow }}},{Key=RunId,Value=${{ github.run_id }}},{Key=Version,Value=${{ needs.version.outputs.VERSION }}}]" \
                 "ResourceType=volume,Tags=[{Key=Name,Value=gpu-runner-win-release-${{ needs.version.outputs.VERSION }}-${{ steps.ids.outputs.TIMESTAMP }}-volume},{Key=ManagedBy,Value=GitHubActions},{Key=Purpose,Value=WindowsReleaseBuild}]" \
-              --instance-initiated-shutdown-behavior terminate \
-              --query 'Instances[0].InstanceId' \
-              --region "$AWS_REGION" \
-              --output text 2>/tmp/run-instances.err); then
-              break
-            fi
-            cat /tmp/run-instances.err
-            INSTANCE_ID=""
-          done
-          if [ -z "$INSTANCE_ID" ]; then
-            echo "ERROR: no subnet in the VPC could launch the instance in $AWS_REGION"
-            exit 1
-          fi
+              --instance-initiated-shutdown-behavior terminate) || exit 1
           echo "INSTANCE_ID=$INSTANCE_ID" >> $GITHUB_OUTPUT
           echo "Instance launched: $INSTANCE_ID"
 
@@ -1664,17 +1757,9 @@ jobs:
           # Use standard SSH port 22 since we're using EICE tunnels
           sed "s/SSH_PORT_PLACEHOLDER/22/g" .github/workflows/scripts/win/user-data.ps1 > /tmp/verify-user-data.ps1
 
-          # A subnet pins the availability zone, and a zone may not offer this
-          # instance type at all or may have no capacity for it right now, while
-          # another zone in the same VPC would take it. Try each subnet in turn, and
-          # report every refusal if none launches.
-          INSTANCE_ID=""
-          for SUBNET in ${{ steps.vpc.outputs.SUBNET_IDS }}; do
-            if INSTANCE_ID=$(aws ec2 run-instances \
+          INSTANCE_ID=$(python3 "$CAPACITY_PY" launch windows-verify "${{ steps.vpc.outputs.SUBNET_IDS }}" -- \
               --image-id "${{ steps.ami.outputs.AMI_ID }}" \
-              --instance-type "$VERIFY_INSTANCE_TYPE" \
               --key-name "${{ steps.verify-keypair.outputs.KEY_NAME }}" \
-              --subnet-id "$SUBNET" \
               --security-group-ids "${{ steps.vpc.outputs.SG_ID }}" \
               --associate-public-ip-address \
               --user-data file:///tmp/verify-user-data.ps1 \
@@ -1682,19 +1767,7 @@ jobs:
               --tag-specifications \
                 "ResourceType=instance,Tags=[{Key=Name,Value=gpu-runner-win-verify-${{ needs.version.outputs.VERSION }}-${{ steps.verify-ids.outputs.TIMESTAMP }}},{Key=ManagedBy,Value=GitHubActions},{Key=Purpose,Value=WindowsBundleVerification},{Key=Workflow,Value=${{ github.workflow }}},{Key=RunId,Value=${{ github.run_id }}},{Key=Version,Value=${{ needs.version.outputs.VERSION }}}]" \
                 "ResourceType=volume,Tags=[{Key=Name,Value=gpu-runner-win-verify-${{ needs.version.outputs.VERSION }}-${{ steps.verify-ids.outputs.TIMESTAMP }}-volume},{Key=ManagedBy,Value=GitHubActions},{Key=Purpose,Value=WindowsBundleVerification}]" \
-              --instance-initiated-shutdown-behavior terminate \
-              --query 'Instances[0].InstanceId' \
-              --region "$AWS_REGION" \
-              --output text 2>/tmp/run-instances.err); then
-              break
-            fi
-            cat /tmp/run-instances.err
-            INSTANCE_ID=""
-          done
-          if [ -z "$INSTANCE_ID" ]; then
-            echo "ERROR: no subnet in the VPC could launch the instance in $AWS_REGION"
-            exit 1
-          fi
+              --instance-initiated-shutdown-behavior terminate) || exit 1
           echo "INSTANCE_ID=$INSTANCE_ID" >> $GITHUB_OUTPUT
           echo "Verification instance launched: $INSTANCE_ID"
 
@@ -2094,6 +2167,17 @@ jobs:
             scp -P 2223 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -i /tmp/verify-ec2key \
               ".github/workflows/scripts/win/$f.ps1" "Administrator@localhost:C:/${f//-/_}.ps1"
           done
+          # The harness run-verify.ps1 runs the distribution confined with
+          # (bundle-confinement/run-confined.ps1), and the scene it uploads.
+          ssh -p 2223 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+            -i /tmp/verify-ec2key Administrator@localhost \
+            "powershell -Command New-Item -ItemType Directory -Force -Path C:/confine/fixtures | Out-Null"
+          scp -P 2223 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -i /tmp/verify-ec2key \
+            .github/workflows/scripts/bundle-confinement/exercise.py \
+            .github/workflows/scripts/bundle-confinement/run-confined.ps1 "Administrator@localhost:C:/confine/"
+          scp -P 2223 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -i /tmp/verify-ec2key \
+            crates/ppf-cts-formats/tests/cbor_fixtures/scene.cbor \
+            crates/ppf-cts-formats/tests/cbor_fixtures/param.cbor "Administrator@localhost:C:/confine/fixtures/"
           ssh -p 2223 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
             -i /tmp/verify-ec2key Administrator@localhost \
             "powershell -ExecutionPolicy Bypass -File C:/launch_verify.ps1"
@@ -2107,16 +2191,23 @@ jobs:
         run: |
           echo "Downloading release archive..."
           VERSION="${{ needs.version.outputs.VERSION }}"
-          aws ec2-instance-connect open-tunnel \
-            --instance-id "${{ steps.instance.outputs.INSTANCE_ID }}" \
-            --local-port 2222 \
-            --region "$AWS_REGION" &
-          TUNNEL_PID=$!
-          sleep 3
-          scp -P 2222 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
-            -i /tmp/ec2key "Administrator@localhost:C:/ppf-contact-solver-${VERSION}-win64.zip" ./
-          kill $TUNNEL_PID 2>/dev/null || true
-          ls -lh "ppf-contact-solver-${VERSION}-win64.zip"
+          ZIP="ppf-contact-solver-${VERSION}-win64.zip"
+          # In three pieces over three tunnels, checked by SHA-256; one stream,
+          # as before, if that fails (fetch-parallel.sh says why).
+          if ! bash .github/workflows/scripts/fetch-parallel.sh windows Administrator \
+              "${{ steps.instance.outputs.INSTANCE_ID }}" "C:/$ZIP" "$ZIP" 3; then
+            echo "the download in pieces failed; fetching the archive whole"
+            aws ec2-instance-connect open-tunnel \
+              --instance-id "${{ steps.instance.outputs.INSTANCE_ID }}" \
+              --local-port 2222 \
+              --region "$AWS_REGION" &
+            TUNNEL_PID=$!
+            sleep 3
+            scp -P 2222 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+              -i /tmp/ec2key "Administrator@localhost:C:/$ZIP" ./
+            kill $TUNNEL_PID 2>/dev/null || true
+          fi
+          ls -lh "$ZIP"
       - name: Re-authenticate for build instance cleanup
         uses: aws-actions/configure-aws-credentials@v6
         with:
@@ -2361,8 +2452,6 @@ jobs:
           echo "## Release Build Summary"
           echo "- Version: ${{ needs.version.outputs.VERSION }}"
           echo "- Region: $AWS_REGION"
-          echo "- Build instance type: $BUILD_INSTANCE_TYPE"
-          echo "- Verification instance type: $VERIFY_INSTANCE_TYPE"
           echo "- Build Instance ID: ${{ steps.instance.outputs.INSTANCE_ID || 'Not launched' }}"
           echo "- Verification Instance ID: ${{ steps.verify-instance.outputs.INSTANCE_ID || 'Not launched' }}"
           echo ""
@@ -2444,6 +2533,25 @@ jobs:
           $unpacked = Join-Path $env:RUNNER_TEMP 'unpacked'
           Expand-Archive -Path "ppf-contact-solver-${{ matrix.suffix }}.zip" -DestinationPath $unpacked -Force
           & .github/workflows/scripts/win/smoke-distribution.ps1 -Dist $unpacked -Scenes drape
+          exit $LASTEXITCODE
+
+      # THE BUNDLE WRITES NOTHING OUTSIDE ITS OWN FOLDER, checked on a fresh
+      # unpack of the archive: its own server takes a scene upload, builds it
+      # and runs a few CPU solver frames, then the frontend API a notebook uses
+      # does the same with an export, with USERPROFILE, APPDATA, LOCALAPPDATA,
+      # TEMP, TMP and the XDG directories pointed at sentinel folders whose ACL
+      # denies this user every write, and the user's own TEMP, LOCALAPPDATA and
+      # APPDATA listed before and after. A write outside fails the run, and the
+      # release job, which needs this one, publishes nothing. The launchers the
+      # archive ships are scanned for a location outside the folder first.
+      - name: Run the distribution with every per-user location write-denied
+        shell: pwsh
+        run: |
+          $confined = Join-Path $env:RUNNER_TEMP 'confined'
+          Expand-Archive -Path "ppf-contact-solver-${{ matrix.suffix }}.zip" -DestinationPath $confined -Force
+          & "$confined\python\python.exe" -B .github/workflows/scripts/check-bundle-paths.py --dist $confined
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          & .github/workflows/scripts/bundle-confinement/run-confined.ps1 -Dist $confined -Backend cpu
           exit $LASTEXITCODE
 
       - name: Upload the archive for the publish job
@@ -3139,6 +3247,30 @@ jobs:
           fi
           echo "Every resolved path is inside the distribution, and HOME is untouched."
 
+      # THE SAME PROPERTY, ENFORCED RATHER THAN OBSERVED, AND BY A REAL RUN.
+      # The step above asks the resolvers; this one runs the distribution's own
+      # server (a scene upload, its Python build worker, a few frames of the
+      # CPU solver, since this runner has no Metal device) and then the
+      # frontend API a notebook uses, under sandbox-exec with a profile that
+      # denies every write outside the folder and /dev, with HOME, TMPDIR and
+      # the XDG directories pointed at empty sentinels that must stay empty.
+      # The harness comes from the repository, checked out beside the
+      # extracted archive, so the clean-runner check above still holds.
+      - name: Checkout the confinement harness
+        uses: actions/checkout@v5
+        with:
+          path: harness
+          sparse-checkout: |
+            .github/workflows/scripts
+            crates/ppf-cts-formats/tests/cbor_fixtures
+
+      - name: Run the distribution under a sandbox that denies writes outside it
+        run: |
+          set -euo pipefail
+          python3 harness/.github/workflows/scripts/check-bundle-paths.py --dist "extracted/$DIST_NAME"
+          bash harness/.github/workflows/scripts/bundle-confinement/run-confined.sh \
+            "extracted/$DIST_NAME" --require-sandbox
+
       - name: Verification summary
         run: |
           echo "## Distribution verification PASSED"
@@ -3286,51 +3418,11 @@ jobs:
       # exactly as each bundler writes them and only the labels are made
       # consistent, since a label is read rather than fetched.
       - name: Collect and label the assets
-        id: assets
-        run: |
-          set -euo pipefail
-          cd assets
-          # The ARM64 Windows archive is built with no version in its name,
-          # because the runner that builds it names it before the stamp is in
-          # scope. Give it the same shape as every other asset.
-          if [ -f "ppf-contact-solver-windows-arm64.zip" ]; then
-            mv "ppf-contact-solver-windows-arm64.zip" \
-               "ppf-contact-solver-${VERSION}-windows-arm64.zip"
-          fi
-          declare -A LABEL=(
-            ["linux-x86_64.tar.gz"]="Linux (x86_64, CPU, NVIDIA or AMD driver)"
-            ["linux-aarch64.tar.gz"]="Linux (aarch64, CPU or NVIDIA driver)"
-            ["win64.zip"]="Windows (x86_64, CPU, NVIDIA or AMD driver)"
-            ["windows-arm64.zip"]="Windows (aarch64, CPU)"
-            ["macos-arm64.zip"]="macOS (aarch64, CPU or Metal)"
-          )
-          ASSETS=()
-          for file in ppf-contact-solver-*; do
-            [ -f "$file" ] || continue
-            matched=""
-            for suffix in "${!LABEL[@]}"; do
-              case "$file" in
-                *"-${suffix}") matched="$suffix"; break ;;
-              esac
-            done
-            if [ -z "$matched" ]; then
-              echo "ERROR: $file matches no label row, so this release would"
-              echo "       carry an asset nobody can identify. Add a row to"
-              echo "       this step, or fix the name the bundler wrote."
-              exit 1
-            fi
-            ASSETS+=("$file#${LABEL[$matched]}")
-            echo "  $file"
-            echo "      ${LABEL[$matched]}"
-          done
-          if [ "${#ASSETS[@]}" -eq 0 ]; then
-            echo "ERROR: no archive was downloaded, so there is nothing to"
-            echo "       publish. Every selected platform's build must upload"
-            echo "       its bundle artifact."
-            exit 1
-          fi
-          printf '%s\n' "${ASSETS[@]}" > /tmp/ppf-assets.txt
-          echo "count=${#ASSETS[@]}" >> "$GITHUB_OUTPUT"
+        # All and Test build every platform, so all five must be there.
+        run: >-
+          bash "$RELEASE_SCRIPTS/bundles.sh" assets "$VERSION"
+          ${{ (inputs.target == 'All' || inputs.target == 'Test') && '--all' || '' }}
+          > /dev/null
 
       # THE TAG IS CREATED THROUGH THE REFS API, NOT BY `git push`. A push
       # carrying the GITHUB_TOKEN is a GitHub App push, and GitHub refuses one
@@ -3356,20 +3448,7 @@ jobs:
         if: env.DRY_RUN != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          is_sha() { case "$1" in *[!0-9a-f]*|"") return 1 ;; esac; [ "${#1}" -eq 40 ]; }
-          EXISTING=$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/$VERSION" --jq '.object.sha' 2>/dev/null) \
-            || { echo "ERROR: tag $VERSION does not exist; the version job creates it at the run's start"; exit 1; }
-          is_sha "$EXISTING" || { echo "ERROR: the ref lookup answered '$EXISTING', not a sha"; exit 1; }
-          if POINTS_AT=$(gh api "repos/${GITHUB_REPOSITORY}/git/tags/$EXISTING" --jq '.object.sha' 2>/dev/null); then
-            is_sha "$POINTS_AT" || { echo "ERROR: the tag object answered '$POINTS_AT', not a sha"; exit 1; }
-          else
-            POINTS_AT="$EXISTING"
-          fi
-          [ "$POINTS_AT" = "$GITHUB_SHA" ] \
-            || { echo "ERROR: tag $VERSION names $POINTS_AT, not this run's $GITHUB_SHA"; exit 1; }
-          echo "Tag $VERSION names $GITHUB_SHA."
+        run: bash "$RELEASE_SCRIPTS/tag.sh" confirm "$VERSION"
 
       # THE PROBE FOR A NON-HEAD PUBLISH (the input's comment records why):
       # a Test run waits here while a commit is pushed to the branch, and the
@@ -3392,68 +3471,7 @@ jobs:
         if: env.DRY_RUN != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          mapfile -t ASSETS < /tmp/ppf-assets.txt
-          cd assets
-          # THE RELEASE MAY ALREADY EXIST, the same-minute pair the tag step admits.
-          # `gh release create` refuses an existing tag, so the archives are
-          # ADDED to it. Not `--clobber`: it deletes the existing asset before
-          # uploading and its own help says a failed upload loses the original,
-          # so a duplicate asset name is a real conflict and fails loudly.
-          if gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            # THE RELEASE EXISTS, SO UPLOAD ONLY WHAT IT DOES NOT ALREADY CARRY.
-            # Two ways to arrive here. The same-minute pair the tag step admits,
-            # where the other run published some of these; and a RE-RUN of this
-            # job after a later step failed, where this job already published
-            # all of them. Uploading a name the release carries fails, so
-            # without this the re-run that the kept tag makes possible would
-            # stop on the first archive it had already uploaded.
-            #
-            # STILL NOT `--clobber`, which deletes the existing asset before
-            # uploading and, by its own help, loses the original if that upload
-            # fails. A present asset is left exactly as it is.
-            #
-            # A NAME THAT MATCHES WITH A DIFFERENT SIZE IS A REAL CONFLICT and
-            # is not skipped: the tag guard above pins this version to one
-            # commit, so an archive of the same name must be the same archive,
-            # and a size that disagrees means an assumption here is wrong.
-            # Uploading it fails loudly, which is what should happen.
-            mapfile -t PRESENT < <(
-              gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" \
-                --json assets \
-                --jq '.assets[] | select(.state == "uploaded") | "\(.name)\t\(.size)"'
-            )
-            MISSING=()
-            for asset in "${ASSETS[@]}"; do
-              name="$(basename "$asset")"
-              size="$(stat -c %s "$asset")"
-              skip=0
-              for row in "${PRESENT[@]}"; do
-                [ "$row" = "$name"$'\t'"$size" ] && { skip=1; break; }
-              done
-              if [ "$skip" = "1" ]; then
-                echo "Already published, left untouched: $name ($size bytes)"
-              else
-                MISSING+=("$asset")
-              fi
-            done
-            if [ "${#MISSING[@]}" -eq 0 ]; then
-              echo "Release $VERSION already carries every archive; nothing to upload."
-            else
-              echo "Release $VERSION exists; adding ${#MISSING[@]} archive(s) to it."
-              gh release upload "$VERSION" --repo "$GITHUB_REPOSITORY" "${MISSING[@]}"
-            fi
-          else
-            # The tag exists (the step above), so no --target: a target
-            # would ask the API to create the tag on a commit the branch may
-            # have moved past, which is the refusal the version job avoids.
-            gh release create "$VERSION" \
-              --repo "$GITHUB_REPOSITORY" \
-              --title "ZOZO's Contact Solver $VERSION" \
-              --generate-notes \
-              "${ASSETS[@]}"
-          fi
+        run: bash "$RELEASE_SCRIPTS/publish.sh" assets "$VERSION"
 
       # THE PUBLISHED RELEASE IS READ BACK, on a Test run, and must carry
       # exactly the five assets with exactly the labels the table assigns.
@@ -3467,13 +3485,9 @@ jobs:
           set -euo pipefail
           gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" \
             --json assets --jq '.assets[] | "\(.name)\t\(.label)"' | sort > /tmp/got.txt
-          {
-            printf 'ppf-contact-solver-%s-linux-aarch64.tar.gz\tLinux (aarch64, CPU or NVIDIA driver)\n' "$VERSION"
-            printf 'ppf-contact-solver-%s-linux-x86_64.tar.gz\tLinux (x86_64, CPU, NVIDIA or AMD driver)\n' "$VERSION"
-            printf 'ppf-contact-solver-%s-macos-arm64.zip\tmacOS (aarch64, CPU or Metal)\n' "$VERSION"
-            printf 'ppf-contact-solver-%s-win64.zip\tWindows (x86_64, CPU, NVIDIA or AMD driver)\n' "$VERSION"
-            printf 'ppf-contact-solver-%s-windows-arm64.zip\tWindows (aarch64, CPU)\n' "$VERSION"
-          } | sort > /tmp/want.txt
+          # What bundles.sh labels (all five, --all), as gh lists it.
+          bash "$RELEASE_SCRIPTS/bundles.sh" assets "$VERSION" --all \
+            | tr '#' '\t' | sort > /tmp/want.txt
           if ! diff -u /tmp/want.txt /tmp/got.txt; then
             echo "ERROR: the published release does not carry the five expected labeled assets"
             exit 1
@@ -3529,27 +3543,54 @@ jobs:
         uses: aws-actions/configure-aws-credentials@v6
         with:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
-          aws-region: ${{ inputs.region }}
+          aws-region: ${{ env.AWS_REGION }}
           role-duration-seconds: 3600
 
       - name: Terminate instances and delete key pairs tagged with this run
         env:
-          REGION: ${{ inputs.region }}
+          # The run's regions: the aarch64 GPU verification runs in its own.
+          REGIONS: ${{ inputs.region }} ${{ inputs.arm64_region }}
+          # This workflow's instances only, by the Purpose each launch tags,
+          # and its key pairs only, by their names. In a Full Deploy the
+          # other stages run beside this one under the same run id, and this
+          # job must not end their instances or take their keys mid-run.
+          PURPOSES: LinuxBundleBuild,LinuxBundleVerification,LinuxArm64BundleVerification,WindowsReleaseBuild,WindowsBundleVerification
         run: |
           set -uo pipefail
-          IDS=$(aws ec2 describe-instances \
-            --filters "Name=tag:RunId,Values=${{ github.run_id }}" "Name=tag:ManagedBy,Values=GitHubActions" \
-                      "Name=instance-state-name,Values=pending,running,stopping,stopped" \
-            --query 'Reservations[].Instances[].InstanceId' --region "$REGION" --output text | tr '\t' ' ')
-          if [ -n "$IDS" ]; then
-            echo "terminating: $IDS"
-            aws ec2 terminate-instances --instance-ids $IDS --region "$REGION" --output text
-          else
-            echo "no instance of run ${{ github.run_id }} is left."
-          fi
-          KEYS=$(aws ec2 describe-key-pairs --filters "Name=key-name,Values=*-${{ github.run_id }}" \
-            --query 'KeyPairs[].KeyName' --region "$REGION" --output text | tr '\t' ' ')
-          for k in $KEYS; do
-            echo "deleting key pair $k"
-            aws ec2 delete-key-pair --key-name "$k" --region "$REGION" || true
+          for REGION in $(printf '%s\n' $REGIONS | awk '!seen[$0]++'); do
+            IDS=$(aws ec2 describe-instances \
+              --filters "Name=tag:RunId,Values=${{ github.run_id }}" "Name=tag:ManagedBy,Values=GitHubActions" \
+                        "Name=tag:Purpose,Values=$PURPOSES" \
+                        "Name=instance-state-name,Values=pending,running,stopping,stopped" \
+              --query 'Reservations[].Instances[].InstanceId' --region "$REGION" --output text | tr '\t' ' ')
+            if [ -n "$IDS" ]; then
+              echo "terminating in $REGION: $IDS"
+              aws ec2 terminate-instances --instance-ids $IDS --region "$REGION" --output text
+            else
+              echo "no instance of run ${{ github.run_id }} is left in $REGION."
+            fi
+            KEYS=$(aws ec2 describe-key-pairs \
+              --filters "Name=key-name,Values=linux-release-*-${{ github.run_id }},win-release-*-${{ github.run_id }}" \
+              --query 'KeyPairs[].KeyName' --region "$REGION" --output text | tr '\t' ' ')
+            for k in $KEYS; do
+              echo "deleting key pair $k in $REGION"
+              aws ec2 delete-key-pair --key-name "$k" --region "$REGION" || true
+            done
           done
+
+  # After every job that launches, however the run went (passed, failed or
+  # cancelled): cancel any reservation still open, then confirm none is.
+  capacity-release:
+    name: Release EC2 capacity
+    needs: [capacity, build-linux, verify-linux-arm64, build-windows]
+    # A caller that reserved for this workflow releases it itself.
+    if: ${{ always() && !inputs.capacity }}
+    uses: ./.github/workflows/capacity.yml
+    permissions:
+      id-token: write
+      contents: read
+    secrets: inherit
+    with:
+      region: ${{ inputs.region }}
+      extra_regions: ${{ inputs.arm64_region }}
+      release: true

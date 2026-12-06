@@ -11,6 +11,7 @@ import os
 import struct
 import tempfile
 
+from . import cache_files
 from .pc2 import get_pc2_dir
 
 
@@ -262,7 +263,9 @@ def _flatten_record(record: dict) -> tuple[list[float], int]:
         ]
 
     def scalar(name):
-        return _scalar(name, record.get(name, 0.0))
+        if name not in record:
+            raise StatisticsCacheError(f"statistics {name} is missing")
+        return _scalar(name, record[name])
 
     values = [
         *vector("location"),
@@ -280,7 +283,9 @@ def _flatten_record(record: dict) -> tuple[list[float], int]:
         *vector("angular_axis"),
         scalar("volume_stretch"),
     ]
-    contact_count = record.get("contact_count", 0)
+    if "contact_count" not in record:
+        raise StatisticsCacheError("statistics contact_count is missing")
+    contact_count = record["contact_count"]
     if (
         type(contact_count) is not int
         or contact_count < 0
@@ -292,15 +297,18 @@ def _flatten_record(record: dict) -> tuple[list[float], int]:
 
 def _ensure_object_file(object_uuid: str) -> str:
     path = _object_path(object_uuid)
+    if cache_files.held_on_main(path) is not None:
+        # Open for this run's writes: it exists, and its header was read
+        # when it was opened.
+        return path
     digest = _uuid_digest(object_uuid)
     if os.path.exists(path):
         _validate_header(path, object_uuid)
         return path
     os.makedirs(os.path.dirname(path), exist_ok=True)
+    cache_files.release(path)
     with open(path, "wb") as file:
         file.write(_HEADER.pack(_MAGIC, _CACHE_VERSION, _RECORD.size, digest))
-        file.flush()
-        os.fsync(file.fileno())
     return path
 
 
@@ -322,7 +330,24 @@ def _validate_header(path: str, object_uuid: str) -> None:
 def write_frame_blob(
     blob: bytes, manifest: dict | None = None, *, max_solver_frame: int
 ) -> int:
+    """Write one statistics frame; see :func:`write_frame_blob_steps`."""
+    steps = write_frame_blob_steps(
+        blob, manifest, max_solver_frame=max_solver_frame)
+    while True:
+        try:
+            next(steps)
+        except StopIteration as done:
+            return done.value
+
+
+def write_frame_blob_steps(
+    blob: bytes, manifest: dict | None = None, *, max_solver_frame: int
+):
     """Write one decoded statistics frame into the per-object cache files.
+
+    A generator that yields after each object's file, so a caller on the
+    main thread can hand the interface back between files (a scene has one
+    file per object); its return value is the frame's solver frame.
 
     The frame index decoded from the blob selects the byte offset the write
     zero-fills each file up to, so it is bounded at both ends before any
@@ -352,16 +377,18 @@ def write_frame_blob(
                 )
         path = _ensure_object_file(obj["object_uuid"])
         offset = _HEADER.size + solver_frame * _RECORD.size
-        with open(path, "r+b") as file:
-            file.seek(0, os.SEEK_END)
-            while file.tell() < offset:
-                file.write(_ZERO_RECORD)
-            file.seek(offset)
-            file.write(_RECORD.pack(
-                time_seconds, _RECORD_PRESENT, valid, *values, contact_count,
-            ))
-            file.flush()
-            os.fsync(file.fileno())
+        # Kept open between frames and not synced, for the reasons
+        # cache_files and pc2.append_pc2_frame give.
+        file = cache_files.writer(path)
+        file.seek(0, os.SEEK_END)
+        while file.tell() < offset:
+            file.write(_ZERO_RECORD)
+        file.seek(offset)
+        file.write(_RECORD.pack(
+            time_seconds, _RECORD_PRESENT, valid, *values, contact_count,
+        ))
+        file.flush()
+        yield
     return solver_frame
 
 
@@ -379,13 +406,20 @@ def read_record(object_uuid: str, solver_frame: int) -> dict | None:
     if solver_frame < 0:
         return None
     path = _object_path(object_uuid)
-    try:
-        _validate_header(path, object_uuid)
-        with open(path, "rb") as file:
-            file.seek(_HEADER.size + solver_frame * _RECORD.size)
-            data = file.read(_RECORD.size)
-    except FileNotFoundError:
-        return None
+    held = cache_files.held_on_main(path)
+    if held is not None:
+        # Being written by this run: read through the same open file
+        # (cache_files.held_on_main says what opening it again costs).
+        held.seek(_HEADER.size + solver_frame * _RECORD.size)
+        data = held.read(_RECORD.size)
+    else:
+        try:
+            _validate_header(path, object_uuid)
+            with open(path, "rb") as file:
+                file.seek(_HEADER.size + solver_frame * _RECORD.size)
+                data = file.read(_RECORD.size)
+        except FileNotFoundError:
+            return None
     if len(data) == 0:
         return None
     if len(data) != _RECORD.size:
@@ -464,6 +498,7 @@ def clear_statistics_cache() -> None:
         for name in names:
             if name == MANIFEST_FILENAME or name.endswith(".stats"):
                 try:
+                    cache_files.release(os.path.join(directory, name))
                     os.remove(os.path.join(directory, name))
                 except FileNotFoundError:
                     pass
@@ -477,6 +512,9 @@ def bpy_data_is_saved() -> bool:
 
 def migrate_statistics_on_save() -> None:
     import shutil
+
+    # The files are about to move.
+    cache_files.release_all()
 
     target_dir = get_pc2_dir()
     source_dir = os.path.realpath(os.path.join(tempfile.gettempdir(), "data"))

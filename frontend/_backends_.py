@@ -45,6 +45,17 @@ import os
 from collections.abc import Callable, Iterable
 from typing import NamedTuple, Optional
 
+try:
+    from . import _disk_
+except ImportError:  # loaded by path, outside the package: load its sibling the same way
+    import importlib.util as _ilu
+
+    _spec = _ilu.spec_from_file_location(
+        "_ppf_frontend_disk_", os.path.join(os.path.dirname(os.path.abspath(__file__)), "_disk_.py")
+    )
+    _disk_ = _ilu.module_from_spec(_spec)
+    _spec.loader.exec_module(_disk_)
+
 # The GPU backends, in the order the automatic rule prefers them when more than
 # one has a usable device. CUDA before ROCm is the project owner's decision for
 # a machine with both an NVIDIA and an AMD GPU; Metal never shares a machine
@@ -91,7 +102,7 @@ class Probe(NamedTuple):
 def read_marker(build_dir: str) -> Optional[str]:
     """The backend a build directory holds, or ``None`` when it holds none."""
     try:
-        with open(os.path.join(build_dir, MARKER)) as handle:
+        with _disk_.open(os.path.join(build_dir, MARKER)) as handle:
             found = handle.read().strip()
     except OSError:
         return None

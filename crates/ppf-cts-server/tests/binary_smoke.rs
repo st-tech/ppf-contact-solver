@@ -16,6 +16,9 @@
 // writes the `progress.log` readiness marker, and exits cleanly on a
 // stop signal.
 
+// An integration test writes its own scratch directories (clippy.toml).
+#![allow(clippy::disallowed_methods)]
+
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::PathBuf;

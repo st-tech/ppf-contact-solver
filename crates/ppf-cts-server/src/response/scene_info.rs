@@ -18,15 +18,23 @@ use ppf_cts_formats::files::{session_output_dir, SCENE_INFO_JSON};
 ///   * "Simulated Frames" = count(<output>/vert_*.bin)
 ///   * "Last Saved"       = max index in state_<N>.bin.gz, "None" if absent
 ///
-/// Returns `None` when the file is missing, malformed, or not an
-/// object: the caller omits the `scene_info` field and the addon
-/// panel hides the box.
-pub fn load_scene_info(root: &str) -> Option<Value> {
+/// Returns `Ok(None)` when the file is missing (a project not built yet): the
+/// caller omits the `scene_info` field and the addon panel hides the box. A
+/// file that cannot be read, is not JSON, or is not an object is an error the
+/// caller reports in the answer.
+pub fn load_scene_info(root: &str) -> Result<Option<Value>, String> {
     let scene_info_path = PathBuf::from(root).join(SCENE_INFO_JSON);
-    let text = std::fs::read_to_string(&scene_info_path).ok()?;
-    let mut v: Value = serde_json::from_str(&text).ok()?;
+    let text = match ppf_cts_disk::read_to_string(&scene_info_path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("{}: {e}", scene_info_path.display())),
+    };
+    let mut v: Value = serde_json::from_str(&text)
+        .map_err(|e| format!("malformed {}: {e}", scene_info_path.display()))?;
     {
-        let obj = v.as_object_mut()?;
+        let obj = v
+            .as_object_mut()
+            .ok_or_else(|| format!("{} is not an object", scene_info_path.display()))?;
         let output_dir = session_output_dir(&PathBuf::from(root));
         let (simulated, last_saved) = scan_output_progress(&output_dir);
         obj.insert(
@@ -44,7 +52,7 @@ pub fn load_scene_info(root: &str) -> Option<Value> {
             }),
         );
     }
-    Some(v)
+    Ok(Some(v))
 }
 
 /// Return `(simulated_frames, last_saved)` for an `<output>` dir.

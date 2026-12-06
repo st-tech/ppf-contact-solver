@@ -30,18 +30,20 @@ class _Pin:
         pin.unpin(frame=120)
     """
 
-    def __init__(self, group_uuid: str, object_name: str, vertex_group_name: str):
+    def __init__(self, group_uuid: str, object_name: str, vertex_group_name: str,
+                 object_uuid: str = ""):
         object.__setattr__(self, "_group_uuid", group_uuid)
         object.__setattr__(self, "_object_name", object_name)
         object.__setattr__(self, "_vertex_group_name", vertex_group_name)
         # Resolve UUID at construction so subsequent lookups are
-        # rename-safe within the same session.
-        from ...core.uuid_registry import get_or_create_object_uuid
-        obj = bpy.data.objects.get(object_name)
-        object.__setattr__(
-            self, "_object_uuid",
-            get_or_create_object_uuid(obj) if obj else "",
-        )
+        # rename-safe within the same session. A proxy made from a pin item
+        # takes the item's UUID: the name the item stores can be one a
+        # rename has since handed to another object.
+        if not object_uuid:
+            from ...core.uuid_registry import get_or_create_object_uuid
+            obj = bpy.data.objects.get(object_name)
+            object_uuid = get_or_create_object_uuid(obj) if obj else ""
+        object.__setattr__(self, "_object_uuid", object_uuid)
 
     @property
     @blender_api
@@ -52,7 +54,15 @@ class _Pin:
 
             pin = group.create_pin("Cloth", "hem")
             print(pin.object_name)  # "Cloth"
+
+        Follows a rename of the object; once the object is deleted it is
+        the name the pin was created with.
         """
+        from ...core.uuid_registry import get_object_by_uuid
+        uid = object.__getattribute__(self, "_object_uuid")
+        obj = get_object_by_uuid(uid) if uid else None
+        if obj is not None:
+            return obj.name
         return object.__getattribute__(self, "_object_name")
 
     @property
@@ -357,59 +367,24 @@ class _Pin:
             pin = group.create_pin("Dancer", "all")
             pin.set_animation(np.stack(frames))  # frames: list of (n_verts, 3)
         """
-        import numpy as np
-
-        from ...core.encoder.pin import _get_pin_indices
-        from ...core.pc2 import write_pin_anim_pc2
-        from ...core.transform import zup_to_yup
-        from ...ui.dynamics.pin_capture_ops import _pin_has_vertex_co_fcurves
-        from ...ui.dynamics.pin_ops import _ensure_embedded_move_op
+        from ...core.uuid_registry import get_object_by_uuid
+        from ...ui.dynamics.pin_capture_ops import write_pin_animation
 
         group, pin_item = self._require_pin_item()
-        obj = bpy.data.objects.get(object.__getattribute__(self, "_object_name"))
-        vg_name = object.__getattribute__(self, "_vertex_group_name")
-        if obj is None or obj.type != "MESH":
-            raise ValueError(
-                f"Pin '{vg_name}': a captured animation drives a mesh, and "
-                f"'{object.__getattribute__(self, '_object_name')}' is not one"
-            )
-        if group.object_type == "STATIC":
-            raise ValueError(
-                f"'{obj.name}' is in a STATIC group, whose motion is its own "
-                "transform or a Capture Deformation of the whole object"
-            )
-        if any(op.op_type == "TORQUE" for op in pin_item.operations):
-            raise ValueError(
-                f"Pin '{vg_name}' on '{obj.name}': torque cannot be combined "
-                "with captured embedded animation"
-            )
-        if _pin_has_vertex_co_fcurves(pin_item):
-            raise ValueError(
-                f"Pin '{vg_name}' on '{obj.name}' has manual vertex keyframes; "
-                "delete them first so one animation source drives the pin"
-            )
-        frames = np.asarray(positions, dtype=np.float64)
-        n_verts = len(obj.data.vertices)
-        if frames.ndim != 3 or frames.shape[1:] != (n_verts, 3):
-            raise ValueError(
-                f"positions must be (n_frames, {n_verts}, 3) for '{obj.name}', "
-                f"got {frames.shape}"
-            )
-        if frames.shape[0] < 2:
-            raise ValueError("positions needs at least two frames to animate")
-        if not np.all(np.isfinite(frames)):
-            raise ValueError("positions contains a non-finite value")
-        pinned = np.asarray(_get_pin_indices(obj, vg_name), dtype=np.int64)
-        if pinned.size == 0:
-            raise ValueError(f"Pin '{vg_name}' on '{obj.name}' holds no vertex")
-        # The capture's own sampling (pin_capture_ops._sample_pin_frame_world):
-        # solver world space, zup_to_yup @ matrix_world @ co.
-        m = (np.array(zup_to_yup(), dtype=np.float64).reshape(4, 4)
-             @ np.array(obj.matrix_world, dtype=np.float64).reshape(4, 4))
-        world = frames[:, pinned, :] @ m[:3, :3].T + m[:3, 3]
-        write_pin_anim_pc2(obj, vg_name, world.astype(np.float32))
-        pin_item.has_captured_anim = True
-        _ensure_embedded_move_op(pin_item)
+        # By the UUID the pin item was found by, not by the name the proxy
+        # was made with: after a rename that name is free for another mesh.
+        obj = get_object_by_uuid(object.__getattribute__(self, "_object_uuid"))
+        write_pin_animation(
+            group,
+            pin_item,
+            obj,
+            object.__getattribute__(self, "_vertex_group_name"),
+            positions,
+            object_name=(
+                obj.name if obj is not None
+                else object.__getattribute__(self, "_object_name")
+            ),
+        )
         return self
 
     @blender_api

@@ -135,6 +135,8 @@ class MCPClient:
         with urllib.request.urlopen(req, timeout=timeout or self._timeout) as resp:
             if resp.status == 202:
                 return None
+            if "text/event-stream" in resp.headers.get("Content-Type", ""):
+                return _read_event_stream_response(resp, payload.get("id"))
             raw = resp.read()
             return json.loads(raw) if raw else None
 
@@ -175,6 +177,34 @@ class MCPClient:
 
     def close(self):
         """No-op: the transport holds nothing to release."""
+
+
+def _read_event_stream_response(resp, request_id):
+    """The JSON-RPC response carried on an SSE response stream.
+
+    The server answers a tool call that outruns its inline window on a
+    ``text/event-stream`` response, and a client must read both kinds. The
+    stream carries notifications (progress) and keep-alive comments before the
+    response to *request_id*, which is its last event; that response is
+    returned, and None when the stream ends without one.
+    """
+    data_lines = []
+    for raw_line in resp:
+        line = raw_line.decode("utf-8").rstrip("\r\n")
+        if line.startswith("data:"):
+            value = line[5:]
+            data_lines.append(value[1:] if value.startswith(" ") else value)
+            continue
+        if line or not data_lines:
+            # A comment, another field, or a blank line that ends no event.
+            continue
+        message = json.loads("\n".join(data_lines))
+        data_lines = []
+        if message.get("id") == request_id and (
+            "result" in message or "error" in message
+        ):
+            return message
+    return None
 
 
 def _encode_header_value(value):

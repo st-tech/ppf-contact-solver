@@ -317,16 +317,3 @@ def report(top_n: int = 20) -> str:
     if not data["rows"]:
         lines.append("(no samples — trigger a redraw after enable())")
     return "\n".join(lines)
-
-
-def profile_once(iterations: int = 3) -> str:
-    """Convenience: reset, redraw `iterations` times via the PyAPI region
-    draw forcing trick, and return the report. The actual GPU redraw is
-    asynchronous, so the caller typically needs to wait a tick or mouse
-    over the panels. Prefer calling `enable()`, interacting, then
-    `report()` manually when the timing matters.
-    """
-    reset()
-    for _ in range(iterations):
-        _tag_redraw_all()
-    return report()

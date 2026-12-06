@@ -62,41 +62,30 @@ def draw_overlay_labels(overlay_cache):
                 blf.draw(font_id, text)
 
         # Operation overlay labels
-        blf.size(font_id, 18)
-        for data in op_labels:
-            center_2d = location_3d_to_region_2d(region, rv3d, data["pos_3d"])
-            if center_2d:
-                r, g, b, a = data["color"]
-                text = data["text"]
-                tw, _th = blf.dimensions(font_id, text)
-                blf.position(font_id, center_2d.x - tw / 2, center_2d.y + 15, 0)
-                blf.color(font_id, r, g, b, a)
-                blf.draw(font_id, text)
-
+        _draw_centered_labels(font_id, region, rv3d, op_labels, 18, 15)
         # Velocity labels
-        blf.size(font_id, 24)
-        for data in vel_labels:
-            center_2d = location_3d_to_region_2d(region, rv3d, data["pos_3d"])
-            if center_2d:
-                r, g, b, a = data["color"]
-                text = data["text"]
-                tw, _th = blf.dimensions(font_id, text)
-                blf.position(font_id, center_2d.x - tw / 2, center_2d.y + 15, 0)
-                blf.color(font_id, r, g, b, a)
-                blf.draw(font_id, text)
-
+        _draw_centered_labels(font_id, region, rv3d, vel_labels, 24, 15)
         # Violation labels (bold, larger)
-        blf.size(font_id, 28)
-        for data in violation_labels:
-            center_2d = location_3d_to_region_2d(region, rv3d, data["pos_3d"])
-            if center_2d:
-                r, g, b, a = data["color"]
-                text = data["text"]
-                tw, _th = blf.dimensions(font_id, text)
-                blf.position(font_id, center_2d.x - tw / 2, center_2d.y + 20, 0)
-                blf.color(font_id, r, g, b, a)
-                blf.draw(font_id, text)
+        _draw_centered_labels(font_id, region, rv3d, violation_labels, 28, 20)
 
         blf.disable(font_id, blf.SHADOW)
     except Exception:
         pass
+
+
+def _draw_centered_labels(font_id, region, rv3d, labels, size, lift):
+    """Draw each ``{"pos_3d", "color", "text"}`` label at *size*, centered
+    over its projected point and raised *lift* pixels; a point that does not
+    project onto the region is skipped."""
+    from bpy_extras.view3d_utils import location_3d_to_region_2d  # pyright: ignore
+
+    blf.size(font_id, size)
+    for data in labels:
+        center_2d = location_3d_to_region_2d(region, rv3d, data["pos_3d"])
+        if center_2d:
+            r, g, b, a = data["color"]
+            text = data["text"]
+            tw, _th = blf.dimensions(font_id, text)
+            blf.position(font_id, center_2d.x - tw / 2, center_2d.y + lift, 0)
+            blf.color(font_id, r, g, b, a)
+            blf.draw(font_id, text)

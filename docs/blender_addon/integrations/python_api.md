@@ -140,6 +140,10 @@ solver.param.docker_port        = 9090
 solver.connect()
 ```
 
+Set these before `solver.connect()`. While a connection is up or being made,
+a write to a connection setting is refused with an error, as the panel greys
+those fields; call `solver.disconnect()` first to change them.
+
 `server_type` takes the identifiers in the table, not the labels the panel
 shows:
 
@@ -235,7 +239,13 @@ an object that already belongs to a group. It raises nothing, so check the
 group in the panel when a script depends on the assignment.
 
 Material parameters on `.param` are validated: assigning a name outside the
-whitelist raises `AttributeError`. See
+whitelist raises `AttributeError`. A write raises `ValueError` and changes
+nothing when the parameter's padlock is closed, when the parameter carries
+keyframes (the solve follows those; change the keyframes instead), or when
+it names a model the panel no longer offers, such as `shell_model =
+"STABLE_NEOHOOKEAN"`, which the property keeps only so older files load. A
+number past the parameter's limits is not refused: Blender stores the
+nearest limit. See
 [Material Parameters](../workflow/params/material.md) for the full list.
 
 `set_velocity` keys the **Velocity Overwrite** list of an object in the

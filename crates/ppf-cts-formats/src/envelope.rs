@@ -43,6 +43,11 @@ pub enum FormatError {
     VersionMismatch { found: u32, expected: u32 },
     #[error("payload kind mismatch: expected {expected:?}, got {found:?}")]
     KindMismatch { expected: String, found: String },
+    /// The file exists but could not be read (permission, I/O error, not a
+    /// regular file). Distinct from a torn file, which was read and does not
+    /// decode: a writer that died leaves the second, never the first.
+    #[error("cannot be read: {0}")]
+    Unreadable(String),
 }
 
 impl<E: std::fmt::Debug> From<ciborium::ser::Error<E>> for FormatError {

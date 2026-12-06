@@ -61,6 +61,7 @@ MATERIAL_CLIPBOARD_EXCLUDE = frozenset({
     "tet_object_selection",
     "pdrd_hinge_object_selection",
     "bend_ref_object_selection",
+    "rest_shape_object_selection",
     "lock_translation_object_selection",
     "pdrd_hinge_visualize",
     "preview_velocity",

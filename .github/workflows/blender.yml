@@ -4,14 +4,14 @@
 #
 #   * macos-ssh   - free macOS runner driving a disposable AWS GPU box over the
 #                   addon's SSH backend.
-#   * linux-gpu   - disposable AWS GPU instance (L40S on the default
-#                   g6e.2xlarge, L4 on the g6 types), REAL CUDA solver,
+#   * linux-gpu   - disposable AWS GPU instance (T4 on the default
+#                   g4dn.2xlarge, L40S on g6e, L4 on g6), REAL CUDA solver,
 #                   the backend-agnostic subset + the real SOLID smoke.
 #                   Blender's window runs under Xvfb (software GL) while
-#                   the solver uses the real GPU. It also builds the CPU
-#                   backend into target/cpu, so the two scenarios that
-#                   compare the Compute Device's two answers on ONE machine
-#                   have both builds to compare.
+#                   the solver uses the real GPU. A shard whose share holds
+#                   a scenario comparing the Compute Device's two answers
+#                   on ONE machine (NEEDS_CPU_BUILD) also builds the CPU
+#                   backend into target/cpu, so it has both builds to compare.
 #   * windows-gpu - disposable AWS GPU instance, REAL Windows-native
 #                   build (warmup.bat + build.bat + ppf-cts-server.exe).
 #                   The rig runs Blender headless (--background, via
@@ -52,7 +52,7 @@ on:
       platforms:
         description: 'Platforms to run'
         required: true
-        default: 'all'
+        default: &platforms 'all'
         type: choice
         options:
           - all
@@ -62,23 +62,32 @@ on:
       instance_type:
         description: 'EC2 instance type (linux-gpu / windows-gpu / macos-ssh)'
         required: true
-        default: 'g6e.2xlarge'
+        default: &instance_type 'g4dn.2xlarge'
         type: choice
         options:
-          # g6.xlarge / g6.2xlarge carry an L4, g6e.2xlarge (the default) an
-          # L40S; both are sm_89. g4dn (T4, sm_75) would now run too: the
-          # shipped cubins in crates/ppf-cts-compute/cuda/cuda_arch.txt
-          # include sm_75. It is left out here only because the Blender rig
-          # wants the faster card, not because the image lacks a kernel for
-          # it.
+          # g4dn.2xlarge (the default) carries a T4 (sm_75, the oldest
+          # architecture crates/ppf-cts-compute/cuda/cuda_arch.txt ships),
+          # with the same 8 vCPUs as the g6e and 32 GB. The rig is mostly
+          # waits and start-ups rather than GPU work, so the slower card cost
+          # 11% on the whole Linux rig (55.9 against 50.2 scenario-minutes on
+          # the same code), for about a third of the price and a type that is
+          # usually easier to get. g6.xlarge / g6.2xlarge carry an L4 and
+          # g6e.2xlarge an L40S, both sm_89, for a run that wants the faster
+          # card.
 
           - g6.xlarge
           - g6.2xlarge
           - g6e.2xlarge
+          - g4dn.2xlarge
       region:
         description: 'AWS Region'
         required: true
-        default: 'ap-northeast-1'
+        # us-east-2, beside the T4 (g4dn.2xlarge) default: it has had T4
+        # capacity in the CI network's zones when Tokyo's one zone had none.
+        # The Windows build downloads its toolchain from a CDN whose copies
+        # once failed an MSVC manifest hash here twice (release.yml records
+        # it); if that recurs, run in ap-northeast-1.
+        default: &region 'us-east-2'
         type: choice
         options:
           - us-east-1
@@ -99,7 +108,7 @@ on:
       scenarios:
         description: 'Scenario names to run, space-separated (empty: the whole set)'
         required: false
-        default: ''
+        default: &scenarios ''
         type: string
       # WHICH BACKENDS THE WINDOWS BUILD MAKES. The rig there can execute only
       # CUDA, so `cuda cpu` skips the ROCm SDK download and the ROCm library
@@ -110,7 +119,7 @@ on:
       windows_backends:
         description: 'Backends build.bat makes on windows-gpu'
         required: true
-        default: 'cuda rocm cpu'
+        default: &windows_backends 'cuda rocm cpu'
         type: choice
         options:
           - cuda rocm cpu
@@ -128,7 +137,7 @@ on:
       pipeline_test:
         description: 'Skip build and rig; run a stand-in that exercises the wait, collect and gate steps'
         required: false
-        default: false
+        default: &pipeline_test false
         type: boolean
       # THE DISPATCH TEST, IN MINUTES, FOR THE WINDOWS SHARDS. No builder, no
       # driver, no Blender, no payload: N small rig instances each get the
@@ -143,11 +152,13 @@ on:
       dispatch_test:
         description: 'Windows only: no build, each shard rig lists its share with the real launch scripts, the gate checks the partition'
         required: false
-        default: false
+        default: &dispatch_test false
         type: boolean
       # THE RIG IS SHARDED ACROSS INSTANCES. Each shard is its own job on its
-      # own instance running every N-th scenario of the orchestrator's list
-      # (`runtests --shard I/N`), so N hosts run the whole set exactly once
+      # own instance running its share of the orchestrator's list, split by
+      # recorded duration (`runtests --shard I/N`; the durations are
+      # blender_addon/debug/shard_weights.json, regenerated from a passing
+      # run's reports by shard_weights.py), so N hosts run the whole set exactly once
       # with no in-box parallelism, because one box running scenarios side by
       # side is contention rather than speed. Measured
       # sequential: the Linux rig 57 minutes, the Windows rig about 105. Each
@@ -157,17 +168,93 @@ on:
       shards:
         description: 'Instances per platform for the rig (each runs 1/N of the scenarios)'
         required: true
-        default: '4'
+        default: &shards '4'
         type: choice
         options:
           - '1'
           - '2'
           - '4'
+  # Full Deploy (full-deploy.yml) calls this workflow as one of its stages,
+  # with these inputs; each default is the dispatch input's (`*name`).
+  workflow_call:
+    inputs:
+      platforms:
+        type: string
+        required: false
+        default: *platforms
+      instance_type:
+        type: string
+        required: false
+        default: *instance_type
+      region:
+        type: string
+        required: false
+        default: *region
+      scenarios:
+        type: string
+        required: false
+        default: *scenarios
+      windows_backends:
+        type: string
+        required: false
+        default: *windows_backends
+      pipeline_test:
+        type: boolean
+        required: false
+        default: *pipeline_test
+      dispatch_test:
+        type: boolean
+        required: false
+        default: *dispatch_test
+      shards:
+        type: string
+        required: false
+        default: *shards
+      capacity:
+        description: 'The EC2 capacity a caller reserved for this run (capacity.yml); empty: reserve it here'
+        type: string
+        required: false
+        default: ''
+
+env:
+  CAPACITY_PY: .github/workflows/scripts/aws/capacity.py
+  # The cleanup job needs the region too: without it its credentials step
+  # fails with "Input required and not supplied: aws-region" before a single
+  # instance is terminated (run 35193244970, whose five instances then
+  # outlived their cancel).
+  AWS_REGION: ${{ inputs.region }}
+  INSTANCE_TYPE: ${{ inputs.instance_type }}
+  BRANCH: ${{ github.ref_name }}
+  WORKDIR: /home/ubuntu
+  # release-extension.yml builds the add-on with this same version.
+  BLENDER_VERSION: '5.2.0'
 
 permissions:
   contents: read
 
 jobs:
+  # Every EC2 instance this workflow launches, reserved before any job runs
+  # (capacity.yml; scripts/aws/capacity.py describes the plan).
+  capacity:
+    name: Reserve EC2 capacity
+    uses: ./.github/workflows/capacity.yml
+    permissions:
+      id-token: write
+      contents: read
+    secrets: inherit
+    with:
+      region: ${{ inputs.region }}
+      inputs: ${{ toJSON(inputs) }}
+      capacity: ${{ inputs.capacity }}
+      plan: |
+        # key  type  platform  count  [conditions]
+        macos-ssh      $instance_type  linux    1        platforms=all,macos-ssh !pipeline_test !dispatch_test
+        linux-gpu      $instance_type  linux    $shards  platforms=all,linux-gpu !dispatch_test
+        windows-build  c7i.16xlarge    windows  1        platforms=all,windows-gpu !dispatch_test
+        windows-rig    $instance_type  windows  $shards  platforms=all,windows-gpu !dispatch_test
+        # The dispatch test only lists scenarios: no GPU, so small general instances.
+        windows-rig    t3.large        windows  $shards  platforms=all,windows-gpu dispatch_test
+
   # ====================================================================
   # macOS -> GPU instance over SSH - the runner is a free macOS box running real
   # Blender, but the solver runs on a disposable AWS GPU box that the addon
@@ -185,7 +272,8 @@ jobs:
   # ====================================================================
   macos-ssh:
     name: macOS -> GPU (real over SSH)
-    if: ${{ (inputs.platforms == 'all' || inputs.platforms == 'macos-ssh') && !inputs.pipeline_test && !inputs.dispatch_test }}
+    needs: capacity
+    if: ${{ fromJSON(needs.capacity.outputs.GROUPS)['macos-ssh'] > 0 }}
     # Pinned to macos-15 (see the macos job): avoid the macos-latest ->
     # macos-26 flip landing on this job unvalidated by 2026-07-15.
     runs-on: macos-15
@@ -194,12 +282,8 @@ jobs:
       id-token: write
       contents: read
     env:
-      BLENDER_VERSION: '5.2.0'
+      CAPACITY: ${{ needs.capacity.outputs.CAPACITY }}
       PYTHONUNBUFFERED: '1'
-      AWS_REGION: ${{ github.event.inputs.region }}
-      INSTANCE_TYPE: ${{ github.event.inputs.instance_type }}
-      BRANCH: ${{ github.ref_name }}
-      WORKDIR: /home/ubuntu
     steps:
       - uses: actions/checkout@v5
 
@@ -237,8 +321,8 @@ jobs:
           echo "Blender launch probe OK"
 
       # ------------------------------------------------------------------
-      # AWS side: launch the GPU instance (the instance_type input; L40S on
-      # the default g6e.2xlarge, L4 on g6), build the REAL solver on it, and
+      # AWS side: launch the GPU instance (the instance_type input; T4 on
+      # the default g4dn.2xlarge, L40S on g6e, L4 on g6), build the REAL solver on it, and
       # pre-start ppf-cts-server so the addon's SSH connect reaches
       # RUNNING without the start_server dance.
       # ------------------------------------------------------------------
@@ -320,34 +404,15 @@ jobs:
         run: |
           # macOS base64 has no -w flag; strip newlines portably.
           USER_DATA=$(base64 < /tmp/user-data.sh | tr -d '\n')
-          # A subnet pins the availability zone, so a zone with no capacity for
-          # this instance type refuses the launch while another zone in the same
-          # VPC would take it. Try each in turn, and report the refusals if none
-          # does, since "no capacity here" and "cannot launch at all" are
-          # different failures and only the second one is worth a rerun.
-          INSTANCE_ID=""
-          for SUBNET in ${{ steps.setup.outputs.SUBNET_IDS }}; do
-            if INSTANCE_ID=$(aws ec2 run-instances \
+          INSTANCE_ID=$(python3 "$CAPACITY_PY" launch macos-ssh "${{ steps.setup.outputs.SUBNET_IDS }}" -- \
               --image-id "${{ steps.setup.outputs.AMI_ID }}" \
-              --instance-type "$INSTANCE_TYPE" \
-              --subnet-id "$SUBNET" \
               --security-group-ids "${{ steps.setup.outputs.SG_ID }}" \
               --associate-public-ip-address \
               --user-data "$USER_DATA" \
               --block-device-mappings "DeviceName=/dev/sda1,Ebs={VolumeSize=256,VolumeType=gp3,DeleteOnTermination=true}" \
               --tag-specifications \
                 "ResourceType=instance,Tags=[{Key=Name,Value=blender-macos-ssh-${{ steps.ids.outputs.TIMESTAMP }}},{Key=ManagedBy,Value=GitHubActions},{Key=Purpose,Value=BlenderCI},{Key=RunId,Value=${{ github.run_id }}}]" \
-              --instance-initiated-shutdown-behavior terminate \
-              --query 'Instances[0].InstanceId' --region "$AWS_REGION" --output text 2>/tmp/run-instances.err); then
-              break
-            fi
-            cat /tmp/run-instances.err
-            INSTANCE_ID=""
-          done
-          if [ -z "$INSTANCE_ID" ]; then
-            echo "ERROR: no subnet in the VPC could launch $INSTANCE_TYPE in $AWS_REGION"
-            exit 1
-          fi
+              --instance-initiated-shutdown-behavior terminate) || exit 1
           echo "INSTANCE_ID=$INSTANCE_ID" >> $GITHUB_OUTPUT
           echo "$INSTANCE_ID" > /tmp/instance_id.txt
 
@@ -385,14 +450,22 @@ jobs:
             ubuntu@localhost "cd ${WORKDIR} && tar -xzf repo.tar.gz && rm repo.tar.gz"
           kill $TUNNEL_PID 2>/dev/null || true
 
-      - name: Build real solver on instance + pre-start server
+      # THE REMOTE BUILD RUNS DETACHED, and the local steps below (CPU build,
+      # venv, add-on) run while it does; "Wait for the remote build" then
+      # streams its log and takes its exit code. In turn they cost about nine
+      # minutes of remote build and then six of local work (run 46680647838).
+      # setsid + nohup so the build outlives this ssh; the exit code goes to a
+      # file, written under another name and renamed, once the script ends.
+      # `bash -l` because the script used to be the stdin of ssh's login
+      # shell, and the profile that shell read is part of its environment.
+      - name: Start the real solver build on the instance, detached (+ pre-start server)
         run: |
           INSTANCE_ID=$(cat /tmp/instance_id.txt)
           aws ec2-instance-connect open-tunnel --instance-id "$INSTANCE_ID" --local-port 2222 &
           TUNNEL_PID=$!; sleep 5
           trap 'kill $TUNNEL_PID 2>/dev/null || true' EXIT
           ssh -i /tmp/ec2key -p 2222 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
-            -o ServerAliveInterval=60 -o ServerAliveCountMax=30 ubuntu@localhost << 'ENDSSH'
+            ubuntu@localhost 'cat > "$HOME/remote-build.sh"' << 'ENDSSH'
           set -e
           cd "$HOME"
           # The job-level PYTHONUNBUFFERED is not carried over SSH, and a
@@ -414,8 +487,8 @@ jobs:
           python3 warmup.py --skip-confirmation
           source "$HOME/.cargo/env"
           echo "=== cargo build --release (REAL CUDA) ==="
+          # Builds ppf-cts-server too (a default member), as every shipped build does.
           cargo build --release
-          cargo build --release -p ppf-cts-server
           test -f target/release/ppf-cts-server
           echo "=== pre-start ppf-cts-server on :9090 (real, production mode) ==="
           # nohup + redirect so the server survives this SSH session close.
@@ -427,6 +500,8 @@ jobs:
           echo "server log tail:"; tail -n 20 "$HOME/ppf-cts-server.log" || true
           (ss -tlnp 2>/dev/null || netstat -tlnp 2>/dev/null) | grep 9090 || echo "warn: 9090 not visible yet"
           ENDSSH
+          ssh -i /tmp/ec2key -p 2222 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+            ubuntu@localhost 'rm -f "$HOME/remote-build.exit" "$HOME/remote-build.log"; setsid nohup bash -c '"'"'bash -l "$HOME/remote-build.sh" > "$HOME/remote-build.log" 2>&1; echo $? > "$HOME/remote-build.exit.tmp"; mv "$HOME/remote-build.exit.tmp" "$HOME/remote-build.exit"'"'"' < /dev/null > /dev/null 2>&1 & echo "remote build started, pid $!"'
           kill $TUNNEL_PID 2>/dev/null || true
 
       # ------------------------------------------------------------------
@@ -446,7 +521,6 @@ jobs:
         # happens on the remote GPU instance.
         run: |
           cargo build --release --features cpu
-          cargo build --release -p ppf-cts-server
           test -f target/release/ppf-cts-server
           ./target/release/ppf-cts-server --help >/dev/null
           echo "ppf-cts-server --help OK"
@@ -473,7 +547,7 @@ jobs:
           .venv/bin/python -m pip install \
             numpy scipy numba plyfile requests trimesh pywavefront \
             matplotlib tqdm pythreejs ipywidgets fast-simplification \
-            tabulate triangle psutil tomli ipython pillow \
+            tabulate triangle psutil tomli ipython pillow jsonschema \
             "${TETRA[@]}" "$(python blender_addon/wheels/fetch.py --pin)"
 
       - name: Verify Rust extension importable
@@ -502,6 +576,45 @@ jobs:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
           role-duration-seconds: 21600
+
+      # Streams the detached build's log from where the last poll stopped (by
+      # byte offset, so a line split across two polls prints once) until its
+      # exit file appears, and fails with that exit code. A poll that fails
+      # reopens the tunnel; 40 minutes is several times the measured build.
+      - name: Wait for the remote build
+        run: |
+          set -uo pipefail
+          INSTANCE_ID=$(cat /tmp/instance_id.txt)
+          SSH=(ssh -i /tmp/ec2key -p 2222 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=15 ubuntu@localhost)
+          TUNNEL_PID=""
+          close_tunnel() {
+            if [ -n "$TUNNEL_PID" ]; then kill "$TUNNEL_PID" 2>/dev/null || true; wait "$TUNNEL_PID" 2>/dev/null || true; fi
+            TUNNEL_PID=""
+          }
+          trap close_tunnel EXIT
+          OFF=0; END=$(( $(date +%s) + 40 * 60 )); CODE=""
+          while [ "$(date +%s)" -lt "$END" ]; do
+            if [ -z "$TUNNEL_PID" ]; then
+              aws ec2-instance-connect open-tunnel --instance-id "$INSTANCE_ID" --local-port 2222 >/dev/null 2>&1 &
+              TUNNEL_PID=$!; sleep 5
+            fi
+            # The exit file is read BEFORE the log, so the log read after it
+            # holds every line the build wrote.
+            if ! DONE=$("${SSH[@]}" 'cat "$HOME/remote-build.exit" 2>/dev/null; echo .'); then
+              echo "[wait] the poll did not answer; reopening the tunnel"; close_tunnel; sleep 10; continue
+            fi
+            if "${SSH[@]}" "tail -c +$((OFF + 1)) \"\$HOME/remote-build.log\" 2>/dev/null" > /tmp/remote-build.chunk; then
+              cat /tmp/remote-build.chunk
+              OFF=$(( OFF + $(wc -c < /tmp/remote-build.chunk) ))
+            fi
+            CODE=$(printf '%s' "$DONE" | head -n 1 | tr -d '.[:space:]')
+            [ -n "$CODE" ] && break
+            sleep 15
+          done
+          echo
+          if [ -z "$CODE" ]; then echo "::error::the remote build did not finish in 40 minutes"; exit 1; fi
+          echo "remote build exit code: $CODE"
+          [ "$CODE" = "0" ] || { echo "::error::the remote build exited $CODE; its log is above"; exit 1; }
 
       # ------------------------------------------------------------------
       # Drive the SSH scenarios: macOS Blender -> remote GPU server. Also run
@@ -561,6 +674,8 @@ jobs:
           mkdir -p ci
           rsync -az -e "ssh -i /tmp/ec2key -p 2222 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null" \
             ubuntu@localhost:/home/ubuntu/ppf-cts-server.log ./ci/ 2>/dev/null || echo "no server log"
+          rsync -az -e "ssh -i /tmp/ec2key -p 2222 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null" \
+            ubuntu@localhost:/home/ubuntu/remote-build.log ./ci/ 2>/dev/null || echo "no remote build log"
           cp report.json ./ci/ 2>/dev/null || true
           kill $TUNNEL_PID 2>/dev/null || true
           ls -la ci/ || true
@@ -616,21 +731,19 @@ jobs:
   # ====================================================================
   linux-gpu:
     name: Linux GPU (real) [shard ${{ matrix.shard }}/${{ inputs.shards }}]
+    needs: capacity
     strategy:
       fail-fast: false
       matrix:
         shard: ${{ fromJSON(inputs.shards == '4' && '[0,1,2,3]' || inputs.shards == '2' && '[0,1]' || '[0]') }}
-    if: ${{ (inputs.platforms == 'all' || inputs.platforms == 'linux-gpu') && !inputs.dispatch_test }}
+    if: ${{ fromJSON(needs.capacity.outputs.GROUPS)['linux-gpu'] > 0 }}
     runs-on: ubuntu-latest
     timeout-minutes: 120
     permissions:
       id-token: write
       contents: read
     env:
-      AWS_REGION: ${{ github.event.inputs.region }}
-      INSTANCE_TYPE: ${{ github.event.inputs.instance_type }}
-      BRANCH: ${{ github.ref_name }}
-      WORKDIR: /home/ubuntu
+      CAPACITY: ${{ needs.capacity.outputs.CAPACITY }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
@@ -712,34 +825,15 @@ jobs:
         id: instance
         run: |
           USER_DATA=$(base64 -w 0 /tmp/user-data.sh)
-          # A subnet pins the availability zone, so a zone with no capacity for
-          # this instance type refuses the launch while another zone in the same
-          # VPC would take it. Try each in turn, and report the refusals if none
-          # does, since "no capacity here" and "cannot launch at all" are
-          # different failures and only the second one is worth a rerun.
-          INSTANCE_ID=""
-          for SUBNET in ${{ steps.setup.outputs.SUBNET_IDS }}; do
-            if INSTANCE_ID=$(aws ec2 run-instances \
+          INSTANCE_ID=$(python3 "$CAPACITY_PY" launch linux-gpu-${{ matrix.shard }} "${{ steps.setup.outputs.SUBNET_IDS }}" -- \
               --image-id "${{ steps.setup.outputs.AMI_ID }}" \
-              --instance-type "$INSTANCE_TYPE" \
-              --subnet-id "$SUBNET" \
               --security-group-ids "${{ steps.setup.outputs.SG_ID }}" \
               --associate-public-ip-address \
               --user-data "$USER_DATA" \
               --block-device-mappings "DeviceName=/dev/sda1,Ebs={VolumeSize=256,VolumeType=gp3,DeleteOnTermination=true}" \
               --tag-specifications \
                 "ResourceType=instance,Tags=[{Key=Name,Value=blender-linux-${{ steps.ids.outputs.TIMESTAMP }}-s${{ matrix.shard }}},{Key=ManagedBy,Value=GitHubActions},{Key=Purpose,Value=BlenderCI},{Key=RunId,Value=${{ github.run_id }}}]" \
-              --instance-initiated-shutdown-behavior terminate \
-              --query 'Instances[0].InstanceId' --region "$AWS_REGION" --output text 2>/tmp/run-instances.err); then
-              break
-            fi
-            cat /tmp/run-instances.err
-            INSTANCE_ID=""
-          done
-          if [ -z "$INSTANCE_ID" ]; then
-            echo "ERROR: no subnet in the VPC could launch $INSTANCE_TYPE in $AWS_REGION"
-            exit 1
-          fi
+              --instance-initiated-shutdown-behavior terminate) || exit 1
           echo "INSTANCE_ID=$INSTANCE_ID" >> $GITHUB_OUTPUT
           echo "$INSTANCE_ID" > /tmp/instance_id.txt
 
@@ -777,6 +871,27 @@ jobs:
             ubuntu@localhost "cd ${WORKDIR} && tar -xzf repo.tar.gz && rm repo.tar.gz"
           kill $TUNNEL_PID 2>/dev/null || true
 
+      # WHETHER THIS SHARD NEEDS THE CPU BUILD, asked of the orchestrator with
+      # the rig step's own selection and shard spec, since the split is by
+      # recorded duration and which shard holds a scenario can change. A
+      # scenario that compares the two builds declares NEEDS_CPU_BUILD; the
+      # listing needs only the source and an interpreter (`-I`: no site
+      # packages), so it runs here rather than on the instance.
+      - name: Ask whether this shard needs the CPU build
+        id: cpu_build
+        if: ${{ !inputs.pipeline_test && !inputs.dispatch_test }}
+        run: |
+          set -euo pipefail
+          NEED=$(python3 -I blender_addon/debug/main.py runtests ${{ inputs.scenarios }} \
+            --shard ${{ matrix.shard }}/${{ inputs.shards }} --backend real --list --needs-cpu-build)
+          if [ -n "$NEED" ]; then
+            echo "this shard runs $(echo $NEED): building target/cpu"
+            echo "NEEDED=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "no scenario in this shard needs the CPU build: skipping target/cpu"
+            echo "NEEDED=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Warmup + build real solver + install Blender/addon
         if: ${{ !inputs.pipeline_test && !inputs.dispatch_test }}
         run: |
@@ -807,28 +922,32 @@ jobs:
           python3 warmup.py --skip-confirmation
           source "$HOME/.cargo/env"
           echo "=== cargo build --release (REAL CUDA) ==="
+          # Builds ppf-cts-server too (a default member), as every shipped build does.
           cargo build --release
-          cargo build --release -p ppf-cts-server
           test -f target/release/ppf-cts-server
           ./target/release/ppf-cts-server --help >/dev/null
-          # THE CPU BACKEND BESIDE THE CUDA ONE, because two scenarios compare
-          # them on one machine: `bl_native_device_real_solve` runs a solve per
-          # Compute Device and asks each session launcher which solver it ran,
-          # and `bl_native_attach_build_check` needs a CPU selection to be a
-          # mismatch against the GPU server the rig started. Both fail by name
-          # on a root holding one build, which is the point: half of what they
-          # claim is not worth reporting as a pass.
+          # THE CPU BACKEND BESIDE THE CUDA ONE, on a shard whose scenarios
+          # compare the two on one machine (they declare NEEDS_CPU_BUILD; the
+          # step above asked): a solve per Compute Device that asks each
+          # session launcher which solver it ran, and a CPU selection that must
+          # be a mismatch against the GPU server the rig started. They fail by
+          # name on a root holding one build, which is the point: half of what
+          # they claim is not worth reporting as a pass. Every other shard
+          # skips the build, about three minutes each.
           #
           # CARGO_TARGET_DIR IS WHAT KEEPS THEM APART. `--features cpu` links
           # the CPU backend into `target/release` whenever that directory is
           # free to take it, and `crates/ppf-cts-solver/build.rs` refuses to put
           # it into one that already holds the CUDA build, so the variable is
           # not a convenience here, it is the whole arrangement.
-          echo "=== cargo build --release --features cpu (SECOND target dir) ==="
-          CARGO_TARGET_DIR=target/cpu cargo build --release --features cpu
-          CARGO_TARGET_DIR=target/cpu cargo build --release -p ppf-cts-server
-          test -f target/cpu/release/ppf-cts-server
-          test "$(cat target/cpu/release/.ppf-backend)" = cpu
+          if [ "${{ steps.cpu_build.outputs.NEEDED }}" = "true" ]; then
+            echo "=== cargo build --release --features cpu (SECOND target dir) ==="
+            CARGO_TARGET_DIR=target/cpu cargo build --release --features cpu
+            test -f target/cpu/release/ppf-cts-server
+            test "$(cat target/cpu/release/.ppf-backend)" = cpu
+          else
+            echo "=== no CPU build: no scenario in this shard needs one ==="
+          fi
           test "$(./target/release/ppf-contact-solver --backend)" = cuda
           echo "=== install Blender (Linux) + Xvfb ==="
           ./install-blender.sh
@@ -996,22 +1115,16 @@ jobs:
   # ============================================================
   windows-gpu:
     name: Windows GPU (real)
-    if: ${{ inputs.platforms == 'all' || inputs.platforms == 'windows-gpu' }}
+    needs: capacity
+    if: ${{ fromJSON(needs.capacity.outputs.GROUPS)['windows-rig'] > 0 }}
     runs-on: ubuntu-latest
     timeout-minutes: 230
     permissions:
       id-token: write
       contents: read
     env:
-      AWS_REGION: ${{ github.event.inputs.region }}
-      # The rigs need the GPU; the builder needs cores.
-      RIG_INSTANCE_TYPE: ${{ github.event.inputs.instance_type }}
-      BUILD_INSTANCE_TYPE: c7i.16xlarge
-      # The dispatch test lists scenarios; no GPU, so a small general instance.
-      DISPATCH_RIG_TYPE: t3.large
+      CAPACITY: ${{ needs.capacity.outputs.CAPACITY }}
       SHARDS: ${{ inputs.shards }}
-      BRANCH: ${{ github.ref_name }}
-      BLENDER_VERSION: '5.2.0'
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
@@ -1085,44 +1198,32 @@ jobs:
       - name: Launch the build instance and the rig instances
         run: |
           set -uo pipefail
-          launch() {  # launch TYPE NAME ROLE -> instance id on stdout
-            local type="$1" name="$2" role="$3" id="" subnet out
-            for subnet in ${{ steps.setup.outputs.SUBNET_IDS }}; do
-              if out=$(aws ec2 run-instances \
-                  --image-id "${{ steps.setup.outputs.AMI_ID }}" \
-                  --instance-type "$type" \
-                  --key-name "${{ steps.keypair.outputs.KEY_NAME }}" \
-                  --subnet-id "$subnet" \
-                  --security-group-ids "${{ steps.setup.outputs.SG_ID }}" \
-                  --associate-public-ip-address \
-                  --user-data file:///tmp/user-data.ps1 \
-                  --block-device-mappings "DeviceName=/dev/sda1,Ebs={VolumeSize=120,VolumeType=gp3,DeleteOnTermination=true}" \
-                  --tag-specifications \
-                    "ResourceType=instance,Tags=[{Key=Name,Value=$name},{Key=ManagedBy,Value=GitHubActions},{Key=Purpose,Value=BlenderCI},{Key=Role,Value=$role},{Key=RunId,Value=${{ github.run_id }}}]" \
-                  --instance-initiated-shutdown-behavior terminate \
-                  --query 'Instances[0].InstanceId' --region "$AWS_REGION" --output text 2>/tmp/run-instances.err); then
-                id="$out"; break
-              fi
-              cat /tmp/run-instances.err >&2
-            done
-            [ -n "$id" ] || { echo "ERROR: no subnet in the VPC could launch $type for $role" >&2; return 1; }
-            echo "$id"
+          launch() {  # launch KEY NAME ROLE -> instance id on stdout
+            python3 "$CAPACITY_PY" launch "$1" "${{ steps.setup.outputs.SUBNET_IDS }}" -- \
+              --image-id "${{ steps.setup.outputs.AMI_ID }}" \
+              --key-name "${{ steps.keypair.outputs.KEY_NAME }}" \
+              --security-group-ids "${{ steps.setup.outputs.SG_ID }}" \
+              --associate-public-ip-address \
+              --user-data file:///tmp/user-data.ps1 \
+              --block-device-mappings "DeviceName=/dev/sda1,Ebs={VolumeSize=120,VolumeType=gp3,DeleteOnTermination=true}" \
+              --tag-specifications \
+                "ResourceType=instance,Tags=[{Key=Name,Value=$2},{Key=ManagedBy,Value=GitHubActions},{Key=Purpose,Value=BlenderCI},{Key=Role,Value=$3},{Key=RunId,Value=${{ github.run_id }}}]" \
+              --instance-initiated-shutdown-behavior terminate
           }
           STAMP="${{ steps.ids.outputs.TIMESTAMP }}"
-          RIG_TYPE="$RIG_INSTANCE_TYPE"
           if [ "${{ inputs.dispatch_test }}" = "true" ]; then
-            # No builder: the rigs list their shares from the source alone.
+            # No builder: the rigs list their shares from the source alone,
+            # on the plan's small general instances.
             : > /tmp/build_id.txt
-            RIG_TYPE="$DISPATCH_RIG_TYPE"
-            echo "dispatch test: no build instance; rigs are $RIG_TYPE"
+            echo "dispatch test: no build instance"
           else
-            BUILD_ID=$(launch "$BUILD_INSTANCE_TYPE" "blender-win-$STAMP-build" build) || exit 1
+            BUILD_ID=$(launch windows-build "blender-win-$STAMP-build" build) || exit 1
             echo "$BUILD_ID" > /tmp/build_id.txt
             echo "build instance: $BUILD_ID"
           fi
           : > /tmp/rig_ids.txt
           for i in $(seq 0 $((SHARDS - 1))); do
-            RIG_ID=$(launch "$RIG_TYPE" "blender-win-$STAMP-rig$i" rig) || exit 1
+            RIG_ID=$(launch "windows-rig-$i" "blender-win-$STAMP-rig$i" rig) || exit 1
             echo "$RIG_ID" >> /tmp/rig_ids.txt
             echo "rig instance $i: $RIG_ID"
           done
@@ -1183,7 +1284,9 @@ jobs:
 
       # THE BUILD RUNS DETACHED, so the rigs can be prepared while it runs and
       # no ssh has to outlive the tunnel's hour. run-build.ps1 records the
-      # files it leaves; poll-build.ps1 reads them.
+      # files it leaves; poll-build.ps1 reads them. -StagePayload tars the
+      # payload's slow half beside build.bat (run-build.ps1 records how), so
+      # make-rig-payload.ps1 goes over now rather than at the pack step.
       - name: Start warmup and build on the build instance, detached
         if: ${{ !inputs.pipeline_test && !inputs.dispatch_test }}
         run: |
@@ -1191,11 +1294,11 @@ jobs:
           . /tmp/win-instance.sh
           trap win_close EXIT
           win_tunnel "$(cat /tmp/build_id.txt)" 2222 || { echo "::error::no tunnel to the build instance"; exit 1; }
-          for f in run-build launch-build poll-build; do
+          for f in run-build launch-build poll-build make-rig-payload; do
             scp -P 2222 $SSH_OPTS ".github/workflows/scripts/win/$f.ps1" "Administrator@localhost:C:/${f//-/_}.ps1"
           done
           ssh -p 2222 $SSH_OPTS Administrator@localhost \
-            "powershell -ExecutionPolicy Bypass -File C:/launch_build.ps1 -Backends '${{ inputs.windows_backends }}'"
+            "powershell -ExecutionPolicy Bypass -File C:/launch_build.ps1 -Backends '${{ inputs.windows_backends }}' -StagePayload"
 
       # EVERY RIG IN PARALLEL: SSH, the driver, Blender, and the rig scripts,
       # each through its own tunnel port, while the builder builds. Each
@@ -1304,6 +1407,8 @@ jobs:
             *)  echo "::error::warmup or build exited $BUILD_RC; see build.log above"; exit 1 ;;
           esac
 
+      # Appends the build's outputs to the half staged during the build; with
+      # no stage recorded for these backends it packs the whole payload.
       - name: Pack the rig payload on the build instance
         if: ${{ !inputs.pipeline_test && !inputs.dispatch_test }}
         run: |
@@ -1313,10 +1418,9 @@ jobs:
           win_tunnel "$(cat /tmp/build_id.txt)" 2222 || { echo "::error::no tunnel to the build instance"; exit 1; }
           # The GPU backends of the build; cpu is always in.
           GPU="$(echo '${{ inputs.windows_backends }}' | tr ' ' '\n' | grep -v '^cpu$' | tr '\n' ' ' | sed 's/ $//')"
-          scp -P 2222 $SSH_OPTS .github/workflows/scripts/win/make-rig-payload.ps1 Administrator@localhost:C:/make_rig_payload.ps1
           scp -P 2222 $SSH_OPTS .github/workflows/scripts/win/push-payload.ps1 Administrator@localhost:C:/push_payload.ps1
           ssh -p 2222 $SSH_OPTS Administrator@localhost \
-            "powershell -ExecutionPolicy Bypass -File C:/make_rig_payload.ps1 -GpuBackends '$GPU'"
+            "powershell -ExecutionPolicy Bypass -File C:/make_rig_payload.ps1 -GpuBackends '$GPU' -Phase finish"
 
       - name: Re-authenticate AWS credentials
         if: ${{ !inputs.pipeline_test && !inputs.dispatch_test }}
@@ -1357,8 +1461,13 @@ jobs:
             win_tunnel "$id" "$port" || return 1
             trap win_close RETURN
             # Unpacked at the path it was built under: the embedded interpreter pins it.
+            # Straight to the rig's login shell, which is PowerShell
+            # (user-data.ps1 sets OpenSSH's DefaultShell). Wrapped in a nested
+            # `powershell -Command "..."`, the outer PowerShell expanded
+            # $LASTEXITCODE inside the double quotes before tar ever ran, so
+            # the inner check read `if ( -ne 0)` and a failed unpack passed.
             ssh -p "$port" $SSH_OPTS Administrator@localhost \
-              "powershell -Command \"if (Test-Path 'C:\\ppf-contact-solver') { Remove-Item -Recurse -Force 'C:\\ppf-contact-solver' }; & tar -xf C:\\rig-payload.tar -C C:\\; if (\$LASTEXITCODE -ne 0) { exit \$LASTEXITCODE }; Remove-Item C:\\rig-payload.tar -Force; Write-Output 'unpacked'\"" || return 1
+              "if (Test-Path 'C:\\ppf-contact-solver') { Remove-Item -Recurse -Force 'C:\\ppf-contact-solver' }; & tar -xf C:\\rig-payload.tar -C C:\\; if (\$LASTEXITCODE -ne 0) { exit \$LASTEXITCODE }; Remove-Item C:\\rig-payload.tar -Force; Write-Output 'unpacked'" || return 1
             ssh -p "$port" $SSH_OPTS Administrator@localhost "powershell -ExecutionPolicy Bypass -File C:/install_addon.ps1" || return 1
             echo "rig $i unpacked and add-on installed"
           }
@@ -1377,8 +1486,11 @@ jobs:
           role-duration-seconds: 21600
 
       # Each rig runs its 1/N detached (launch-rig.ps1 records the mechanism);
-      # the phony stand-in takes the same launch under pipeline_test.
-      - name: Launch every rig headless and detached
+      # the phony stand-in takes the same launch under pipeline_test. Every rig
+      # at once, each through its own tunnel port, because one after another
+      # the last shard started about half a minute after the first (a tunnel
+      # and an ssh each, measured 9 s a rig on run 46680647838).
+      - name: Launch every rig headless and detached, in parallel
         run: |
           set -uo pipefail
           . /tmp/win-instance.sh
@@ -1387,14 +1499,16 @@ jobs:
           NAMES=""; if [ -n "${SCENARIOS// /}" ]; then NAMES=" -Scenarios '$SCENARIOS'"; fi
           PHONY=""; if [ "${{ inputs.pipeline_test }}" = "true" ]; then PHONY=" -Phony"; fi
           LISTONLY=""; if [ "${{ inputs.dispatch_test }}" = "true" ]; then LISTONLY=" -ListOnly"; fi
-          FAIL=0
-          for i in "${!RIGS[@]}"; do
-            port=$((2300 + i))
-            if ! win_tunnel "${RIGS[$i]}" "$port"; then echo "::error::no tunnel to rig $i"; FAIL=1; continue; fi
+          launch() {
+            local i="$1" id="$2" port=$((2300 + i))
+            win_tunnel "$id" "$port" || { echo "no tunnel to rig $i"; return 1; }
+            trap win_close RETURN
             ssh -p "$port" $SSH_OPTS Administrator@localhost \
-              "powershell -ExecutionPolicy Bypass -File C:/launch_rig.ps1 -Timeout 420 -Parallel 1$NAMES$PHONY$LISTONLY -Shard $i/$SHARDS" || { echo "::error::rig $i did not launch"; FAIL=1; }
-            win_close
-          done
+              "powershell -ExecutionPolicy Bypass -File C:/launch_rig.ps1 -Timeout 420 -Parallel 1$NAMES$PHONY$LISTONLY -Shard $i/$SHARDS"
+          }
+          PIDS=(); for i in "${!RIGS[@]}"; do ( launch "$i" "${RIGS[$i]}" ) > "/tmp/rig-launch-$i.log" 2>&1 & PIDS+=($!); done
+          FAIL=0; for i in "${!PIDS[@]}"; do wait "${PIDS[$i]}" || { echo "::error::rig $i did not launch"; FAIL=1; }; done
+          for i in "${!RIGS[@]}"; do echo "=== rig $i ==="; cat "/tmp/rig-launch-$i.log"; done
           exit $FAIL
 
       - name: Wait for the rigs (window 1)
@@ -1480,9 +1594,15 @@ jobs:
           set -uo pipefail
           . /tmp/win-instance.sh
           mapfile -t RIGS < /tmp/rig_ids.txt 2>/dev/null || RIGS=()
-          for i in "${!RIGS[@]}"; do
-            port=$((2300 + i)); D="ci/shard-$i"; mkdir -p "$D"
-            win_tunnel "${RIGS[$i]}" "$port" || { echo "rig $i: no tunnel"; continue; }
+          # EVERY RIG AT ONCE, each through its own tunnel port and into its own
+          # directory, because the copies are bounded per rig by the timeouts
+          # below and one after another they added up: 2.7 minutes for four
+          # rigs on run 46680647838, all of it after the last rig reported.
+          # Each rig's lines are printed afterwards under its shard number.
+          collect() {
+            local i="$1" port=$((2300 + $1)) D="ci/shard-$1" f
+            mkdir -p "$D"
+            win_tunnel "${RIGS[$i]}" "$port" || { echo "rig $i: no tunnel"; return 0; }
             # ssh's FIRST -o wins, so these dead-peer limits (one minute) take
             # precedence over SSH_OPTS' twenty; a tunnel that died under a
             # copy must not hold this step, which a cancel then cannot end.
@@ -1499,7 +1619,10 @@ jobs:
               "powershell -Command \"Get-ChildItem -Path C:\\ppf-debug -Recurse -Include '*.bin','*.pickle','*.ply','*.blend' -ErrorAction SilentlyContinue | Remove-Item -Force\"" || true
             timeout 300 scp -P "$port" -r -o ServerAliveInterval=15 -o ServerAliveCountMax=4 $SSH_OPTS "Administrator@localhost:C:/ppf-debug/*" "$D/ppf-debug/" 2>/dev/null || echo "rig $i: the worker directories were not fully copied"
             win_close
-          done
+          }
+          PIDS=(); for i in "${!RIGS[@]}"; do ( collect "$i" ) > "/tmp/rig-collect-$i.log" 2>&1 & PIDS+=($!); done
+          for p in ${PIDS[@]+"${PIDS[@]}"}; do wait "$p" || true; done
+          for i in "${!RIGS[@]}"; do echo "=== rig $i ==="; cat "/tmp/rig-collect-$i.log" 2>/dev/null || true; done
           # THE LISTING IS NOT THE STEP'S VERDICT. `ls -laR ci | head -80` under
           # pipefail failed this step with every rig collected the first time
           # the tree exceeded 80 lines (run 35208519645, all 216 scenarios
@@ -1532,35 +1655,45 @@ jobs:
 
       # THE DISPATCH TEST'S VERDICT: every rig received its shard (its log
       # names it), listed a non-empty share, no scenario is in two shares,
-      # and the shares differ in size by at most one, which is what
-      # `select_shard` promises for N shards of one list.
+      # and the shares add up to the whole selection, which is what
+      # `select_shard` promises for N shards of one list. Sizes are not
+      # compared: the split balances recorded durations, so a share of long
+      # scenarios is a short list. The selection's size is the "X of Y" each
+      # rig's orchestrator logs for its own share, and all of them must agree.
       - name: Verify the shards partition the selection (dispatch test)
         if: ${{ inputs.dispatch_test && (success() || failure()) }}
         run: |
           set -uo pipefail
           mapfile -t RIGS < /tmp/rig_ids.txt
-          N=${#RIGS[@]}; FAIL=0; MIN=; MAX=; : > /tmp/all_shards.txt
+          N=${#RIGS[@]}; FAIL=0; : > /tmp/all_shards.txt; : > /tmp/selection_sizes.txt
           for i in "${!RIGS[@]}"; do
             D="ci/shard-$i"
             # rig.log is UTF-16 (PowerShell 5.1's Tee-Object), so it is
             # decoded before the grep; the second dispatch test failed here
             # with the line present.
-            if ! iconv -f UTF-16 -t UTF-8 "$D/rig.log" 2>/dev/null | grep -q -- "--shard $i/$N"; then
+            LOG_TEXT=$(iconv -f UTF-16 -t UTF-8 "$D/rig.log" 2>/dev/null)
+            if ! grep -q -- "--shard $i/$N" <<<"$LOG_TEXT"; then
               echo "::error::rig $i: its log does not show --shard $i/$N"; FAIL=1
             fi
+            grep -oE "shard $i/$N: [0-9]+ of [0-9]+ scenarios" <<<"$LOG_TEXT" | head -n 1 \
+              | sed -E 's/.* of ([0-9]+) scenarios/\1/' >> /tmp/selection_sizes.txt
             if [ ! -s "$D/shard_list.txt" ]; then
               echo "::error::rig $i: no shard_list.txt, or empty"; FAIL=1; continue
             fi
             tr -d '\r' < "$D/shard_list.txt" | sed '/^[[:space:]]*$/d' > "/tmp/shard-$i.txt"
             C=$(wc -l < "/tmp/shard-$i.txt"); echo "rig $i: $C scenario(s), first: $(head -n 1 "/tmp/shard-$i.txt")"
             cat "/tmp/shard-$i.txt" >> /tmp/all_shards.txt
-            [ -z "$MIN" ] || [ "$C" -lt "$MIN" ] && MIN=$C
-            [ -z "$MAX" ] || [ "$C" -gt "$MAX" ] && MAX=$C
           done
           DUP=$(sort /tmp/all_shards.txt | uniq -d)
           if [ -n "$DUP" ]; then echo "::error::scenarios in more than one share:"; echo "$DUP"; FAIL=1; fi
-          if [ -n "$MIN" ] && [ $((MAX - MIN)) -gt 1 ]; then echo "::error::share sizes range from $MIN to $MAX"; FAIL=1; fi
-          echo "total across $N shares: $(wc -l < /tmp/all_shards.txt) (sizes $MIN..$MAX, no duplicates: $([ -z "$DUP" ] && echo yes || echo no))"
+          SIZES=$(sort -u /tmp/selection_sizes.txt)
+          TOTAL=$(wc -l < /tmp/all_shards.txt)
+          if [ "$(wc -l < /tmp/selection_sizes.txt)" -ne "$N" ] || [ "$(wc -l <<<"$SIZES")" -ne 1 ]; then
+            echo "::error::the rigs do not all log one selection size (got: $(tr '\n' ' ' < /tmp/selection_sizes.txt))"; FAIL=1
+          elif [ "$TOTAL" -ne "$SIZES" ]; then
+            echo "::error::the shares hold $TOTAL scenario(s) of a $SIZES-scenario selection"; FAIL=1
+          fi
+          echo "total across $N shares: $TOTAL of ${SIZES:-?} (no duplicates: $([ -z "$DUP" ] && echo yes || echo no))"
           exit $FAIL
 
       - name: Re-authenticate for cleanup
@@ -1607,12 +1740,6 @@ jobs:
     permissions:
       id-token: write
       contents: read
-    # The region is a JOB-level env in this file, so this job defines its own;
-    # without it the credentials step fails with "Input required and not
-    # supplied: aws-region" before a single instance is terminated (run
-    # 35193244970, whose five instances then outlived their cancel).
-    env:
-      AWS_REGION: ${{ github.event.inputs.region }}
     steps:
       - name: Configure AWS credentials via OIDC
         uses: aws-actions/configure-aws-credentials@v6
@@ -1634,9 +1761,27 @@ jobs:
           else
             echo "no instance of run ${{ github.run_id }} is left."
           fi
-          KEYS=$(aws ec2 describe-key-pairs --filters "Name=key-name,Values=*-${{ github.run_id }}" \
+          # Its own key pairs only: in a Full Deploy the other stages run
+          # beside this one under the same run id.
+          KEYS=$(aws ec2 describe-key-pairs --filters "Name=key-name,Values=blender-*-${{ github.run_id }}" \
             --query 'KeyPairs[].KeyName' --region "$AWS_REGION" --output text | tr '\t' ' ')
           for k in $KEYS; do
             echo "deleting key pair $k"
             aws ec2 delete-key-pair --key-name "$k" --region "$AWS_REGION" || true
           done
+
+  # After every job that launches, however the run went (passed, failed or
+  # cancelled): cancel any reservation still open, then confirm none is.
+  capacity-release:
+    name: Release EC2 capacity
+    needs: [capacity, macos-ssh, linux-gpu, windows-gpu]
+    # A caller that reserved for this workflow releases it itself.
+    if: ${{ always() && !inputs.capacity }}
+    uses: ./.github/workflows/capacity.yml
+    permissions:
+      id-token: write
+      contents: read
+    secrets: inherit
+    with:
+      region: ${{ inputs.region }}
+      release: true

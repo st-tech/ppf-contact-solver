@@ -3,7 +3,7 @@
 
 import numpy as np
 
-from . import _rust  # type: ignore[attr-defined]
+from . import _disk_, _rust  # type: ignore[attr-defined]
 
 
 # SDF type constants. These integer tags must match the kernel-side
@@ -109,6 +109,7 @@ class SDF:
 
     def save(self, path, step=0.01):
         """Mesh this SDF with marching cubes and export it to a file."""
+        path = _disk_.output(path)
         import trimesh
 
         b = self.bounds()

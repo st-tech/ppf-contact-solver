@@ -3,6 +3,7 @@
 # Review: Ryoichi Ando (ryoichi.ando@zozo.com)
 # License: Apache v2.0
 
+from . import _disk_
 import os
 import pickle
 from dataclasses import dataclass
@@ -151,7 +152,7 @@ class BlenderApp:
         self._data_dirpath = paths["data_dirpath"]
         self._root = paths["root"]
         cache_root = paths["cache_root"]
-        os.makedirs(cache_root, exist_ok=True)
+        _disk_.makedirs(cache_root, exist_ok=True)
         self._asset_manager = AssetManager()
         self._mesh_manager = MeshManager(cache_root)
         self._scene = None
@@ -204,7 +205,7 @@ class BlenderApp:
         app = cls(name, verbose=verbose, progress_callback=progress_callback)
         data_path = os.path.join(app._root, "data.pickle")
         param_path = os.path.join(app._root, "param.pickle")
-        if not (os.path.exists(data_path) and os.path.exists(param_path)):
+        if not (_disk_.exists(data_path) and _disk_.exists(param_path)):
             raise FileNotFoundError(
                 f"Blender has not uploaded project '{name}' to {app._root}. "
                 f"In the Blender addon, click 'Transfer' first."
@@ -216,7 +217,7 @@ class BlenderApp:
         # project predates upload_id tracking (or someone wrote pickles
         # out-of-band); refuse to build and tell the user how to migrate.
         upload_id_path = os.path.join(app._root, "upload_id.txt")
-        if not os.path.exists(upload_id_path):
+        if not _disk_.exists(upload_id_path):
             raise FileNotFoundError(
                 f"Project '{name}' at {app._root} has data.pickle and "
                 f"param.pickle but no upload_id.txt. This project predates "
@@ -247,7 +248,7 @@ class BlenderApp:
                 app.session.run()
         """
         data_path = os.path.join(self._root, "data.pickle")
-        assert os.path.exists(data_path)
+        assert _disk_.exists(data_path)
 
         self._report_progress(0.05, "Loading scene data...")
         self._asset_manager = AssetManager()
@@ -271,7 +272,7 @@ class BlenderApp:
         solver_fps = None
         time_scale = None
         param_path = os.path.join(self._root, "param.pickle")
-        if os.path.exists(param_path):
+        if _disk_.exists(param_path):
             self._param_decoder = ParamDecoder().set_path(param_path)
             # The DATA payload is timing-free (frame offsets / raw animation
             # rates); the time base lives HERE. Both keys are required in a
@@ -353,7 +354,7 @@ class BlenderApp:
         Applies per-object parameters, pin configuration, cross-stitch
         constraints, and invisible colliders to the scene, then builds the
         fixed scene and session. The resulting state is persisted to
-        ``app_state.pickle`` on a best-effort basis.
+        ``app_state.pickle``; a failure to write it raises.
 
         Args:
             preserve_output (bool): When True, keep the solver ``output/``
@@ -372,7 +373,7 @@ class BlenderApp:
         """
         assert self._scene is not None, "Scene must be populated before making the app"
         param_path = os.path.join(self._root, "param.pickle")
-        assert os.path.exists(param_path)
+        assert _disk_.exists(param_path)
 
         self._report_progress(0.65, "Applying object parameters...")
         # Reuse the decoder populate() already parsed; construct lazily
@@ -461,9 +462,12 @@ class BlenderApp:
     def _persist_app_state(self) -> None:
         """Write this BlenderApp to ``{_root}/app_state.pickle`` so that
         both the Blender-addon server and future notebook runs can
-        discover the built state. The Blender-addon server reads it back
-        through ``server/engine.py:AppState.load`` when it needs to adopt
-        an externally-built session.
+        discover the built state. The server never opens the file: its
+        presence is the server's marker that the payload on disk has been
+        built, which is how a project selected after a restart (or built
+        externally, e.g. from JupyterLab) is reported as built. The server
+        removes it when an upload replaces the payload and when a build
+        begins.
 
         Raises any persistence error (disk full, permission denied,
         pickling failure) rather than silently swallowing it: a failed
@@ -473,9 +477,9 @@ class BlenderApp:
         Format note: this site uses raw ``pickle`` rather than a CBOR
         envelope. The payload is the entire ``BlenderApp`` object
         (asset / scene / mesh / fixed_session graph), no manager class
-        on that graph carries a hand-written CBOR schema, and the
-        consumer lives outside this repo (the Blender-addon server's
-        ``AppState.load``). The producer-side wrappers in
+        on that graph carries a hand-written CBOR schema, and nothing in
+        this repository unpickles it (a notebook may). The producer-side
+        wrappers in
         :mod:`frontend._session_` and :mod:`frontend._app_` use CBOR
         envelopes; this is the only intentional raw-pickle write in
         :mod:`frontend.`
@@ -483,10 +487,10 @@ class BlenderApp:
         # A FixedSession pickles without its solver process handle
         # (`FixedSession.__getstate__`), so the live one keeps it.
         paths = _rust.app_state_persist_paths(self._root)
-        os.makedirs(self._root, exist_ok=True)
-        with open(paths["tmp_path"], "wb") as f:
+        _disk_.makedirs(self._root, exist_ok=True)
+        with _disk_.open(paths["tmp_path"], "wb") as f:
             pickle.dump(self, f)
-        os.replace(paths["tmp_path"], paths["final_path"])
+        _disk_.replace(paths["tmp_path"], paths["final_path"])
 
     @property
     def scene(self) -> FixedScene:
@@ -2858,6 +2862,79 @@ class _SolidWeightTransfer:
         np.clip(out, 0.0, 1.0, out=out)
         return out.ravel() if one_field else out
 
+    def extend(self, values):
+        """`values` of shape ``(n_blender, k)`` carried onto every tet vertex
+        by the same two stages as `apply`, with no range check: for a field
+        that is not a weight, such as a displacement."""
+        import numpy as np
+
+        v = np.asarray(values, dtype=np.float64)
+        if v.ndim != 2 or v.shape[0] != self.n_blender:
+            raise ValueError(
+                f"expected {self.n_blender} rows for '{self.object_name}', "
+                f"got shape {tuple(v.shape)}"
+            )
+        out = np.zeros((self.n_tet, v.shape[1]), dtype=np.float64)
+        surface = np.asarray(self._surface_map @ v, dtype=np.float64)
+        out[self._surf_ids] = surface
+        if self._interior_map is not None:
+            out[self._interior_ids] = self._interior_map.apply(surface)
+        return out
+
+
+def _solid_rest_shape_frames(
+    transfer, blender_rest, blender_frames, tet_rest, object_name,
+    chunk=64,
+):
+    """The tet rest shape that follows a SOLID's animated Blender surface.
+
+    `blender_rest` is the Blender surface the tetrahedra were built from,
+    `blender_frames` its animated positions ``(frames, n_blender, 3)`` and
+    `tet_rest` the tet vertices, all in the object's local frame. Each frame
+    moves the tet rest by the displacement of the Blender surface against
+    `blender_rest`, so a frame that matches it is the tet mesh exactly.
+
+    The displacement is split into its best affine fit over the Blender
+    vertices plus a residual. The affine part is evaluated at every tet
+    vertex exactly; only the residual is carried by the transfer, whose
+    interior stage (a graph-Laplace extension) does not reproduce an affine
+    field. A uniform grow or squash therefore reaches the interior as the
+    same uniform grow or squash, with no spurious strain inside.
+    """
+    import numpy as np
+
+    X = np.asarray(blender_rest, dtype=np.float64)
+    frames = np.asarray(blender_frames, dtype=np.float64)
+    V = np.asarray(tet_rest, dtype=np.float64)
+    if frames.ndim != 3 or frames.shape[1:] != X.shape:
+        raise ValueError(
+            f"the animated rest shape of SOLID '{object_name}' has "
+            f"{frames.shape[1] if frames.ndim == 3 else '?'} vertices per "
+            f"frame, but the surface its tetrahedra were built from has "
+            f"{X.shape[0]}"
+        )
+    Xh = np.concatenate([X, np.ones((X.shape[0], 1))], axis=1)
+    Vh = np.concatenate([V, np.ones((V.shape[0], 1))], axis=1)
+    out = np.empty((frames.shape[0], V.shape[0], 3), dtype=np.float64)
+    for start in range(0, frames.shape[0], chunk):
+        D = frames[start:start + chunk] - X[None]
+        n = D.shape[0]
+        # One least-squares system per frame, sharing Xh: columns are
+        # (frame, xyz) pairs.
+        rhs = D.transpose(1, 0, 2).reshape(X.shape[0], n * 3)
+        B, *_ = np.linalg.lstsq(Xh, rhs, rcond=None)
+        residual = rhs - Xh @ B
+        moved = Vh @ B + transfer.extend(residual)
+        out[start:start + n] = V[None] + moved.reshape(
+            V.shape[0], n, 3
+        ).transpose(1, 0, 2)
+    if not np.all(np.isfinite(out)):
+        raise ValueError(
+            f"carrying the animated rest shape of SOLID '{object_name}' onto "
+            "its tetrahedra produced non-finite positions"
+        )
+    return out
+
 
 def _build_solid_weight_transfer(tet_mesh, F_arr, object_name):
     """The `_SolidWeightTransfer` for one tetrahedralized object.
@@ -3419,6 +3496,54 @@ class SceneDecoder:
                             "which needs the Param payload's fps"
                         )
                     _obj.set_bend_rest_vert_anim(
+                        [float(o) / solver_fps for o in anim["frame_offset"]],
+                        np.stack(frames),
+                    )
+                # An animated rest shape (an animated shape-key mix driving the
+                # elastic rest shape): the same transform and time base as the
+                # bending reference above. A SOLID's frames move its Blender
+                # surface, which is carried onto its tetrahedra, interior
+                # included, before the transform.
+                if _obj is not None and obj.get("rest_vert_anim") is not None:
+                    import numpy as np
+                    if group_type not in ("SHELL", "SOLID"):
+                        raise ValueError(
+                            f"'{name}' carries an animated rest shape, which "
+                            f"applies to Shell and Solid groups, but it is in "
+                            f"a {group_type} group"
+                        )
+                    anim = obj["rest_vert_anim"]
+                    local_frames = [np.asarray(f) for f in anim["vert"]]
+                    if group_type == "SOLID":
+                        bl = getattr(tet_mesh, "_pin_blender_surface", None)
+                        if bl is None:
+                            raise ValueError(
+                                f"SOLID '{name}' carries an animated rest "
+                                "shape, but no record of the Blender surface "
+                                "its tetrahedra were built from. Transfer the "
+                                "scene again."
+                            )
+                        local_frames = list(_solid_rest_shape_frames(
+                            self.solid_weight_transfer(obj_uuid),
+                            bl[0],
+                            np.stack(local_frames),
+                            tet_mesh[0],
+                            name,
+                        ))
+                    frames = [
+                        (
+                            self._apply_transform(f, transform)
+                            if transform is not None
+                            else np.asarray(f, dtype=np.float32)
+                        )
+                        for f in local_frames
+                    ]
+                    if solver_fps is None:
+                        raise ValueError(
+                            f"'{name}' carries an animated rest shape, which "
+                            "needs the Param payload's fps"
+                        )
+                    _obj.set_rest_vert_anim(
                         [float(o) / solver_fps for o in anim["frame_offset"]],
                         np.stack(frames),
                     )

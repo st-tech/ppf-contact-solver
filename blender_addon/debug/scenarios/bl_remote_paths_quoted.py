@@ -114,11 +114,14 @@ try:
     os.makedirs(release)
     record = os.path.join(home, "server-record.txt")
     server = os.path.join(release, "ppf-cts-server")
+    # The record appears whole (renamed into place), since the check reads it
+    # as soon as it exists.
     with open(server, "w") as f:
         f.write("#!/bin/sh\n"
                 f"{{ pwd; printf '%s\\n' \"$CARGO_TARGET_DIR\" "
                 f"\"$CUDA_VISIBLE_DEVICES\"; for a in \"$@\"; do "
-                f"printf '%s\\n' \"$a\"; done; }} > {shlex.quote(record)}\n"
+                f"printf '%s\\n' \"$a\"; done; }} > {shlex.quote(record + '.part')}"
+                f" && mv {shlex.quote(record + '.part')} {shlex.quote(record)}\n"
                 "echo started\n")
     os.chmod(server, 0o755)
     log = os.path.join(root, "server.log")

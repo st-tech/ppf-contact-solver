@@ -184,10 +184,8 @@ def test_os_error_fields_print_all_five():
         assert field in error_line, f"lost {field!r} from {error_line!r}"
 
 
-def test_frame_is_the_deepest_project_frame():
-    missing = os.path.join(
-        tempfile.gettempdir(), "ppf-cts-no-such-directory", "input.npz"
-    )
+def test_frame_is_the_deepest_project_frame(tmp_path):
+    missing = os.path.join(str(tmp_path), "ppf-cts-no-such-directory", "input.npz")
     exc = _caught(lambda: _savez_into_a_missing_directory(missing))
     error_line, _ = _report(exc)
     # np.savez fails several frames deep in numpy and the standard
@@ -415,3 +413,88 @@ def test_cleanup_warning_survives_an_absent_stderr(monkeypatch):
     sentinel, raised, attempted = _tetrahedralize_with_denied_cleanup(monkeypatch)
     assert raised is sentinel, f"cleanup replaced the build error: {raised!r}"
     assert attempted, "cleanup never reached the temp file"
+
+
+class _FakeSession:
+    _param = {"frames": 3}
+
+
+class _FakeApp:
+    """A build that succeeds and leaves nothing for the sidecars to describe."""
+
+    session = _FakeSession()
+    _fixed_scene = None
+    _root = "elsewhere"
+
+    def __init__(self, name, progress_callback=None):
+        pass
+
+    def populate(self):
+        return self
+
+    def make(self, preserve_output=False):
+        return None
+
+
+def _run_main_with_fake_app(monkeypatch, root, app_cls=_FakeApp):
+    import signal
+
+    import frontend
+    from frontend import _debug_runtime_
+
+    monkeypatch.setattr(frontend, "BlenderApp", app_cls, raising=False)
+    monkeypatch.setattr(_debug_runtime_, "install_debug_patches", lambda: None)
+    monkeypatch.delenv("PPF_CTS_DATA_ROOT", raising=False)
+    saved = signal.getsignal(signal.SIGTERM)
+    try:
+        with _worker_stdout() as buf:
+            code = bw.main(["build_worker.py", "p", str(root)])
+    finally:
+        signal.signal(signal.SIGTERM, saved)
+    return code, _lines(buf)
+
+
+def test_a_scene_info_that_cannot_be_written_fails_the_build(monkeypatch, tmp_path):
+    (tmp_path / "scene_info.json").mkdir()
+    code, lines = _run_main_with_fake_app(monkeypatch, tmp_path)
+    assert code == 1, lines
+    assert any(ln.startswith("ERROR ") and "scene_info.json" in ln for ln in lines), lines
+
+
+def test_a_build_that_writes_its_scene_info_completes(monkeypatch, tmp_path):
+    code, lines = _run_main_with_fake_app(monkeypatch, tmp_path)
+    assert code == 0, lines
+    assert (tmp_path / "scene_info.json").is_file()
+
+
+def test_unwritable_exemptions_fail_the_build(monkeypatch, tmp_path):
+    class _Scene:
+        _vert = _tri = _tet = _rod = None
+
+        def start_link_exemptions(self):
+            return [{"type": "existing_intersection"}]
+
+    class _App(_FakeApp):
+        _fixed_scene = _Scene()
+
+    (tmp_path / "build_exemptions.json").mkdir()
+    code, lines = _run_main_with_fake_app(monkeypatch, tmp_path, _App)
+    assert code == 1, lines
+    assert any(ln.startswith("ERROR ") and "build_exemptions.json" in ln for ln in lines), lines
+
+
+def test_unwritable_violations_are_named_in_the_failure_report(monkeypatch, tmp_path):
+    class _Invalid(Exception):
+        violations = [{"type": "self_intersection"}]
+
+    class _App(_FakeApp):
+        def make(self, preserve_output=False):
+            raise _Invalid("scene is invalid")
+
+    (tmp_path / "build_violations.json").mkdir()
+    code, lines = _run_main_with_fake_app(monkeypatch, tmp_path, _App)
+    assert code == 1, lines
+    assert any(ln.startswith("ERROR ") and "scene is invalid" in ln for ln in lines), lines
+    assert any(
+        ln.startswith("ERRORDETAIL build_violations.json could not be written") for ln in lines
+    ), lines

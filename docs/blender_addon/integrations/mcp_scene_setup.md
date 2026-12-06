@@ -51,9 +51,18 @@ what no dedicated tool covers. When a dedicated tool exists, use it:
   `set_group_type`.
 - Assigning objects to a group: `add_objects_to_group`.
 - Reading and setting material parameters: `get_group_material_properties`,
-  `set_group_material_properties`, and the preset tools described in the
+  `set_group_material_properties`, the padlocks with
+  `set_group_material_locks`, keyframes on a material row with
+  `set_group_material_keyframe`, `remove_group_material_keyframe` and
+  `list_group_material_keyframes`, and the preset tools described in the
   Material Parameters section below.
 - Scene-level parameters: `set_scene_parameters`.
+- Connection settings, including **Compute Device**, **Stop Idle Server
+  After** and **Ping Interval**: `get_connection_settings` and
+  `set_connection_settings`.
+- The viewport's drawing switches (the **Visualization** panel and the
+  gravity and wind direction previews): `get_visualization_settings` and
+  `set_visualization_settings`.
 - Force fields: `set_force_field_settings`, `get_force_field_settings`,
   `set_force_field_targets` and `check_force_field_script`, with every
   function a script may call listed by `get_force_field_settings` under
@@ -82,7 +91,11 @@ check their input before they change the scene: a missing object, a missing
 vertex group, a merge of an object with itself and a sphere radius that is not
 positive are refused. `add_pin_operation` and `add_static_op` check their own
 arguments, and `set_group_material_properties` refuses a value its property
-cannot hold. `run_python_script` applies none of these checks.
+cannot hold. A tool argument that carries a setting's value states that
+setting's limits in the tool's input schema (`minimum`, `maximum`, the `enum`
+identifiers, the length of a vector), and a number past them is refused by
+name rather than stored as the nearest limit. `run_python_script` applies
+none of these checks.
 
 Two further rules for agents:
 
@@ -310,11 +323,19 @@ The recreate loop:
    default, its description and its limits: minimum and maximum for a number,
    accepted identifiers for an enum. The parameters are listed per type under
    [Material Parameters](../workflow/params/material.md).
+   A number whose stored value is in a unit carries `unit`:
+   `bend_plasticity_threshold` is in radians although the panel shows
+   degrees, and `strain_limit_percent` and `contact_gap_limit_percent` are in
+   percent.
 2. Set only what the user has explicitly requested.
    `set_group_material_properties` refuses a number outside its limits and an
    enum identifier the picker does not offer, and writes nothing from that
    call. Do not pick values for density, Young's modulus, Poisson ratio,
    friction or contact gap on the user's behalf; leave the add-on defaults.
+   It also refuses a parameter whose padlock is closed (reported as
+   `locked`), as the panel grays its field out, and one that carries
+   keyframes (reported as `animated`), whose keyframes replace a static
+   value and are what the solve follows.
 3. When the user requests something material-specific (for example "make this
    cloth stiffer"), prefer a bundled preset to hand-picked numbers.
    `list_material_presets` lists the **Shell** fabrics and the **Solid** soft
@@ -324,6 +345,33 @@ The recreate loop:
    the user saved to a file loads with `list_profiles` and `load_profile`; see
    [Profiles](#profiles) below and
    [Material Profiles](../workflow/params/material.md#material-profiles).
+4. To change a material over the solve (a shrinking hem, friction that
+   rises, a PDRD body's restitution keyed down to rest), keyframe its slider
+   with `set_group_material_keyframe(group_uuid, property_name, frame, value)`.
+   `list_group_material_keyframes` names the sliders the solver animates for
+   the group's type and the keys already on them, and
+   `remove_group_material_keyframe` takes one off.
+
+### Padlocks and Keyframes
+
+`set_group_material_locks(group_uuid, locks)` closes or opens the padlocks of
+a group's rows, as `{"friction": true}`; only rows that carry a padlock on the
+group's type are accepted. A closed padlock keeps the value through
+`apply_material_preset`, `paste_material_parameters` and a MATERIAL
+`load_profile`, which report it under `kept_locked`, and through
+`set_group_type` to ROD. See
+[Padlocks](../workflow/params/material.md#padlocks).
+
+`set_group_material_keyframe(group_uuid, property_name, frame, value)` sets a
+row to `value` and inserts Blender's own keyframe on it at `frame`, as its
+keyframe control does. Only the rows the solver samples for the group's type
+take one: `list_group_material_keyframes(group_uuid)` names them under
+`keyframable`, `get_group_material_properties` reports them as `animatable`,
+and a closed padlock refuses the value. A keyed row refuses a static value
+from `set_group_material_properties`, and
+`remove_group_material_keyframe(group_uuid, property_name, frame)` removes a
+key. A keyed **Shrink** is refused beside a strain limit or plasticity, as
+Transfer refuses it; see [Keyframes](../workflow/params/material.md#keyframes).
 
 ## Profiles
 
@@ -342,8 +390,9 @@ and [Connection Profiles](../connections/profiles.md).
   refused. `MATERIAL` and `PIN` are bound to a group and need `group_uuid`;
   `SCENE` and `CONNECTION` refuse one.
 - `load_profile(kind, name, group_uuid, vertex_group_identifier, path)` applies
-  an entry and overwrites every setting its kind covers. A padlock does not
-  protect a row from a profile. A `PIN` call also needs
+  an entry and overwrites every setting its kind covers, except a material
+  row with a closed padlock, which keeps its value and is listed under
+  `kept_locked`. A `PIN` call also needs
   `vertex_group_identifier`, in the form `object_name::vertex_group_name`.
 - `save_profile(kind, name, group_uuid, vertex_group_identifier, path)` writes
   the entry `name`, replacing an entry of that name and keeping every other
@@ -381,6 +430,11 @@ the flag yourself: sending `contact_gap` or `contact_offset` sets it to
 `false`, and sending `contact_gap_rat` or `contact_offset_rat` sets it to
 `true`, in the same call.
 
+A **Rod** group takes the absolute pair only and has no switch: the box
+around a strand says nothing about how thick it is, so `contact_gap_rat` and
+`contact_offset_rat` are refused for it. A **Sand** group takes
+`contact_gap` alone, since a grain's contact offset is its radius.
+
 `contact_gap_limit_percent`, on every group type but **Sand**,
 belongs to neither mode and can be sent with either pair. It caps each
 element's gap at that percentage (1 to 50, 25 by default) of the room its mesh
@@ -405,7 +459,9 @@ When assigning a type with `set_group_type`, or with the `type` argument of
 A regular mesh must be converted before a **Sand** group takes it. Call
 `convert_to_particle_mesh(object_name, grain_radius)`, which discards the faces
 and replaces the mesh with grain centers. The grain radius is locked after the
-conversion, so choose it first. See
+conversion, so choose it first: `get_group_material_properties` reports it as
+`sand_grain_radius` with `"fixed": true`, and `set_group_material_properties`
+refuses it. See
 [Sand-Specific](../workflow/params/material.md#sand-specific).
 
 Before calling `transfer_data`, list the groups with `get_active_groups` and
@@ -430,15 +486,24 @@ last error, as `(status=..., error=...)`. `start_remote_server` and
    `connect_win_native` or `connect_mac_native`. Poll `get_connection_info`
    until `connection_status.connected` is `true`.
 
-   The connect tools do not set **Compute Device**. It keeps the value the
-   panel holds, **GPU** by default. `connect_linux_native` and
-   `connect_win_native` take `gpu_backend` (`AUTO`, `CUDA` or `ROCM`; an empty
-   value keeps the current one), and no other connect tool sets **GPU
-   Backend**. To run the CPU build, set **Compute Device** to **CPU** in the
-   panel, or from a script with `solver.param.native_device = "CPU"`, for
-   example through `run_python_script`. A native connection checks the choice
-   when it connects, so set it first; a remote connection reads it at
-   `start_remote_server`. See {ref}`Choosing the build <choosing-the-build>`.
+   `connect_linux_native`, `connect_win_native` and `connect_mac_native` take
+   `device`, the **Compute Device** (`GPU` or `CPU`), and the first two take
+   `gpu_backend`, the **GPU Backend** (`AUTO`, `CUDA` or `ROCM`). An empty
+   value keeps what the panel holds, **GPU** and **Automatic** by default. A
+   native connection checks the choice when it connects. A remote connection
+   (SSH or Docker) reads it at `start_remote_server`, which takes the same
+   `device` and `gpu_backend`. `list_solver_builds` reports the GPU and CPU
+   builds the connection's root holds, and the refusal the current choice
+   would get. See {ref}`Choosing the build <choosing-the-build>`.
+
+   `get_connection_settings` reports every connection setting of the panel
+   with its value, default and limits, and whether the panel would let it
+   change now. `set_connection_settings` writes any of them without
+   connecting, the SSH Command type's `command`, `server_idle_timeout` (in
+   seconds, `0` for never, applied at Start Server) and `ping_interval`
+   included, and refuses the connection fields while connected. The solver
+   GPU is set with `set_solver_gpu`, and a connection profile with the
+   profile tools.
 2. If `is_remote_server_running` returns `server_running: false`, call
    `start_remote_server`, and poll `is_remote_server_running` until
    `server_running` is `true`.

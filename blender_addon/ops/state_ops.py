@@ -9,6 +9,7 @@ import bpy  # pyright: ignore
 from bpy.props import StringProperty  # pyright: ignore
 from bpy.app.translations import pgettext_iface as iface_, pgettext_tip as tip_
 
+from ..mcp.decorators import parse_bool_text
 from ..models.defaults import SCENE_PARAM_ALIASES
 from ..models.groups import get_addon_data
 
@@ -57,7 +58,10 @@ def _coerce_value(prop_group, key, value_str):
             raise KeyError(f"no {kind} named {value_str!r}")
         return found
     elif prop_type == "BOOLEAN":
-        return value_str.lower() in ("true", "1", "yes")
+        parsed = parse_bool_text(value_str)
+        if parsed is None:
+            raise ValueError(f"{value_str!r} is not a boolean")
+        return parsed
     elif prop_type == "ENUM":
         return value_str
     elif prop_type == "STRING":
@@ -140,6 +144,24 @@ class ZOZO_CTS_OT_Set(bpy.types.Operator):
             ssh_state = addon_data.ssh_state
             bl_props = ssh_state.bl_rna.properties
             if key in bl_props:
+                # The lock the panel and set_connection_settings apply: most
+                # connection settings are fixed while a connection is up.
+                # The solver GPU is not, as in the panel.
+                from ..mcp.handlers.connection import (
+                    _CONNECTION_SETTINGS_ELSEWHERE,
+                    _connection_setting_lock,
+                )
+
+                if _CONNECTION_SETTINGS_ELSEWHERE.get(key) != "set_solver_gpu":
+                    reason = _connection_setting_lock(key)
+                    if reason is not None:
+                        self.report(
+                            {"ERROR"},
+                            iface_("Failed to set ssh_state.{key}: {error}").format(
+                                key=key, error=reason
+                            ),
+                        )
+                        return {"CANCELLED"}
                 try:
                     converted = _coerce_value(ssh_state, key, value_str)
                     setattr(ssh_state, key, converted)

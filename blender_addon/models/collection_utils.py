@@ -24,6 +24,18 @@ def safe_update_index(current_index, new_length):
     return min(current_index, max(0, new_length - 1))
 
 
+def find_merge_pair_index(merge_pairs, uuid_a, uuid_b):
+    """Index of the first merge pair joining the objects *uuid_a* and *uuid_b*,
+    in either order, or -1 when none does. Matching by UUID keeps it
+    rename-safe."""
+    for i, pair in enumerate(merge_pairs):
+        if (pair.object_a_uuid == uuid_a and pair.object_b_uuid == uuid_b) or (
+            pair.object_a_uuid == uuid_b and pair.object_b_uuid == uuid_a
+        ):
+            return i
+    return -1
+
+
 def generate_unique_name(prefix, existing_names):
     """Generate 'Prefix N' name that doesn't collide with existing_names."""
     i = 1

@@ -200,7 +200,9 @@ def cmd_runtests(args):
         names = list(args.scenarios)
     else:
         names = scenarios.all_names(backend)
-        _report_unrunnable(backend, unrunnable, stream=sys.stdout)
+        # On stderr under --list, whose stdout is the selection and nothing else.
+        _report_unrunnable(backend, unrunnable,
+                           stream=sys.stderr if args.list else sys.stdout)
         _report_on_demand(scenarios.on_demand_names(backend),
                           stream=sys.stderr if args.list else sys.stdout)
 
@@ -217,6 +219,11 @@ def cmd_runtests(args):
         # dispatch check that needs no build, no Blender and no packages: a
         # rig instance handed only the source and an interpreter prints
         # its share, and the shares can be checked to partition the set.
+        # --needs-cpu-build narrows it to the scenarios that declare
+        # NEEDS_CPU_BUILD, so a host can ask whether its share needs that
+        # build before making it: an empty list is "no".
+        if args.needs_cpu_build:
+            names = scenarios.needs_cpu_build(names)
         for name in names:
             print(name)
         _report_unrunnable(backend, unrunnable, stream=sys.stderr)
@@ -378,6 +385,10 @@ def main():
     )
     p_run.add_argument("--list", action="store_true",
                       help="List registered scenarios and exit.")
+    p_run.add_argument("--needs-cpu-build", action="store_true",
+                      help="With --list: list only the scenarios of the "
+                           "selection that need a CPU build beside the GPU "
+                           "one (NEEDS_CPU_BUILD); empty when none does.")
     p_run.add_argument("--shard", default="",
                       help="I/N: run only every N-th scenario of the selection, "
                            "starting at the I-th (0-based), in the registry's "

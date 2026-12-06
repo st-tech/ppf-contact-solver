@@ -18,9 +18,9 @@ Everything is re-exported here for backward compatibility (older code and
 tests import names directly from ``frontend._scene_``).
 """
 
+from . import _disk_
 import colorsys
 import os
-import shutil
 from dataclasses import replace as _dc_replace
 from enum import Enum
 from typing import Any, Optional
@@ -1014,22 +1014,23 @@ class FixedScene:
                 color = fixed.color(vert)
                 fixed.export(vert, color, "/tmp/scene.ply", delete_exist=True)
         """
+        path = _disk_.output(path)
 
         args = dict(args) if args is not None else {}
         image_path = path + ".png"
         if delete_exist:
-            if os.path.exists(path):
-                os.remove(path)
-            if os.path.exists(image_path):
-                os.remove(image_path)
+            if _disk_.exists(path):
+                _disk_.remove(path)
+            if _disk_.exists(image_path):
+                _disk_.remove(image_path)
 
-        if not os.path.exists(os.path.dirname(path)):
-            os.makedirs(os.path.dirname(path))
+        if not _disk_.exists(os.path.dirname(path)):
+            _disk_.makedirs(os.path.dirname(path))
 
         seg, tri = self._rod, None
         n_dynamic_vert = len(vert)
         n_static_vert = 0
-        if not os.path.exists(path) or not os.path.exists(image_path):
+        if not _disk_.exists(path) or not _disk_.exists(image_path):
             if include_static and len(self._static_vert[1]) and len(self._static_tri):
                 static_vert = (
                     self._static_vert[1] + self._displacement[self._static_vert[0]]
@@ -1048,7 +1049,7 @@ class FixedScene:
         skip_render = args.get("skip_render", False)
 
         # Export mesh file (also in CI mode when skip_render is set)
-        if not os.path.exists(path) and (Utils.ci_name() is None or skip_render):
+        if not _disk_.exists(path) and (Utils.ci_name() is None or skip_render):
             import trimesh
 
             mesh = trimesh.Trimesh(
@@ -1057,13 +1058,13 @@ class FixedScene:
             mesh.export(path)
 
         # Skip rendering if skip_render is set
-        if not skip_render and not os.path.exists(image_path):
+        if not skip_render and not _disk_.exists(image_path):
             renderer_type = args.get("renderer", "software")
             if Utils.ci_name() is not None:
                 args["width"] = 320
                 args["height"] = 240
             if renderer_type == "mitsuba":
-                assert shutil.which("mitsuba") is not None
+                assert _disk_.which("mitsuba") is not None
                 renderer = MitsubaRenderer(args)
             elif renderer_type == "software":
                 renderer = Rasterizer(args)
@@ -1121,37 +1122,38 @@ class FixedScene:
                 fixed = scene.build()
                 fixed.export_fixed("/tmp/my_scene_data", delete_exist=True)
         """
+        path = _disk_.output(path)
 
         steps = 14
         pbar = tqdm(total=steps, desc="build session")
 
-        if os.path.exists(path):
+        if _disk_.exists(path):
             if delete_exist:
                 self._hold_force_field_frames(path)
-                for item in os.listdir(path):
+                for item in _disk_.listdir(path):
                     if preserve_output and item == "output":
                         continue
                     item_path = os.path.join(path, item)
-                    if os.path.isdir(item_path):
-                        shutil.rmtree(item_path)
+                    if _disk_.isdir(item_path):
+                        _disk_.rmtree(item_path)
                     else:
-                        os.remove(item_path)
+                        _disk_.remove(item_path)
             else:
                 raise Exception(f"file {path} already exists")
         else:
-            os.makedirs(path)
+            _disk_.makedirs(path)
         pbar.update(1)
 
         from . import _cbor_bridge_ as _cbor
 
         map_path = os.path.join(path, "map.pickle")
-        with open(map_path, "wb") as f:
+        with _disk_.open(map_path, "wb") as f:
             f.write(_cbor.dumps_envelope(_cbor.KIND_VERTEX_MAP, self._map_by_name))
         if self._statistics_objects:
             import cbor2
 
             statistics_input_path = os.path.join(path, "statistics_input.cbor")
-            with open(statistics_input_path, "wb") as f:
+            with _disk_.open(statistics_input_path, "wb") as f:
                 f.write(cbor2.dumps({
                     "version": 1,
                     "kind": "StatisticsInput",
@@ -1163,7 +1165,7 @@ class FixedScene:
             # a bare dict of bary maps) fail loudly instead of silently
             # applying the wrong reconstruction math.
             surface_map_path = os.path.join(path, "surface_map.pickle")
-            with open(surface_map_path, "wb") as f:
+            with _disk_.open(surface_map_path, "wb") as f:
                 f.write(_cbor.dumps_envelope(
                     _cbor.KIND_SURFACE_MAP,
                     {
@@ -1178,7 +1180,7 @@ class FixedScene:
             [0] + [len(d["blender_index"]) for d in self._display_pin]
         )
         display_pin_map_path = os.path.join(path, "display_pin_map.pickle")
-        with open(display_pin_map_path, "wb") as f:
+        with _disk_.open(display_pin_map_path, "wb") as f:
             f.write(_cbor.dumps_envelope(
                 _cbor.KIND_DISPLAY_PIN_MAP,
                 {
@@ -1207,7 +1209,7 @@ class FixedScene:
         # so a Blender object name like "BézierCurve" gets written
         # as Latin-1 (é = 0xe9) and then panics the solver with
         # "stream did not contain valid UTF-8".
-        with open(info_path, "w", encoding="utf-8") as f:
+        with _disk_.open(info_path, "w", encoding="utf-8") as f:
             f.write("[count]\n")
             f.write(f"vert = {len(self._vert[1])}\n")
             f.write(f"rod = {len(self._rod)}\n")
@@ -1297,9 +1299,9 @@ class FixedScene:
         pbar.update(1)
 
         bin_path = os.path.join(path, "bin")
-        os.makedirs(bin_path)
+        _disk_.makedirs(bin_path)
         param_path = os.path.join(bin_path, "param")
-        os.makedirs(param_path)
+        _disk_.makedirs(param_path)
         pbar.update(1)
 
         def export_param(param: dict[str, list[Any]], basepath: str, name: str):
@@ -1312,17 +1314,15 @@ class FixedScene:
                         # core (ppf_cts_core::datamodel::elastic_model) and is
                         # shared with the solver's reader, so the numeric
                         # encoding can't drift. Unknown names raise ValueError.
-                        np.array(
+                        _disk_.tofile(np.array(
                             [_rust.scene_model_name_to_id(name) for name in value],
                             dtype=np.uint8,
-                        ).tofile(filepath)
+                        ), filepath)
                     else:
-                        np.array(value, dtype=np.float32).tofile(filepath)
+                        _disk_.tofile(np.array(value, dtype=np.float32), filepath)
 
-        self._displacement.astype(np.float64).tofile(
-            os.path.join(bin_path, "displacement.bin")
-        )
-        self._vert[0].astype(np.uint32).tofile(os.path.join(bin_path, "vert_dmap.bin"))
+        _disk_.tofile(self._displacement.astype(np.float64), os.path.join(bin_path, "displacement.bin"))
+        _disk_.tofile(self._vert[0].astype(np.uint32), os.path.join(bin_path, "vert_dmap.bin"))
         # Which vertices belong to a STATIC collider. The solver skips a contact
         # or intersection pair only when BOTH sides are marked, so a collider
         # still meets every dynamic object. Written only when the scene has one,
@@ -1332,9 +1332,7 @@ class FixedScene:
                 f"collider_vert_mask has {len(self._collider_vert_mask)} entries "
                 f"but the scene has {len(self._vert[1])} dynamic vertices"
             )
-            self._collider_vert_mask.astype(np.uint8).tofile(
-                os.path.join(bin_path, "collider_vert.bin")
-            )
+            _disk_.tofile(self._collider_vert_mask.astype(np.uint8), os.path.join(bin_path, "collider_vert.bin"))
         # Source-object identity per dynamic vertex, read by the solver to tell
         # a self-intersection from an inter-object one. Absent means the solver
         # knows no object boundaries and reports every intersecting pair, which
@@ -1344,9 +1342,7 @@ class FixedScene:
                 f"object_vert_index has {len(self._object_vert_index)} entries "
                 f"but the scene has {len(self._vert[1])} dynamic vertices"
             )
-            self._object_vert_index.astype(np.uint32).tofile(
-                os.path.join(bin_path, "object_vert.bin")
-            )
+            _disk_.tofile(self._object_vert_index.astype(np.uint32), os.path.join(bin_path, "object_vert.bin"))
         # Written only when some object actually asks for an allowance, so a
         # scene that does not use the feature exports byte-identically.
         if self._intersect_policy is not None:
@@ -1354,17 +1350,13 @@ class FixedScene:
                 f"intersect_policy has {len(self._intersect_policy)} entries "
                 f"but the scene has {len(self._vert[1])} dynamic vertices"
             )
-            self._intersect_policy.astype(np.uint8).tofile(
-                os.path.join(bin_path, "intersect_policy.bin")
-            )
+            _disk_.tofile(self._intersect_policy.astype(np.uint8), os.path.join(bin_path, "intersect_policy.bin"))
         # Allow Existing Intersections' vertex links, written only when the
         # build linked something, so a scene that does not use the feature
         # exports byte-identically. `u32` pairs in the combined namespace; the
         # solver splits it into its dynamic and collision-mesh pools.
         if len(self._start_links) > 0:
-            np.ascontiguousarray(self._start_links, dtype=np.uint32).tofile(
-                os.path.join(bin_path, "start_link.bin")
-            )
+            _disk_.tofile(np.ascontiguousarray(self._start_links, dtype=np.uint32), os.path.join(bin_path, "start_link.bin"))
         # Written only when some object asks for the inter-group allowance, the
         # one reader; absent, the solver puts every vertex in one group.
         if self._group_vert_index is not None:
@@ -1372,10 +1364,8 @@ class FixedScene:
                 f"group_vert_index has {len(self._group_vert_index)} entries "
                 f"but the scene has {len(self._vert[1])} dynamic vertices"
             )
-            self._group_vert_index.astype(np.uint32).tofile(
-                os.path.join(bin_path, "group_vert.bin")
-            )
-        self._vert[1].astype(np.float64).tofile(os.path.join(bin_path, "vert.bin"))
+            _disk_.tofile(self._group_vert_index.astype(np.uint32), os.path.join(bin_path, "group_vert.bin"))
+        _disk_.tofile(self._vert[1].astype(np.float64), os.path.join(bin_path, "vert.bin"))
         if self._force_field is not None:
             ff = self._force_field
             weight = self._force_field_context["weight"]
@@ -1389,39 +1379,23 @@ class FixedScene:
         # rest_vert_mask is shared between the static rest_vert and the
         # time-varying rest_vert_anim, so write it whenever either is present.
         if self._rest_vert_mask is not None:
-            self._rest_vert_mask.astype(np.uint8).tofile(
-                os.path.join(bin_path, "rest_vert_mask.bin")
-            )
+            _disk_.tofile(self._rest_vert_mask.astype(np.uint8), os.path.join(bin_path, "rest_vert_mask.bin"))
         if self._concat_rest_vert is not None:
-            self._concat_rest_vert.astype(np.float64).tofile(
-                os.path.join(bin_path, "rest_vert.bin")
-            )
+            _disk_.tofile(self._concat_rest_vert.astype(np.float64), os.path.join(bin_path, "rest_vert.bin"))
         if self._rest_vert_anim is not None:
-            self._rest_vert_anim.astype(np.float64).tofile(
-                os.path.join(bin_path, "rest_vert_anim.bin")
-            )
-            self._rest_vert_times.astype(np.float64).tofile(
-                os.path.join(bin_path, "rest_vert_times.bin")
-            )
+            _disk_.tofile(self._rest_vert_anim.astype(np.float64), os.path.join(bin_path, "rest_vert_anim.bin"))
+            _disk_.tofile(self._rest_vert_times.astype(np.float64), os.path.join(bin_path, "rest_vert_times.bin"))
         # Bending reference rest angle: full per-vertex reference set plus the
         # per-vertex mask of which objects opted in. Written together so the
         # solver can build MeshSet.bend_rest_vertex and gate the from-geometry
         # rest-angle path on the mask.
         if self._bend_rest_vert is not None:
-            self._bend_rest_vert.astype(np.float64).tofile(
-                os.path.join(bin_path, "bend_rest_vert.bin")
-            )
+            _disk_.tofile(self._bend_rest_vert.astype(np.float64), os.path.join(bin_path, "bend_rest_vert.bin"))
             if self._bend_rest_vert_mask is not None:
-                self._bend_rest_vert_mask.astype(np.uint8).tofile(
-                    os.path.join(bin_path, "bend_rest_vert_mask.bin")
-                )
+                _disk_.tofile(self._bend_rest_vert_mask.astype(np.uint8), os.path.join(bin_path, "bend_rest_vert_mask.bin"))
         if self._bend_rest_vert_anim is not None:
-            self._bend_rest_vert_anim.astype(np.float64).tofile(
-                os.path.join(bin_path, "bend_rest_vert_anim.bin")
-            )
-            self._bend_rest_vert_times.astype(np.float64).tofile(
-                os.path.join(bin_path, "bend_rest_vert_times.bin")
-            )
+            _disk_.tofile(self._bend_rest_vert_anim.astype(np.float64), os.path.join(bin_path, "bend_rest_vert_anim.bin"))
+            _disk_.tofile(self._bend_rest_vert_times.astype(np.float64), os.path.join(bin_path, "bend_rest_vert_times.bin"))
         # Lock Translation: one normalized world-space axis per displacement
         # group (dmap entry), aligned with vert_dmap/displacement.bin
         # ordering, beside one uint32 mode per group. Absent entirely when
@@ -1439,13 +1413,9 @@ class FixedScene:
         # the mode alone does not either, since 0 is both the axis mode
         # and the value a disabled row carries.
         if self._translation_lock is not None:
-            np.ascontiguousarray(self._translation_lock, dtype=np.float32).tofile(
-                os.path.join(bin_path, "translation_lock.bin")
-            )
+            _disk_.tofile(np.ascontiguousarray(self._translation_lock, dtype=np.float32), os.path.join(bin_path, "translation_lock.bin"))
         if self._translation_lock_mode is not None:
-            np.ascontiguousarray(self._translation_lock_mode, dtype=np.uint32).tofile(
-                os.path.join(bin_path, "translation_lock_mode.bin")
-            )
+            _disk_.tofile(np.ascontiguousarray(self._translation_lock_mode, dtype=np.uint32), os.path.join(bin_path, "translation_lock_mode.bin"))
         # Lock Rotation: the same axis-plus-mode pair per displacement
         # group, aligned the same way as translation_lock.bin above but
         # independent of it, and absent entirely when no object in the
@@ -1458,19 +1428,13 @@ class FixedScene:
         # is locked, where no direction exists and the axis row is
         # exactly zero.
         if self._rotation_lock is not None:
-            np.ascontiguousarray(self._rotation_lock, dtype=np.float32).tofile(
-                os.path.join(bin_path, "rotation_lock.bin")
-            )
+            _disk_.tofile(np.ascontiguousarray(self._rotation_lock, dtype=np.float32), os.path.join(bin_path, "rotation_lock.bin"))
         if self._rotation_lock_mode is not None:
-            np.ascontiguousarray(self._rotation_lock_mode, dtype=np.uint32).tofile(
-                os.path.join(bin_path, "rotation_lock_mode.bin")
-            )
+            _disk_.tofile(np.ascontiguousarray(self._rotation_lock_mode, dtype=np.uint32), os.path.join(bin_path, "rotation_lock_mode.bin"))
         if self._lock_group is not None:
-            np.ascontiguousarray(self._lock_group, dtype=np.uint32).tofile(
-                os.path.join(bin_path, "lock_group.bin")
-            )
-        self._color.astype(np.float32).tofile(os.path.join(bin_path, "color.bin"))
-        self._vel.astype(np.float32).tofile(os.path.join(bin_path, "vel.bin"))
+            _disk_.tofile(np.ascontiguousarray(self._lock_group, dtype=np.uint32), os.path.join(bin_path, "lock_group.bin"))
+        _disk_.tofile(self._color.astype(np.float32), os.path.join(bin_path, "color.bin"))
+        _disk_.tofile(self._vel.astype(np.float32), os.path.join(bin_path, "vel.bin"))
 
         # Write velocity schedule and collision windows as dyn_param entries
         dyn_entries = {}
@@ -1481,7 +1445,7 @@ class FixedScene:
 
         if dyn_entries:
             dyn_path = os.path.join(path, "dyn_param.txt")
-            mode = "a" if os.path.exists(dyn_path) else "w"
+            mode = "a" if _disk_.exists(dyn_path) else "w"
             # Rust formats the entire file body in one shot. Each entry
             # is normalized into one of two tuple shapes (velocity
             # `(t, [vx, vy, vz])` or collision-window `(t_start, t_end)`)
@@ -1501,7 +1465,7 @@ class FixedScene:
                 )
                 for key, entries in dyn_entries.items()
             ]
-            with open(dyn_path, mode) as f:
+            with _disk_.open(dyn_path, mode) as f:
                 f.write(_rust.scene_format_dyn_param_toml(blocks))
 
         pbar.update(1)
@@ -1514,11 +1478,11 @@ class FixedScene:
         # to identical, back-to-back float32 bytes for a single write.
         if len(self._uv):
             uv_all = np.ascontiguousarray(np.concatenate(self._uv), dtype=np.float32)
-            uv_all.tofile(os.path.join(bin_path, "uv.bin"))
+            _disk_.tofile(uv_all, os.path.join(bin_path, "uv.bin"))
         pbar.update(1)
 
         if len(self._rod):
-            self._rod.astype(np.uint64).tofile(os.path.join(bin_path, "rod.bin"))
+            _disk_.tofile(self._rod.astype(np.uint64), os.path.join(bin_path, "rod.bin"))
             export_param(self._rod_param, param_path, "rod")
         # Cosserat rods: one uint8 per rod edge, aligned with rod.bin, marking
         # the edges whose segments carry a material frame, and one float32 roll
@@ -1530,9 +1494,7 @@ class FixedScene:
                 f"cosserat_edge has {len(self._cosserat_edge)} entries but the "
                 f"scene has {len(self._rod)} rod edges"
             )
-            self._cosserat_edge.astype(np.uint8).tofile(
-                os.path.join(bin_path, "cosserat_edge.bin")
-            )
+            _disk_.tofile(self._cosserat_edge.astype(np.uint8), os.path.join(bin_path, "cosserat_edge.bin"))
         if self._cosserat_tilt is not None:
             assert self._cosserat_edge is not None, (
                 "cosserat_tilt is set but no rod edge is marked Cosserat"
@@ -1541,13 +1503,11 @@ class FixedScene:
                 f"cosserat_tilt has {len(self._cosserat_tilt)} entries but the "
                 f"scene has {len(self._vert[1])} dynamic vertices"
             )
-            self._cosserat_tilt.astype(np.float32).tofile(
-                os.path.join(bin_path, "cosserat_tilt.bin")
-            )
+            _disk_.tofile(self._cosserat_tilt.astype(np.float32), os.path.join(bin_path, "cosserat_tilt.bin"))
         pbar.update(1)
 
         if len(self._tri):
-            self._tri.astype(np.uint64).tofile(os.path.join(bin_path, "tri.bin"))
+            _disk_.tofile(self._tri.astype(np.uint64), os.path.join(bin_path, "tri.bin"))
             export_param(self._tri_param, param_path, "tri")
         # Animated material schedules go to their own directory so the solver
         # can tell "this scene animates nothing" from "this key is missing".
@@ -1562,10 +1522,8 @@ class FixedScene:
                 "an animated material schedule needs param_anim_times"
             )
             anim_path = os.path.join(bin_path, "param_anim")
-            os.makedirs(anim_path, exist_ok=True)
-            np.array(self._param_anim_times, dtype=np.float64).tofile(
-                os.path.join(anim_path, "times.bin")
-            )
+            _disk_.makedirs(anim_path, exist_ok=True)
+            _disk_.tofile(np.array(self._param_anim_times, dtype=np.float64), os.path.join(anim_path, "times.bin"))
             n_frames = len(self._param_anim_times)
             for key, frames in self._tri_param_anim.items():
                 assert len(frames) == n_frames, (
@@ -1575,7 +1533,7 @@ class FixedScene:
                 flat = np.concatenate(
                     [np.asarray(f, dtype=np.float32) for f in frames]
                 )
-                flat.tofile(os.path.join(anim_path, f"tri-{key}.bin"))
+                _disk_.tofile(flat, os.path.join(anim_path, f"tri-{key}.bin"))
             for key, frames in self._tet_param_anim.items():
                 assert len(frames) == n_frames, (
                     f"animated 'tet-{key}' has {len(frames)} frames but "
@@ -1584,36 +1542,26 @@ class FixedScene:
                 flat = np.concatenate(
                     [np.asarray(f, dtype=np.float32) for f in frames]
                 )
-                flat.tofile(os.path.join(anim_path, f"tet-{key}.bin"))
+                _disk_.tofile(flat, os.path.join(anim_path, f"tet-{key}.bin"))
             if self._pdrd_restitution_anim:
                 # One value per PDRD body per keyframe, frame-major, bodies in
                 # `pdrd_body.bin` order.
                 assert len(self._pdrd_restitution_anim) == n_frames
-                np.asarray(self._pdrd_restitution_anim, dtype=np.float32).tofile(
-                    os.path.join(anim_path, "body-restitution.bin")
-                )
+                _disk_.tofile(np.asarray(self._pdrd_restitution_anim, dtype=np.float32), os.path.join(anim_path, "body-restitution.bin"))
         pbar.update(1)
 
         # PDRD per-body and per-vertex tables. Absent files mean the
         # scene has no PDRD bodies; the solver tolerates that path.
         if self._pdrd_body_rows:
-            np.asarray(self._pdrd_body_rows, dtype=np.float32).tofile(
-                os.path.join(bin_path, "pdrd_body.bin")
-            )
+            _disk_.tofile(np.asarray(self._pdrd_body_rows, dtype=np.float32), os.path.join(bin_path, "pdrd_body.bin"))
             assert self._pdrd_vert_index is not None
             assert self._pdrd_rest_centered is not None
-            self._pdrd_vert_index.astype(np.uint32).tofile(
-                os.path.join(bin_path, "pdrd_vert_index.bin")
-            )
-            np.asarray(self._pdrd_vert_list, dtype=np.uint32).tofile(
-                os.path.join(bin_path, "pdrd_vert_list.bin")
-            )
-            np.ascontiguousarray(self._pdrd_rest_centered, dtype=np.float32).tofile(
-                os.path.join(bin_path, "pdrd_rest_centered.bin")
-            )
+            _disk_.tofile(self._pdrd_vert_index.astype(np.uint32), os.path.join(bin_path, "pdrd_vert_index.bin"))
+            _disk_.tofile(np.asarray(self._pdrd_vert_list, dtype=np.uint32), os.path.join(bin_path, "pdrd_vert_list.bin"))
+            _disk_.tofile(np.ascontiguousarray(self._pdrd_rest_centered, dtype=np.float32), os.path.join(bin_path, "pdrd_rest_centered.bin"))
 
         if len(self._tet):
-            self._tet.astype(np.uint64).tofile(os.path.join(bin_path, "tet.bin"))
+            _disk_.tofile(self._tet.astype(np.uint64), os.path.join(bin_path, "tet.bin"))
             export_param(self._tet_param, param_path, "tet")
         pbar.update(1)
 
@@ -1626,24 +1574,14 @@ class FixedScene:
             export_param(self._sand_param, param_path, "sand")
 
         if len(self._static_vert[0]):
-            self._static_vert[0].astype(np.uint32).tofile(
-                os.path.join(bin_path, "static_vert_dmap.bin")
-            )
-            self._static_vert[1].astype(np.float64).tofile(
-                os.path.join(bin_path, "static_vert.bin")
-            )
-            self._static_tri.astype(np.uint64).tofile(
-                os.path.join(bin_path, "static_tri.bin")
-            )
-            self._static_color.astype(np.float32).tofile(
-                os.path.join(bin_path, "static_color.bin")
-            )
+            _disk_.tofile(self._static_vert[0].astype(np.uint32), os.path.join(bin_path, "static_vert_dmap.bin"))
+            _disk_.tofile(self._static_vert[1].astype(np.float64), os.path.join(bin_path, "static_vert.bin"))
+            _disk_.tofile(self._static_tri.astype(np.uint64), os.path.join(bin_path, "static_tri.bin"))
+            _disk_.tofile(self._static_color.astype(np.float32), os.path.join(bin_path, "static_color.bin"))
             export_param(self._static_param, param_path, "static")
         if self._static_transform_animations:
             all_local = np.vstack([a.local_vert for _, a in self._static_transform_animations])
-            all_local.astype(np.float64).tofile(
-                os.path.join(bin_path, "static_local_vert.bin")
-            )
+            _disk_.tofile(all_local.astype(np.float64), os.path.join(bin_path, "static_local_vert.bin"))
             # Concat per-anim keyframes via numpy.concatenate (single C
             # memcpy per stream, no Python list growth). Each anim's
             # `.times` is a list[float] and the trans/quat/scale entries
@@ -1673,18 +1611,10 @@ class FixedScene:
                 np.ascontiguousarray(all_quats, dtype=np.float64),
                 np.ascontiguousarray(all_scales, dtype=np.float64),
             )
-            all_times.astype(np.float64).tofile(
-                os.path.join(bin_path, "static_transform_time.bin")
-            )
-            all_trans.astype(np.float64).tofile(
-                os.path.join(bin_path, "static_transform_translation.bin")
-            )
-            all_quats.astype(np.float64).tofile(
-                os.path.join(bin_path, "static_transform_quaternion.bin")
-            )
-            all_scales.astype(np.float64).tofile(
-                os.path.join(bin_path, "static_transform_scale.bin")
-            )
+            _disk_.tofile(all_times.astype(np.float64), os.path.join(bin_path, "static_transform_time.bin"))
+            _disk_.tofile(all_trans.astype(np.float64), os.path.join(bin_path, "static_transform_translation.bin"))
+            _disk_.tofile(all_quats.astype(np.float64), os.path.join(bin_path, "static_transform_quaternion.bin"))
+            _disk_.tofile(all_scales.astype(np.float64), os.path.join(bin_path, "static_transform_scale.bin"))
         pbar.update(1)
 
         if len(self._stitch_ind) and len(self._stitch_w):
@@ -1698,12 +1628,8 @@ class FixedScene:
             assert self._stitch_w.shape[1] == 6, (
                 "stitch_w must be (M, 6); got {}".format(self._stitch_w.shape)
             )
-            self._stitch_ind.astype(np.uint64).tofile(
-                os.path.join(bin_path, "stitch_ind.bin")
-            )
-            self._stitch_w.astype(np.float32).tofile(
-                os.path.join(bin_path, "stitch_w.bin")
-            )
+            _disk_.tofile(self._stitch_ind.astype(np.uint64), os.path.join(bin_path, "stitch_ind.bin"))
+            _disk_.tofile(self._stitch_w.astype(np.float32), os.path.join(bin_path, "stitch_w.bin"))
             # Per-stitch-row stiffness (M,), parallel to stitch_ind/stitch_w.
             # A count that does not match names no stiffness for some rows,
             # and any value put in their place would be one nobody authored.
@@ -1716,7 +1642,7 @@ class FixedScene:
                     "stiffnesses; rebuild it with Scene.build() so every "
                     "stitch has the stiffness its object gives it"
                 )
-            stiffness.tofile(os.path.join(bin_path, "stitch_stiffness.bin"))
+            _disk_.tofile(stiffness, os.path.join(bin_path, "stitch_stiffness.bin"))
             # Per-stitch authored rest lengths and their presence flags,
             # written as a pair and only when some stitch authors one. With
             # neither file the solver derives every rest length from the
@@ -1732,24 +1658,16 @@ class FixedScene:
                     "flags; set them through FixedScene.set_stitch"
                 )
             if has_rest.any():
-                rest.tofile(os.path.join(bin_path, "stitch_rest_length.bin"))
-                has_rest.astype(np.uint8).tofile(
-                    os.path.join(bin_path, "stitch_has_rest_length.bin")
-                )
+                _disk_.tofile(rest, os.path.join(bin_path, "stitch_rest_length.bin"))
+                _disk_.tofile(has_rest.astype(np.uint8), os.path.join(bin_path, "stitch_has_rest_length.bin"))
         # Tie constraints: three files written together, and none without a tie,
         # so every scene without one writes exactly the files it always did. A
         # FixedScene pickled before ties existed carries no tie fields.
         tie_vertex = getattr(self, "_tie_vertex", np.zeros(0, dtype=np.uint32))
         if len(tie_vertex):
-            np.asarray(tie_vertex, dtype=np.uint32).tofile(
-                os.path.join(bin_path, "tie_vertex.bin")
-            )
-            np.asarray(self._tie_ind, dtype=np.uint32).tofile(
-                os.path.join(bin_path, "tie_ind.bin")
-            )
-            np.asarray(self._tie_w, dtype=np.float32).tofile(
-                os.path.join(bin_path, "tie_w.bin")
-            )
+            _disk_.tofile(np.asarray(tie_vertex, dtype=np.uint32), os.path.join(bin_path, "tie_vertex.bin"))
+            _disk_.tofile(np.asarray(self._tie_ind, dtype=np.uint32), os.path.join(bin_path, "tie_ind.bin"))
+            _disk_.tofile(np.asarray(self._tie_w, dtype=np.float32), os.path.join(bin_path, "tie_w.bin"))
         pbar.update(1)
 
         def write_pin_bins(section: str, i: int, pin: PinData) -> None:
@@ -1757,45 +1675,37 @@ class FixedScene:
             # `_rust.scene_format_pin_toml`): `pin` for the solver's pins,
             # `display-pin` for the positions the solver writes out for
             # display.
-            with open(os.path.join(bin_path, f"{section}-ind-{i}.bin"), "wb") as f:
-                np.array(pin.index, dtype=np.uint64).tofile(f)
+            with _disk_.open(os.path.join(bin_path, f"{section}-ind-{i}.bin"), "wb") as f:
+                _disk_.tofile(np.array(pin.index, dtype=np.uint64), f)
 
             # Optional per-vertex pull weights (aligned to pin.index). The
             # solver probes for this file; absent means scalar pull / hard
             # pin as before.
             if getattr(pin, "pull_weights", None) is not None:
-                with open(os.path.join(bin_path, f"{section}-pullw-{i}.bin"), "wb") as f:
-                    np.asarray(pin.pull_weights, dtype=np.float32).tofile(f)
+                with _disk_.open(os.path.join(bin_path, f"{section}-pullw-{i}.bin"), "wb") as f:
+                    _disk_.tofile(np.asarray(pin.pull_weights, dtype=np.float32), f)
 
             # Write operation data
             for j, op in enumerate(pin.operations):
                 if isinstance(op, MoveByOperation):
                     # MoveBy operations need to write position delta to binary file
                     op_path = os.path.join(bin_path, f"{section}-{i}-op-{j}.bin")
-                    with open(op_path, "wb") as f:
-                        np.array(op.delta, dtype=np.float64).tofile(f)
+                    with _disk_.open(op_path, "wb") as f:
+                        _disk_.tofile(np.array(op.delta, dtype=np.float64), f)
                 elif isinstance(op, MoveToOperation):
                     # MoveTo operations need to write target positions to binary file
                     op_path = os.path.join(bin_path, f"{section}-{i}-op-{j}.bin")
-                    with open(op_path, "wb") as f:
-                        np.array(op.target, dtype=np.float64).tofile(f)
+                    with _disk_.open(op_path, "wb") as f:
+                        _disk_.tofile(np.array(op.target, dtype=np.float64), f)
                 elif isinstance(op, TransformKeyframeOperation):
                     # TRS keyframes: separate binaries for verts, times, TRS
                     # arrays, and per-segment interpolation metadata.
                     base = os.path.join(bin_path, f"{section}-{i}-op-{j}")
-                    np.asarray(op.local_vert, dtype=np.float64).tofile(base + ".bin")
-                    np.asarray(op.times, dtype=np.float64).tofile(
-                        base + "-time.bin"
-                    )
-                    np.asarray(op.translations, dtype=np.float64).tofile(
-                        base + "-translation.bin"
-                    )
-                    np.asarray(op.quaternions, dtype=np.float64).tofile(
-                        base + "-quaternion.bin"
-                    )
-                    np.asarray(op.scales, dtype=np.float64).tofile(
-                        base + "-scale.bin"
-                    )
+                    _disk_.tofile(np.asarray(op.local_vert, dtype=np.float64), base + ".bin")
+                    _disk_.tofile(np.asarray(op.times, dtype=np.float64), base + "-time.bin")
+                    _disk_.tofile(np.asarray(op.translations, dtype=np.float64), base + "-translation.bin")
+                    _disk_.tofile(np.asarray(op.quaternions, dtype=np.float64), base + "-quaternion.bin")
+                    _disk_.tofile(np.asarray(op.scales, dtype=np.float64), base + "-scale.bin")
                     # Per-segment: 1 byte interp code (0=linear, 1=bezier,
                     # 2=constant) and 4 f64 handles. Written as two files to
                     # avoid struct padding headaches. Defaults stay
@@ -1817,45 +1727,41 @@ class FixedScene:
                         np.ascontiguousarray(handles_right, dtype=np.float64),
                         np.ascontiguousarray(handles_left, dtype=np.float64),
                     )
-                    interp_codes.tofile(base + "-interp.bin")
-                    handles.tofile(base + "-handles.bin")
+                    _disk_.tofile(interp_codes, base + "-interp.bin")
+                    _disk_.tofile(handles, base + "-handles.bin")
                 # Spin and Scale operations have all data in info.toml
 
         for i, pin in enumerate(self._pin):
             write_pin_bins("pin", i, pin)
         for i, display in enumerate(self._display_pin):
             write_pin_bins("display-pin", i, display["pin"])
-            np.ascontiguousarray(display["rest"], dtype=np.float64).tofile(
-                os.path.join(bin_path, f"display-pin-rest-{i}.bin")
-            )
-            np.full(len(display["rest"]), display["dmap"], dtype=np.uint32).tofile(
-                os.path.join(bin_path, f"display-pin-dmap-{i}.bin")
-            )
+            _disk_.tofile(np.ascontiguousarray(display["rest"], dtype=np.float64), os.path.join(bin_path, f"display-pin-rest-{i}.bin"))
+            _disk_.tofile(np.full(len(display["rest"]), display["dmap"], dtype=np.uint32), os.path.join(bin_path, f"display-pin-dmap-{i}.bin"))
         pbar.update(1)
 
         for i, wall in enumerate(self._wall):
-            with open(os.path.join(bin_path, f"wall-pos-{i}.bin"), "wb") as f:
+            with _disk_.open(os.path.join(bin_path, f"wall-pos-{i}.bin"), "wb") as f:
                 pos = np.array(
                     [p for pos, _ in wall.entry for p in pos], dtype=np.float64
                 )
-                pos.tofile(f)
-            with open(os.path.join(bin_path, f"wall-timing-{i}.bin"), "wb") as f:
+                _disk_.tofile(pos, f)
+            with _disk_.open(os.path.join(bin_path, f"wall-timing-{i}.bin"), "wb") as f:
                 timing = np.array([t for _, t in wall.entry], dtype=np.float64)
-                timing.tofile(f)
+                _disk_.tofile(timing, f)
         pbar.update(1)
 
         for i, sphere in enumerate(self._sphere):
-            with open(os.path.join(bin_path, f"sphere-pos-{i}.bin"), "wb") as f:
+            with _disk_.open(os.path.join(bin_path, f"sphere-pos-{i}.bin"), "wb") as f:
                 pos = np.array(
                     [p for pos, _, _ in sphere.entry for p in pos], dtype=np.float64
                 )
-                pos.tofile(f)
-            with open(os.path.join(bin_path, f"sphere-radius-{i}.bin"), "wb") as f:
+                _disk_.tofile(pos, f)
+            with _disk_.open(os.path.join(bin_path, f"sphere-radius-{i}.bin"), "wb") as f:
                 radius = np.array([r for _, r, _ in sphere.entry], dtype=np.float32)
-                radius.tofile(f)
-            with open(os.path.join(bin_path, f"sphere-timing-{i}.bin"), "wb") as f:
+                _disk_.tofile(radius, f)
+            with _disk_.open(os.path.join(bin_path, f"sphere-timing-{i}.bin"), "wb") as f:
                 timing = np.array([t for _, _, t in sphere.entry], dtype=np.float64)
-                timing.tofile(f)
+                _disk_.tofile(timing, f)
         pbar.update(1)
         pbar.close()
         return self
@@ -3451,20 +3357,73 @@ class Scene:
                 "plasticity to 0 or stop tracking"
             )
 
-    def _check_tracking_beside_plasticity(self) -> None:
-        """Refuse plasticity anywhere in a scene where a pin tracks a rest shape.
+    @staticmethod
+    def _has_skin(obj: "Object") -> bool:
+        """Whether `obj` gives its surface a membrane of its own: a positive
+        `skin-young-mod`, a map of it, or keyframes of it."""
+        return (
+            float(obj.param.get("skin-young-mod")) != 0.0
+            or "skin-young-mod" in obj.param_spatial
+            or "skin-young-mod" in obj.param_anim
+        )
 
-        `_check_rest_shape_tracking` refuses plasticity on the tracked object
-        itself. The solver streams the tracked rest shape by replacing the
-        inverse rest matrices of EVERY element at once, so plasticity on any
-        other object would have its creep erased every step as well.
+    @staticmethod
+    def _carry_shrink_onto_skin(
+        name: str, obj: "Object", concat_tri_param: dict, count: int
+    ) -> None:
+        """Give a solid's skin faces the solid's shrink.
+
+        A solid's `shrink` scales its tetrahedra's rest shape, and the skin's
+        rest shape is the surface of that shape, so its `count` surface
+        triangles (the last ones appended) take the same factor along both
+        axes. A per-tetrahedron map or keyframes of the shrink have no single
+        factor to give a triangle, so either is refused beside a skin.
+        """
+        if "shrink" in obj.param_spatial or "shrink" in obj.param_anim:
+            raise ValueError(
+                f"solid '{name}' has a skin ('skin-young-mod') and a "
+                f"{'map' if 'shrink' in obj.param_spatial else 'keyframes'} "
+                "of its 'shrink'. The skin's rest shape is the surface of the "
+                "shrunk solid, which only a single, unanimated shrink "
+                "describes. Use one shrink factor, or remove the skin."
+            )
+        shrink = float(obj.param.get("shrink"))
+        if shrink == 1.0:
+            return
+        for key in ("shrink-x", "shrink-y"):
+            concat_tri_param[key][-count:] = [shrink] * count
+
+    @staticmethod
+    def _streams_rest_shape(obj: "Object") -> Optional[str]:
+        """What streams `obj`'s rest shape every step, or None.
+
+        A pin tracking its captured deformation and an animated rest shape
+        (`Object.set_rest_vert_anim`) both reach the solver as the one
+        streamed rest shape, which replaces EVERY element's inverse rest
+        matrix each step.
+        """
+        if obj.static:
+            return None
+        if any(p.rest_shape_track for p in obj.pin_list):
+            return "a pin of it tracks its rest shape"
+        if getattr(obj, "_rest_vert_anim", None) is not None:
+            return "its rest shape is animated"
+        return None
+
+    def _check_tracking_beside_plasticity(self) -> None:
+        """Refuse plasticity anywhere in a scene that streams a rest shape.
+
+        `_check_rest_shape_tracking` and `_check_rest_vert_anim` refuse
+        plasticity on the streaming object itself. The solver streams the rest
+        shape by replacing the inverse rest matrices of EVERY element at once,
+        so plasticity on any other object would have its creep erased every
+        step as well.
         """
         tracking = next(
             (
-                (name, obj)
+                (name, obj, why)
                 for name, obj in self._object.items()
-                if not obj.static
-                and any(p.rest_shape_track for p in obj.pin_list)
+                if (why := self._streams_rest_shape(obj)) is not None
             ),
             None,
         )
@@ -3480,11 +3439,12 @@ class Scene:
                 or "plasticity" in obj.param_spatial
             ):
                 raise ValueError(
-                    f"'{self._label(name, obj)}' carries plasticity while a pin "
-                    f"of '{self._label(*tracking)}' tracks its rest shape; the "
-                    "tracked rest shape replaces every object's rest shape each "
-                    "step, which would erase the plastic creep, so set the "
-                    "plasticity to 0 or stop tracking"
+                    f"'{self._label(name, obj)}' carries plasticity while "
+                    f"'{self._label(tracking[0], tracking[1])}' streams its "
+                    f"rest shape ({tracking[2]}); the streamed rest shape "
+                    "replaces every object's rest shape each step, which would "
+                    "erase the plastic creep, so set the plasticity to 0 or "
+                    "stop streaming the rest shape"
                 )
 
     def _check_shrink_anim(self) -> None:
@@ -3533,13 +3493,13 @@ class Scene:
                     "the scene each step, so the two cannot be set together. "
                     "Set the plasticity to 0 or stop keyframing the shrink"
                 )
-            if any(p.rest_shape_track for p in obj.pin_list):
+            why = self._streams_rest_shape(obj)
+            if why is not None:
                 raise ValueError(
-                    f"'{self._label(name, obj)}' has a pin tracking its rest "
-                    f"shape while '{first}' keyframes its shrink; both rewrite "
-                    "the rest shape every step, so the two cannot be set "
-                    "together. Stop tracking the rest shape or stop keyframing "
-                    "the shrink"
+                    f"'{self._label(name, obj)}' streams its rest shape ({why}) "
+                    f"while '{first}' keyframes its shrink; both rewrite the "
+                    "rest shape every step, so the two cannot be set together. "
+                    "Stop streaming the rest shape or stop keyframing the shrink"
                 )
 
     @staticmethod
@@ -3572,6 +3532,111 @@ class Scene:
                 "'bend-plasticity'; both rewrite the rest angle, so set the bend "
                 "plasticity to 0 or stop animating the rest angle"
             )
+
+    @staticmethod
+    def _check_rest_vert_anim(name: str, obj: "Object") -> None:
+        """Refuse an animated rest shape that cannot be honored.
+
+        The keyframe vertices must line up one to one with the object's own,
+        and every element must stay a usable rest element in every keyframe:
+        the solver drops an element whose rest edge matrix nearly collapses
+        (smallest to largest singular value below 0.01, the solver's
+        ``REST_SHAPE_EXCLUDE_RATIO``) from the energy, which suits a captured
+        deformation passing through a fold but would silently void authored
+        geometry, so it is refused here naming the keyframe. A tetrahedron
+        whose rest turns inside out against the shape it is built in is
+        refused for the same reason.
+
+        A strain limit on the same shell, plasticity on the object and a pin
+        tracking its rest shape each rewrite or bound the same rest shape, so
+        the object may carry only one of them.
+        """
+        anim = getattr(obj, "_rest_vert_anim", None)
+        if anim is None:
+            return
+        label = Scene._label(name, obj)
+        if obj.static:
+            raise ValueError(
+                f"'{label}': a static object has no rest shape to animate"
+            )
+        V = np.asarray(obj.vertex(True), dtype=np.float64)
+        n_vert = len(V)
+        if anim.shape[1] != n_vert:
+            raise ValueError(
+                f"'{label}': its animated rest shape has {anim.shape[1]} "
+                f"vertices per keyframe but the object has {n_vert}"
+            )
+        if any(p.rest_shape_track for p in obj.pin_list):
+            raise ValueError(
+                f"'{label}': its rest shape is animated and a pin of it tracks "
+                "its rest shape; both set the same rest shape, so stop one"
+            )
+        keys = obj.param.key_list()
+
+        def carries(key):
+            return key in keys and (
+                float(obj.param.get(key) or 0.0) > 0.0
+                or key in obj.param_anim
+                or key in obj.param_spatial
+            )
+
+        if obj.obj_type == "tri" and carries("strain-limit"):
+            raise ValueError(
+                f"'{label}': its rest shape is animated and it carries a "
+                "strain limit; a rest shape that shrinks leaves the cloth "
+                "stretched past the limit before it can follow, so set the "
+                "strain limit to 0 or stop animating the rest shape"
+            )
+        if carries("plasticity"):
+            raise ValueError(
+                f"'{label}': its rest shape is animated and it carries "
+                "'plasticity'; both rewrite the rest shape, so set the "
+                "plasticity to 0 or stop animating the rest shape"
+            )
+        times = obj._rest_vert_times
+        if obj.obj_type == "tri":
+            elems = np.asarray(obj.get("F"), dtype=np.int64)
+            kind = "triangle"
+        else:
+            elems = np.asarray(obj.get("T"), dtype=np.int64)
+            kind = "tetrahedron"
+        if elems.size == 0:
+            return
+
+        def edge_matrices(x):
+            base = x[elems[:, 0]]
+            return np.stack(
+                [x[elems[:, k]] - base for k in range(1, elems.shape[1])],
+                axis=2,
+            )
+
+        sign0 = (
+            np.sign(np.linalg.det(edge_matrices(V)))
+            if obj.obj_type == "tet" else None
+        )
+        for k, frame in enumerate(anim):
+            mats = edge_matrices(frame)
+            sv = np.linalg.svd(mats, compute_uv=False)
+            smax, smin = sv[:, 0], sv[:, -1]
+            bad = ~(np.isfinite(smax) & np.isfinite(smin) & (smax > 0.0)) | (
+                smin < 0.01 * smax
+            )
+            if bad.any():
+                i = int(np.flatnonzero(bad)[0])
+                raise ValueError(
+                    f"'{label}': its animated rest shape collapses {kind} {i} "
+                    f"(and {int(bad.sum()) - 1} more) at t = {times[k]:g} s, "
+                    "where its rest is nearly flat; fix the shape at that time"
+                )
+            if sign0 is not None:
+                flipped = np.sign(np.linalg.det(mats)) != sign0
+                if flipped.any():
+                    i = int(np.flatnonzero(flipped)[0])
+                    raise ValueError(
+                        f"'{label}': its animated rest shape turns {kind} {i} "
+                        f"(and {int(flipped.sum()) - 1} more) inside out at "
+                        f"t = {times[k]:g} s; fix the shape at that time"
+                    )
 
     def build(self, progress_callback=None, quiet: bool = False) -> FixedScene:
         """Build the fixed scene from the current scene.
@@ -3625,6 +3690,7 @@ class Scene:
             self._check_static_material(name, obj)
             self._check_rest_shape_tracking(name, obj)
             self._check_bend_rest_anim(name, obj)
+            self._check_rest_vert_anim(name, obj)
         self._check_shrink_anim()
         self._check_tracking_beside_plasticity()
         pbar.update(1)
@@ -4359,6 +4425,10 @@ class Scene:
                     obj.param, concat_tri_param, tri_added, obj, limited=name
                 )
                 _extend_param_anim(name, obj, tri_added)
+                if self._has_skin(obj):
+                    self._carry_shrink_onto_skin(
+                        name, obj, concat_tri_param, tri_added
+                    )
 
         # One line per object whose gap the limit lowered, since the solve
         # then runs at a gap the object's `contact-gap` does not state.
@@ -4645,6 +4715,15 @@ class Scene:
                 )
             _rest_proximity[np.asarray(map_by_name[name], dtype=np.int64)] = distance
         rest_proximity_vertices = _rest_proximity if _rest_proximity.any() else None
+
+        # A skin is a solid's surface membrane; nothing else has one.
+        for name, obj in dyn_objects:
+            if obj.obj_type != "tet" and self._has_skin(obj):
+                raise ValueError(
+                    f"object '{name}' sets 'skin-young-mod', which only a "
+                    "solid supports: a skin is the stretch stiffness of a "
+                    "solid's surface. Clear it on this object."
+                )
 
         # Restitution is a PDRD body's: it reaches the solver in the body's
         # record (below), and only a rigid body's step is weighted by it.
@@ -5019,53 +5098,89 @@ class Scene:
             bend_rest_vert_times = union.astype(np.float64)
         has_bend_rest_vert_anim = bend_rest_vert_anim is not None
 
-        # ----- Time-varying rest shape (captured full-pin deformation) -----
-        # A pin flagged rest_shape_track is a FULL pin (every vertex captured;
-        # the encoder gates the toggle on that). Its move ops carry the captured
-        # target trajectory for the whole object, so sampling them at the
-        # capture frame boundaries gives a time-varying rest shape the solver
-        # follows (Scene::rest_shape_schedule): the dynamic body's stress-free
-        # shape becomes the captured deformation while the pins guide it and
-        # contact resolves. The base is the post-static rest pose, so a
-        # non-captured object's static (unpin_time) rest stays put every frame.
+        # ----- Time-varying rest shape -----
+        # Two sources reach the solver as one streamed rest shape
+        # (Scene::rest_shape_schedule), sampled at the union of their times:
+        #
+        # - A pin flagged rest_shape_track is a FULL pin (every vertex
+        #   captured; the encoder gates the toggle on that). Its move ops carry
+        #   the captured target trajectory for the whole object, so sampling
+        #   them at the capture frame boundaries gives the rest shape: the
+        #   dynamic body's stress-free shape becomes the captured deformation
+        #   while the pins guide it and contact resolves.
+        # - An object with an animated rest shape (Object.set_rest_vert_anim)
+        #   carries its own keyframes, linearly interpolated at a time between
+        #   them and held at its end keyframes outside them, as the animated
+        #   bending reference above is.
+        #
+        # The base is the post-static rest pose, so a vertex no source drives
+        # keeps its static (unpin_time) rest every frame.
         rest0 = concat_rest_vert.copy()
         track_pins = [p for p in concat_pin if getattr(p, "rest_shape_track", False)]
+        rest_anim = [
+            (name, obj) for name, obj in dyn_objects
+            if getattr(obj, "_rest_vert_anim", None) is not None
+        ]
         rest_vert_anim = None
         rest_vert_times = None
-        if track_pins:
-            boundary_times: set[float] = set()
-            for p in track_pins:
-                for op in p.operations:
-                    boundary_times.add(float(op.t_start))
-                    boundary_times.add(float(op.t_end))
-            times_sorted = sorted(boundary_times)
-            if times_sorted:
-                anim_mask = rest_vert_mask.copy()
-                # The encoder flags rest_shape_track only on a FULL pin (every
-                # vertex captured). For such a pin ``p.index`` is the WHOLE
-                # object (surface + harmonic interior) and its operations drive
-                # every one to the captured position, so the rest pose IS the
-                # captured deformation: apply the operations to all pin vertices.
-                # No reconstruction, no free region, no boundary tear.
-                frames = []
-                for t_k in times_sorted:
-                    frame = rest0.copy()
-                    for p in track_pins:
-                        idx = np.asarray(p.index, dtype=np.int64)
-                        if idx.size == 0:
-                            continue
-                        pos = rest0[idx].copy()
-                        for op in p.operations:
-                            pos = op.apply(pos, t_k)
-                        frame[idx] = pos
-                        anim_mask[idx] = 1
-                    frames.append(frame)
-                # Frame-major: (n_frames * n_vert, 3), reshaped solver-side.
-                rest_vert_anim = np.concatenate(frames, axis=0).astype(np.float64)
-                rest_vert_times = np.asarray(times_sorted, dtype=np.float64)
-                # The solver shares one mask between the static rest_vert and
-                # the schedule, so widen it to the union of driven verts.
-                rest_vert_mask = anim_mask
+        boundary_times: set[float] = set()
+        for p in track_pins:
+            for op in p.operations:
+                boundary_times.add(float(op.t_start))
+                boundary_times.add(float(op.t_end))
+        for _, obj in rest_anim:
+            boundary_times.update(float(t) for t in obj._rest_vert_times)
+        times_sorted = sorted(boundary_times)
+        if times_sorted:
+            anim_mask = rest_vert_mask.copy()
+            # The keyframes are in the space of vertex(True); the concatenated
+            # rest pose is in vertex(False)'s, which differs by the object's
+            # translation alone.
+            rest_anim_rows = []
+            for name, obj in rest_anim:
+                offset = (
+                    np.asarray(obj.vertex(True)[:1], dtype=np.float64)
+                    - np.asarray(obj.vertex(False)[:1], dtype=np.float64)
+                )
+                indices = np.asarray(map_by_name[name], dtype=np.int64)
+                rest_anim_rows.append((obj, indices, offset))
+                anim_mask[indices] = 1
+            frames = []
+            for t_k in times_sorted:
+                frame = rest0.copy()
+                # For a tracking pin ``p.index`` is the WHOLE object (surface
+                # + harmonic interior) and its operations drive every one to
+                # the captured position, so the rest pose IS the captured
+                # deformation: apply the operations to all pin vertices.
+                for p in track_pins:
+                    idx = np.asarray(p.index, dtype=np.int64)
+                    if idx.size == 0:
+                        continue
+                    pos = rest0[idx].copy()
+                    for op in p.operations:
+                        pos = op.apply(pos, t_k)
+                    frame[idx] = pos
+                    anim_mask[idx] = 1
+                for obj, indices, offset in rest_anim_rows:
+                    ts, vs = obj._rest_vert_times, obj._rest_vert_anim
+                    hi = int(np.searchsorted(ts, t_k, side="left"))
+                    if hi <= 0:
+                        pos = vs[0]
+                    elif hi >= len(ts):
+                        pos = vs[-1]
+                    elif ts[hi] == t_k:
+                        pos = vs[hi]
+                    else:
+                        a = (t_k - ts[hi - 1]) / (ts[hi] - ts[hi - 1])
+                        pos = vs[hi - 1] + a * (vs[hi] - vs[hi - 1])
+                    frame[indices] = pos - offset
+                frames.append(frame)
+            # Frame-major: (n_frames * n_vert, 3), reshaped solver-side.
+            rest_vert_anim = np.concatenate(frames, axis=0).astype(np.float64)
+            rest_vert_times = np.asarray(times_sorted, dtype=np.float64)
+            # The solver shares one mask between the static rest_vert and the
+            # schedule, so widen it to the union of driven verts.
+            rest_vert_mask = anim_mask
         has_rest_vert_anim = rest_vert_anim is not None
 
         # ----- Static side: param replication + transform animations -----
@@ -5181,7 +5296,8 @@ class Scene:
         # key-set mismatch, so they have to be dropped here instead. Leaving
         # them in trips the rod loop's "Unknown rod parameter" panic
         # (scene.rs) and the tet loop's equivalent.
-        for key in ["shrink-x", "shrink-y", "bend-warp", "bend-weft"]:
+        for key in ["shrink-x", "shrink-y", "bend-warp", "bend-weft",
+                    "skin-young-mod", "skin-poiss-rat"]:
             concat_rod_param[key] = []
             concat_tet_param[key] = []
             concat_static_param[key] = []

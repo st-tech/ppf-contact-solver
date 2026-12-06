@@ -24,6 +24,9 @@ def _status_detail() -> str:
     )
     if error:
         detail.append(f"error={error}")
+    refusal = com.start_refusal
+    if refusal and refusal != error:
+        detail.append(f"start_refused={refusal}")
     return ", ".join(detail)
 
 
@@ -92,7 +95,15 @@ def resume_simulation():
 
 @simulation_handler
 def terminate_simulation():
-    """Force terminate simulation."""
+    """Force terminate simulation.
+
+    Refused with no connection: the add-on takes up no Terminate then, since
+    nothing could carry it to the server.
+    """
+    if not com.is_connected():
+        raise MCPError(
+            f"Cannot terminate the simulation: not connected ({_status_detail()})"
+        )
     services.terminate()
     return {
         "message": "Simulation termination initiated",
@@ -101,8 +112,35 @@ def terminate_simulation():
 
 
 @simulation_handler
+def kill_other_solvers():
+    """Stop the solvers on the server that are not this project's.
+
+    A run an earlier session left going, or a solver started outside the
+    server, keeps the server from starting a run of this project.
+    get_remote_status reports how many there are as `other_solvers`; this
+    ends them, and never this project's own run.
+    """
+    from ...ui.solver_control_ops import SOLVER_OT_KillOtherSolvers
+
+    _require_operator_poll(SOLVER_OT_KillOtherSolvers, "stop other solvers")
+    bpy.ops.solver.kill_other_solvers()
+    return {
+        "message": "Stop of other solvers initiated",
+        "current_status": com.info.status.value,
+    }
+
+
+@simulation_handler
 def save_and_quit_simulation():
-    """Save and quit simulation gracefully."""
+    """Save and quit simulation gracefully.
+
+    Refused when the panel's Save and Quit button is greyed out: with no
+    connection or no server running, nothing would carry the request, and
+    while another operation is in flight it would cut across it.
+    """
+    from ...ui.solver_control_ops import SOLVER_OT_SaveAndQuit
+
+    _require_operator_poll(SOLVER_OT_SaveAndQuit, "save and quit")
     services.save_and_quit()
     return {
         "message": "Save and quit initiated",
@@ -172,12 +210,18 @@ def clear_local_animation():
 def list_checkpoint_frames():
     """List resumable checkpoint frames saved on the server.
 
-    Returns the saved-state frames (Blender 1-based) a resume can continue
-    from, read from the latest solver status response. Empty until at least
-    one checkpoint has been saved (via Save Checkpoints, Auto Save, or Save
-    State on Finish). Use resume_simulation to continue from the latest one.
+    Returns the Blender frames of the saved states a resume can continue
+    from, read from the latest solver status response: a checkpoint asked for
+    at frame F through set_save_checkpoint_frames is listed as F, whatever the
+    starting frame. Empty until at least one checkpoint has been saved (via
+    Save Checkpoints, Auto Save, or Save State on Finish). Use
+    resume_simulation to continue from the latest one.
     """
-    frames = [int(f) for f in com.saved_state_frames()]
+    from ...models.groups import get_addon_data
+    from ...ui.solver import saved_checkpoint_frames
+
+    frames = saved_checkpoint_frames(
+        get_addon_data(bpy.context.scene).state, com.saved_state_frames())
     return {"checkpoint_frames": frames, "count": len(frames)}
 
 
@@ -186,38 +230,45 @@ def resume_simulation_from(frame: int):
     """Resume the simulation from a specific saved checkpoint frame.
 
     Continues the run already on the server from the chosen checkpoint
-    (Blender 1-based) without re-uploading or rebuilding: frames before the
-    checkpoint are kept, the rest are overwritten. Refuses if the geometry
+    (a Blender frame, as list_checkpoint_frames lists it) without
+    re-uploading or rebuilding: frames before the checkpoint are kept, the
+    rest are overwritten. Refuses if the geometry
     has drifted (transfer_data + run_simulation instead) or the parameters
     have changed (update_params first). Use list_checkpoint_frames to see the
     available frames; resume_simulation continues from the latest one.
 
     Args:
-        frame: Saved checkpoint frame to resume from (Blender 1-based).
+        frame: Blender frame of the saved checkpoint to resume from.
     """
     from ...models.groups import get_addon_data
     from ...core.facade import engine
     from ...core.encoder.mesh import compute_data_hash
     from ...core.encoder.params import compute_param_hash
-    from ...ui.solver import SOLVER_OT_ResumeFrom, _check_project_name_sync
+    from ...ui.solver import (
+        SOLVER_OT_ResumeFrom,
+        _check_project_name_sync,
+        saved_checkpoint_frames,
+    )
 
     _require_operator_poll(SOLVER_OT_ResumeFrom, "resume from a checkpoint")
     context = bpy.context
 
-    saved = [int(f) for f in com.saved_state_frames()]
+    # Mirror SOLVER_OT_ResumeFrom.invoke(), which EXEC_DEFAULT below skips.
+    # It switches to the panel's project first, and the checkpoints are that
+    # project's, so the frame is checked only after the switch.
+    error = _check_project_name_sync(context)
+    if error:
+        raise MCPError(error)
+    saved = saved_checkpoint_frames(
+        get_addon_data(context.scene).state, com.saved_state_frames())
     target = int(frame)
     if target not in saved:
         raise MCPError(
             f"Frame {target} is not a saved checkpoint. Available frames: {saved}"
         )
 
-    # Mirror SOLVER_OT_ResumeFrom.invoke()'s drift guards. Resume never
-    # re-uploads or rebuilds, so refuse when the live encoding has drifted
-    # from what the server last echoed; EXEC_DEFAULT below skips invoke, so
-    # these run here instead.
-    error = _check_project_name_sync(context)
-    if error:
-        raise MCPError(error)
+    # Resume never re-uploads or rebuilds, so refuse when the live encoding
+    # has drifted from what the server last echoed.
     try:
         local_data = compute_data_hash(context)
         local_param = compute_param_hash(context)
@@ -359,9 +410,13 @@ def get_fetch_status():
     `get_remote_status` (how the run itself is doing), and from
     `get_modal_job_status` (whether a bake or a deformation capture is still
     running inside Blender).
+
+    `unexportable_curves` names the simulated rod and curve objects that
+    export_usd and export_alembic leave out, since those formats carry no
+    curve cache; bake_all_animation is the route that carries them.
     """
     from ...models.groups import get_addon_data
-    from ...ui.dynamics.export_ops import preflight_error
+    from ...ui.dynamics.export_ops import _excluded_sim_curves, preflight_error
 
     scene = bpy.context.scene
     if scene is None:
@@ -377,6 +432,7 @@ def get_fetch_status():
         "expected_frame_count": state.frame_count,
         "export_ready": blocker is None,
         "export_blocked_reason": blocker,
+        "unexportable_curves": list(_excluded_sim_curves(bpy.context)),
     }
 
 
@@ -661,4 +717,118 @@ def get_modal_job_status():
         "jobs": jobs,
         "running_jobs": running,
         "any_running": bool(running),
+    }
+
+
+# ---------------------------------------------------------------------------
+# Local caches: the warnings under the Solver panel's bake buttons, and
+# the two buttons that act on them.
+# ---------------------------------------------------------------------------
+
+
+def _pc2_migration(context):
+    """The folder rename Migrate PC2 Cache would undo, or None."""
+    from ...ui.solver import _detect_pc2_basename_mismatch
+
+    mismatch = _detect_pc2_basename_mismatch(context)
+    if mismatch is None:
+        return None
+    old_name, new_name = mismatch
+    return {"from": f"data/{old_name}/", "to": f"data/{new_name}/"}
+
+
+@mcp_handler
+def get_cache_status():
+    """Report the local solver caches the Solver panel warns about.
+
+    `missing_pc2_paths` lists every cache file an object of an active group
+    plays back that is not on disk, which is what renaming or copying the
+    .blend without its data folder leaves. `migration` is the folder move
+    migrate_pc2_cache would make when every such object points into one
+    data/<old>/ folder named after the file's previous name, or null.
+    `stale_caches` names the objects that carry a ContactSolverCache
+    modifier but belong to no group, which is what duplicating a simulated
+    object leaves; remove_stale_caches takes those modifiers off.
+    """
+    from ...core.pc2 import find_orphan_solver_caches
+    from ...ui.solver import _find_missing_pc2_paths
+
+    context = bpy.context
+    return {
+        "missing_pc2_paths": list(_find_missing_pc2_paths(context)),
+        "migration": _pc2_migration(context),
+        "stale_caches": [obj.name for obj in find_orphan_solver_caches(context.scene)],
+    }
+
+
+@mcp_handler
+def remove_stale_caches():
+    """Remove the ContactSolverCache modifiers left on objects in no group.
+
+    Duplicating a simulated object copies its cache modifier onto a copy
+    that belongs to no group, so the copy plays back a cache nothing
+    simulates, usually from a path that resolves to nothing. This is the
+    Remove Stale Cache button: the modifiers go and the PC2 files stay on
+    disk, because a copy's modifier normally points at the original's cache.
+    get_cache_status lists them first. With none, nothing changes and
+    `removed` is empty.
+    """
+    from ...core.pc2 import find_orphan_solver_caches
+
+    scene = bpy.context.scene
+    before = [obj.name for obj in find_orphan_solver_caches(scene)]
+    if not before:
+        return {"message": "No stale caches to remove", "removed": []}
+    bpy.ops.solver.remove_stale_caches()
+    left = {obj.name for obj in find_orphan_solver_caches(scene)}
+    removed = [name for name in before if name not in left]
+    if left:
+        raise MCPError(
+            f"Removed the stale cache from {len(removed)} object(s), but "
+            f"{', '.join(sorted(left))} still carry one"
+        )
+    return {
+        "message": f"Removed the stale cache from {len(removed)} object(s)",
+        "removed": removed,
+    }
+
+
+@mcp_handler
+def migrate_pc2_cache(keep_copy: bool = True):
+    """Move the cache folder of a renamed .blend under its new name.
+
+    After a .blend is renamed or copied, its objects still play back from
+    data/<old name>/ beside it. This is the Migrate PC2 Cache button: the
+    folder is copied (or moved) to data/<new name>/ and every
+    ContactSolverCache modifier path is rewritten to it in the same step.
+    Refused when get_cache_status reports no `migration`, and when the new
+    folder already exists with something in it.
+
+    Args:
+        keep_copy: Keep data/<old name>/ as a backup and copy it; false
+            renames it instead
+    """
+    context = bpy.context
+    migration = _pc2_migration(context)
+    if migration is None:
+        raise MCPError(
+            "Nothing to migrate: the cache folder already matches the file's "
+            "name, or the objects point into more than one folder "
+            "(get_cache_status lists the missing files)"
+        )
+    try:
+        status = bpy.ops.solver.migrate_pc2_folder("EXEC_DEFAULT", keep_copy=keep_copy)
+    except RuntimeError as exc:
+        # The operator reports its refusal as an ERROR, which bpy.ops raises.
+        raise MCPError(f"Migration failed: {exc}") from exc
+    if "FINISHED" not in status:
+        raise MCPError(f"Migration did not complete ({', '.join(sorted(status))})")
+    return {
+        "message": (
+            f"{'Copied' if keep_copy else 'Moved'} {migration['from']} to "
+            f"{migration['to']} and rewrote the cache paths"
+        ),
+        "from": migration["from"],
+        "to": migration["to"],
+        "kept_copy": keep_copy,
     }

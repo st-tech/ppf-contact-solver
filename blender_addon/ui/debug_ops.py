@@ -14,9 +14,10 @@ from ..core.client import RemoteStatus
 from ..core.client import communicator as com
 from ..core.derived import is_server_busy_from_response as is_running
 from ..core.module import Cbor2NotInstalledError
+from bpy.app.handlers import persistent  # pyright: ignore
 from bpy.props import StringProperty  # pyright: ignore
 from bpy.types import Operator  # pyright: ignore
-from bpy.app.translations import pgettext_iface as iface_, pgettext_tip as tip_
+from bpy.app.translations import pgettext_iface as iface_
 
 from ..core.async_op import AsyncOperator
 from ..core.utils import redraw_all_areas
@@ -26,10 +27,12 @@ from ..models.groups import (
     has_simulatable_dynamics,
 )
 from ..ui.solver import TransferRequestMixin, report_build_outcome
+from ..core.availability import refuse_when_unavailable
 
 test_data = None
 
 
+@refuse_when_unavailable
 class DEBUG_OT_ExecuteServer(AsyncOperator):
     """Send a query through the solver server."""
 
@@ -69,6 +72,7 @@ class DEBUG_OT_ExecuteServer(AsyncOperator):
         self.report({"INFO"}, iface_("Python script result ready."))
 
 
+@refuse_when_unavailable
 class DEBUG_OT_ExecuteShell(Operator):
     """Execute a shell command."""
 
@@ -92,6 +96,7 @@ class DEBUG_OT_ExecuteShell(Operator):
         return {"FINISHED"}
 
 
+@refuse_when_unavailable
 class DEBUG_OT_DataSend(AsyncOperator):
     """Send data to the remote server."""
 
@@ -133,6 +138,7 @@ class DEBUG_OT_DataSend(AsyncOperator):
         redraw_all_areas(context)
 
 
+@refuse_when_unavailable
 class DEBUG_OT_DataReceive(AsyncOperator):
     """Receive data from the remote server."""
 
@@ -170,6 +176,7 @@ class DEBUG_OT_DataReceive(AsyncOperator):
             self.report({"ERROR"}, iface_("Data received does not match test data."))
 
 
+@refuse_when_unavailable
 class DEBUG_OT_TransferWithoutBuild(TransferRequestMixin, AsyncOperator):
     """Transfer data and parameters without triggering a remote build."""
 
@@ -273,6 +280,7 @@ class DEBUG_OT_TransferWithoutBuild(TransferRequestMixin, AsyncOperator):
         return {"PASS_THROUGH"}
 
 
+@refuse_when_unavailable
 class DEBUG_OT_Build(AsyncOperator):
     """Trigger a remote build without retransferring data."""
 
@@ -313,6 +321,7 @@ class DEBUG_OT_Build(AsyncOperator):
         report_build_outcome(self)
 
 
+@refuse_when_unavailable
 class DEBUG_OT_GitPull(Operator):
     """Pull the latest changes from the Git repository."""
 
@@ -329,6 +338,7 @@ class DEBUG_OT_GitPull(Operator):
         return {"FINISHED"}
 
 
+@refuse_when_unavailable
 class DEBUG_OT_Compile(Operator):
     """Compile the project."""
 
@@ -373,6 +383,7 @@ class DEBUG_OT_BrowseLogPath(Operator):
         return {"FINISHED"}
 
 
+@refuse_when_unavailable
 class DEBUG_OT_ClearLogPath(Operator):
     """Clear the log path (disables file logging)."""
 
@@ -389,6 +400,7 @@ class DEBUG_OT_ClearLogPath(Operator):
         return {"FINISHED"}
 
 
+@refuse_when_unavailable
 class DEBUG_OT_DeleteLog(Operator):
     """Delete the log file specified in the export log path."""
 
@@ -421,6 +433,7 @@ class DEBUG_OT_DeleteLog(Operator):
         return {"FINISHED"}
 
 
+@refuse_when_unavailable
 class DEBUG_OT_GitPullLocal(AsyncOperator):
     """Pull the latest changes from the local Git repository."""
 
@@ -595,6 +608,10 @@ def _render_anim_tick():
         _cleanup_render_anim(cancelled=True)
         return None
     scene.render.use_file_extension = saved_use_ext
+    # The event loop runs between frames, so a save (or an auto-save) can
+    # land here: it must record the scene's own output path, not this
+    # frame's file.
+    scene.render.filepath = s["saved_filepath"]
 
     s["current"] += 1
     s["next_frame"] += s["step"]
@@ -612,6 +629,11 @@ def _cleanup_render_anim(cancelled):
         scene.frame_set(_render_anim_state["saved_frame"])
     except Exception:
         pass
+    _end_render_anim(cancelled)
+
+
+def _end_render_anim(cancelled):
+    """Reset the render's state, which ends it for the panel and MCP."""
     n_done = _render_anim_state["current"]
     n_total = _render_anim_state["total"]
     _render_anim_state["running"] = False
@@ -623,6 +645,20 @@ def _cleanup_render_anim(cancelled):
     verb = "cancelled" if cancelled else "finished"
     console.write(f"[render anim] {verb}: {n_done}/{n_total} frames written")
     redraw_all_areas(bpy.context)
+
+
+@persistent
+def end_render_anim_on_load(*_args):
+    """load_post hook: end a Debug Render the file load cut short.
+
+    The render's frame timer is not persistent, so a file load removes it,
+    and nothing else ends the render: it would stay running for the rest of
+    the session, refusing a new render from the panel and MCP alike. The
+    scene whose output path and frame it would restore went with the old
+    file, so only its state is reset.
+    """
+    if _render_anim_state["running"]:
+        _end_render_anim(cancelled=True)
 
 
 def _expected_frame_paths(context):
@@ -641,6 +677,7 @@ def _expected_frame_paths(context):
     return paths
 
 
+@refuse_when_unavailable
 class DEBUG_OT_RenderAnimation(Operator):
     """Render the active frame range one frame at a time.
 
@@ -726,6 +763,7 @@ class DEBUG_OT_RenderAnimation(Operator):
         return {"FINISHED"}
 
 
+@refuse_when_unavailable
 class DEBUG_OT_StopRender(Operator):
     """Cancel the in-progress manual Render Animation.
 

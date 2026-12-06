@@ -365,6 +365,7 @@ def _get_operator_status(
             connection_ops,
             debug_ops,
             dynamics,
+            examples,
             geometry_cleanup_ops,
             install_ops,
             jupyter_ops,
@@ -373,18 +374,33 @@ def _get_operator_status(
             solver,
             solver_control_ops,
         )
-        from ..ui.dynamics import material_map_ops
+        from ..ui.dynamics import force_field_ops, material_map_ops, statistics
+        from ..mesh_ops import (
+            cleaning_ops,
+            geometry_ref_ops,
+            intersection_ops,
+            merge_ops,
+            shell_intersection_ops,
+            snap_ops,
+            utility_ops,
+        )
 
         # Every module that registers operators, grouped under the categories
         # this tool advertises. A category that named no module would report an
         # empty list for a surface that exists, so the table covers all four.
-        # `material_map_ops` is named explicitly because `ui.dynamics` does not
-        # re-export it, so reaching it through the package would report the
-        # material map operators as absent rather than as a category with no
-        # entries.
+        # `material_map_ops`, `force_field_ops` and `statistics` are named
+        # explicitly because `ui.dynamics` does not re-export them, and the
+        # Mesh Repair operators live outside `ui` altogether, so reaching any
+        # of them through a package would report their operators as absent.
+        # bl_mcp_operator_coverage G holds this table to every operator Blender
+        # registered for the add-on.
         operator_modules = {
-            "solver": (solver, solver_control_ops, jupyter_ops, main_panel),
-            "dynamics": (dynamics, geometry_cleanup_ops, material_map_ops),
+            "solver": (solver, solver_control_ops, jupyter_ops, main_panel, examples),
+            "dynamics": (
+                dynamics, geometry_cleanup_ops, material_map_ops, force_field_ops,
+                statistics, cleaning_ops, geometry_ref_ops, intersection_ops,
+                merge_ops, shell_intersection_ops, snap_ops, utility_ops,
+            ),
             "client": (connection_ops, install_ops),
             "debug": (debug_ops, mcp_ops, addon_ops),
         }
@@ -402,10 +418,10 @@ def _get_operator_status(
                 for attr_name in dir(module):
                     attr = getattr(module, attr_name)
 
-                    # Check if it's an operator class
-                    if hasattr(attr, "__bases__") and any(
-                        "Operator" in base.__name__ for base in attr.__bases__
-                    ):
+                    # Check if it's an operator class. Asked of the whole
+                    # ancestry: the mesh repairs derive from a shared base
+                    # class, so their direct base is not named Operator.
+                    if isinstance(attr, type) and issubclass(attr, bpy.types.Operator):
                         # Report a class only from the module or package that
                         # OWNS it. A package owns what its submodules define,
                         # which is how `ui.dynamics` covers its operator
@@ -416,9 +432,12 @@ def _get_operator_status(
                         owner = getattr(attr, "__module__", "")
                         if not owner.startswith(module.__name__):
                             continue
-                        if getattr(attr, "bl_idname", None) in seen_idnames:
+                        # A shared base class (the mesh cleaners have one)
+                        # names no operator, and Blender never registered it.
+                        idname = getattr(attr, "bl_idname", None)
+                        if not idname or idname in seen_idnames:
                             continue
-                        seen_idnames.add(attr.bl_idname)
+                        seen_idnames.add(idname)
 
                         # Skip if element_name filter doesn't match
                         if element_name and attr_name != element_name:

@@ -12,9 +12,19 @@ def get_integrated_tools_list() -> list[dict[str, Any]]:
 
     A tool's description and input schema are its whole reference: they come
     from the handler that implements the tool, so they cannot describe a tool
-    other than the one that runs.
+    other than the one that runs. An argument that carries an add-on
+    property's value also states that property's limits, read off the
+    property when the list is asked for (see ``mcp.rna_bindings``).
     """
-    return [dict(info["schema"]) for info in get_handler_registry().values()]
+    from .rna_bindings import enrich_tool_schema
+
+    return [
+        enrich_tool_schema(
+            dict(info["schema"]),
+            getattr(info["func"], "_original_func", info["func"]),
+        )
+        for info in get_handler_registry().values()
+    ]
 
 
 def get_integrated_handlers() -> dict[str, Callable]:
@@ -46,7 +56,3 @@ def initialize_integrated_system():
         )
     except ImportError as e:
         print(f"Could not load handlers: {e}")
-
-    handlers = get_integrated_handlers()
-    tools = get_integrated_tools_list()
-    return {"handlers": handlers, "tools": tools, "registry": get_handler_registry()}

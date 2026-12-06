@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc dcb4e91a5ba820b3d502cf0f16a2efb2ed74b83009430696adb97dea60b2d461 # shrinks to events = [BuildFailed { error: "e1", violations: [] }, SolverCrashed { error: "c1", kind_tag: "crash", violations: [] }, SolverFinished { resumable: false }]
+cc 220e9c9ec63593937b8be9aa18f943ef689803a2b2ce03c3fdc1304c2fc7c748 # shrinks to events = [BuildFailed { error: "e1", violations: [], exiting_run: true }, TerminateRequested]

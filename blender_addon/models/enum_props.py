@@ -72,12 +72,6 @@ def dynamic_enum_items(fn):
     return wrapper
 
 
-def is_retained(items) -> bool:
-    """True when *items* is a callback marked retention-safe by
-    :func:`dynamic_enum_items` (or a non-callable static items list)."""
-    return (not callable(items)) or bool(getattr(items, _RETAINED_MARKER, False))
-
-
 def EnumProperty(*args, **kwargs):
     """Drop-in for ``bpy.props.EnumProperty`` that forbids an unretained
     dynamic items callback.

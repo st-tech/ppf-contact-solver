@@ -1,0 +1,1 @@
+import os, sys, importlib.util as _u; _p = os.path.join(os.path.dirname(sys.prefix), "frontend", "_disk_.py"); _s = _u.spec_from_file_location("_ppf_disk_boot_", _p) if os.path.isfile(_p) else None; _m = _u.module_from_spec(_s) if _s else None; _s and (_s.loader.exec_module(_m), _m.install_guard())

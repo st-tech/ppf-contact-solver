@@ -84,9 +84,13 @@ def get_force_field_settings():
     `check` is the last server answer for the current script text, or null
     when the text changed since, or was never checked. `script_builtins`
     lists every function and constant a script may use, each with its
-    section, name, signature and description.
+    section, name, signature and description. `script_reference` is the
+    whole list as the panel's Built-in Functions popup shows it, as text:
+    the language a script may use, every entry, and what each noise argument
+    does.
     """
     from ...core import force_field as ff
+    from ...core import script_api
     from ...ui.dynamics import force_field_status as status
 
     scene = bpy.context.scene
@@ -101,6 +105,7 @@ def get_force_field_settings():
         "check": ff.check_result_for(text.as_string()) if text is not None else None,
         "check_running": ff.check_state()["running"],
         "script_builtins": ff.builtins_reference(),
+        "script_reference": script_api.reference_text(),
     }
 
 

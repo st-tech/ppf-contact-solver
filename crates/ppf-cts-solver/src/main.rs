@@ -30,6 +30,7 @@ mod statistics;
 mod status_writer;
 mod triutils;
 
+use ppf_cts_disk::PathExt as _;
 use args::{ProgramArgs, SimArgs};
 use backend::MeshSet;
 use clap::Parser;
@@ -44,7 +45,6 @@ use rayon::prelude::*;
 use scene::Scene;
 use std::collections::HashMap;
 use std::ffi::CString;
-use std::fs::OpenOptions;
 use std::io::{Read, Write};
 use std::os::raw::c_char;
 use {builder::Props, cvec::CVec};
@@ -144,6 +144,17 @@ fn main() {
         return;
     }
     let mut program_args = ProgramArgs::parse();
+    // A PACKAGED TREE'S SOLVER WRITES ONLY INSIDE IT: the caches and the
+    // temporary directory its libraries pick are pointed inside the tree, and
+    // an output directory outside it is refused. Before anything else runs, so
+    // no thread exists yet while the environment is set.
+    if let Err(message) = ppf_cts_core::datamodel::app::guard_packaged_process(&[(
+        "the solver's --output",
+        std::path::Path::new(&program_args.output),
+    )]) {
+        eprintln!("{message}");
+        std::process::exit(1);
+    }
     // `--load -1` is the "resume from latest checkpoint" sentinel the
     // server emits when the user clicks Resume (see
     // ppf-cts-server::executor::solver::launch_solver). The rest of
@@ -169,19 +180,28 @@ fn main() {
             }
         }
     }
-    // THE RUN'S COMPLETION MARKERS GO FIRST, before anything can refuse this
-    // launch. A marker left by the previous run in this directory would
-    // otherwise survive a launch that panics before `Backend::run` reaches
-    // its own removal, and a caller polling for it would read the refused
-    // resume as finished.
-    for marker in [ppf_cts_formats::files::FINISHED, ppf_cts_formats::files::INITIALIZE_FINISH] {
-        let path = std::path::Path::new(&program_args.output).join(marker);
-        match std::fs::remove_file(&path) {
-            Ok(()) => {}
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-            Err(err) => panic!("cannot remove the stale {}: {err}", path.display()),
+    // A resume's first record names the frame it loads, when there is a
+    // checkpoint to load it from; one without is refused before it discards
+    // anything.
+    let loads_checkpoint = program_args.load > 0
+        && std::path::Path::new(&program_args.output)
+            .join(ppf_cts_formats::files::state_filename(program_args.load))
+            .disk_exists();
+    let start_frame = if loads_checkpoint { program_args.load } else { 0 };
+    // THE SESSION IS TAKEN BEFORE ANYTHING OF IT IS TOUCHED. A solver of the
+    // session still running holds its liveness lock; this run is refused
+    // beside it, and the wipe of a fresh run, which came first before, would
+    // have removed that run's frames, record and lock.
+    let session = match claim_output(&program_args, start_frame) {
+        Ok(session) => session,
+        Err(refusal) => {
+            // Nothing of the session is this run's, so no record is written:
+            // the refusal goes to stderr, which the server and the frontend
+            // quote with the launch's end.
+            eprintln!("{refusal}");
+            std::process::exit(status_writer::SESSION_REFUSED_EXIT);
         }
-    }
+    };
     // Initialize the logger before emitting any diagnostics. The git
     // and float info! lines below (and the print_rust FFI bridge)
     // route to the global NOP logger until log4rs is installed inside
@@ -192,10 +212,9 @@ fn main() {
     // hazard from running setup() first.
     setup(&program_args);
 
-    // Acquire the liveness lock and begin the structured status record
-    // right after setup()'s output-dir wipe (load==0) and before any
-    // backend work, so the lock covers the whole compute lifetime and a
-    // fresh run never reads its own scrubbed record. launch_id only needs
+    // Begin the structured status record over the session taken above,
+    // before any backend work, so the lock covers the whole compute lifetime
+    // and a fresh run never reads its own scrubbed record. launch_id only needs
     // to be unique across launches in the same output dir, so a
     // pid + wall-clock mix is sufficient (not a security token).
     let launch_id = {
@@ -207,7 +226,7 @@ fn main() {
         let mixed = pid.wrapping_mul(0x9E37_79B9_7F4A_7C15).wrapping_add(nanos) & 0xFFFF_FFFF_FFFF;
         format!("{mixed:012x}")
     };
-    status_writer::init(&program_args.output, launch_id, program_args.load > 0);
+    status_writer::init(session, launch_id, start_frame, program_args.load > 0);
 
     let info = git_info::get();
     info!(
@@ -238,13 +257,13 @@ fn main() {
             program_args.output,
             ppf_cts_formats::files::CHECKPOINT_LAYOUT
         ))
-        .exists();
+        .disk_exists();
         let path_plastic = format!(
             "{}/{}",
             program_args.output,
             ppf_cts_formats::files::plastic_filename(program_args.load)
         );
-        if std::path::Path::new(&path_plastic).exists() {
+        if std::path::Path::new(&path_plastic).disk_exists() {
             info!("Loading plastic rest shape from {path_plastic}...");
             let plastic: plastic_state::PlasticState = read(&read_gz(&path_plastic));
             plastic.apply(&mut dataset);
@@ -280,7 +299,7 @@ fn main() {
             program_args.output,
             ppf_cts_formats::files::friction_filename(program_args.load)
         );
-        if std::path::Path::new(&path_friction).exists() {
+        if std::path::Path::new(&path_friction).disk_exists() {
             info!("Loading friction memory from {path_friction}...");
             let memory: driver::friction_memory::FrictionMemoryState =
                 read(&read_gz(&path_friction));
@@ -310,7 +329,7 @@ fn main() {
             ppf_cts_formats::files::runstate_filename(program_args.load)
         );
         let run_kinds = driver::run_state::RunStateKinds::of_dataset(&dataset);
-        if std::path::Path::new(&path_run).exists() {
+        if std::path::Path::new(&path_run).disk_exists() {
             info!("Loading run state from {path_run}...");
             let run: driver::run_state::RunState = read(&read_gz(&path_run));
             if let Err(fatal) = run.check(run_kinds) {
@@ -432,7 +451,7 @@ fn main() {
             total_vol_mass += prop.mass;
         }
 
-        let mut mass_file = OpenOptions::new()
+        let mut mass_file = ppf_cts_disk::OpenOptions::new()
             .create(true)
             .append(true)
             .open(format!("{}/data/total_mass.out", program_args.output).as_str())
@@ -486,6 +505,17 @@ fn main() {
     }
 }
 
+/// Remove a file the caller just saw. Already gone is the state asked for;
+/// any other failure stops the run, since a leftover file past the resume
+/// point is later read as a result of this run.
+fn remove_existing(path: &str) {
+    match ppf_cts_disk::remove_file(path) {
+        Ok(()) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => panic!("cannot remove {path}: {err}"),
+    }
+}
+
 fn remove_old_files(dirpath: &str, prefix: &str, suffix: &str, keep_number: i32, max_frame: i32) {
     if keep_number <= 0 {
         return;
@@ -494,7 +524,7 @@ fn remove_old_files(dirpath: &str, prefix: &str, suffix: &str, keep_number: i32,
     let mut n = 0;
     for i in 0..=max_frame {
         let path = format!("{dirpath}/{prefix}{i}{suffix}");
-        if std::path::Path::new(&path).exists() {
+        if std::path::Path::new(&path).disk_exists() {
             n += 1;
         }
     }
@@ -503,9 +533,9 @@ fn remove_old_files(dirpath: &str, prefix: &str, suffix: &str, keep_number: i32,
     while n > keep_number {
         let filename = format!("{prefix}{i}{suffix}");
         let path = format!("{dirpath}/{filename}");
-        if std::path::Path::new(&path).exists() {
+        if std::path::Path::new(&path).disk_exists() {
             info!("Removing {filename}...");
-            std::fs::remove_file(path).unwrap_or(());
+            remove_existing(&path);
             n -= 1;
         }
         i += 1;
@@ -519,8 +549,8 @@ fn remove_files(dirpath: &str, base: &str, ext: &str, load: i32) {
     let mut count = load + 1;
     loop {
         let path = format!("{dirpath}/{base}_{count}.{ext}");
-        if std::path::Path::new(&path).exists() {
-            std::fs::remove_file(path).unwrap_or(());
+        if std::path::Path::new(&path).disk_exists() {
+            remove_existing(&path);
         } else {
             break;
         }
@@ -529,8 +559,12 @@ fn remove_files(dirpath: &str, base: &str, ext: &str, load: i32) {
 }
 
 fn remove_files_in_dir(path: &str) -> std::io::Result<()> {
-    if let Ok(entries) = std::fs::read_dir(path) {
-        for entry in entries.into_iter().flatten() {
+    {
+        // The directory was made before the wipe, so a listing that fails,
+        // or an entry that cannot be read, stops it rather than leaving
+        // the previous run's files in place unseen.
+        for entry in ppf_cts_disk::read_dir(path)? {
+            let entry = entry?;
             // ``save_and_quit`` is a control sentinel the server may
             // write between launch and the solver's setup(). Wiping
             // it here would lose the save request and the solver
@@ -541,16 +575,22 @@ fn remove_files_in_dir(path: &str) -> std::io::Result<()> {
             // ``hold_at_frame`` is preserved for the same reason: a
             // frontend asking to hold at an early frame writes it before
             // it launches, and a hold wiped here runs the whole scene.
+            //
+            // ``status.lock`` is this run's liveness lock, taken before the
+            // wipe: removed, a solver starting next would take a new file's
+            // lock beside this one. (The session's ``seal.lock`` is in the
+            // directory above, which no wipe reaches.)
             if entry.file_name() == ppf_cts_formats::files::SAVE_AND_QUIT
                 || entry.file_name() == ppf_cts_formats::files::HOLD_AT_FRAME
+                || entry.file_name() == ppf_cts_formats::files::STATUS_LOCK
             {
                 continue;
             }
             let path = entry.path();
-            if path.is_file() {
-                std::fs::remove_file(path)?;
-            } else if path.is_dir() {
-                std::fs::remove_dir_all(path)?;
+            if path.disk_is_file() {
+                ppf_cts_disk::remove_file(path)?;
+            } else if path.disk_is_dir() {
+                ppf_cts_disk::remove_dir_all(path)?;
             }
         }
     }
@@ -561,19 +601,32 @@ fn remove_files_in_dir(path: &str) -> std::io::Result<()> {
 /// ``<output>/data/frame_to_time.out``. That stream is written as
 /// ``{frame} {time}`` once per output frame (see
 /// Backend::write_frame_outputs), so the row whose first column equals
-/// `load` gives the sim time at the resume checkpoint. Returns None when
-/// the file is missing or has no matching row; callers then skip
-/// time-keyed pruning rather than guess a threshold.
-fn loaded_time_for_frame(output: &str, load: i32) -> Option<f64> {
-    let contents = std::fs::read_to_string(format!("{output}/data/frame_to_time.out")).ok()?;
+/// `load` gives the sim time at the resume checkpoint. `None` when the file
+/// is absent or has no row for `load`; an unreadable file or a row that does
+/// not parse is an error naming it.
+fn loaded_time_for_frame(output: &str, load: i32) -> Result<Option<f64>, String> {
+    let path = format!("{output}/data/frame_to_time.out");
+    let contents = match ppf_cts_disk::read_to_string(&path) {
+        Ok(contents) => contents,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(format!("cannot read {path}: {err}")),
+    };
     for line in contents.lines() {
         let mut cols = line.split_whitespace();
-        let frame: i32 = cols.next()?.parse().ok()?;
+        let (Some(frame), Some(time)) = (cols.next(), cols.next()) else {
+            return Err(format!("{path}: {line:?} is not `<frame> <time>`"));
+        };
+        let frame: i32 = frame
+            .parse()
+            .map_err(|e| format!("{path}: frame {frame:?}: {e}"))?;
         if frame == load {
-            return cols.next()?.parse().ok();
+            return time
+                .parse()
+                .map(Some)
+                .map_err(|e| format!("{path}: time {time:?}: {e}"));
         }
     }
-    None
+    Ok(None)
 }
 
 /// On resume, drop rows that belong to frames the run is about to
@@ -588,15 +641,16 @@ fn loaded_time_for_frame(output: &str, load: i32) -> Option<f64> {
 /// keyed by sim time (the C++ SimpleLog writes ``{time} {value}``, and
 /// clock.out matches), so keep rows with ``time <= loaded_time``. Lines
 /// whose first column is not the expected numeric key are left in place
-/// to avoid silently dropping data we don't understand.
+/// to avoid silently dropping data we don't understand. A stream that cannot
+/// be read or rewritten, or a time-keyed stream with no checkpoint time to
+/// prune it against, stops the run with the cause.
 fn prune_out_streams(output: &str, load: i32) {
     let data_dir = format!("{output}/data");
-    let loaded_time = loaded_time_for_frame(output, load);
-    let entries = match std::fs::read_dir(&data_dir) {
-        Ok(entries) => entries,
-        Err(_) => return,
-    };
-    for entry in entries.flatten() {
+    let loaded_time = loaded_time_for_frame(output, load).unwrap_or_else(|e| panic!("{e}"));
+    let entries = ppf_cts_disk::read_dir(&data_dir)
+        .unwrap_or_else(|e| panic!("cannot list {data_dir}: {e}"));
+    for entry in entries {
+        let entry = entry.unwrap_or_else(|e| panic!("cannot list {data_dir}: {e}"));
         let path = entry.path();
         if path.extension().and_then(|e| e.to_str()) != Some("out") {
             continue;
@@ -606,15 +660,16 @@ fn prune_out_streams(output: &str, load: i32) {
             None => continue,
         };
         let frame_keyed = name == "time_per_frame.out" || name == "frame_to_time.out";
-        // Without a sim-time threshold there is nothing to prune the
-        // time-keyed streams against, so leave them untouched.
+        // A time-keyed stream with no checkpoint time to prune it against
+        // would keep the rows of the frames about to be simulated again.
         if !frame_keyed && loaded_time.is_none() {
-            continue;
+            panic!(
+                "{}: no `{load}` row in frame_to_time.out, so the checkpoint time to prune it against is unknown",
+                path.display()
+            );
         }
-        let contents = match std::fs::read_to_string(&path) {
-            Ok(contents) => contents,
-            Err(_) => continue,
-        };
+        let contents = ppf_cts_disk::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
         let mut kept = String::with_capacity(contents.len());
         for line in contents.lines() {
             let keep = match line.split_whitespace().next() {
@@ -633,7 +688,8 @@ fn prune_out_streams(output: &str, load: i32) {
                 kept.push('\n');
             }
         }
-        std::fs::write(&path, kept).unwrap_or(());
+        ppf_cts_disk::write(&path, kept)
+            .unwrap_or_else(|e| panic!("cannot rewrite {}: {e}", path.display()));
     }
 }
 
@@ -682,7 +738,7 @@ pub(crate) fn discard_after_resume_point(program_args: &ProgramArgs) {
                 ppf_cts_formats::files::runstate_filename(n as i32),
             ] {
                 let path = format!("{}/{name}", program_args.output);
-                std::fs::remove_file(path).unwrap_or(());
+                remove_existing(&path);
             }
         }
     }
@@ -691,6 +747,49 @@ pub(crate) fn discard_after_resume_point(program_args: &ProgramArgs) {
     // run already recorded. Prune them to frames/time <= the
     // checkpoint so resumed frames don't produce duplicate keys.
     prune_out_streams(&program_args.output, program_args.load);
+}
+
+/// Take the session of `--output` for a run starting at `frame`
+/// ([`status_writer::take`]), then prepare its output: the previous run's
+/// completion markers removed, and for a fresh run (`--load 0`) the
+/// directory wiped, keeping the liveness lock this run now holds. Refused,
+/// the reason, and nothing of the session touched: a solver of the session
+/// still running owns its frames, its record and its lock.
+fn claim_output(program_args: &ProgramArgs, frame: i32) -> Result<status_writer::Session, String> {
+    let session = status_writer::take(&program_args.output, frame)?;
+    prepare_output(program_args).map_err(|e| format!("{e}; this run was not started"))?;
+    Ok(session)
+}
+
+/// The output directory of a run that has taken its session: the earlier
+/// run's completion markers removed, the directory wiped for a fresh run,
+/// and `data/` made.
+fn prepare_output(program_args: &ProgramArgs) -> Result<(), String> {
+    // THE RUN'S COMPLETION MARKERS GO FIRST, before anything later can refuse
+    // this launch. A marker left by the previous run in this directory would
+    // otherwise survive a launch that panics before `Backend::run` reaches
+    // its own removal, and a caller polling for it would read the refused
+    // resume as finished. A run refused its session leaves them: they are
+    // the session's owner's.
+    for marker in [ppf_cts_formats::files::FINISHED, ppf_cts_formats::files::INITIALIZE_FINISH] {
+        let path = std::path::Path::new(&program_args.output).join(marker);
+        match ppf_cts_disk::remove_file(&path) {
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(format!("cannot remove the stale {}: {err}", path.display())),
+        }
+    }
+    if program_args.load == 0 {
+        remove_files_in_dir(&program_args.output)
+            .map_err(|e| format!("cannot wipe the output directory {}: {e}", program_args.output))?;
+    }
+    // ``output/data/`` holds the per-frame .out streams (total_mass,
+    // time_per_frame, frame_to_time, ...). Nothing else creates it,
+    // so a fresh run on a clean output dir hits NotFound when the
+    // first writeln! fires. Make sure the dir exists up-front.
+    let data_dir = format!("{}/data", program_args.output);
+    ppf_cts_disk::create_dir_all(&data_dir).map_err(|e| format!("cannot make {data_dir}: {e}"))?;
+    Ok(())
 }
 
 fn setup(program_args: &ProgramArgs) {
@@ -702,21 +801,8 @@ fn setup(program_args: &ProgramArgs) {
     // (`discard_after_resume_point`, called by `Backend::run` once the resumed
     // scene is initialized and its checkpoint installed), and a refused resume
     // leaves the directory as it found it.
-    if program_args.load == 0 {
-        remove_files_in_dir(&program_args.output).unwrap();
-    }
-
-    if !std::path::Path::new(&program_args.output).exists() {
-        std::fs::create_dir_all(&program_args.output).unwrap_or(());
-    }
-    // ``output/data/`` holds the per-frame .out streams (total_mass,
-    // time_per_frame, frame_to_time, ...). Nothing else creates it,
-    // so a fresh run on a clean output dir hits NotFound when the
-    // first writeln! fires. Make sure the dir exists up-front.
-    let data_dir = format!("{}/data", program_args.output);
-    if !std::path::Path::new(&data_dir).exists() {
-        std::fs::create_dir_all(&data_dir).unwrap_or(());
-    }
+    // The output directory was prepared by `claim_output`, under the
+    // session this run took.
     // The server's launch_solver removes any stale ``save_and_quit``
     // sentinel before spawning this process, so anything present here
     // was written between spawn and setup() and reflects the user's
@@ -822,7 +908,7 @@ const SAVE_BLOCK: usize = 1 << 20;
 fn save<T: serde::Serialize>(obj: &T, path: &str) {
     let tmp_path = format!("{}.tmp.{}", path, std::process::id());
     {
-        let file = std::fs::File::create(&tmp_path).unwrap();
+        let file = ppf_cts_disk::File::create(&tmp_path).unwrap();
         let buf_writer = std::io::BufWriter::with_capacity(IO_BUF_CAPACITY, file);
         let mut encoder = GzEncoder::new(buf_writer, Compression::default());
         // THE SERIALIZED BYTES ARE GATHERED INTO BLOCKS BEFORE THEY REACH THE
@@ -839,7 +925,7 @@ fn save<T: serde::Serialize>(obj: &T, path: &str) {
         let file = buf_writer.into_inner().unwrap();
         file.sync_all().unwrap();
     }
-    std::fs::rename(&tmp_path, path).unwrap();
+    ppf_cts_disk::rename(&tmp_path, path).unwrap();
 }
 
 /// bincode's bytes for `obj`, handed to `sink` in blocks of [`SAVE_BLOCK`].
@@ -907,7 +993,7 @@ mod save_tests {
 }
 
 fn read_gz(path: &str) -> Vec<u8> {
-    let bytes = std::fs::read(path).unwrap_or_else(|e| panic!("Failed to read '{path}': {e}"));
+    let bytes = ppf_cts_disk::read(path).unwrap_or_else(|e| panic!("Failed to read '{path}': {e}"));
     decompress_from_gz(bytes, path)
 }
 
@@ -935,15 +1021,63 @@ fn read<'de, T: serde::Deserialize<'de>>(data: &'de [u8]) -> T {
 mod tests {
     use super::prune_out_streams;
     use std::collections::HashSet;
-    use std::fs;
+
+    // A fresh run (`--load 0`) started while a live solver of its session
+    // runs: refused, and the live run's frames, record, completion marker and
+    // lock are as they were. Before, the fresh run's wipe came first: it
+    // removed them all, the lock file with them, and the run then took a new
+    // lock file's lock and ran beside the live one.
+    #[test]
+    fn a_fresh_run_beside_a_live_one_is_refused_and_deletes_nothing() {
+        use ppf_cts_disk::PathExt as _;
+        use ppf_cts_formats::{files, status};
+        let root = tempfile::tempdir().unwrap();
+        let out = root.path().join("session").join("output");
+        ppf_cts_disk::create_dir_all(out.join("data")).unwrap();
+        let live = status::lock::acquire(&out).unwrap();
+        let frame = out.join("vert_3.bin");
+        ppf_cts_disk::write(&frame, b"frame").unwrap();
+        ppf_cts_disk::write(out.join("data").join("time_per_frame.out"), "1 2\n").unwrap();
+        ppf_cts_disk::write(out.join(files::INITIALIZE_FINISH), b"").unwrap();
+        let rec = status::RunStatus {
+            phase: status::Phase::Running,
+            frame: 3,
+            sim_time: 0.1,
+            resumable: false,
+            outcome: None,
+            seq: 4,
+            pid: std::process::id(),
+            launch_id: "live00000000".into(),
+            start_frame: Some(0),
+            parent_launch_id: String::new(),
+        };
+        status::write_progress(&out, &rec).unwrap();
+        let args = crate::args::ProgramArgs { path: String::new(), output: out.to_str().unwrap().into(), load: 0 };
+        let refused = super::claim_output(&args, 0).map(|_| ()).unwrap_err();
+        assert!(refused.contains("another solver of this session is running"), "{refused}");
+        assert!(frame.disk_exists(), "the live run's frame was deleted");
+        assert!(out.join("data").join("time_per_frame.out").disk_exists(), "the live run's streams were deleted");
+        assert!(out.join(files::INITIALIZE_FINISH).disk_exists(), "the live run's marker was deleted");
+        assert_eq!(status::read(&out).unwrap().unwrap(), rec, "the live run's record changed");
+        assert!(out.join(files::STATUS_LOCK).disk_exists(), "the live run's lock file was deleted");
+        assert!(status::lock::is_held_by_other(&out).unwrap(), "the session's lock is not held");
+        drop(live);
+        // The live run gone, the fresh run takes the session, wipes the
+        // previous run's files and keeps the lock it holds.
+        let session = super::claim_output(&args, 0).unwrap();
+        assert!(!frame.disk_exists(), "the fresh run kept an earlier frame");
+        assert!(out.join(files::STATUS_LOCK).disk_exists(), "the wipe removed the lock this run holds");
+        assert!(status::lock::is_held_by_other(&out).unwrap(), "the fresh run does not hold the lock");
+        drop(session);
+    }
 
     fn write_stream(data_dir: &std::path::Path, name: &str, body: &str) {
-        fs::write(data_dir.join(name), body).unwrap();
+        ppf_cts_disk::write(data_dir.join(name), body).unwrap();
     }
 
     #[test]
     fn prune_out_streams_drops_resimulated_frames() {
-        let output = std::env::temp_dir().join(format!(
+        let output = ppf_cts_disk::temp_dir().join(format!(
             "ppf_cts_prune_test_{}_{}",
             std::process::id(),
             std::time::SystemTime::now()
@@ -952,7 +1086,7 @@ mod tests {
                 .as_nanos()
         ));
         let data_dir = output.join("data");
-        fs::create_dir_all(&data_dir).unwrap();
+        ppf_cts_disk::create_dir_all(&data_dir).unwrap();
 
         let load = 3;
         // frame_to_time maps frame -> sim time; the row for `load` sets the
@@ -983,7 +1117,7 @@ mod tests {
 
         // Frame-keyed streams keep only frame <= load with no duplicate keys.
         for name in ["frame_to_time.out", "time_per_frame.out"] {
-            let contents = fs::read_to_string(data_dir.join(name)).unwrap();
+            let contents = ppf_cts_disk::read_to_string(data_dir.join(name)).unwrap();
             let mut seen = HashSet::new();
             for line in contents.lines() {
                 let frame: i32 = line.split_whitespace().next().unwrap().parse().unwrap();
@@ -998,7 +1132,7 @@ mod tests {
 
         // Time-keyed streams keep only rows up to the checkpoint sim time.
         for name in ["clock.out", "advance.total_mass.out"] {
-            let contents = fs::read_to_string(data_dir.join(name)).unwrap();
+            let contents = ppf_cts_disk::read_to_string(data_dir.join(name)).unwrap();
             let mut seen: HashSet<u64> = HashSet::new();
             for line in contents.lines() {
                 let time: f64 = line.split_whitespace().next().unwrap().parse().unwrap();
@@ -1010,12 +1144,73 @@ mod tests {
             }
         }
 
-        fs::remove_dir_all(&output).unwrap_or(());
+        ppf_cts_disk::remove_dir_all(&output).unwrap_or(());
+    }
+
+    fn scratch_output(tag: &str) -> std::path::PathBuf {
+        let output = ppf_cts_disk::temp_dir().join(format!(
+            "ppf_cts_{tag}_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        ppf_cts_disk::create_dir_all(output.join("data")).unwrap();
+        output
+    }
+
+    #[test]
+    fn loaded_time_names_a_malformed_row_and_an_unreadable_file() {
+        let output = scratch_output("loaded_time");
+        let out = output.to_str().unwrap();
+        assert_eq!(super::loaded_time_for_frame(out, 1), Ok(None));
+        write_stream(&output.join("data"), "frame_to_time.out", "0 0\n1 0.04\n");
+        assert_eq!(super::loaded_time_for_frame(out, 1), Ok(Some(0.04)));
+        assert_eq!(super::loaded_time_for_frame(out, 5), Ok(None));
+        write_stream(&output.join("data"), "frame_to_time.out", "0 0\nx 0.04\n");
+        assert!(super::loaded_time_for_frame(out, 1).is_err());
+        write_stream(&output.join("data"), "frame_to_time.out", "0 0\n1\n");
+        assert!(super::loaded_time_for_frame(out, 1).is_err());
+        ppf_cts_disk::remove_dir_all(&output).unwrap_or(());
+    }
+
+    #[test]
+    #[should_panic(expected = "cannot read")]
+    fn prune_out_streams_stops_on_an_unreadable_stream() {
+        let output = scratch_output("prune_unreadable");
+        write_stream(&output.join("data"), "frame_to_time.out", "0 0\n1 0.04\n");
+        // A directory where a stream should be: the read fails.
+        ppf_cts_disk::create_dir_all(output.join("data/clock.out")).unwrap();
+        super::prune_out_streams(output.to_str().unwrap(), 1);
+    }
+
+    #[test]
+    #[should_panic(expected = "checkpoint time")]
+    fn prune_out_streams_stops_without_a_checkpoint_time() {
+        let output = scratch_output("prune_no_time");
+        write_stream(&output.join("data"), "clock.out", "0.0 1500\n");
+        super::prune_out_streams(output.to_str().unwrap(), 1);
+    }
+
+    #[test]
+    #[should_panic(expected = "cannot remove")]
+    fn remove_existing_stops_on_a_failed_removal() {
+        let output = scratch_output("remove_existing");
+        let dir = output.join("data/vert_1.bin");
+        ppf_cts_disk::create_dir_all(&dir).unwrap();
+        super::remove_existing(dir.to_str().unwrap());
+    }
+
+    #[test]
+    fn remove_existing_accepts_an_already_gone_file() {
+        let output = scratch_output("remove_gone");
+        super::remove_existing(output.join("data/vert_9.bin").to_str().unwrap());
     }
 
     #[test]
     fn save_round_trips_and_leaves_no_temp_file() {
-        let dir = std::env::temp_dir().join(format!(
+        let dir = ppf_cts_disk::temp_dir().join(format!(
             "ppf_cts_save_test_{}_{}",
             std::process::id(),
             std::time::SystemTime::now()
@@ -1023,7 +1218,7 @@ mod tests {
                 .unwrap()
                 .as_nanos()
         ));
-        fs::create_dir_all(&dir).unwrap();
+        ppf_cts_disk::create_dir_all(&dir).unwrap();
         let path = dir.join("dataset.bin.gz");
         let path_str = path.to_str().unwrap();
 
@@ -1034,18 +1229,18 @@ mod tests {
         // and no `.tmp.<pid>` sibling is left behind after a successful save.
         let loaded: Vec<u64> = super::read(&super::read_gz(path_str));
         assert_eq!(loaded, original);
-        let temp_left = fs::read_dir(&dir)
+        let temp_left = ppf_cts_disk::read_dir(&dir)
             .unwrap()
             .filter_map(Result::ok)
             .any(|e| e.file_name().to_string_lossy().contains(".tmp."));
         assert!(!temp_left, "temp file was not renamed away");
 
         // A pre-existing truncated file must not block a fresh valid save.
-        fs::write(&path, b"\x1f\x8b\x08not a complete gzip stream").unwrap();
+        ppf_cts_disk::write(&path, b"\x1f\x8b\x08not a complete gzip stream").unwrap();
         super::save(&original, path_str);
         let reloaded: Vec<u64> = super::read(&super::read_gz(path_str));
         assert_eq!(reloaded, original);
 
-        fs::remove_dir_all(&dir).unwrap_or(());
+        ppf_cts_disk::remove_dir_all(&dir).unwrap_or(());
     }
 }

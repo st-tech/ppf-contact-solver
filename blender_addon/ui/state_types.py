@@ -2,7 +2,6 @@
 # Code: Claude Code and Codex
 # Review: Ryoichi Ando (ryoichi.ando@zozo.com)
 # License: GPL-3.0-or-later
-import bpy  # pyright: ignore
 from bpy.props import (  # pyright: ignore
     BoolProperty,
     CollectionProperty,
@@ -62,10 +61,18 @@ def _invalidate_overlay(self=None, ctx=None):
 
 class FetchedFrameItem(PropertyGroup):
     value: IntProperty(name="Frame", default=0, options=NOT_ANIMATABLE)  # pyright: ignore
+    # The project the frame was fetched from. Every entry of a scene's record
+    # names the same one; empty in a record saved before it was kept.
+    project: StringProperty(name="Project Name", default="", options=NOT_ANIMATABLE)  # pyright: ignore
+    # The run (the server's ``run_id``) the add-on knew the frames to be of
+    # when the record last took a frame. Every entry names the same one;
+    # empty when no run was named.
+    run: StringProperty(name="Run", default="", options=NOT_ANIMATABLE)  # pyright: ignore
 
 
 class CheckpointFrameItem(PropertyGroup):
-    """A single saved-checkpoint frame for the Resume-From dialog UIList."""
+    """A single saved checkpoint for the Resume-From dialog UIList, as the
+    Blender frame it saved."""
 
     frame: IntProperty(name="Frame", default=0, options=NOT_ANIMATABLE)  # pyright: ignore
 
@@ -227,15 +234,6 @@ class InvisibleColliderKeyframe(PropertyGroup):
         update=lambda self, ctx: _invalidate_collider_overlay(),
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
-
-
-def _redraw_viewports():
-    """Tag all 3D viewports for redraw."""
-    if bpy.context.screen is None:
-        return
-    for area in bpy.context.screen.areas:
-        if area.type == "VIEW_3D":
-            area.tag_redraw()
 
 
 def _invalidate_collider_overlay():
@@ -808,6 +806,32 @@ class AssignedObject(PropertyGroup):
             "Shape key of this object whose stored shape gives the bending "
             "rest angle"
         ),
+        options=NOT_ANIMATABLE,
+    )  # pyright: ignore
+    # Per-object elastic rest shape (SHELL). ``SHAPE_KEY_MIX`` makes the
+    # object's stretch rest shape follow its own shape-key mix as Blender
+    # plays it, through the whole simulation and with no pin: the body stays
+    # dynamic and settles toward the mix. The bending rest angle is separate
+    # (``bend_ref_source``). Numeric IDs are explicit so a later item cannot
+    # remap a saved file.
+    rest_shape_source: EnumProperty(
+        name="Rest Shape",
+        items=[
+            (
+                "INITIAL", "Starting Pose",
+                "The object rests in the shape it starts the simulation in",
+                "MESH_DATA", 0,
+            ),
+            (
+                "SHAPE_KEY_MIX", "Shape Key Mix (Animated)",
+                "The object rests in its shape-key mix as Blender plays it "
+                "(every key's Value, before modifiers). When the mix is "
+                "animated, the rest shape follows it through the simulation "
+                "and the object settles toward it, with no pin",
+                "ACTION", 1,
+            ),
+        ],
+        default="INITIAL",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
     static_ops: CollectionProperty(type=StaticOpItem)  # pyright: ignore

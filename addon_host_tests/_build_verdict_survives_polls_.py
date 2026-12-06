@@ -53,10 +53,10 @@ def response(protocol, status, upload_id, error=""):
     return answer
 
 
-def poll(machine, state, answer):
+def poll(machine, state, answer, answers_build=False):
     _state_mod, transitions, events, _protocol = machine
     new_state, effects = transitions.transition(
-        state, events.ServerPolled(response=answer))
+        state, events.ServerPolled(response=answer, answers_build=answers_build))
     logged = [e.message for e in effects if type(e).__name__ == "DoLog"]
     return new_state, logged
 
@@ -70,13 +70,16 @@ def building(state_mod, upload_id="old"):
         activity=state_mod.Activity.BUILDING,
         server_upload_id=upload_id,
         active_upload_id="",
+        build_requests=1,
     )
 
 
 def refused_once(machine):
     state_mod, _transitions, _events, protocol = machine
+    # The build request's own answer: the server is building it.
     state, _ = poll(machine, building(state_mod),
-                    response(protocol, protocol.STATUS_BUILDING, "new"))
+                    response(protocol, protocol.STATUS_BUILDING, "new"),
+                    answers_build=True)
     return poll(machine, state,
                 response(protocol, protocol.STATUS_NO_BUILD, "new", REFUSAL))
 
@@ -139,6 +142,14 @@ def test_the_same_payload_refused_again_is_written_again(machine):
     state, _ = refused_once(machine)
     state, _effects = transitions.transition(state, events.BuildRequested())
     assert state.activity == state_mod.Activity.BUILDING
+    # Until the server has the build request, the refusal it repeats is the
+    # last build's: the new verdict follows the new build.
+    state, logged = poll(machine, state, response(
+        protocol, protocol.STATUS_NO_BUILD, "new", REFUSAL))
+    assert state.activity == state_mod.Activity.BUILDING
+    assert logged == []
+    state, _ = poll(machine, state, response(
+        protocol, protocol.STATUS_BUILDING, "new"), answers_build=True)
     state, logged = poll(machine, state, response(
         protocol, protocol.STATUS_NO_BUILD, "new", REFUSAL))
     assert state.solver == state_mod.Solver.FAILED

@@ -224,11 +224,18 @@ try:
                    "run_params_reports_missing_cbor2")
 
     # ---- Resume names the type its handler catches ----
+    # Both Resume operators hash the scene through one guard, so the
+    # handler lives there and each operator must go through it.
     import inspect
-    resume_src = inspect.getsource(solver_ui.SOLVER_OT_ResumeFrom.invoke)
+    guard_src = inspect.getsource(solver_ui._refuse_drifted_resume)
+    callers = {
+        name: "_refuse_drifted_resume(" in inspect.getsource(fn)
+        for name, fn in (("ResumeFrom.invoke", solver_ui.SOLVER_OT_ResumeFrom.invoke),
+                         ("Resume.execute", solver_ui.SOLVER_OT_Resume.execute))
+    }
     record("resume_catches_the_typed_error",
-           resume_src.count("Cbor2NotInstalledError") >= 2,
-           {"occurrences": resume_src.count("Cbor2NotInstalledError")})
+           guard_src.count("Cbor2NotInstalledError") >= 2 and all(callers.values()),
+           {"occurrences": guard_src.count("Cbor2NotInstalledError"), "callers": callers})
 
     debug_src = inspect.getsource(debug_ops.DEBUG_OT_TransferWithoutBuild.execute)
     record("debug_transfer_catches_the_typed_error",

@@ -22,6 +22,10 @@
 //! not. FNV-1a over those bytes, spelled out here, so the value does not
 //! depend on which toolchain built the binary.
 
+// A build script runs on the build machine and is never part of a distribution,
+// so it reads and writes the source tree and OUT_DIR directly (clippy.toml).
+#![allow(clippy::disallowed_methods)]
+
 use std::fs;
 use std::path::{Path, PathBuf};
 

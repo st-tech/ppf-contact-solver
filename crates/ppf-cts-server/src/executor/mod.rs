@@ -17,6 +17,8 @@
 // debug runners, and tests can compose their own executor
 // (`CountingExecutor` below is one).
 
+#[cfg(test)]
+use ppf_cts_disk::PathExt as _;
 use async_trait::async_trait;
 use ppf_cts_core::effects::Effect;
 use ppf_cts_core::events::Event;
@@ -28,22 +30,10 @@ mod session;
 pub(crate) mod solver;
 
 pub use build::{solver_build, SolverBuild};
-pub(crate) use build::read_build_exemptions;
+pub(crate) use build::{build_marker, read_build_exemptions};
+pub(crate) use solver::other_solvers;
 
-// Host-global solver-busy check and terminator. These must stay a MATCHED
-// PAIR: a descendant-only check against a host-global kill would SIGTERM every
-// peer worker's solver the moment our own descendant is detected.
-//
-// Several workers on one host would let a global scan kill each other's
-// solvers, which is the same race `Utils.busy` hit on the python side.
-// `PPF_SOLVER_SCAN_DESCENDANTS` narrows both the check and the kill to this
-// process's own descendants, and it scopes BOTH: a worker that correctly
-// ignores a peer's solver but can still terminate it has fixed half the race.
-// The signal is a runtime one, since a real backend has no feature flag
-// standing in for "under a parallel runner".
-use ppf_cts_core::utils::{
-    solver_busy as solver_busy_for_check, terminate_solver as terminate_solver_for_kill,
-};
+use ppf_cts_core::utils::solver_busy as solver_busy_for_check;
 
 /// Trait for processing one effect. Stateless from the trait's
 /// perspective; impls hold whatever state they need internally.
@@ -86,7 +76,7 @@ impl EffectExecutor for DefaultExecutor {
                 if root.is_empty() {
                     return;
                 }
-                match std::fs::remove_dir_all(std::path::Path::new(&root)) {
+                match ppf_cts_disk::remove_dir_all(std::path::Path::new(&root)) {
                     Ok(()) => log::info!(target: "ppf::executor", "Deleted project data at {root}"),
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                         log::debug!(target: "ppf::executor", "Project dir already absent: {root}");
@@ -97,34 +87,92 @@ impl EffectExecutor for DefaultExecutor {
             Effect::DoCancelBuild => {
                 engine.cancel_active_build();
             }
-            Effect::DoKillSolver => {
+            Effect::DoKillSolver { root } => {
                 // Stamp a durable record of intent before the kill: a
                 // reconnecting server has no in-memory Idle, so it reads
                 // terminate_request to report a clean Terminated instead of
                 // synthesizing a crash from the lock-free + dead-pid crux.
                 // The next launch scrubs it. Best-effort; the in-memory Idle
-                // remains the primary classifier for the live monitor.
-                let root = engine.state().root;
+                // remains the primary classifier for the live monitor. The
+                // root comes with the effect: a delete has already emptied
+                // the state's.
                 if !root.is_empty() {
                     let p = ppf_cts_formats::files::session_output_dir(std::path::Path::new(&root))
                         .join(ppf_cts_formats::files::TERMINATE_REQUEST);
-                    let _ = std::fs::write(&p, b"");
+                    // A request that cannot be written leaves a terminate nobody
+                    // can tell from a crash after a reconnect: the state says
+                    // so, and the kill is carried out all the same.
+                    if let Err(e) = ppf_cts_disk::write(&p, b"") {
+                        dispatch_re_entrant_on_root(
+                            engine,
+                            Event::ErrorOccurred {
+                                error: format!(
+                                    "The terminate request {} could not be written: {e}; a server \
+                                     that reconnects will report this stop as a crash.",
+                                    p.display()
+                                ),
+                            },
+                            &root,
+                        )
+                        .await;
+                    }
                 }
-                if solver_busy_for_check() {
-                    log::info!(target: "ppf::solver", "DoKillSolver: terminating active solver");
-                    terminate_solver_for_kill();
-                } else {
-                    log::debug!(target: "ppf::solver", "DoKillSolver: no solver running");
+                // The kill reaches this project's run alone: a run of another
+                // project is not this request's to end.
+                match solver::terminate_project_run(&root) {
+                    solver::Ended::Solvers(pids) => log::info!(
+                        target: "ppf::solver",
+                        "DoKillSolver: terminating this project's solver(s) {pids:?}"
+                    ),
+                    solver::Ended::Launcher(pid) => log::info!(
+                        target: "ppf::solver",
+                        "DoKillSolver: terminating this project's launcher {pid}, \
+                         whose solver has not been seen"
+                    ),
+                    solver::Ended::Nothing => {
+                        log::debug!(target: "ppf::solver", "DoKillSolver: no solver of this project runs")
+                    }
                 }
+            }
+            Effect::DoKillOtherSolvers { root } => {
+                let others: Vec<u32> =
+                    solver::other_solvers(&root).iter().map(|s| s.pid).collect();
+                let n = ppf_cts_core::utils::terminate_solver_pids(&others);
+                log::info!(
+                    target: "ppf::solver",
+                    "DoKillOtherSolvers: terminated {n} solver(s) not of this project \
+                     (a run this server tracked for another project was ended before this, \
+                     by its own terminate)"
+                );
             }
             Effect::DoSpawnBuild { preserve_output } => {
                 build::spawn_build_task(engine, preserve_output);
             }
-            Effect::DoLaunchSolver { resume_from } => {
-                solver::launch_solver(engine, resume_from).await;
+            Effect::DoLaunchSolver { .. } => {
+                // The launch the last Start or Resume asked for, for the run
+                // it began: read at the state it left, not at whatever the
+                // state is by now, which may be a later run asked for by
+                // another connection, with its own launch on the way. Taken
+                // by an earlier DoLaunchSolver, it is not made twice.
+                let Some(launch) = engine.take_launch() else {
+                    return;
+                };
+                let outcome =
+                    solver::launch_solver(engine, &launch.state, launch.epoch, launch.resume_from).await;
+                engine.launch_done(launch.seq);
+                // The previous run's files are gone and the solver is
+                // spawned (or the launch was refused and the run ended):
+                // from here the monitor may judge this run.
+                engine.dispatch_in_epoch(Event::SolverLaunched, launch.epoch);
+                // Told after it, so the answer waiting on it reads the state
+                // the launch left.
+                engine.launch_carried_out(launch.seq, outcome);
             }
-            Effect::DoRequestSaveAndQuit => {
-                session::request_save_and_quit(engine).await;
+            Effect::DoRefuseLaunch { reason } => {
+                log::info!(target: "ppf::solver", "{reason}");
+            }
+            Effect::DoRequestSaveAndQuit { root } => {
+                session::request_save_and_quit(engine, &root).await;
             }
             Effect::DoLoadApp { name, root } => {
                 session::load_app(engine, &name, &root).await;
@@ -146,12 +194,35 @@ pub(crate) async fn dispatch_with_executor(
     }
 }
 
+/// [`dispatch_re_entrant`] of an event about the run the state tracked in
+/// `epoch` ([`ServerEngine::dispatch_in_epoch`]): nothing once the state has
+/// moved on from it.
+pub(crate) async fn dispatch_re_entrant_in_epoch(engine: &ServerEngine, event: Event, epoch: u64) {
+    let effects = engine.dispatch_in_epoch(event, epoch).unwrap_or_default();
+    execute_re_entrant(engine, effects).await;
+}
+
+/// [`dispatch_re_entrant`] of an event about the project at `root`
+/// ([`ServerEngine::dispatch_on_root`]): nothing once the state is on
+/// another project.
+pub(crate) async fn dispatch_re_entrant_on_root(engine: &ServerEngine, event: Event, root: &str) {
+    let effects = engine.dispatch_on_root(event, root).unwrap_or_default();
+    execute_re_entrant(engine, effects).await;
+}
+
+async fn execute_re_entrant(engine: &ServerEngine, effects: Vec<Effect>) {
+    let attached = engine.executor();
+    let exec: &dyn EffectExecutor = attached.as_deref().unwrap_or(&DefaultExecutor);
+    for fx in effects {
+        exec.execute(fx, engine).await;
+    }
+}
+
 /// Dispatch an event using whichever executor the engine has been
 /// attached to via `ServerEngine::attach_executor`, falling back to
 /// a fresh `DefaultExecutor` if no executor is bound (test paths
 /// that drive the engine in isolation). Used by re-entrant effect
-/// handlers (build pipeline, `launch_solver`,
-/// `request_save_and_quit`, `load_app`) that need to surface
+/// handlers (the build pipeline) that need to surface
 /// follow-up events without owning a reference to the outer
 /// executor; the attached executor is required so test harnesses
 /// (e.g. counting wrappers) observe the re-dispatched effects.
@@ -167,6 +238,21 @@ pub(crate) async fn dispatch_re_entrant(engine: &ServerEngine, event: Event) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A terminate request that cannot be written is told in the state's
+    /// error: a server that reconnects would report this stop as a crash.
+    #[tokio::test]
+    async fn a_terminate_request_that_cannot_be_written_is_told() {
+        use ppf_cts_formats::files::{session_output_dir, TERMINATE_REQUEST};
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_str().unwrap().to_string();
+        let engine = ServerEngine::new(Default::default());
+        engine.land_upload("p", &root, Event::upload_landed("uid"), || Ok(())).unwrap();
+        let out = session_output_dir(dir.path());
+        ppf_cts_disk::create_dir_all(out.join(TERMINATE_REQUEST)).unwrap();
+        DefaultExecutor::new().execute(Effect::DoKillSolver { root: root.clone() }, &engine).await;
+        assert!(engine.state().error.contains("terminate request"), "{}", engine.state().error);
+    }
     use crate::config::EngineConfig;
     use ppf_cts_core::events::Event;
     use ppf_cts_core::state::Build;
@@ -180,8 +266,7 @@ mod tests {
     /// `Clone` (Arc inside), so callers don't need to wrap it.
     fn engine_ready_to_build() -> ServerEngine {
         let engine = ServerEngine::new(EngineConfig::default());
-        engine.set_project_context("p", "/tmp/p");
-        engine.dispatch(Event::upload_landed("uid"));
+        engine.land_upload("p", "/tmp/p", Event::upload_landed("uid"), || Ok(())).unwrap();
         engine
     }
 
@@ -223,10 +308,10 @@ mod tests {
         engine.attach_executor(&exec);
 
         // No project root => DoRequestSaveAndQuit re-dispatches
-        // ErrorOccurred via dispatch_re_entrant. Both the original
+        // ErrorOccurred through the attached executor. Both the original
         // DoRequestSaveAndQuit and the follow-up DoLog from the
         // ErrorOccurred transition pass through the counting executor.
-        exec.execute(Effect::DoRequestSaveAndQuit, &engine).await;
+        exec.execute(Effect::DoRequestSaveAndQuit { root: String::new() }, &engine).await;
         let n = calls.load(Ordering::SeqCst);
         assert!(
             n >= 2,
@@ -251,9 +336,9 @@ mod tests {
     async fn delete_project_data_removes_real_dir() {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("project");
-        std::fs::create_dir_all(p.join("session/output")).unwrap();
-        std::fs::write(p.join("session/output/finished.txt"), "ok").unwrap();
-        assert!(p.exists());
+        ppf_cts_disk::create_dir_all(p.join("session/output")).unwrap();
+        ppf_cts_disk::write(p.join("session/output/finished.txt"), "ok").unwrap();
+        assert!(p.disk_exists());
 
         let engine = ServerEngine::new(EngineConfig::default());
         let exec = DefaultExecutor::new();
@@ -264,7 +349,7 @@ mod tests {
             &engine,
         )
         .await;
-        assert!(!p.exists(), "project dir should be gone");
+        assert!(!p.disk_exists(), "project dir should be gone");
     }
 
     /// 4.2: with `execute` async, this test now drives the full
@@ -277,8 +362,7 @@ mod tests {
         let engine = ServerEngine::new(EngineConfig::default());
         let exec = DefaultExecutor::new();
 
-        engine.set_project_context("p", "/tmp/p-no-such-dir-{abc}");
-        engine.dispatch(Event::upload_landed("uid"));
+        engine.land_upload("p", "/tmp/p-no-such-dir-{abc}", Event::upload_landed("uid"), || Ok(())).unwrap();
         let effects = engine.dispatch(Event::BuildRequested { preserve_output: false });
         for fx in effects {
             exec.execute(fx, &engine).await;
@@ -292,7 +376,7 @@ mod tests {
     async fn load_app_creates_missing_project_dir() {
         let dir = tempfile::tempdir().unwrap();
         let project = dir.path().join("demo");
-        assert!(!project.exists());
+        assert!(!project.disk_exists());
 
         let engine = ServerEngine::new(EngineConfig::default());
         let exec = DefaultExecutor::new();
@@ -305,17 +389,16 @@ mod tests {
         )
         .await;
 
-        assert!(project.exists(), "project dir should be created");
-        let s = engine.state();
-        assert_eq!(s.name, "demo");
-        assert_eq!(s.root, project.to_string_lossy());
+        assert!(project.disk_exists(), "project dir should be created");
+        // The selection that asked for the load set the context, not the load.
+        assert_eq!(engine.state(), ppf_cts_core::state::ServerState::default());
     }
 
     #[tokio::test]
     async fn load_app_existing_dir_is_idempotent() {
         let dir = tempfile::tempdir().unwrap();
         let project = dir.path().join("preexisting");
-        std::fs::create_dir_all(&project).unwrap();
+        ppf_cts_disk::create_dir_all(&project).unwrap();
 
         let engine = ServerEngine::new(EngineConfig::default());
         let exec = DefaultExecutor::new();
@@ -327,8 +410,80 @@ mod tests {
             &engine,
         )
         .await;
-        assert!(project.exists());
-        assert_eq!(engine.state().name, "preexisting");
+        assert!(project.disk_exists());
+    }
+
+    // Project p is selected, and before its app load is carried out another
+    // client's request selects project q. The load leaves the selection on q:
+    // set back to p, the state would name p while holding q's upload.
+    #[tokio::test]
+    async fn an_app_load_leaves_a_later_selection_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = |n: &str| dir.path().join(n).to_string_lossy().into_owned();
+        let selected = |n: &str| Event::ProjectSelected {
+            name: n.into(),
+            root: root(n),
+            has_data: true,
+            has_param: true,
+            has_app: false,
+            is_resumable: false,
+            crash: None,
+            run_id: String::new(),
+            run_start_frame: None,
+            run_parent_id: String::new(),
+            upload_id: format!("{n}-upload"),
+            data_hash: String::new(),
+            param_hash: String::new(),
+            total_frames: 0,
+            exemptions: vec![],
+        };
+        let engine = ServerEngine::new(EngineConfig::default());
+        let load_p = engine.dispatch(selected("p"));
+        engine.dispatch(selected("q"));
+        let exec = DefaultExecutor::new();
+        for fx in load_p {
+            exec.execute(fx, &engine).await;
+        }
+        let s = engine.state();
+        assert_eq!((s.name.as_str(), s.root), ("q", root("q")));
+        assert_eq!(s.upload_id, "q-upload");
+    }
+
+    // Project p's folder cannot be made (its root lies under a file) and its
+    // save sentinel cannot be written, and before either effect is carried
+    // out another client's request selects project q. Each failure is p's:
+    // reported on q's state, it reads as q's error.
+    #[tokio::test]
+    async fn a_failed_effect_reports_on_its_own_project() {
+        let dir = tempfile::tempdir().unwrap();
+        ppf_cts_disk::write(dir.path().join("file"), b"").unwrap();
+        let p = dir.path().join("file").join("p").to_string_lossy().into_owned();
+        let q = dir.path().join("q").to_string_lossy().into_owned();
+        let engine = ServerEngine::new(EngineConfig::default());
+        let exec = DefaultExecutor::new();
+
+        let load_p = engine.dispatch(crate::engine::select_project("p", &p));
+        assert!(load_p.iter().any(|fx| matches!(fx, Effect::DoLoadApp { .. })));
+        engine.dispatch(crate::engine::select_project("q", &q));
+        for fx in load_p {
+            exec.execute(fx, &engine).await;
+        }
+        assert_eq!(engine.state().error, "", "p's failed folder was reported on q");
+
+        engine.dispatch(crate::engine::select_project("p", &p));
+        let save_p = engine.dispatch(Event::SaveAndQuitRequested);
+        engine.dispatch(crate::engine::select_project("q", &q));
+        for fx in save_p {
+            exec.execute(fx, &engine).await;
+        }
+        assert_eq!(engine.state().error, "", "p's failed save request was reported on q");
+
+        // On its own project the failure is reported.
+        let load_p = engine.dispatch(crate::engine::select_project("p", &p));
+        for fx in load_p {
+            exec.execute(fx, &engine).await;
+        }
+        assert!(engine.state().error.contains("project dir create"), "{:?}", engine.state().error);
     }
 
     // ----- DoRequestSaveAndQuit -----
@@ -339,19 +494,39 @@ mod tests {
         let project = dir.path();
 
         let engine = ServerEngine::new(EngineConfig::default());
-        engine.set_project_context("p", &project.to_string_lossy());
         let exec = DefaultExecutor::new();
-        exec.execute(Effect::DoRequestSaveAndQuit, &engine).await;
+        let root = project.to_string_lossy().to_string();
+        exec.execute(Effect::DoRequestSaveAndQuit { root }, &engine).await;
 
         let sentinel = project.join("session").join("output").join("save_and_quit");
-        assert!(sentinel.exists(), "save_and_quit sentinel should be written");
+        assert!(sentinel.disk_exists(), "save_and_quit sentinel should be written");
+    }
+
+    // A save of project p is requested, and before it is carried out another
+    // client's request selects project q. The request goes to p's session:
+    // in q's, it would end a run of q started outside the server.
+    #[tokio::test]
+    async fn a_save_request_goes_to_its_projects_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = |n: &str| dir.path().join(n);
+        let engine = ServerEngine::new(EngineConfig::default());
+        engine.dispatch(crate::engine::select_project("p", &root("p").to_string_lossy()));
+        let save = engine.dispatch(Event::SaveAndQuitRequested);
+        engine.dispatch(crate::engine::select_project("q", &root("q").to_string_lossy()));
+        let exec = DefaultExecutor::new();
+        for fx in save {
+            exec.execute(fx, &engine).await;
+        }
+        let sentinel = |n: &str| root(n).join("session").join("output").join("save_and_quit");
+        assert!(!sentinel("q").disk_exists(), "p's save request reached q's session");
+        assert!(sentinel("p").disk_exists(), "p's save request did not reach p's session");
     }
 
     #[tokio::test]
     async fn request_save_and_quit_dispatches_error_when_no_root() {
         let engine = ServerEngine::new(EngineConfig::default());
         let exec = DefaultExecutor::new();
-        exec.execute(Effect::DoRequestSaveAndQuit, &engine).await;
+        exec.execute(Effect::DoRequestSaveAndQuit { root: String::new() }, &engine).await;
         // No project context -> ErrorOccurred fires; state.error
         // gets populated by the transition.
         let err = engine.state().error;
@@ -364,14 +539,60 @@ mod tests {
 
     // ----- DoLaunchSolver -----
 
+    /// Begin a run of the selected project, as a Start does, leaving its
+    /// launch to the caller.
+    fn start_a_run(engine: &ServerEngine) {
+        engine.dispatch(Event::upload_landed("uid"));
+        engine.dispatch(Event::BuildCompleted { exemptions: vec![] });
+        engine.dispatch(Event::StartRequested);
+    }
+
+    /// Resume a run of the selected project from its latest checkpoint, as a
+    /// Resume does, and return the effects that carry out its launch.
+    fn resume_a_run(engine: &ServerEngine) -> Vec<Effect> {
+        engine.dispatch(Event::upload_landed("uid"));
+        engine.dispatch(Event::BuildCompleted { exemptions: vec![] });
+        engine.dispatch(Event::SolverFinished { resumable: true });
+        engine.dispatch(Event::ResumeRequested { from_frame: None, latest_saved: 1 })
+    }
+
+    // A Delete handled while a launch was on its way removed the project's
+    // data, its session among it, and ended the run the launch was for. The
+    // launch carried out after it starts nothing and leaves nothing behind:
+    // it made the session (and its logs) again before it looked.
+    #[tokio::test]
+    async fn a_launch_after_a_delete_leaves_no_session() {
+        let _slot = super::solver::exit_watch::TEST_LOCK.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("p");
+        let session = ppf_cts_formats::files::session_dir(&root);
+        ppf_cts_disk::create_dir_all(&session).unwrap();
+        ppf_cts_disk::write(session.join(ppf_cts_formats::files::COMMAND_SH), b"exit 0\n").unwrap();
+        let engine = ServerEngine::new(EngineConfig::default());
+        engine.dispatch(crate::engine::select_project("p", &root.to_string_lossy()));
+        start_a_run(&engine);
+        let exec = DefaultExecutor::new();
+        for fx in engine.dispatch(Event::DeleteRequested) {
+            if !matches!(fx, Effect::DoLaunchSolver { .. }) {
+                exec.execute(fx, &engine).await;
+            }
+        }
+        assert!(!session.disk_exists(), "the Delete removed the session");
+        exec.execute(Effect::DoLaunchSolver { resume_from: None }, &engine).await;
+        assert!(!session.disk_exists(), "the launch after the Delete made the session again");
+    }
+
     #[tokio::test]
     async fn launch_solver_no_run_script_dispatches_error() {
+        // The launch scans for solvers, which another test's may be.
+        let _slot = super::solver::exit_watch::TEST_LOCK.lock().await;
         let dir = tempfile::tempdir().unwrap();
         let project = dir.path();
         // No command.sh / command.bat exists.
 
         let engine = ServerEngine::new(EngineConfig::default());
-        engine.set_project_context("p", &project.to_string_lossy());
+        engine.dispatch(crate::engine::select_project("p", &project.to_string_lossy()));
+        start_a_run(&engine);
         let exec = DefaultExecutor::new();
         exec.execute(Effect::DoLaunchSolver { resume_from: None }, &engine).await;
 
@@ -383,6 +604,411 @@ mod tests {
         );
     }
 
+    // A Start whose launch fails before anything is spawned ends the run it
+    // began. Left Running, the server reports BUSY for a solver that does not
+    // exist and refuses every other project; the monitor later reports a
+    // launch crash over the real cause.
+    #[tokio::test]
+    async fn a_launch_that_spawns_nothing_ends_the_run() {
+        let _slot = super::solver::exit_watch::TEST_LOCK.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let engine = ServerEngine::new(EngineConfig::default());
+        engine.land_upload("p", &dir.path().to_string_lossy(), Event::upload_landed("uid"), || Ok(())).unwrap();
+        engine.dispatch(Event::BuildRequested { preserve_output: false });
+        engine.dispatch(Event::BuildCompleted { exemptions: vec![] });
+        let exec = DefaultExecutor::new();
+        dispatch_with_executor(&engine, &exec, Event::StartRequested).await;
+
+        let s = engine.state();
+        assert!(s.error.contains("run script not found"), "error: {:?}", s.error);
+        assert_eq!(s.solver, ppf_cts_core::state::Solver::Idle);
+        assert!(!s.launched);
+        assert!(!s.is_busy());
+        assert_eq!(s.status_string(), "FAILED");
+    }
+
+    // Project p ran before, so its session holds that run's ended record. A
+    // run of project q is going on (left by an earlier session, or started
+    // outside), and p is started: that run is not p's, and it is not this
+    // request's to end.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_launch_after_an_earlier_run_leaves_another_projects_run_alone() {
+        use ppf_cts_formats::files::session_output_dir;
+        use ppf_cts_formats::status::{self, Outcome, Phase, RunStatus};
+        let _slot = super::solver::exit_watch::TEST_LOCK.lock().await;
+        let p = tempfile::tempdir().unwrap();
+        let q = tempfile::tempdir().unwrap();
+        let out = session_output_dir(p.path());
+        ppf_cts_disk::create_dir_all(&out).unwrap();
+        let earlier = RunStatus {
+            phase: Phase::Ended,
+            frame: 12,
+            sim_time: 0.0,
+            resumable: false,
+            outcome: Some(Outcome::Finished),
+            seq: 9,
+            pid: 0,
+            launch_id: "earlier00000".into(),
+            start_frame: Some(0),
+            parent_launch_id: String::new(),
+        };
+        status::write_terminal(&out, &earlier).unwrap();
+        let Some((_bin, mut other)) = super::solver::test_solver(&session_output_dir(q.path()))
+        else {
+            return;
+        };
+
+        let engine = ServerEngine::new(EngineConfig::default());
+        engine.land_upload("p", &p.path().to_string_lossy(), Event::upload_landed("uid"), || Ok(())).unwrap();
+        engine.dispatch(Event::BuildCompleted { exemptions: vec![] });
+        dispatch_with_executor(&engine, &DefaultExecutor::new(), Event::StartRequested).await;
+
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let alive = other.try_wait().unwrap().is_none();
+        let _ = other.kill();
+        let _ = other.wait();
+        assert!(alive, "starting p ended q's run");
+        let s = engine.state();
+        assert!(s.error.contains("Another solver is running"), "error: {:?}", s.error);
+        assert_eq!(s.solver, ppf_cts_core::state::Solver::Idle);
+    }
+
+    // Project p's run, launched by this server, and a run of project q started
+    // outside it both go on. Terminating p ends p's run, and q's runs on.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn terminate_ends_its_projects_run_and_no_other() {
+        use ppf_cts_formats::files::session_output_dir;
+        let _slot = super::solver::exit_watch::TEST_LOCK.lock().await;
+        let p = tempfile::tempdir().unwrap();
+        let q = tempfile::tempdir().unwrap();
+        let Some((_pbin, mut mine)) = super::solver::test_solver(&session_output_dir(p.path()))
+        else {
+            return;
+        };
+        let Some((_qbin, mut other)) = super::solver::test_solver(&session_output_dir(q.path()))
+        else {
+            let _ = mine.kill();
+            let _ = mine.wait();
+            return;
+        };
+        let root = p.path().to_string_lossy().to_string();
+        let engine = ServerEngine::new(EngineConfig::default());
+        engine.dispatch(crate::engine::select_project("p", &root));
+        engine.dispatch(Event::ExternalSolverAdopted { has_data_on_disk: true, has_app_on_disk: true });
+        // p's launcher, spawned by this server, is not reaped yet.
+        let launch = super::solver::exit_watch::arm(&root);
+        dispatch_with_executor(&engine, &DefaultExecutor::new(), Event::TerminateRequested).await;
+
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let mine_alive = mine.try_wait().unwrap().is_none();
+        let other_alive = other.try_wait().unwrap().is_none();
+        for c in [&mut mine, &mut other] {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+        super::solver::exit_watch::release(&launch);
+        assert!(other_alive, "terminating p ended q's run");
+        assert!(!mine_alive, "terminating p left p's run going");
+    }
+
+    // Runs of p and q, both started outside the server's process tree (a
+    // notebook, a session's run script). Terminating p ends p's run, which a
+    // scan narrowed to the server's own descendants does not see, and q's
+    // runs on.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn terminate_ends_its_projects_run_started_outside_and_no_other() {
+        use super::solver::{kill_test_process, outside_test_solver, test_process_alive};
+        use ppf_cts_formats::files::session_output_dir;
+        let _slot = super::solver::exit_watch::TEST_LOCK.lock().await;
+        let p = tempfile::tempdir().unwrap();
+        let q = tempfile::tempdir().unwrap();
+        let Some((_pbin, mine)) = outside_test_solver(&session_output_dir(p.path())) else {
+            return;
+        };
+        let Some((_qbin, other)) = outside_test_solver(&session_output_dir(q.path())) else {
+            kill_test_process(mine);
+            return;
+        };
+        let root = p.path().to_string_lossy().to_string();
+        let engine = ServerEngine::new(EngineConfig::default());
+        engine.dispatch(crate::engine::select_project("p", &root));
+        engine.dispatch(Event::ExternalSolverAdopted { has_data_on_disk: true, has_app_on_disk: true });
+        dispatch_with_executor(&engine, &DefaultExecutor::new(), Event::TerminateRequested).await;
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        while test_process_alive(mine) && std::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let mine_alive = test_process_alive(mine);
+        let other_alive = test_process_alive(other);
+        kill_test_process(mine);
+        kill_test_process(other);
+        assert!(other_alive, "terminating p ended q's run");
+        assert!(!mine_alive, "terminating p left p's run going");
+    }
+
+    // A run of p started outside the server's process tree holds p's lock
+    // and has written its first record when a Start of p is carried out. The
+    // launch follows that run and starts no second solver over its output.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_launch_follows_its_projects_run_started_outside() {
+        use super::solver::{kill_test_process, outside_test_solver};
+        use ppf_cts_formats::files::session_output_dir;
+        use ppf_cts_formats::status;
+        let _slot = super::solver::exit_watch::TEST_LOCK.lock().await;
+        let p = tempfile::tempdir().unwrap();
+        let marker = p.path().join("launched");
+        let (engine, root, _bin) =
+            project_with_a_run_script(p.path(), &format!("touch '{}'\n", marker.display()));
+        let out = session_output_dir(p.path());
+        ppf_cts_disk::create_dir_all(&out).unwrap();
+        let Some((_obin, outside)) = outside_test_solver(&out) else {
+            return;
+        };
+        let held = status::lock::acquire(&out).unwrap();
+        let record = status::RunStatus {
+            phase: status::Phase::Running,
+            frame: 1,
+            sim_time: 0.0,
+            resumable: false,
+            outcome: None,
+            seq: 1,
+            pid: outside,
+            launch_id: "outside00000".into(),
+            start_frame: Some(0),
+            parent_launch_id: String::new(),
+        };
+        status::write_progress(&out, &record).unwrap();
+        dispatch_with_executor(&engine, &DefaultExecutor::new(), Event::StartRequested).await;
+
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let started = super::solver::own_solvers(&root)
+            .into_iter()
+            .filter(|pid| *pid != outside)
+            .collect::<Vec<_>>();
+        let launched = marker.disk_exists();
+        drop(held);
+        kill_test_process(outside);
+        ppf_cts_core::utils::terminate_solver_pids(&started);
+        super::solver::exit_watch::disarm(&root);
+        assert!(!launched, "a second solver was launched over the outside run's output");
+        assert_eq!(engine.state().solver, ppf_cts_core::state::Solver::Running);
+    }
+
+    // A resume of p, whose session's record is the run "earlier00000"'s,
+    // spawns a solver that is told that run (the launch scrubs the record
+    // before the solver could read it); a fresh start is told none.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_resume_launch_passes_on_the_run_it_resumes_from() {
+        use ppf_cts_formats::files::session_output_dir;
+        use ppf_cts_formats::status::{self, Outcome, Phase, RunStatus, RESUMED_FROM_ENV};
+        let _slot = super::solver::exit_watch::TEST_LOCK.lock().await;
+        let p = tempfile::tempdir().unwrap();
+        let told = p.path().join("told");
+        let (engine, root, _bin) = project_with_a_run_script(
+            p.path(),
+            &format!("printf '%s' \"${RESUMED_FROM_ENV}\" > '{}'\n", told.display()),
+        );
+        let out = session_output_dir(p.path());
+        ppf_cts_disk::create_dir_all(&out).unwrap();
+        let earlier = RunStatus {
+            phase: Phase::Ended,
+            frame: 4,
+            sim_time: 0.0,
+            resumable: true,
+            outcome: Some(Outcome::SavedAndQuit),
+            seq: 5,
+            pid: 0,
+            launch_id: "earlier00000".into(),
+            start_frame: Some(0),
+            parent_launch_id: String::new(),
+        };
+        let mut seen = Vec::new();
+        for resume in [true, false] {
+            status::write_terminal(&out, &earlier).unwrap();
+            let _ = ppf_cts_disk::remove_file(&told);
+            engine.dispatch(Event::SolverFinished { resumable: true });
+            let event = if resume {
+                Event::ResumeRequested { from_frame: Some(2), latest_saved: 2 }
+            } else {
+                Event::StartRequested
+            };
+            dispatch_with_executor(&engine, &DefaultExecutor::new(), event).await;
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while !told.disk_exists() && std::time::Instant::now() < deadline {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            seen.push(ppf_cts_disk::read_to_string(&told).unwrap_or_else(|_| "<not run>".into()));
+            dispatch_with_executor(&engine, &DefaultExecutor::new(), Event::TerminateRequested).await;
+            super::solver::exit_watch::disarm(&root);
+        }
+        assert_eq!(seen, ["earlier00000", ""]);
+    }
+
+    // p is started, and another client asks it to save and quit before the
+    // launch is carried out: the state is Saving, and the request is in the
+    // session. The solver the launch spawns finds it there, so the run saves
+    // and quits as the state says, rather than running to its last frame.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_save_asked_while_the_launch_is_on_its_way_reaches_the_run() {
+        use ppf_cts_formats::files::{session_output_dir, SAVE_AND_QUIT};
+        let _slot = super::solver::exit_watch::TEST_LOCK.lock().await;
+        let p = tempfile::tempdir().unwrap();
+        let told = p.path().join("told");
+        let sentinel = session_output_dir(p.path()).join(SAVE_AND_QUIT);
+        let (engine, root, _bin) = project_with_a_run_script(
+            p.path(),
+            &format!(
+                "if [ -e '{}' ]; then echo save > '{t}'; else echo none > '{t}'; fi\n",
+                sentinel.display(),
+                t = told.display()
+            ),
+        );
+        let exec = DefaultExecutor::new();
+        let launch = engine.dispatch(Event::StartRequested);
+        dispatch_with_executor(&engine, &exec, Event::SaveAndQuitRequested).await;
+        assert_eq!(engine.state().solver, ppf_cts_core::state::Solver::Saving);
+        for fx in launch {
+            exec.execute(fx, &engine).await;
+        }
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !told.disk_exists() && std::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let seen = ppf_cts_disk::read_to_string(&told).unwrap_or_else(|_| "<not run>".into());
+        dispatch_with_executor(&engine, &exec, Event::TerminateRequested).await;
+        super::solver::exit_watch::disarm(&root);
+        assert_eq!(seen.trim(), "save", "the run never saw the save asked of it");
+    }
+
+    /// A project at `dir` that is built and whose run script runs `prelude`,
+    /// then a solver; the engine has it selected. The returned directory
+    /// holds the solver program.
+    #[cfg(unix)]
+    fn project_with_a_run_script(
+        dir: &Path,
+        prelude: &str,
+    ) -> (ServerEngine, String, tempfile::TempDir) {
+        use ppf_cts_formats::files::session_output_dir;
+        use std::os::unix::fs::PermissionsExt;
+        let bin_dir = tempfile::tempdir().unwrap();
+        let bin = bin_dir.path().join("ppf-contact-test");
+        ppf_cts_disk::write(&bin, "#!/bin/sh\nwhile :; do sleep 0.1; done\n").unwrap();
+        ppf_cts_disk::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let session = dir.join("session");
+        ppf_cts_disk::create_dir_all(&session).unwrap();
+        ppf_cts_disk::write(
+            session.join("command.sh"),
+            format!(
+                "{prelude}'{}' --output '{}'\n",
+                bin.display(),
+                session_output_dir(dir).display()
+            ),
+        )
+        .unwrap();
+        let root = dir.to_string_lossy().to_string();
+        let engine = ServerEngine::new(EngineConfig::default());
+        engine.land_upload("p", &root, Event::upload_landed("uid"), || Ok(())).unwrap();
+        engine.dispatch(Event::BuildCompleted { exemptions: vec![] });
+        (engine, root, bin_dir)
+    }
+
+    // p is started, and its launcher has not started p's solver yet when a
+    // run of project q is started outside the server and p is terminated.
+    // q's run goes on, and p's solver never starts.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn terminate_before_the_solver_starts_ends_the_launch_alone() {
+        use ppf_cts_formats::files::session_output_dir;
+        let _slot = super::solver::exit_watch::TEST_LOCK.lock().await;
+        let p = tempfile::tempdir().unwrap();
+        let q = tempfile::tempdir().unwrap();
+        let (engine, root, _bin) = project_with_a_run_script(p.path(), "sleep 1\n");
+        let exec = DefaultExecutor::new();
+        dispatch_with_executor(&engine, &exec, Event::StartRequested).await;
+        let Some((_qbin, mut other)) = super::solver::test_solver(&session_output_dir(q.path()))
+        else {
+            return;
+        };
+        dispatch_with_executor(&engine, &exec, Event::TerminateRequested).await;
+
+        tokio::time::sleep(Duration::from_millis(1600)).await;
+        let started = super::solver::own_solvers(&root);
+        let other_alive = other.try_wait().unwrap().is_none();
+        let _ = other.kill();
+        let _ = other.wait();
+        ppf_cts_core::utils::terminate_solver_pids(&started);
+        super::solver::exit_watch::disarm(&root);
+        assert!(other_alive, "terminating p ended q's run");
+        assert!(started.is_empty(), "p's solver started after p was terminated");
+    }
+
+    // A Start is accepted, and a Terminate (from another connection) is
+    // handled before the Start's launch is carried out. The run was ended
+    // before it began: no solver is started for it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_launch_overtaken_by_a_terminate_starts_nothing() {
+        let _slot = super::solver::exit_watch::TEST_LOCK.lock().await;
+        let p = tempfile::tempdir().unwrap();
+        let (engine, root, _bin) = project_with_a_run_script(p.path(), "");
+        let exec = DefaultExecutor::new();
+        let start = engine.dispatch(Event::StartRequested);
+        dispatch_with_executor(&engine, &exec, Event::TerminateRequested).await;
+        for fx in start {
+            exec.execute(fx, &engine).await;
+        }
+
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let started = super::solver::own_solvers(&root);
+        ppf_cts_core::utils::terminate_solver_pids(&started);
+        super::solver::exit_watch::disarm(&root);
+        assert!(started.is_empty(), "a solver was started for a terminated run");
+        assert_eq!(engine.state().solver, ppf_cts_core::state::Solver::Idle);
+    }
+
+    // A Start is accepted, and before its launch is carried out the run is
+    // terminated (from another connection) and resumed from frame 2. One
+    // launch is made, the resume's: the Start's fresh start, which would wipe
+    // the checkpoints the resume loads, is never run.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_launch_overtaken_by_a_later_run_launches_that_run_once() {
+        let _slot = super::solver::exit_watch::TEST_LOCK.lock().await;
+        let p = tempfile::tempdir().unwrap();
+        let launches = p.path().join("launches");
+        let session = p.path().join("session");
+        ppf_cts_disk::create_dir_all(&session).unwrap();
+        ppf_cts_disk::write(
+            session.join("command.sh"),
+            format!("echo \"$@\" >> '{}'\n", launches.display()),
+        )
+        .unwrap();
+        let engine = ServerEngine::new(EngineConfig::default());
+        engine.land_upload("p", &p.path().to_string_lossy(), Event::upload_landed("uid"), || Ok(())).unwrap();
+        engine.dispatch(Event::BuildCompleted { exemptions: vec![] });
+
+        let exec = DefaultExecutor::new();
+        let start = engine.dispatch(Event::StartRequested);
+        dispatch_with_executor(&engine, &exec, Event::TerminateRequested).await;
+        engine.dispatch(Event::SolverFinished { resumable: true });
+        let resume = engine.dispatch(Event::ResumeRequested { from_frame: Some(2), latest_saved: 2 });
+        for fx in start.into_iter().chain(resume) {
+            exec.execute(fx, &engine).await;
+        }
+
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        super::solver::exit_watch::disarm(&p.path().to_string_lossy());
+        let made = ppf_cts_disk::read_to_string(&launches).unwrap_or_default();
+        assert_eq!(made, "--load=2\n", "launches made");
+    }
+
     #[tokio::test]
     #[cfg(not(target_os = "windows"))]
     async fn launch_solver_spawns_real_subprocess() {
@@ -391,12 +1017,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let project = dir.path();
         let session = project.join("session");
-        std::fs::create_dir_all(&session).unwrap();
+        ppf_cts_disk::create_dir_all(&session).unwrap();
         let cmd_path = session.join("command.sh");
         // A trivial script that exits cleanly so the test doesn't
         // leave a process around. We still get to verify the spawn
         // plumbing: argv, cwd, log redirection.
-        std::fs::write(
+        ppf_cts_disk::write(
             &cmd_path,
             "#!/usr/bin/env bash\n\
              echo \"args=$*\" >&1\n\
@@ -407,26 +1033,19 @@ mod tests {
         .unwrap();
 
         let engine = ServerEngine::new(EngineConfig::default());
-        engine.set_project_context("p", &project.to_string_lossy());
+        engine.dispatch(crate::engine::select_project("p", &project.to_string_lossy()));
         let exec = DefaultExecutor::new();
-        exec.execute(
-            Effect::DoLaunchSolver {
-                resume_from: Some(-1),
-            },
-            &engine,
-        )
-        .await;
+        for fx in resume_a_run(&engine) {
+            exec.execute(fx, &engine).await;
+        }
 
         // Give the subprocess time to run + flush.
         tokio::time::sleep(Duration::from_millis(400)).await;
 
-        let log = std::fs::read_to_string(session.join("stdout.log")).unwrap_or_default();
-        let err = std::fs::read_to_string(session.join("error.log")).unwrap_or_default();
-        assert!(
-            log.contains("--load=-1"),
-            "expected --load=-1 in stdout log, got {:?}",
-            log
-        );
+        let log = ppf_cts_disk::read_to_string(session.join("stdout.log")).unwrap_or_default();
+        let err = ppf_cts_disk::read_to_string(session.join("error.log")).unwrap_or_default();
+        // The latest checkpoint at the request (frame 1), resolved there.
+        assert!(log.contains("--load=1"), "expected --load=1 in stdout log, got {log:?}");
         assert!(
             log.contains(&project.to_string_lossy().to_string())
                 || log.contains("pwd="),
@@ -450,27 +1069,23 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let project = dir.path().join("p (1)&O'B 100%^#!$;");
         let session = project.join("session");
-        std::fs::create_dir_all(&session).unwrap();
-        std::fs::write(
+        ppf_cts_disk::create_dir_all(&session).unwrap();
+        ppf_cts_disk::write(
             session.join("command.bat"),
             "@echo off\r\necho args=%*\r\necho err sample 1>&2\r\nexit /b 0\r\n",
         )
         .unwrap();
 
         let engine = ServerEngine::new(EngineConfig::default());
-        engine.set_project_context("p", &project.to_string_lossy());
+        engine.dispatch(crate::engine::select_project("p", &project.to_string_lossy()));
         let exec = DefaultExecutor::new();
-        exec.execute(
-            Effect::DoLaunchSolver {
-                resume_from: Some(-1),
-            },
-            &engine,
-        )
-        .await;
+        for fx in resume_a_run(&engine) {
+            exec.execute(fx, &engine).await;
+        }
         tokio::time::sleep(Duration::from_millis(1500)).await;
 
-        let log = std::fs::read_to_string(session.join("stdout.log")).unwrap_or_default();
-        let err = std::fs::read_to_string(session.join("error.log")).unwrap_or_default();
+        let log = ppf_cts_disk::read_to_string(session.join("stdout.log")).unwrap_or_default();
+        let err = ppf_cts_disk::read_to_string(session.join("error.log")).unwrap_or_default();
         // The standard library quotes the argument it hands a batch file
         // (`"--load=-1"`), and the solver's own argument parsing removes the
         // quotes, so only the token is required.
@@ -567,7 +1182,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let script = dir.path().join("mock_worker.sh");
-        std::fs::write(
+        ppf_cts_disk::write(
             &script,
             "#!/bin/sh\n\
              echo 'PROGRESS percent=0.10 info=Loading scene data'\n\
@@ -576,9 +1191,9 @@ mod tests {
              exit 0\n",
         )
         .unwrap();
-        let mut perms = std::fs::metadata(&script).unwrap().permissions();
+        let mut perms = ppf_cts_disk::metadata(&script).unwrap().permissions();
         perms.set_mode(0o755);
-        std::fs::set_permissions(&script, perms).unwrap();
+        ppf_cts_disk::set_permissions(&script, perms).unwrap();
 
         let engine = engine_ready_to_build();
         let cancel = engine.install_cancel_handle();
@@ -617,7 +1232,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let script = dir.path().join("mock_err.sh");
-        std::fs::write(
+        ppf_cts_disk::write(
             &script,
             "#!/bin/sh\n\
              echo 'PROGRESS percent=0.10 info=Loading'\n\
@@ -625,9 +1240,9 @@ mod tests {
              exit 1\n",
         )
         .unwrap();
-        let mut perms = std::fs::metadata(&script).unwrap().permissions();
+        let mut perms = ppf_cts_disk::metadata(&script).unwrap().permissions();
         perms.set_mode(0o755);
-        std::fs::set_permissions(&script, perms).unwrap();
+        ppf_cts_disk::set_permissions(&script, perms).unwrap();
 
         let engine = engine_ready_to_build();
         let cancel = engine.install_cancel_handle();
@@ -714,10 +1329,10 @@ mod tests {
     fn write_mock_worker(dir: &Path, name: &str, body: &str) -> std::path::PathBuf {
         use std::os::unix::fs::PermissionsExt;
         let script = dir.join(name);
-        std::fs::write(&script, format!("#!/bin/sh\n{body}")).unwrap();
-        let mut perms = std::fs::metadata(&script).unwrap().permissions();
+        ppf_cts_disk::write(&script, format!("#!/bin/sh\n{body}")).unwrap();
+        let mut perms = ppf_cts_disk::metadata(&script).unwrap().permissions();
         perms.set_mode(0o755);
-        std::fs::set_permissions(&script, perms).unwrap();
+        ppf_cts_disk::set_permissions(&script, perms).unwrap();
         script
     }
 
@@ -906,7 +1521,7 @@ mod tests {
         // like the real worker's KeyboardInterrupt branch. The
         // outer sleep is 30s; we cancel within ~50ms so the test
         // budget stays small.
-        std::fs::write(
+        ppf_cts_disk::write(
             &script,
             "#!/bin/sh\n\
              trap 'exit 130' TERM\n\
@@ -917,9 +1532,9 @@ mod tests {
              exit 0\n",
         )
         .unwrap();
-        let mut perms = std::fs::metadata(&script).unwrap().permissions();
+        let mut perms = ppf_cts_disk::metadata(&script).unwrap().permissions();
         perms.set_mode(0o755);
-        std::fs::set_permissions(&script, perms).unwrap();
+        ppf_cts_disk::set_permissions(&script, perms).unwrap();
 
         let engine = engine_ready_to_build();
         let cancel = engine.install_cancel_handle();
@@ -989,10 +1604,10 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let script = dir.path().join(name);
-        std::fs::write(&script, body).unwrap();
-        let mut perms = std::fs::metadata(&script).unwrap().permissions();
+        ppf_cts_disk::write(&script, body).unwrap();
+        let mut perms = ppf_cts_disk::metadata(&script).unwrap().permissions();
         perms.set_mode(0o755);
-        std::fs::set_permissions(&script, perms).unwrap();
+        ppf_cts_disk::set_permissions(&script, perms).unwrap();
         (dir, script)
     }
 

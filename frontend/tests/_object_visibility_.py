@@ -65,6 +65,7 @@ class Workspace:
     """
 
     def __enter__(self) -> "Workspace":
+        # bundle-paths: allow -- a test's scratch directory, never shipped
         self.root = Path(tempfile.mkdtemp(prefix="ppf-visibility-"))
         self.asset = AssetManager()
         self.mesh = MeshManager(str(self.root / "cache"))

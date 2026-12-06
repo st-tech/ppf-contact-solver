@@ -1,0 +1,61 @@
+# File: capacity-watch.yml
+# Code: Claude Code
+# Review: Ryoichi Ando (ryoichi.ando@zozo.com)
+# License: Apache v2.0
+#
+# RELEASE EC2 CAPACITY THE MOMENT A RUN CANNOT PASS. A workflow whose
+# instances launch long after it starts (full-deploy.yml's later stages,
+# release.yml's arm64 verification) runs this beside its jobs, `needs:` its
+# `capacity` job. It watches the run's jobs and, at the first failure, cancels
+# every reservation still open (`capacity.py watch` says why that is safe),
+# instead of holding them until capacity-release at the end. It ends once no
+# reservation of the run is open. capacity-release still runs at the end
+# either way; this only makes the release earlier.
+#
+# Its own file, not a mode of capacity.yml, because listing the run's jobs
+# takes `actions: read`, which a called workflow's job can only have if every
+# caller grants it.
+
+name: AWS capacity watch
+
+on:
+  workflow_call:
+    inputs:
+      region:
+        type: string
+        required: true
+      extra_regions:
+        description: "The run's other regions, space separated: where a plan's @region books, and what every cleanup sweeps besides `region`"
+        type: string
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  watch:
+    name: Release EC2 capacity early if a job fails
+    runs-on: ubuntu-latest
+    # The OIDC session's length: no reservation outlives it either.
+    timeout-minutes: 360
+    permissions:
+      id-token: write
+      contents: read
+      actions: read
+    env:
+      AWS_REGION: ${{ inputs.region }}
+      EXTRA_REGIONS: ${{ inputs.extra_regions }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Configure AWS credentials via OIDC
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          role-duration-seconds: 21600
+
+      - name: Watch the run's jobs
+        run: python3 .github/workflows/scripts/aws/capacity.py watch

@@ -22,6 +22,10 @@
 // changes", so one artifact inside costs a two-crate rebuild on every
 // subsequent build.
 
+// A build script runs on the build machine and is never part of a distribution,
+// so it reads and writes the source tree and OUT_DIR directly (clippy.toml).
+#![allow(clippy::disallowed_methods)]
+
 use std::path::PathBuf;
 
 fn main() {

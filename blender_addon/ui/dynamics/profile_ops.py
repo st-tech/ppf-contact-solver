@@ -15,11 +15,75 @@ from ...core.param_introspect import (
     MATERIAL_CLIPBOARD_EXCLUDE,
     PIN_OP_CLIPBOARD_EXCLUDE,
     copy_scalar_props,
+    list_copyable_params,
     material_param_applies,
 )
 from ...core.utils import redraw_all_areas
 from ...models.groups import get_addon_data, invalidate_overlays
 from .utils import get_group_from_index
+from ...core.availability import refuse_when_unavailable
+
+
+# Absolute profile path -> (file identity, sorted profile names). The profile
+# dropdowns ask for their items on every redraw of the panel that shows them,
+# and reading the names opens and parses the file, which on a machine with
+# real-time antivirus is a scan per open. The names are re-read whenever the
+# file's modification time, change time, size or inode differs from the read
+# they came from.
+#
+# A write stamps the file with its own time, rounded down to the file
+# system's timestamp granularity, so a write that lands in the same tick as an
+# earlier one can leave the modification time unchanged. Names read from a
+# file modified less than `_PROFILE_SETTLE_NS` before the read are therefore
+# not kept: any write after such a read is at least that much later than the
+# kept time, so it moves the time past every granularity in use (FAT's two
+# seconds being the coarsest). The later of the modification and change times
+# is the one compared: a copy that preserves timestamps can set the
+# modification time back, but not the change time where the platform has one.
+_PROFILE_SETTLE_NS = 3_000_000_000
+_profile_names_memo: dict[str, tuple[tuple[int, int, int, int], list[str]]] = {}
+
+
+def _profile_names(abs_path: str) -> list[str]:
+    """``core.profile.get_profile_names(abs_path)``, read again only when the
+    file changes."""
+    import os
+    import time
+
+    from ...core.profile import get_profile_names
+
+    now = time.time_ns()
+    try:
+        st = os.stat(os.path.expanduser(abs_path))
+    except (OSError, ValueError):
+        return get_profile_names(abs_path)
+    stamp = (st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino)
+    memo = _profile_names_memo.get(abs_path)
+    if memo is not None and memo[0] == stamp:
+        return memo[1]
+    names = get_profile_names(abs_path)
+    if now - max(st.st_mtime_ns, st.st_ctime_ns) > _PROFILE_SETTLE_NS:
+        _profile_names_memo[abs_path] = (stamp, names)
+    else:
+        _profile_names_memo.pop(abs_path, None)
+    return names
+
+
+def profile_enum_items(path: str, tip_template: str) -> list:
+    """Items for a profile dropdown over the TOML file at *path*: one entry per
+    profile, its tooltip *tip_template* formatted with the profile's name, or a
+    single NONE entry when no file is set or it names no profile."""
+    if not path:
+        return [("NONE", iface_("(No Profile)"), "")]
+    from ...core.profile import ProfileFileError
+
+    try:
+        names = _profile_names(bpy.path.abspath(path))
+    except ProfileFileError as e:
+        return [("NONE", iface_("(Unreadable profile file)"), str(e))]
+    if not names:
+        return [("NONE", iface_("(No Profile)"), "")]
+    return [(n, n, tip_template.format(name=n)) for n in names]
 
 
 class SCENE_OT_OpenSceneProfile(Operator):
@@ -242,6 +306,23 @@ class OBJECT_OT_SaveMaterialProfile(Operator):
         return {"FINISHED"}
 
 
+def material_clipboard_names(clipboard, source_type: str) -> list[str]:
+    """The clipboard parameters a paste from a group of `source_type` writes,
+    before locks.
+
+    A model specific parameter only applies to the type that reads it, so a
+    SHELL to SOLID paste carries the shared parameters and leaves the target's
+    own shell fields alone.
+    """
+    return [
+        name
+        for name in list_copyable_params(
+            clipboard, exclude=MATERIAL_CLIPBOARD_EXCLUDE
+        )
+        if material_param_applies(name, source_type)
+    ]
+
+
 class OBJECT_OT_CopyMaterialParams(Operator):
     """Copy material parameters to clipboard."""
 
@@ -262,6 +343,7 @@ class OBJECT_OT_CopyMaterialParams(Operator):
         return {"FINISHED"}
 
 
+@refuse_when_unavailable
 class OBJECT_OT_PasteMaterialParams(Operator):
     """Paste material parameters from clipboard."""
 
@@ -296,14 +378,22 @@ class OBJECT_OT_PasteMaterialParams(Operator):
             and n not in locked,
         )
         redraw_all_areas(context)
-        if locked:
+        # Count only the locks the paste would have written past, as MCP
+        # paste_material_parameters does: a lock on a parameter the source's
+        # Type does not carry kept nothing from the clipboard.
+        kept = [
+            name
+            for name in material_clipboard_names(wm.material_clipboard, src_type)
+            if name in locked
+        ]
+        if kept:
             # Say what was NOT pasted. A silent skip looks identical to a
             # paste that did nothing, and the artist cannot see which values
             # the clipboard held.
             self.report(
                 {"INFO"},
                 iface_("Material params pasted; %d locked value(s) kept")
-                % len(locked),
+                % len(kept),
             )
         else:
             self.report({"INFO"}, iface_("Material params pasted"))
@@ -472,6 +562,7 @@ class OBJECT_OT_CopyPinOps(Operator):
         return {"FINISHED"}
 
 
+@refuse_when_unavailable
 class OBJECT_OT_PastePinOps(Operator):
     """Paste pin operations from clipboard."""
 

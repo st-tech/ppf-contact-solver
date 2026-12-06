@@ -59,7 +59,7 @@ pub struct TimelineStatistics {
 impl TimelineStatistics {
     pub fn load(input_dir: &str, output_dir: &str, mesh: &MeshInfo, fps: f64) -> Option<Self> {
         let path = Path::new(input_dir).join(ppf_cts_formats::files::STATISTICS_INPUT);
-        let bytes = match std::fs::read(&path) {
+        let bytes = match ppf_cts_disk::read(&path) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
             Err(error) => panic!("failed to read {}: {error}", path.display()),
@@ -86,7 +86,7 @@ impl TimelineStatistics {
         let manifest_bytes =
             encode_statistics_manifest(&manifest).expect("failed to encode statistics manifest");
         let manifest_path = Path::new(output_dir).join(ppf_cts_formats::files::STATISTICS_MANIFEST);
-        match std::fs::read(&manifest_path) {
+        match ppf_cts_disk::read(&manifest_path) {
             Ok(existing) => assert_eq!(
                 existing, manifest_bytes,
                 "statistics manifest changed across a resumed run"
@@ -733,14 +733,14 @@ fn write_atomic(path: &Path, bytes: &[u8]) {
             .unwrap_or_default()
     ));
     {
-        let mut file = std::fs::File::create(&temporary)
+        let mut file = ppf_cts_disk::File::create(&temporary)
             .unwrap_or_else(|error| panic!("failed to create {}: {error}", temporary.display()));
         std::io::Write::write_all(&mut file, bytes)
             .unwrap_or_else(|error| panic!("failed to write {}: {error}", temporary.display()));
         file.sync_all()
             .unwrap_or_else(|error| panic!("failed to sync {}: {error}", temporary.display()));
     }
-    std::fs::rename(&temporary, path).unwrap_or_else(|error| {
+    ppf_cts_disk::rename(&temporary, path).unwrap_or_else(|error| {
         panic!(
             "failed to rename {} to {}: {error}",
             temporary.display(),

@@ -10,7 +10,9 @@
 # the two are kept in step by hand.
 
 param(
-    [string]$Backends = "cuda rocm cpu"
+    [string]$Backends = "cuda rocm cpu",
+    # Passed through to run-build.ps1, which records what it does.
+    [switch]$StagePayload
 )
 
 $CiDir = "C:\ci"
@@ -20,6 +22,7 @@ Remove-Item "$CiDir\build.log" -ErrorAction SilentlyContinue
 
 $Command = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" +
            " -ExecutionPolicy Bypass -File C:/run_build.ps1 -Backends `"$Backends`""
+if ($StagePayload) { $Command += " -StagePayload" }
 $result = Invoke-CimMethod -ClassName Win32_Process -MethodName Create `
     -Arguments @{ CommandLine = $Command }
 if ($null -eq $result -or $result.ReturnValue -ne 0) {

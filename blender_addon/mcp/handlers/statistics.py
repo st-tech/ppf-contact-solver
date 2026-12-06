@@ -94,31 +94,6 @@ def _resolve_object(object_name: str, manifest: dict) -> tuple[str, dict]:
     return object_uuid, entry
 
 
-def _frame_argument(name: str, value) -> int | None:
-    """Convert an optional frame argument to an int, or refuse it by name.
-
-    A parameter typed ``int | None`` arrives exactly as the client sent it,
-    because the decorator converts plain ``int`` hints only. Converting here
-    keeps a frame that arrived as text out of the frame arithmetic.
-    """
-    if value is None:
-        return None
-    if isinstance(value, bool) or not isinstance(value, int | float | str):
-        raise MCPError(f"{name} must be an integer frame, got {value!r}")
-    try:
-        number = float(value)
-    except ValueError as exc:
-        raise MCPError(f"{name} must be an integer frame, got {value!r}") from exc
-    # A frame indexes a record, so a fractional one names no record. Truncating
-    # it would read a different frame than the caller asked for and report that
-    # as the answer.
-    if number != int(number):
-        raise MCPError(
-            f"{name} must be a whole frame number, got {value!r}"
-        )
-    return int(number)
-
-
 @mcp_handler
 def list_statistics_objects():
     """List the objects the solver recorded statistics for, with their channels.
@@ -187,10 +162,6 @@ def get_object_statistics(object_name: str, frame: int):
             list_statistics_objects when the object is gone from the scene.
         frame: Blender timeline frame to read.
     """
-    # A plain `int` hint does not keep a JSON boolean out: bool is a subclass
-    # of int, so the decorator's type check passes it through and it would
-    # reach the frame arithmetic as 0 or 1.
-    frame = _frame_argument("frame", frame)
     manifest = _manifest()
     object_uuid, entry = _resolve_object(object_name, manifest)
     start_frame = resolve_start_frame(_scene_state())
@@ -282,10 +253,8 @@ def get_object_statistics_series(
             f"its channels are {available}"
         )
 
-    first = _frame_argument("frame_start", frame_start)
-    last = _frame_argument("frame_end", frame_end)
-    if first is not None and last is not None and first > last:
-        raise MCPError(f"frame_start {first} is after frame_end {last}")
+    if frame_start is not None and frame_end is not None and frame_start > frame_end:
+        raise MCPError(f"frame_start {frame_start} is after frame_end {frame_end}")
 
     start_frame = resolve_start_frame(_scene_state())
     samples = []
@@ -293,9 +262,9 @@ def get_object_statistics_series(
         object_uuid, channel_id
     ):
         blender_frame = solver_frame + start_frame
-        if first is not None and blender_frame < first:
+        if frame_start is not None and blender_frame < frame_start:
             continue
-        if last is not None and blender_frame > last:
+        if frame_end is not None and blender_frame > frame_end:
             continue
         samples.append(
             {

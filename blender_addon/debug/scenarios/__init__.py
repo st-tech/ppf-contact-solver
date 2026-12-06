@@ -62,6 +62,7 @@ from . import bl_existing_intersection_draws
 from . import rig_rest_proximity
 from . import bl_allow_rest_proximity
 from . import bl_pdrd_restitution
+from . import bl_pdrd_restitution_energy
 from . import bl_shrink_keyframes
 from . import bl_shrink_keyframe_refusals
 from . import bl_protocol_handshake
@@ -157,6 +158,100 @@ from . import bl_static_keyframe_capture_hint
 from . import bl_bake_aborts_unfetched
 from . import bl_pin_make_keyframe_writes_fcurves
 from . import bl_pin_overlay_follows_edit_mode
+from . import bl_pin_overlay_follows_object_move
+from . import bl_overlay_follows_scene_switch
+from . import bl_checkpoint_frames_are_blender_frames
+from . import bl_jobs_outlive_a_lost_server
+from . import bl_upload_record_and_command_reports
+from . import bl_mcp_integer_arguments_exact
+from . import bl_mcp_optional_and_float_arguments
+from . import bl_violation_overlay_rebuilds_on_change
+from . import bl_command_reports_carry_their_id
+from . import bl_crash_update_params_resume
+from . import bl_exiting_solver_terminate_offered
+from . import bl_exemption_overlay_follows_records
+from . import bl_outside_run_refetches_frames
+from . import bl_outside_resume_after_crash
+from . import bl_run_ended_between_ticks_told
+from . import bl_mcp_resume_refuses_drift
+from . import bl_resume_and_foreign_run_frames
+from . import bl_run_identity_refetches
+from . import bl_mcp_route_honours_refusals
+from . import bl_resume_of_known_run_keeps_frames
+from . import bl_statistics_csv_unoffered_channel
+from . import bl_connection_settings_lock_while_connecting
+from . import bl_refused_start_claims_no_run
+from . import bl_mcp_capture_bake_honour_refusals
+from . import bl_resolve_report_cleared_on_open
+from . import bl_start_refusal_shown
+from . import bl_refused_start_reason_kept
+from . import bl_resolve_report_routes_agree
+from . import bl_bake_single_frame_refuses_hair_only
+from . import bl_i18n_enum_items_in_catalog
+from . import bl_open_profile_rechecks_lock
+from . import bl_mcp_stop_tools_refuse_offline
+from . import bl_refused_transfer_records_nothing
+from . import bl_refused_upload_records_nothing
+from . import bl_refused_start_keeps_buffer
+from . import bl_abandoned_upload_records_landing
+from . import bl_refused_resume_keeps_fetched_record
+from . import bl_build_pipeline_reports_acceptance
+from . import bl_recycled_group_slot_starts_fresh
+from . import bl_resume_dialog_rechecks_drift
+from . import bl_execute_rechecks_poll
+from . import bl_unreadable_files_refuse
+from . import bl_mcp_update_status_needs_server
+from . import bl_refused_run_keeps_fetched_record
+from . import bl_resume_reads_queued_answers
+from . import bl_refused_run_operator_keeps_scene
+from . import bl_curve_playback_after_open
+from . import bl_capture_cache_after_open
+from . import bl_frame_pump_unregister_timer
+from . import bl_mcp_refusal_writes_nothing
+from . import bl_handlers_survive_file_load
+from . import bl_modal_unregister_teardown
+from . import bl_mcp_api_agree
+from . import bl_legacy_dyn_params_on_open
+from . import bl_snap_mesh_rod_edges
+from . import bl_isolated_vertices_shared_mesh
+from . import bl_symmetric_triangulate_by_datablock
+from . import bl_capture_poll_greys_while_busy
+from . import bl_api_param_refusals
+from . import bl_bake_refused_while_capture_runs
+from . import bl_refused_request_keeps_fetch
+from . import bl_stuck_states_resolve
+from . import bl_repair_refuses_foreign_edit_mode
+from . import bl_pin_capture_follows_moved_pin
+from . import bl_mcp_cancel_waiting_in_batch
+from . import bl_scan_report_follows_object
+from . import bl_api_pin_animation_after_rename
+from . import bl_api_collider_builder_after_delete
+from . import bl_races_and_stale_jobs
+from . import bl_capture_save_keeps_cache_shown
+from . import bl_pin_identity_after_rename
+from . import bl_api_dyn_param_after_clear
+from . import bl_connect_and_query_races
+from . import bl_debug_render_load_and_save
+from . import bl_recapture_all_pins_after_edit
+from . import bl_project_switch_drops_stale_poll
+from . import bl_reselect_after_upload_not_built
+from . import bl_server_lifecycle_races
+from . import bl_project_name_locked_while_commands
+from . import bl_switch_after_queued_answer
+from . import bl_transfer_forgets_last_runs_frames
+from . import bl_project_rename_while_connecting
+from . import bl_switch_drops_held_live_fetch
+from . import bl_padlock_wins_over_profile
+from . import bl_rename_clears_fetched_record
+from . import bl_still_pinned_plane_runs_to_end
+from . import bl_cleared_animation_stays_cleared
+from . import bl_fetched_record_follows_project
+from . import rig_teardown_stops_strays
+from . import bl_resume_refetches_overwritten_frames
+from . import bl_mcp_resume_checkpoints_of_switched_project
+from . import bl_fetch_all_ends_with_its_fetch
+from . import bl_resume_answer_names_resume_point
+from . import bl_verdict_waits_for_its_request
 from . import bl_pin_create_clears_stale_membership
 
 # UI / state-machine integration scenarios. These exercise
@@ -192,6 +287,8 @@ from . import bl_bend_reference_rod
 from . import bl_bend_reference_rod_curve
 from . import bl_bend_reference_shape_key
 from . import bl_bend_reference_shape_key_anim
+from . import bl_rest_shape_shape_key_anim
+from . import bl_solid_skin
 from . import bl_shallow_copy
 from . import bl_shared_object_data
 from . import bl_transition_chains
@@ -213,11 +310,15 @@ from . import bl_mesh_cleaning
 from . import bl_upload_id_desync_recovery
 from . import bl_mesh_cache_self_heal
 from . import bl_live_frame_end_tracking
+from . import bl_live_run_responsive
 from . import bl_fetch_failed_watchdog
 from . import bl_server_unknown_recovery
 from . import bl_launch_error_unsticks
 from . import bl_build_worker_faulthandler
 from . import bl_profile_load_batch
+from . import bl_profile_row_follows_disk
+from . import bl_operator_tooltips_translated
+from . import bl_stitch_row_follows_topology_edit
 from . import bl_hair_curves_fur
 from . import bl_hair_curves_pins
 from . import bl_hair_curves_run
@@ -242,6 +343,7 @@ from . import bl_frame_start_leadin
 from . import bl_group_slot_reuse
 from . import bl_multi_group
 from . import bl_collider_keyframes
+from . import bl_stale_solver_kill
 from . import bl_stitch_merge
 from . import bl_blender_examples
 from . import bl_examples_populate
@@ -300,6 +402,9 @@ from . import bl_contact_gap_unsolvable
 from . import bl_build_refusal_survives_polls
 from . import bl_resolve_intersections
 from . import bl_resolve_all_intersections
+from . import bl_resolve_all_intersections_held
+from . import bl_resolve_all_intersections_writes
+from . import bl_resolve_all_intersections_interface
 from . import bl_untangle_progress_polled
 from . import bl_resolve_intersections_threaded_chain
 from . import bl_contact_gap_limit
@@ -333,6 +438,7 @@ from . import bl_mcp_geometry_repair
 from . import bl_mcp_group_material_readback
 from . import bl_mcp_pin_keyframes
 from . import bl_mcp_bend_reference
+from . import bl_mcp_rest_shape
 from . import bl_mcp_modal_jobs
 from . import bl_mcp_connection_surface
 from . import bl_mcp_error_semantics
@@ -349,6 +455,7 @@ from . import bl_mcp_tool_schema_invariants
 from . import bl_mcp_ui_element_status
 from . import bl_mcp_vertex_groups
 from . import bl_mcp_transport_conformance
+from . import bl_mcp_property_coverage
 from . import bl_addon_reload_handoff
 from . import bl_ftetwild_overrides
 from . import bl_project_rename_resync
@@ -418,6 +525,14 @@ from . import bl_abort_resolves
 # (scene_has_solver_cache) that reflects cache presence on every redraw.
 from . import bl_clear_anim_poll
 
+# Every MCP message shape, validated on the host against its revision's schema.
+from . import bl_mcp_schema_conformance
+# Every operator and Python API function of the add-on has an MCP route, and
+# the routes added for the panel functions that had none round-trip.
+from . import bl_mcp_operator_coverage
+from . import bl_mcp_panel_actions
+from . import bl_mcp_connected_actions
+
 
 REGISTRY = {
     # Server-only protocol checks. These don't require a build, so
@@ -477,6 +592,7 @@ REGISTRY = {
     "rig_rest_proximity": rig_rest_proximity,
     "bl_allow_rest_proximity": bl_allow_rest_proximity,
     "bl_pdrd_restitution": bl_pdrd_restitution,
+    "bl_pdrd_restitution_energy": bl_pdrd_restitution_energy,
     "bl_shrink_keyframes": bl_shrink_keyframes,
     "bl_shrink_keyframe_refusals": bl_shrink_keyframe_refusals,
     "bl_protocol_handshake": bl_protocol_handshake,
@@ -637,6 +753,100 @@ REGISTRY = {
     "bl_bake_aborts_unfetched": bl_bake_aborts_unfetched,
     "bl_pin_make_keyframe_writes_fcurves": bl_pin_make_keyframe_writes_fcurves,
     "bl_pin_overlay_follows_edit_mode": bl_pin_overlay_follows_edit_mode,
+    "bl_pin_overlay_follows_object_move": bl_pin_overlay_follows_object_move,
+    "bl_overlay_follows_scene_switch": bl_overlay_follows_scene_switch,
+    "bl_checkpoint_frames_are_blender_frames": bl_checkpoint_frames_are_blender_frames,
+    "bl_jobs_outlive_a_lost_server": bl_jobs_outlive_a_lost_server,
+    "bl_upload_record_and_command_reports": bl_upload_record_and_command_reports,
+    "bl_mcp_integer_arguments_exact": bl_mcp_integer_arguments_exact,
+    "bl_mcp_optional_and_float_arguments": bl_mcp_optional_and_float_arguments,
+    "bl_violation_overlay_rebuilds_on_change": bl_violation_overlay_rebuilds_on_change,
+    "bl_command_reports_carry_their_id": bl_command_reports_carry_their_id,
+    "bl_crash_update_params_resume": bl_crash_update_params_resume,
+    "bl_exiting_solver_terminate_offered": bl_exiting_solver_terminate_offered,
+    "bl_exemption_overlay_follows_records": bl_exemption_overlay_follows_records,
+    "bl_outside_run_refetches_frames": bl_outside_run_refetches_frames,
+    "bl_outside_resume_after_crash": bl_outside_resume_after_crash,
+    "bl_run_ended_between_ticks_told": bl_run_ended_between_ticks_told,
+    "bl_mcp_resume_refuses_drift": bl_mcp_resume_refuses_drift,
+    "bl_resume_and_foreign_run_frames": bl_resume_and_foreign_run_frames,
+    "bl_run_identity_refetches": bl_run_identity_refetches,
+    "bl_mcp_route_honours_refusals": bl_mcp_route_honours_refusals,
+    "bl_resume_of_known_run_keeps_frames": bl_resume_of_known_run_keeps_frames,
+    "bl_statistics_csv_unoffered_channel": bl_statistics_csv_unoffered_channel,
+    "bl_connection_settings_lock_while_connecting": bl_connection_settings_lock_while_connecting,
+    "bl_refused_start_claims_no_run": bl_refused_start_claims_no_run,
+    "bl_mcp_capture_bake_honour_refusals": bl_mcp_capture_bake_honour_refusals,
+    "bl_resolve_report_cleared_on_open": bl_resolve_report_cleared_on_open,
+    "bl_start_refusal_shown": bl_start_refusal_shown,
+    "bl_refused_start_reason_kept": bl_refused_start_reason_kept,
+    "bl_resolve_report_routes_agree": bl_resolve_report_routes_agree,
+    "bl_bake_single_frame_refuses_hair_only": bl_bake_single_frame_refuses_hair_only,
+    "bl_i18n_enum_items_in_catalog": bl_i18n_enum_items_in_catalog,
+    "bl_open_profile_rechecks_lock": bl_open_profile_rechecks_lock,
+    "bl_mcp_stop_tools_refuse_offline": bl_mcp_stop_tools_refuse_offline,
+    "bl_refused_transfer_records_nothing": bl_refused_transfer_records_nothing,
+    "bl_refused_upload_records_nothing": bl_refused_upload_records_nothing,
+    "bl_refused_start_keeps_buffer": bl_refused_start_keeps_buffer,
+    "bl_abandoned_upload_records_landing": bl_abandoned_upload_records_landing,
+    "bl_refused_resume_keeps_fetched_record": bl_refused_resume_keeps_fetched_record,
+    "bl_build_pipeline_reports_acceptance": bl_build_pipeline_reports_acceptance,
+    "bl_recycled_group_slot_starts_fresh": bl_recycled_group_slot_starts_fresh,
+    "bl_resume_dialog_rechecks_drift": bl_resume_dialog_rechecks_drift,
+    "bl_execute_rechecks_poll": bl_execute_rechecks_poll,
+    "bl_unreadable_files_refuse": bl_unreadable_files_refuse,
+    "bl_mcp_update_status_needs_server": bl_mcp_update_status_needs_server,
+    "bl_refused_run_keeps_fetched_record": bl_refused_run_keeps_fetched_record,
+    "bl_resume_reads_queued_answers": bl_resume_reads_queued_answers,
+    "bl_refused_run_operator_keeps_scene": bl_refused_run_operator_keeps_scene,
+    "bl_curve_playback_after_open": bl_curve_playback_after_open,
+    "bl_capture_cache_after_open": bl_capture_cache_after_open,
+    "bl_frame_pump_unregister_timer": bl_frame_pump_unregister_timer,
+    "bl_mcp_refusal_writes_nothing": bl_mcp_refusal_writes_nothing,
+    "bl_handlers_survive_file_load": bl_handlers_survive_file_load,
+    "bl_modal_unregister_teardown": bl_modal_unregister_teardown,
+    "bl_mcp_api_agree": bl_mcp_api_agree,
+    "bl_legacy_dyn_params_on_open": bl_legacy_dyn_params_on_open,
+    "bl_snap_mesh_rod_edges": bl_snap_mesh_rod_edges,
+    "bl_isolated_vertices_shared_mesh": bl_isolated_vertices_shared_mesh,
+    "bl_symmetric_triangulate_by_datablock": bl_symmetric_triangulate_by_datablock,
+    "bl_capture_poll_greys_while_busy": bl_capture_poll_greys_while_busy,
+    "bl_api_param_refusals": bl_api_param_refusals,
+    "bl_bake_refused_while_capture_runs": bl_bake_refused_while_capture_runs,
+    "bl_refused_request_keeps_fetch": bl_refused_request_keeps_fetch,
+    "bl_stuck_states_resolve": bl_stuck_states_resolve,
+    "bl_repair_refuses_foreign_edit_mode": bl_repair_refuses_foreign_edit_mode,
+    "bl_pin_capture_follows_moved_pin": bl_pin_capture_follows_moved_pin,
+    "bl_mcp_cancel_waiting_in_batch": bl_mcp_cancel_waiting_in_batch,
+    "bl_scan_report_follows_object": bl_scan_report_follows_object,
+    "bl_api_pin_animation_after_rename": bl_api_pin_animation_after_rename,
+    "bl_api_collider_builder_after_delete": bl_api_collider_builder_after_delete,
+    "bl_races_and_stale_jobs": bl_races_and_stale_jobs,
+    "bl_capture_save_keeps_cache_shown": bl_capture_save_keeps_cache_shown,
+    "bl_pin_identity_after_rename": bl_pin_identity_after_rename,
+    "bl_api_dyn_param_after_clear": bl_api_dyn_param_after_clear,
+    "bl_connect_and_query_races": bl_connect_and_query_races,
+    "bl_debug_render_load_and_save": bl_debug_render_load_and_save,
+    "bl_recapture_all_pins_after_edit": bl_recapture_all_pins_after_edit,
+    "bl_project_switch_drops_stale_poll": bl_project_switch_drops_stale_poll,
+    "bl_reselect_after_upload_not_built": bl_reselect_after_upload_not_built,
+    "bl_server_lifecycle_races": bl_server_lifecycle_races,
+    "bl_project_name_locked_while_commands": bl_project_name_locked_while_commands,
+    "bl_switch_after_queued_answer": bl_switch_after_queued_answer,
+    "bl_transfer_forgets_last_runs_frames": bl_transfer_forgets_last_runs_frames,
+    "bl_project_rename_while_connecting": bl_project_rename_while_connecting,
+    "bl_switch_drops_held_live_fetch": bl_switch_drops_held_live_fetch,
+    "bl_padlock_wins_over_profile": bl_padlock_wins_over_profile,
+    "bl_rename_clears_fetched_record": bl_rename_clears_fetched_record,
+    "bl_still_pinned_plane_runs_to_end": bl_still_pinned_plane_runs_to_end,
+    "bl_cleared_animation_stays_cleared": bl_cleared_animation_stays_cleared,
+    "bl_fetched_record_follows_project": bl_fetched_record_follows_project,
+    "rig_teardown_stops_strays": rig_teardown_stops_strays,
+    "bl_resume_refetches_overwritten_frames": bl_resume_refetches_overwritten_frames,
+    "bl_mcp_resume_checkpoints_of_switched_project": bl_mcp_resume_checkpoints_of_switched_project,
+    "bl_fetch_all_ends_with_its_fetch": bl_fetch_all_ends_with_its_fetch,
+    "bl_resume_answer_names_resume_point": bl_resume_answer_names_resume_point,
+    "bl_verdict_waits_for_its_request": bl_verdict_waits_for_its_request,
     "bl_pin_create_clears_stale_membership": bl_pin_create_clears_stale_membership,
 
     # UI / state-machine integration
@@ -671,6 +881,8 @@ REGISTRY = {
     "bl_bend_reference_rod_curve": bl_bend_reference_rod_curve,
     "bl_bend_reference_shape_key": bl_bend_reference_shape_key,
     "bl_bend_reference_shape_key_anim": bl_bend_reference_shape_key_anim,
+    "bl_rest_shape_shape_key_anim": bl_rest_shape_shape_key_anim,
+    "bl_solid_skin": bl_solid_skin,
     "bl_shallow_copy": bl_shallow_copy,
     "bl_shared_object_data": bl_shared_object_data,
     "bl_transition_chains": bl_transition_chains,
@@ -697,11 +909,15 @@ REGISTRY = {
     "bl_upload_id_desync_recovery": bl_upload_id_desync_recovery,
     "bl_mesh_cache_self_heal": bl_mesh_cache_self_heal,
     "bl_live_frame_end_tracking": bl_live_frame_end_tracking,
+    "bl_live_run_responsive": bl_live_run_responsive,
     "bl_fetch_failed_watchdog": bl_fetch_failed_watchdog,
     "bl_server_unknown_recovery": bl_server_unknown_recovery,
     "bl_launch_error_unsticks": bl_launch_error_unsticks,
     "bl_build_worker_faulthandler": bl_build_worker_faulthandler,
     "bl_profile_load_batch": bl_profile_load_batch,
+    "bl_profile_row_follows_disk": bl_profile_row_follows_disk,
+    "bl_operator_tooltips_translated": bl_operator_tooltips_translated,
+    "bl_stitch_row_follows_topology_edit": bl_stitch_row_follows_topology_edit,
 
     # Tier 2: feature-coverage gaps. Each scenario authors a specific
     # primitive (rod curve, static op, multi-group, collider keyframe,
@@ -731,6 +947,7 @@ REGISTRY = {
     "bl_group_slot_reuse": bl_group_slot_reuse,
     "bl_multi_group": bl_multi_group,
     "bl_collider_keyframes": bl_collider_keyframes,
+    "bl_stale_solver_kill": bl_stale_solver_kill,
     "bl_stitch_merge": bl_stitch_merge,
     "bl_blender_examples": bl_blender_examples,
     "bl_examples_populate": bl_examples_populate,
@@ -797,6 +1014,9 @@ REGISTRY = {
     # triangle is inside the contact offsets of another or of itself, writing
     # the cloth's vertex coordinates.
     "bl_resolve_all_intersections": bl_resolve_all_intersections,
+    "bl_resolve_all_intersections_held": bl_resolve_all_intersections_held,
+    "bl_resolve_all_intersections_writes": bl_resolve_all_intersections_writes,
+    "bl_resolve_all_intersections_interface": bl_resolve_all_intersections_interface,
     # Its child process finishes while Blender reads the progress file in a
     # loop: on Windows a replace onto a file being read is refused (#159).
     "bl_untangle_progress_polled": bl_untangle_progress_polled,
@@ -843,6 +1063,7 @@ REGISTRY = {
     "bl_mcp_group_material_readback": bl_mcp_group_material_readback,
     "bl_mcp_pin_keyframes": bl_mcp_pin_keyframes,
     "bl_mcp_bend_reference": bl_mcp_bend_reference,
+    "bl_mcp_rest_shape": bl_mcp_rest_shape,
     "bl_mcp_modal_jobs": bl_mcp_modal_jobs,
     "bl_mcp_connection_surface": bl_mcp_connection_surface,
     "bl_mcp_error_semantics": bl_mcp_error_semantics,
@@ -858,6 +1079,7 @@ REGISTRY = {
     "bl_mcp_tool_schema_invariants": bl_mcp_tool_schema_invariants,
     "bl_mcp_ui_element_status": bl_mcp_ui_element_status,
     "bl_mcp_vertex_groups": bl_mcp_vertex_groups,
+    "bl_mcp_property_coverage": bl_mcp_property_coverage,
     "bl_addon_reload_handoff": bl_addon_reload_handoff,
     "bl_ftetwild_overrides": bl_ftetwild_overrides,
     "bl_project_rename_resync": bl_project_rename_resync,
@@ -941,6 +1163,13 @@ REGISTRY = {
 
     # Clear-Local-Animation stateless enable signal.
     "bl_clear_anim_poll": bl_clear_anim_poll,
+
+    # Every MCP message shape, validated on the host against its revision's schema.
+    "bl_mcp_schema_conformance": bl_mcp_schema_conformance,
+    # MCP routes for every operator and API function, and their round trips.
+    "bl_mcp_operator_coverage": bl_mcp_operator_coverage,
+    "bl_mcp_panel_actions": bl_mcp_panel_actions,
+    "bl_mcp_connected_actions": bl_mcp_connected_actions,
 }
 
 
@@ -950,6 +1179,15 @@ def _platform_supported(mod) -> bool:
     scenario opt out of OSes where its connect path doesn't apply
     (e.g. bl_connect_linux_native on macOS/Windows, bl_connect_win_native on
     Linux/macOS)."""
+    # A scenario that hands the main thread back to Blender's event loop
+    # (``NEEDS_EVENT_LOOP = True``; its driver defines DEFERRED) has nothing
+    # to run where there is no event loop. ``PPF_BLENDER_HEADLESS=1`` runs
+    # Blender with ``--background``, which the Windows CI leg does, so the
+    # scenario is left out of the selection there instead of failing by
+    # design.
+    if (getattr(mod, "NEEDS_EVENT_LOOP", False)
+            and os.environ.get("PPF_BLENDER_HEADLESS") == "1"):
+        return False
     plats = getattr(mod, "PLATFORMS", None)
     if plats is None:
         return True
@@ -1061,6 +1299,18 @@ def server_only_names(backend: str) -> list[str]:
 def get(name: str):
     """Return the scenario module, or None if unknown."""
     return REGISTRY.get(name)
+
+
+def needs_cpu_build(names: list[str]) -> list[str]:
+    """The scenarios among *names* that need a CPU build beside the GPU one.
+
+    ``NEEDS_CPU_BUILD = True`` is for a scenario that compares the two
+    builds on one host, and fails by name on a root holding only one. A CI
+    leg that runs a share of the set asks this of its share and builds the
+    CPU backend only when the answer is not empty, which is a few minutes of
+    build saved on every other host. The declaration lives on the scenario
+    so the leg never names scenarios itself."""
+    return [n for n in names if getattr(REGISTRY.get(n), "NEEDS_CPU_BUILD", False)]
 
 
 def _on_demand(mod) -> bool:

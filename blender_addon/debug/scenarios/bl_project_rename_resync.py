@@ -3,34 +3,35 @@
 # Review: Ryoichi Ando (ryoichi.ando@zozo.com)
 # License: GPL-3.0-or-later
 #
-# Project rename mid-session: ``com.set_project_name`` flips the
-# runner's project_name so that subsequent server requests carry the
-# new name on the wire. Note that it does NOT, on its own, retarget
-# the on-disk upload location: ``state.remote_root`` is captured at
-# connect time. The supported "switch projects" flow is rename +
-# disconnect + a fresh native connect under the new name.
-#
-# This scenario covers all three pieces of that contract end-to-end:
-# the first transfer under proj_A, the runner-side rename, and a
-# disconnect + reconnect + build under proj_B that lands a real
-# upload at proj_B's on-disk path while leaving proj_A's tree intact.
+# Project rename mid-session. The server keys every request by project name
+# and keeps each project in its own folder, so renaming the project while
+# connected switches the open connection to the new project
+# (``communicator.switch_project``): no disconnect, no reconnect. The switch
+# clears what the client held for the old project, the upload folder first,
+# and the new project's first status response restores it. A switch waits
+# while the old project has work in flight.
 #
 # Subtests:
-#   A. ``proj_a_initial_upload``: after the first transfer + build
-#      under ``project_name="proj_A"``, the worker's project root for
-#      ``proj_A`` carries ``data.pickle`` + ``param.pickle`` +
-#      ``upload_id.txt``.
-#   B. ``runner_resyncs_on_rename``: after
-#      ``state.project_name = "proj_B"`` plus
-#      ``com.set_project_name("proj_B")``, the runner's stored
-#      project_name flips to ``"proj_B"``. Outgoing requests now
-#      carry the new name as the server-side ``name`` arg.
-#   C. ``proj_b_reconnect_relocates_upload``: after
-#      ``com.disconnect()`` + a native connect with ``project_name="proj_B"``
-#      + a fresh ``BuildPipelineRequested``, the worker's proj_B
-#      project root carries its own ``data.pickle`` + ``param.pickle``
-#      + a distinct ``upload_id.txt``, while proj_A's tree (data
-#      pickle and original upload_id) is preserved untouched.
+#   A. ``proj_a_initial_upload``: after the first transfer + build under
+#      ``proj_A``, proj_A's folder carries data.pickle + param.pickle +
+#      upload_id.txt.
+#   B. ``rename_switches_without_reconnect``: writing
+#      ``state.project_name = "proj_B"`` while connected switches the runner
+#      to proj_B, and the connection's upload folder becomes proj_B's once the
+#      server answers, on the same session (no reconnect).
+#   C. ``proj_b_upload_lands_in_its_own_folder``: a build after the rename
+#      writes proj_B's folder, with its own upload id, and leaves proj_A's
+#      upload untouched.
+#   D. ``switch_waits_while_busy``: a rename while a build is in flight
+#      leaves the connection on the busy project, ``switch_project`` says so
+#      naming it, and once the build is done the Transfer guard
+#      (``_check_project_name_sync``) completes the switch back to proj_A,
+#      whose status (READY, its folder) the server reports again.
+#   E. ``clear_keeps_the_project``: ``solver.clear()`` resets the scene's
+#      parameters but not the project name, so the open connection stays on
+#      its project: same name, folder, upload id and verdict. Resetting it
+#      switched the connection to project 'default' and back, and a build
+#      sent in between was dropped.
 
 from __future__ import annotations
 
@@ -104,18 +105,6 @@ def _build_under(dh, *, message, timeout=90.0):
     return dh.facade.engine.state.solver.name
 
 
-def _disconnect_and_wait(dh, *, timeout=10.0):
-    dh.com.disconnect()
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        dh.facade.tick()
-        s = dh.facade.engine.state
-        if s.phase.name == "OFFLINE":
-            return True
-        time.sleep(0.05)
-    return False
-
-
 try:
     dh = DriverHelpers(pkg, result)
     dh.log("setup_start")
@@ -158,89 +147,137 @@ try:
         },
     )
 
-    # ----- B: rename + set_project_name flips the runner ------------
+    session_before = dh.facade.engine.state.session_id
+    solver_ui = __import__(dh.pkg + ".ui.solver",
+                           fromlist=["_check_project_name_sync"])
+
+    def wait_for(pred, timeout=30.0):
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            dh.facade.engine.dispatch(dh.events.PollTick())
+            dh.facade.tick()
+            if pred():
+                return True
+            time.sleep(0.1)
+        return False
+
+    def root_is(name):
+        r = dh.facade.engine.state.remote_root.rstrip("/")
+        return os.path.basename(r) == name
+
+    # ----- B: a rename switches the connection, no reconnect ----------
     root.state.project_name = "proj_B"
-    dh.client.communicator.set_project_name("proj_B")
-    # One facade tick lets any side-effects of the property write
-    # settle before we sample state. set_project_name itself is a
-    # direct attribute assignment on the runner, so a simple read is
-    # enough; the tick is for any future indirection.
-    dh.facade.tick()
-    runner_after_rename = dh.facade.runner.project_name
+    switched = wait_for(lambda: root_is("proj_B"))
+    st = dh.facade.engine.state
     dh.record(
-        "B_runner_resyncs_on_rename",
-        runner_after_rename == "proj_B"
-        and root.state.project_name == "proj_B",
+        "B_rename_switches_without_reconnect",
+        switched
+        and dh.facade.runner.project_name == "proj_B"
+        and st.phase.name == "ONLINE"
+        and st.session_id == session_before,
         {
-            "runner_project": runner_after_rename,
-            "state_project": root.state.project_name,
+            "switched": switched,
+            "runner_project": dh.facade.runner.project_name,
+            "remote_root": st.remote_root,
+            "phase": st.phase.name,
+            "same_session": st.session_id == session_before,
         },
     )
 
-    # ----- C: rename + reconnect retargets the on-disk upload ------
-    # Disconnect drops the backend and clears runner._project_name;
-    # _reset_state also wipes state.remote_root and state.project_name.
-    # Reconnecting via dh.connect_native re-arms the runner with the new
-    # project_name and re-binds state.remote_root to the server-reported
-    # proj_B root on the next poll. A fresh BuildPipelineRequested then
-    # writes data.pickle + param.pickle under proj_B's tree without
-    # touching proj_A's.
-    disconnected = _disconnect_and_wait(dh)
-    phase_after_disconnect = dh.facade.engine.state.phase.name
-    runner_after_disconnect = dh.facade.runner.project_name
-
-    # The state reset clears state.project_name. Re-seat it for proj_B
-    # before reconnect so the addon's UI bindings stay coherent. The
-    # connect helper itself sets the runner-side project_name through
-    # com.set_project_name.
-    root.state.project_name = "proj_B"
-    dh.connect(local_path=LOCAL_PATH, server_port=SERVER_PORT,
-                     project_name="proj_B")
-    dh.log("reconnected_as_proj_B")
-
+    # ----- C: the next build lands in proj_B's own folder --------------
     solver_b = _build_under(dh, message="rename:proj_B:build")
-    dh.log(f"proj_B built solver={solver_b}")
-
     proj_root_b = _project_root_for(PROBE_DIR, "proj_B")
     data_b = os.path.join(proj_root_b, "data.pickle")
     param_b = os.path.join(proj_root_b, "param.pickle")
     upload_id_b = _read_upload_id(proj_root_b)
-
-    proj_a_data_still_present = os.path.isfile(data_a)
-    proj_a_upload_id_unchanged = _read_upload_id(proj_root_a) == upload_id_a
-    proj_a_data_mtime_unchanged = (
+    proj_a_untouched = (
         os.path.isfile(data_a)
         and os.path.getmtime(data_a) == data_a_mtime
+        and _read_upload_id(proj_root_a) == upload_id_a
     )
-
     dh.record(
-        "C_proj_b_reconnect_relocates_upload",
-        disconnected
-        and phase_after_disconnect == "OFFLINE"
-        and not runner_after_disconnect
-        and solver_b in ("READY", "RESUMABLE")
+        "C_proj_b_upload_lands_in_its_own_folder",
+        solver_b in ("READY", "RESUMABLE")
         and os.path.isfile(data_b)
         and os.path.isfile(param_b)
         and bool(upload_id_b)
         and upload_id_b != upload_id_a
-        and dh.facade.runner.project_name == "proj_B"
-        and proj_a_data_still_present
-        and proj_a_upload_id_unchanged
-        and proj_a_data_mtime_unchanged,
+        and proj_a_untouched,
         {
-            "disconnected": disconnected,
-            "phase_after_disconnect": phase_after_disconnect,
-            "runner_after_disconnect": runner_after_disconnect,
+            "solver_b": solver_b,
             "proj_root_b": proj_root_b,
-            "data_b_exists": os.path.isfile(data_b),
-            "param_b_exists": os.path.isfile(param_b),
             "upload_id_a": upload_id_a,
             "upload_id_b": upload_id_b,
-            "solver_b": solver_b,
+            "proj_a_untouched": proj_a_untouched,
+        },
+    )
+
+    # ----- D: a switch waits while the project is busy -----------------
+    encoder_mesh = __import__(dh.pkg + ".core.encoder.mesh",
+                              fromlist=["compute_data_hash"])
+    encoder_params = __import__(dh.pkg + ".core.encoder.params",
+                                fromlist=["compute_param_hash"])
+    data_bytes, param_bytes = dh.encode_payload()
+    dh.facade.engine.dispatch(dh.events.BuildPipelineRequested(
+        data=data_bytes, param=param_bytes,
+        data_hash=encoder_mesh.compute_data_hash(bpy.context),
+        param_hash=encoder_params.compute_param_hash(bpy.context),
+        message="rename:proj_B:rebuild",
+    ))
+    dh.facade.tick()
+    busy_at_rename = dh.com.busy()
+    root.state.project_name = "proj_A"
+    stayed = dh.facade.runner.project_name == "proj_B"
+    refusal = dh.com.switch_project("proj_A")
+    built = wait_for(
+        lambda: dh.facade.engine.state.activity.name == "IDLE"
+        and dh.facade.engine.state.solver.name in ("READY", "RESUMABLE", "FAILED"),
+        timeout=90.0,
+    )
+    guard = solver_ui._check_project_name_sync(bpy.context)
+    st = dh.facade.engine.state
+    back_on_a = wait_for(
+        lambda: root_is("proj_A")
+        and dh.facade.engine.state.solver.name in ("READY", "RESUMABLE"),
+        timeout=30.0,
+    )
+    dh.record(
+        "D_switch_waits_while_busy",
+        busy_at_rename
+        and stayed
+        and "proj_B" in refusal
+        and built
+        and guard == ""
+        and dh.facade.runner.project_name == "proj_A"
+        and back_on_a,
+        {
+            "busy_at_rename": busy_at_rename,
+            "stayed_on_proj_B": stayed,
+            "refusal": refusal,
+            "built": built,
+            "guard": guard,
             "runner_project": dh.facade.runner.project_name,
-            "proj_a_data_still_present": proj_a_data_still_present,
-            "proj_a_upload_id_unchanged": proj_a_upload_id_unchanged,
-            "proj_a_data_mtime_unchanged": proj_a_data_mtime_unchanged,
+            "remote_root": dh.facade.engine.state.remote_root,
+            "solver": dh.facade.engine.state.solver.name,
+        },
+    )
+
+    # ----- E: clearing the solver leaves the connection's project ------
+    st = dh.facade.engine.state
+    held = (st.remote_root, st.server_upload_id, st.solver.name)
+    dh.api.solver.clear()
+    st = dh.facade.engine.state
+    dh.record(
+        "E_clear_keeps_the_project",
+        root.state.project_name == "proj_A"
+        and dh.facade.runner.project_name == "proj_A"
+        and bool(held[0])
+        and (st.remote_root, st.server_upload_id, st.solver.name) == held,
+        {
+            "project_name": root.state.project_name,
+            "runner_project": dh.facade.runner.project_name,
+            "held": list(held),
+            "after": [st.remote_root, st.server_upload_id, st.solver.name],
         },
     )
 

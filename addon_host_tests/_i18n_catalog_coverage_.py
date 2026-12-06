@@ -18,7 +18,10 @@
 #   * ``text=`` on layout calls (``label``, ``operator``, ``prop``, ...),
 #     which Blender translates on its own;
 #   * ``name=`` and ``description=`` of ``bpy.props`` properties, except
-#     hidden ones, and the name and description of static enum items;
+#     hidden ones, and the name and description of static enum items,
+#     whether written inline or given through a module-level list (in the
+#     same module or imported from another), a function that returns one,
+#     or a comprehension that passes one through unchanged;
 #   * ``bl_label`` / ``bl_description`` and, for a registered operator with
 #     no ``bl_description``, its docstring, which Blender uses as the
 #     tooltip.
@@ -105,6 +108,102 @@ def _class_assign(cls, name):
     return None
 
 
+def _module_path(path, node):
+    """The source file an ``ImportFrom`` inside ``path`` reads, or None."""
+    if node.level == 0:
+        return None
+    base = path.parent
+    for _ in range(node.level - 1):
+        base = base.parent
+    target = base.joinpath(*node.module.split(".")) if node.module else base
+    for candidate in (target.with_suffix(".py"), target / "__init__.py"):
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+_TREES = {}
+
+
+def _tree(path):
+    if path not in _TREES:
+        _TREES[path] = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    return _TREES[path]
+
+
+def _module_binding(path, name):
+    """(path, node) of the module-level binding of ``name``: its assigned
+    value, its function definition, or where it was imported from."""
+    for stmt in _tree(path).body:
+        if (isinstance(stmt, ast.Assign) and any(
+                isinstance(t, ast.Name) and t.id == name for t in stmt.targets)):
+            return path, stmt.value
+        if isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name) \
+                and stmt.target.id == name and stmt.value is not None:
+            return path, stmt.value
+        if isinstance(stmt, ast.FunctionDef) and stmt.name == name:
+            return path, stmt
+        if isinstance(stmt, ast.ImportFrom):
+            for alias in stmt.names:
+                if (alias.asname or alias.name) == name:
+                    source = _module_path(path, stmt)
+                    if source is not None:
+                        return _module_binding(source, alias.name)
+    return None
+
+
+def _static_enum_items(path, node, depth=0):
+    """[(path, item node)] for the items an ``items=`` value always gives,
+    or [] when they are decided at run time (a callback taking arguments)."""
+    if depth > 8:
+        return []
+    if isinstance(node, (ast.List, ast.Tuple)):
+        return [(path, item) for item in node.elts]
+    if isinstance(node, ast.Name):
+        bound = _module_binding(path, node.id)
+        if bound is None or isinstance(bound[1], ast.FunctionDef):
+            return []
+        return _static_enum_items(*bound, depth + 1)
+    if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+            and not node.args and not node.keywords):
+        bound = _module_binding(path, node.func.id)
+        if bound is None or not isinstance(bound[1], ast.FunctionDef):
+            return []
+        fpath, func = bound
+        if func.args.args or func.args.vararg or func.args.kwonlyargs:
+            return []
+        # A function whose body imports a name reads it like the module does.
+        imported_here = {}
+        for stmt in func.body:
+            if isinstance(stmt, ast.ImportFrom):
+                for alias in stmt.names:
+                    imported_here[alias.asname or alias.name] = (stmt, alias.name)
+        returns = [s for s in func.body if isinstance(s, ast.Return) and s.value]
+        if len(returns) != 1:
+            return []
+        value = returns[0].value
+        if isinstance(value, ast.Call) and isinstance(value.func, ast.Name) \
+                and value.func.id in imported_here and not value.args:
+            stmt, original = imported_here[value.func.id]
+            source = _module_path(fpath, stmt)
+            if source is None:
+                return []
+            return _static_enum_items(
+                source, ast.Call(func=ast.Name(id=original), args=[], keywords=[]),
+                depth + 1)
+        return _static_enum_items(fpath, value, depth + 1)
+    if isinstance(node, ast.ListComp) and len(node.generators) == 1:
+        gen = node.generators[0]
+        # Only a comprehension that rebuilds each item unchanged.
+        if (not gen.ifs and isinstance(gen.target, ast.Tuple)
+                and isinstance(node.elt, ast.Tuple)
+                and all(isinstance(e, ast.Name) for e in gen.target.elts)
+                and [ast.unparse(e) for e in gen.target.elts]
+                == [ast.unparse(e) for e in node.elt.elts]):
+            return _static_enum_items(path, gen.iter, depth + 1)
+    return []
+
+
 def _shown_strings():
     """{string: "path:line"} for every literal the add-on shows."""
     found = {}
@@ -119,8 +218,7 @@ def _shown_strings():
         rel = path.relative_to(ADDON_ROOT)
         if rel.parts[0] in _SKIP_DIRS:
             continue
-        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-        for node in ast.walk(tree):
+        for node in ast.walk(_tree(path)):
             if isinstance(node, ast.Call):
                 name = _call_name(node)
                 if name in _TRANSLATE_CALLS and node.args:
@@ -133,12 +231,11 @@ def _shown_strings():
                     for kw in node.keywords:
                         if kw.arg in ("name", "description"):
                             add(_literal(kw.value), path, node)
-                        if (kw.arg == "items" and name == "EnumProperty"
-                                and isinstance(kw.value, (ast.List, ast.Tuple))):
-                            for item in kw.value.elts:
+                        if kw.arg == "items" and name == "EnumProperty":
+                            for where, item in _static_enum_items(path, kw.value):
                                 if isinstance(item, ast.Tuple) and len(item.elts) >= 3:
-                                    add(_literal(item.elts[1]), path, item)
-                                    add(_literal(item.elts[2]), path, item)
+                                    add(_literal(item.elts[1]), where, item)
+                                    add(_literal(item.elts[2]), where, item)
             elif isinstance(node, ast.ClassDef):
                 for attr in ("bl_label", "bl_description"):
                     value = _class_assign(node, attr)
@@ -146,7 +243,7 @@ def _shown_strings():
                         add(_literal(value), path, value)
                 registered = _class_assign(node, "bl_idname") is not None
                 is_operator = any(
-                    ast.unparse(b).split(".")[-1] == "Operator"
+                    ast.unparse(b).split(".")[-1].endswith("Operator")
                     or ast.unparse(b).startswith("_")
                     or ast.unparse(b).endswith("Base")
                     for b in node.bases

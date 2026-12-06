@@ -12,6 +12,7 @@ from ..models.defaults import DEFAULT_MCP_PORT
 from .http_handler import MCPRequestHandler
 from .server_utils import is_port_available, wait_for_port_release
 from .sessions import clear_all_sessions
+from .subscriptions import end_all_subscriptions
 
 
 class BlenderMCPServer:
@@ -153,6 +154,8 @@ class BlenderMCPServer:
 
         # Close any live Streamable HTTP sessions so their SSE threads exit.
         clear_all_sessions()
+        # End every subscriptions/listen stream with its graceful result.
+        end_all_subscriptions()
 
         # Step 2: Close server socket to stop accepting connections
         if self.server:

@@ -5,7 +5,7 @@
 import bpy  # pyright: ignore
 
 from bpy.types import Operator  # pyright: ignore
-from bpy.app.translations import pgettext_iface as iface_, pgettext_tip as tip_
+from bpy.app.translations import pgettext_iface as iface_
 
 from ...models.collection_utils import safe_update_index
 from ...models.groups import get_addon_data
@@ -17,6 +17,7 @@ from ..state import (
     iterate_active_object_groups,
 )
 from .utils import cleanup_group_references_for_object, get_group_from_index, reset_object_display
+from ...core.availability import refuse_when_unavailable
 
 
 class OBJECT_OT_CreateGroup(Operator):
@@ -145,6 +146,7 @@ class OBJECT_OT_DuplicateGroup(Operator):
         return {"FINISHED"}
 
 
+@refuse_when_unavailable
 class OBJECT_OT_DeleteAllGroups(Operator):
     """Delete all groups"""
 
@@ -201,13 +203,14 @@ def _apply_hair_curves_defaults(group, obj, obj_uuid, is_first_object) -> list:
       contact offset, so the contact gap alone keeps a strand off the scalp
       and off its neighbors. The offset a new Rod group starts with is the
       radius of a rope, and hair combed closer to the head than that would
-      start inside it.
+      start inside it. A padlocked offset keeps its value.
 
     A group that already holds objects keeps the settings chosen for them.
     """
     from ...core.hair_curves import ROOTS_PIN_NAME
     from ...core.uuid_registry import compute_vg_hash
     from ...models.groups import encode_vertex_group_identifier
+    from ...models.material_locks import unlocked_values
     from .pin_ops import pin_already_exists
 
     made = []
@@ -231,11 +234,14 @@ def _apply_hair_curves_defaults(group, obj, obj_uuid, is_first_object) -> list:
                 "its groom"
             ).format(name=obj.name)
         )
-    if is_first_object and (
-        group.contact_offset != 0.0 or group.contact_offset_rat != 0.0
-    ):
-        group.contact_offset = 0.0
-        group.contact_offset_rat = 0.0
+    # Written like a preset's values: a padlocked offset keeps what the artist
+    # set.
+    offsets = unlocked_values(
+        {"contact_offset": 0.0, "contact_offset_rat": 0.0}, group,
+    ) if is_first_object else {}
+    if any(getattr(group, prop) != value for prop, value in offsets.items()):
+        for prop, value in offsets.items():
+            setattr(group, prop, value)
         made.append(
             iface_(
                 "Contact Offset set to zero: a strand of '{name}' is held "
@@ -245,6 +251,7 @@ def _apply_hair_curves_defaults(group, obj, obj_uuid, is_first_object) -> list:
     return made
 
 
+@refuse_when_unavailable
 class OBJECT_OT_AddObjectsToGroup(Operator):
     """Add selected objects to the active group"""
 
@@ -268,17 +275,9 @@ class OBJECT_OT_AddObjectsToGroup(Operator):
             existing_uuids = {a.uuid for a in group.assigned_objects if a.uuid}
             group_uuid = group.ensure_uuid()
 
-            from ...core.utils import (
-                count_duplicate_faces,
-                find_linked_duplicate_siblings,
-            )
+            from ...core.utils import accepts_object_type, assignment_refusal
             for obj in list(context.selected_objects):
-                # A ROD group also takes legacy Curves and Hair Curves,
-                # both of which are simulated as rods.
-                is_acceptable = obj.type == "MESH" or (
-                    obj.type in ("CURVE", "CURVES")
-                    and group.object_type == "ROD"
-                )
+                is_acceptable = accepts_object_type(obj, group.object_type)
                 obj_uid = get_or_create_object_uuid(obj)
                 if not obj_uid:
                     self.report(
@@ -289,52 +288,25 @@ class OBJECT_OT_AddObjectsToGroup(Operator):
                 if not is_acceptable or obj_uid in existing_uuids:
                     continue
 
-                # A SAND group accepts ONLY a committed particle mesh: a
-                # faceless cloud of loose vertices (grain centers) with the
-                # ``particle_mesh`` stamp, no polygons and no edges. A
-                # raw solid mesh must be converted first (Convert To Solid
-                # Particle Mesh in the group panel).
-                if group.object_type == "SAND":
-                    is_particle_mesh = (
-                        obj.type == "MESH"
-                        and obj.get("particle_mesh")
-                        and len(obj.data.polygons) == 0
-                        and len(obj.data.edges) == 0
-                    )
-                    if not is_particle_mesh:
-                        self.report(
-                            {"ERROR"},
-                            iface_("Object '{name}' is not a particle mesh. Convert to particle mesh first.").format(name=obj.name),
-                        )
-                        continue
-
-                # Reject shallow-copied (Alt-D / Linked Duplicate) objects
-                # before they can be assigned. Shared mesh data would let
-                # the encoder ship inconsistent vertex coords across two
-                # "different" assigned objects and silently corrupt PC2
-                # playback at fetch time; the only safe fix is for the
-                # user to make the duplicate single-user via Object > Make
-                # Single User > Object & Data.
-                siblings = find_linked_duplicate_siblings(obj)
-                if siblings:
-                    self.report(
-                        {"ERROR"},
-                        iface_("Object '{name}' is a Linked Duplicate (shares mesh data with {sibling!r}). Make it single-user (Object > Relations > Make Single User > Object & Data) before assigning.").format(name=obj.name, sibling=siblings[0]),
-                    )
-                    continue
-
-                # Reject doubled geometry (two triangles sharing the same
-                # three vertices). The solver builds a degenerate bending
-                # element from coincident faces and aborts at startup;
-                # this is the airbag/inflate "Merge by Distance leftover"
-                # case. Refuse it here rather than silently dropping faces
-                # the user may have placed intentionally.
-                dup_count = count_duplicate_faces(obj)
-                if dup_count > 0:
-                    self.report(
-                        {"ERROR"},
-                        iface_("Object '{name}' has {count} duplicate face(s) (two triangles sharing the same three vertices), usually from doubled geometry. Select the mesh in Edit Mode and run Mesh > Merge > By Distance (or delete the duplicate faces) before assigning.").format(name=obj.name, count=dup_count),
-                    )
+                # A SAND group accepts ONLY a committed particle mesh (a
+                # faceless cloud of grain centers stamped ``particle_mesh``);
+                # convert a solid mesh first. A Linked Duplicate is refused
+                # because shared mesh data would let the encoder ship
+                # inconsistent coordinates for two assigned objects and
+                # corrupt PC2 playback; the user makes it single-user. Doubled
+                # geometry (two triangles on the same three vertices) gives
+                # the solver a degenerate bending element it aborts on; the
+                # user merges it rather than having faces silently dropped.
+                refusal = assignment_refusal(obj, group.object_type)
+                if refusal is not None:
+                    kind, value = refusal
+                    if kind == "not_particle_mesh":
+                        msg = iface_("Object '{name}' is not a particle mesh. Convert to particle mesh first.").format(name=obj.name)
+                    elif kind == "linked_duplicate":
+                        msg = iface_("Object '{name}' is a Linked Duplicate (shares mesh data with {sibling!r}). Make it single-user (Object > Relations > Make Single User > Object & Data) before assigning.").format(name=obj.name, sibling=value)
+                    else:
+                        msg = iface_("Object '{name}' has {count} duplicate face(s) (two triangles sharing the same three vertices), usually from doubled geometry. Select the mesh in Edit Mode and run Mesh > Merge > By Distance (or delete the duplicate faces) before assigning.").format(name=obj.name, count=value)
+                    self.report({"ERROR"}, msg)
                     continue
 
                 in_other = False

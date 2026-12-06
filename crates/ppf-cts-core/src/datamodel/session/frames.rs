@@ -19,7 +19,7 @@ fn parse_frame_index(name: &str, prefix: &str, suffix: &str) -> Option<u64> {
 /// Return every frame index N for which `<output_dir>/vert_<N>.bin`
 /// exists. Missing dir returns empty.
 pub fn list_vertex_frames(output_dir: &Path) -> Vec<u64> {
-    let entries = match std::fs::read_dir(output_dir) {
+    let entries = match ppf_cts_disk::read_dir(output_dir) {
         Ok(it) => it,
         Err(_) => return Vec::new(),
     };
@@ -50,7 +50,7 @@ pub fn latest_vertex_frame(output_dir: &Path) -> u64 {
 /// Return saved-state frame indices: every N for which
 /// `<output_dir>/state_<N>.bin.gz` exists.
 pub fn list_saved_states(output_dir: &Path) -> Vec<u64> {
-    let entries = match std::fs::read_dir(output_dir) {
+    let entries = match ppf_cts_disk::read_dir(output_dir) {
         Ok(it) => it,
         Err(_) => return Vec::new(),
     };
@@ -76,7 +76,7 @@ pub fn list_saved_states(output_dir: &Path) -> Vec<u64> {
 /// not a multiple of 12 (3 floats per vertex).
 pub fn read_vertex_bin(output_dir: &Path, frame: u64) -> Option<Vec<f32>> {
     let path = output_dir.join(format!("vert_{frame}.bin"));
-    let raw = std::fs::read(&path).ok()?;
+    let raw = ppf_cts_disk::read(&path).ok()?;
     if raw.len() % 12 != 0 {
         return None;
     }

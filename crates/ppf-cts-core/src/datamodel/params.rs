@@ -394,6 +394,16 @@ pub fn object_param(kind: ObjectKind) -> ParamHolder {
         "Anisotropic rest-shape scale along the UV X (warp) direction for 'tri' shells. Values below 1.0 pre-shrink the cloth, above 1.0 pre-stretch it. Must be positive. Cannot be combined with a non-zero strain limit on the same face."));
     m.insert("shrink-y".into(), entry(1.0f64, "Shrink Y",
         "Anisotropic rest-shape scale along the UV Y (weft) direction for 'tri' shells. Values below 1.0 pre-shrink the cloth, above 1.0 pre-stretch it. Must be positive. Cannot be combined with a non-zero strain limit on the same face."));
+    // A solid's SKIN: its surface triangles take a membrane of their own,
+    // separate from the interior the tetrahedra carry. Registered for every
+    // kind for the same reason as `bend-warp`: a solid's surface triangles
+    // join concat_tri_param and the key sets must match. The frontend drops
+    // them for rod / tet / static and refuses a non-zero skin on anything but
+    // a solid.
+    m.insert("skin-young-mod".into(), entry(0.0f64, "Skin Young's Modulus",
+        "Stretch stiffness of a 'tet' solid's surface, a membrane separate from its interior: the surface resists stretching as a 'tri' shell with this Young's modulus would. NOT normalized by density, unlike 'young-mod': a shell of density rho and young-mod E has the skin skin-young-mod = rho * E. 0.0 (the default) gives the solid no skin. Must be non-negative. Solids only."));
+    m.insert("skin-poiss-rat".into(), entry(0.35f64, "Skin Poisson's Ratio",
+        "Poisson's ratio of a 'tet' solid's skin (see 'skin-young-mod'), in (0, 0.5). Used only while 'skin-young-mod' is positive. Solids only."));
     m.insert("shrink".into(), entry(1.0f64, "Shrink",
         "Isotropic rest-shape scale for 'tet' solids. Values below 1.0 pre-contract the solid so it pulls toward a smaller target, above 1.0 pre-inflate it. Must be positive. Ignored by 'tri' and 'rod' elements."));
     m.insert("contact-gap".into(), entry(1e-3f64, "Contact Gap",
@@ -417,7 +427,7 @@ pub fn object_param(kind: ObjectKind) -> ParamHolder {
     // parameters. Registered for every kind so the key sets match; any other
     // kind is refused a non-zero value.
     m.insert("restitution".into(), entry(0.0f64, "Restitution",
-        "Coefficient of restitution of a PDRD rigid body, in [0, 1]: the fraction of its approach speed the body keeps when it bounces off an invisible wall or another PDRD body. 0.0 is the solver's ordinary implicit step, which stops the body dead on impact; 1.0 asks for a perfectly elastic bounce. Approximate: a value near 1.0 can occasionally gain a little energy, and a bounce off another body may differ from one off an invisible wall. PDRD bodies only."));
+        "Coefficient of restitution of a PDRD rigid body, in [0, 1]: the fraction of its approach speed the body keeps when it bounces off an invisible wall or another PDRD body. 0.0 is the solver's ordinary implicit step, which stops the body dead on impact; 1.0 asks for a perfectly elastic bounce. Approximate: a bounce off another body may differ from one off an invisible wall. A bounce never returns more energy than the body brought in: whenever the body touches nothing its energy is held to what it had before its last impact (bodies that struck each other are held together), except after an impact with something that can push it, such as a moving wall, a collision mesh, an object without a restitution, a pin or a force field. PDRD bodies only."));
     m.insert("length-factor".into(), entry(1.0f64, "Rod Rest-Length Factor",
         "Multiplier applied to each rod edge's rest length (dimensionless). Values below 1.0 pre-tension the rod, above 1.0 pre-compress it. Must be positive. Used by 'rod' elements only."));
     m.insert("pressure".into(), entry(0.0f64, "Inflation Pressure",

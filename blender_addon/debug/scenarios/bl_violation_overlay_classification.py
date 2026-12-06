@@ -204,8 +204,18 @@ try:
         "frame": 0,
         "violations": synthetic_violations,
     }
-    facade.engine.dispatch(events.ServerPolled(response=response))
-    facade.tick()
+    # A server's answer is taken only while connected (one queued behind a
+    # disconnect is dropped), so the engine is put online first, as a real
+    # poll would find it, and put back afterwards.
+    from dataclasses import replace as _replace
+    _phase = __import__(pkg + ".core.state", fromlist=["Phase"]).Phase
+    _saved_state = facade.engine._state
+    facade.engine._state = _replace(_saved_state, phase=_phase.ONLINE)
+    try:
+        facade.engine.dispatch(events.ServerPolled(response=response))
+        facade.tick()
+    finally:
+        facade.engine._state = _replace(facade.engine._state, phase=_saved_state.phase)
     log("server_polled_dispatched")
 
     # ------------------------------------------------------------------

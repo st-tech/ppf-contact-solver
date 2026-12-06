@@ -3,6 +3,7 @@
 # Review: Ryoichi Ando (ryoichi.ando@zozo.com)
 # License: Apache v2.0
 
+from . import _disk_
 import os
 import pickle
 
@@ -14,7 +15,7 @@ from ._mesh_ import MeshManager
 from ._plot_ import PlotManager
 from ._scene_ import SceneManager
 from ._session_ import FixedSession, ParamManager, SessionManager
-from ._utils_ import Utils
+from ._utils_ import Utils, confine
 
 from . import _rust  # type: ignore[attr-defined]
 
@@ -107,6 +108,7 @@ class App:
                 session.start(blocking=True)
                 session.export.animation().zip()
         """
+        cache_dir = _disk_.output(cache_dir)
         return App(name, True, cache_dir)
 
     @staticmethod
@@ -131,6 +133,7 @@ class App:
                 app = App.load("drape")
                 print(app.asset.list())
         """
+        cache_dir = _disk_.output(cache_dir)
         return App(name, False, cache_dir)
 
     @staticmethod
@@ -414,6 +417,7 @@ class App:
             renew (bool): If True, discard any saved state and start fresh. If False, load saved state when available.
             cache_dir (str): The directory used to store cached files. If empty, defaults to ``<tree root>/cache/ppf-cts`` for a tree that keeps its own state (Windows, and any packaged distribution), and to ``~/.cache/ppf-cts`` for a developer checkout elsewhere.
         """
+        cache_dir = _disk_.output(cache_dir)
         self._extra = Extra()
         self._name = name
         # Keep `App.get_data_dirpath` patchable from tests (the CBOR
@@ -430,19 +434,22 @@ class App:
             self._cache_dir = cache_dir
         else:
             self._cache_dir = _rust.default_cache_dir(
-                os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+                os.path.dirname(os.path.dirname(_disk_.realpath(__file__)))
             )
-        if not os.path.exists(self._cache_dir):
-            os.makedirs(self._cache_dir)
+        # A packaged distribution keeps both inside itself, whatever was passed.
+        confine(self._root, "the app folder")
+        confine(self._cache_dir, "the cache directory")
+        # Several sessions may start at once against a fresh cache.
+        _disk_.makedirs(self._cache_dir, exist_ok=True)
 
-        if os.path.exists(self._path) and not renew:
+        if _disk_.exists(self._path) and not renew:
             from . import _cbor_bridge_ as _cbor
 
             (self._asset, self._scene, self._mesh, self._session, self._plot) = (
                 _cbor.load_pickle_payload(self._path, _cbor.KIND_APP_STATE)
             )
         else:
-            os.makedirs(self._root, exist_ok=True)
+            _disk_.makedirs(self._root, exist_ok=True)
             self._plot = PlotManager()
             self._session = SessionManager(
                 self._name, self._root, proj_root, data_dirpath
@@ -656,7 +663,7 @@ class App:
             (self.asset, self._scene, self._mesh, self._session, self._plot),
         )
         payload = self._to_cbor_dict(pickled)
-        with open(self._path, "wb") as f:
+        with _disk_.open(self._path, "wb") as f:
             f.write(_cbor.dumps_envelope(_cbor.KIND_APP_STATE, payload))
         return self
 

@@ -19,16 +19,19 @@ Everything is re-exported from ``_session_.py`` for backward compatibility.
 """
 
 import os
-import shutil
 import subprocess
 import time
+
 from typing import TYPE_CHECKING, Optional
 
 import numpy as np
+
 from tqdm.auto import tqdm
 
-from . import _rust  # type: ignore[attr-defined]
-
+from . import (
+    _disk_,
+    _rust,  # type: ignore[attr-defined]
+)
 from ._parse_ import CppRustDocStringParser
 from ._utils_ import Utils, get_export_base_path
 
@@ -116,7 +119,7 @@ class Zippable:
             # itself stays Python (stdlib zip writer).
             path = _rust.prepare_zip_target(self._dirpath)
             print(f"zipping to {path}")
-            shutil.make_archive(self._dirpath, "zip", self._dirpath)
+            _disk_.make_archive(self._dirpath, "zip", self._dirpath)
             print("done")
 
 
@@ -213,6 +216,7 @@ class SessionExport:
                 session.start(blocking=True)
                 session.export.animation().zip()
         """
+        path = _disk_.output(path)
         if options is None:
             options = {}
         options = self._fixed_session.update_options(options)
@@ -246,7 +250,7 @@ class SessionExport:
                         "Please ensure the simulation ran successfully and generated output frames."
                     )
                     return Zippable(
-                        path if os.path.exists(path) else self._fixed_session.info.path
+                        path if _disk_.exists(path) else self._fixed_session.info.path
                     )
             else:
                 print("No animation frames available to export.")
@@ -254,17 +258,17 @@ class SessionExport:
                     "Please run the simulation first using session.start() to generate frames."
                 )
                 return Zippable(
-                    path if os.path.exists(path) else self._fixed_session.info.path
+                    path if _disk_.exists(path) else self._fixed_session.info.path
                 )
 
         # Only print export message in CI mode
         if ci_name is not None:
             print(f"Exporting animation to {path}")
-        if os.path.exists(path):
+        if _disk_.exists(path):
             if clear:
-                shutil.rmtree(path)
+                _disk_.rmtree(path)
         else:
-            os.makedirs(path)
+            _disk_.makedirs(path)
 
         for i in tqdm(range(latest_frame), desc="export"):
             self.frame(
@@ -280,14 +284,14 @@ class SessionExport:
         # one, Pillow writes them as an animated frame.webp, which a notebook
         # shows inline as well. Nothing is bundled for this: the
         # distributions ship no ffmpeg.
-        png_files = [f for f in os.listdir(path) if f.endswith(".png")]
+        png_files = [f for f in _disk_.listdir(path) if f.endswith(".png")]
         frame_pngs = [
             os.path.join(path, f"frame_{i}.{ext}.png")
             for i in range(latest_frame)
-            if os.path.isfile(os.path.join(path, f"frame_{i}.{ext}.png"))
+            if _disk_.isfile(os.path.join(path, f"frame_{i}.{ext}.png"))
         ]
         movie = None
-        ffmpeg_path = shutil.which("ffmpeg")
+        ffmpeg_path = _disk_.which("ffmpeg")
         if ffmpeg_path is not None and png_files:
             vid_name = "frame.mp4"
             command = _rust.ffmpeg_video_command(ffmpeg_path, ext, vid_name)
@@ -297,7 +301,7 @@ class SessionExport:
             movie = os.path.join(path, "frame.webp")
             _write_animated_webp(frame_pngs, movie, fps=60)
 
-        if movie is not None and os.path.isfile(movie):
+        if movie is not None and _disk_.isfile(movie):
             if Utils.in_jupyter_notebook():
                 from IPython.display import Image, Video, display
 
@@ -308,7 +312,7 @@ class SessionExport:
 
             if ci_name is not None:
                 for file in png_files:
-                    os.remove(os.path.join(path, file))
+                    _disk_.remove(os.path.join(path, file))
 
         return Zippable(path)
 
@@ -341,6 +345,7 @@ class SessionExport:
 
                 session.export.frame("latest.obj")
         """
+        path = _disk_.output(path)
 
         if options is None:
             options = {}
@@ -420,7 +425,7 @@ def _harvest_log_docstrings(proj_root: str) -> dict:
     ]
     merged: dict = {}
     for r in roots:
-        if not os.path.isdir(r):
+        if not _disk_.isdir(r):
             continue
         merged.update(CppRustDocStringParser.get_logging_docstrings(r))
     return merged

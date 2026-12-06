@@ -711,7 +711,7 @@ pub fn dump_on_breakdown<D: Device>(
     let mut manifest: Vec<String> = Vec::new();
     let mut put = |name: &str, kind: &str, bytes: Vec<u8>, len: usize| {
         let path = format!("{dir}/mg_{name}.bin");
-        std::fs::write(&path, &bytes).unwrap_or_else(|e| panic!("mg dump: {path}: {e}"));
+        ppf_cts_disk::write(&path, &bytes).unwrap_or_else(|e| panic!("mg dump: {path}: {e}"));
         manifest.push(format!("\"{name}\": {{\"type\": \"{kind}\", \"len\": {len}}}"));
     };
     fn read_f32<D: Device>(device: &mut D, handle: Handle, len: usize) -> FatalResult<Vec<u8>> {
@@ -759,7 +759,7 @@ pub fn dump_on_breakdown<D: Device>(
         state.levels.len(),
         manifest.join(", ")
     );
-    let mut f = std::fs::File::create(format!("{dir}/mg_manifest.json")).expect("mg manifest");
+    let mut f = ppf_cts_disk::File::create(format!("{dir}/mg_manifest.json")).expect("mg manifest");
     f.write_all(body.as_bytes()).expect("mg manifest");
     eprintln!("[mg dump] wrote the multigrid's arrays to {dir}");
     Ok(())

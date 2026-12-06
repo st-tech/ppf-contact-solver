@@ -70,6 +70,7 @@ def _resolve_pin(group, vertex_group_identifier: str):
 
 
 from ._helpers import check_vec3_validation as _check_vec3
+from ._helpers import refuse_cancelled as _refuse_cancelled
 
 
 # ---------------------------------------------------------------------------
@@ -1770,6 +1771,78 @@ def set_bend_reference_shape_key_mix(
     }
 
 
+_REST_SHAPE_SOURCES = ("INITIAL", "SHAPE_KEY_MIX")
+
+
+@group_handler
+def set_rest_shape_source(
+    group_uuid: str,
+    object_name: str,
+    source: str,
+):
+    """Choose where one assigned object's elastic rest shape comes from.
+
+    "INITIAL" (the default): the object rests in the shape it starts the
+    simulation in.
+
+    "SHAPE_KEY_MIX": the object rests in its own shape-key mix as Blender
+    plays it, before modifiers: the reference key plus every unmuted key's
+    Value times its offset, weighted by the key's vertex group. When the
+    keys' Values are animated (keyframes, drivers or NLA), the scene build
+    samples the mix at every solve frame and the solver moves the rest shape
+    through the samples, so the object stays fully dynamic, needs no pin and
+    settles toward the mix as it changes: a garment whose shape key shortens
+    it gets shorter. Stretch follows the mix; the bending rest angle does
+    not (set it with set_bend_reference_shape_key_mix).
+
+    In a SOLID group the mix moves the object's surface, and the scene
+    build carries it onto the tetrahedra, interior included: the affine part
+    of the motion exactly, the rest smoothly (a harmonic extension).
+
+    The scene build refuses an animated rest shape in a group other than a
+    SHELL or SOLID group, beside a strain limit (SHELL) or plasticity in the
+    same group, and
+    beside a keyframed shrink or plasticity anywhere in the scene, since each
+    of those rewrites or bounds the same rest shape. Absolute shape keys
+    (Relative off) are refused here.
+
+    Args:
+        group_uuid: UUID of the group
+        object_name: Name of the assigned mesh object
+        source: "INITIAL" or "SHAPE_KEY_MIX"
+    """
+    from ...core.utils import validate_bend_shape_key_mix
+
+    if source not in _REST_SHAPE_SOURCES:
+        raise MCPError(
+            f"source must be one of {list(_REST_SHAPE_SOURCES)}, got {source!r}"
+        )
+    group, assigned, obj_uuid = _resolve_assigned(group_uuid, object_name)
+    if source == "SHAPE_KEY_MIX":
+        if group.object_type not in ("SHELL", "SOLID"):
+            raise MCPError(
+                f"Group {group_uuid} is a {group.object_type} group; a "
+                "shape-key rest shape applies to SHELL and SOLID groups"
+            )
+        ok, message = validate_bend_shape_key_mix(
+            bpy.data.objects.get(object_name)
+        )
+        if not ok:
+            raise MCPError(message)
+    assigned.rest_shape_source = source
+    return {
+        "message": (
+            f"Rest shape of '{object_name}' now comes from "
+            + ("its shape-key mix" if source == "SHAPE_KEY_MIX"
+               else "its starting pose")
+        ),
+        "group_uuid": group_uuid,
+        "object_name": object_name,
+        "object_uuid": obj_uuid,
+        "rest_shape_source": source,
+    }
+
+
 # ---------------------------------------------------------------------------
 # Velocity keyframes (initial velocity driven by keyframed vectors)
 # ---------------------------------------------------------------------------
@@ -2065,16 +2138,25 @@ def set_velocity_keyframe(
 def list_velocity_keyframes(group_uuid: str, object_name: str):
     """List velocity keyframes for an assigned object.
 
+    Each keyframe carries every setting set_velocity_keyframe writes, under
+    the name that tool takes it by: the frame, the translational direction
+    and speed, the angular axis, speed and custom axis, and the two switches
+    enable_translational and enable_angular. angular_axis is the identifier
+    stored, whichever spelling set it.
+
     Args:
         group_uuid: UUID of group
         object_name: Name of the assigned object
     """
+    from ..rna_bindings import written_values
+
     _, assigned, obj_uuid = _resolve_assigned(group_uuid, object_name)
     keyframes = [
         {
-            "frame": kf.frame,
-            "direction": list(kf.direction),
-            "speed": kf.speed,
+            # Every setting set_velocity_keyframe writes, under its name there,
+            # and the axis identifier it stores for an integer shorthand.
+            **written_values("set_velocity_keyframe", kf),
+            "angular_axis": kf.angular_axis,
         }
         for kf in assigned.velocity_keyframes
     ]
@@ -2323,7 +2405,8 @@ def capture_static_deformation(group_uuid: str, object_name: str):
 
     Press again any time the underlying animation changes (a new pose,
     edited action keyframes, a modifier swap). The recording does NOT
-    update on its own.
+    update on its own. Refused, with the reason, while a capture (static or
+    pin) or a bake is running; wait for it to finish.
 
     Args:
         group_uuid: UUID of STATIC group containing the object
@@ -2351,8 +2434,14 @@ def capture_static_deformation(group_uuid: str, object_name: str):
     group.assigned_objects_index = idx
 
     group_index = get_group_index_by_uuid(group_uuid)
-    bpy.ops.object.capture_static_deformation(
-        "EXEC_DEFAULT", group_index=group_index,
+    # The checks above pass on objects the operator still refuses.
+    _refuse_cancelled(
+        bpy.ops.object.capture_static_deformation(
+            "EXEC_DEFAULT", group_index=group_index,
+        ),
+        f"Capture Deformation did not start for '{object_name}': it has "
+        "no vertices, an empty frame range, or no UUID (a library-linked "
+        "object).",
     )
     return {
         "message": (
@@ -2473,7 +2562,8 @@ def capture_pin_deformation(group_uuid: str, vertex_group_identifier: str):
 
     Press again any time the underlying animation changes. The recording
     does NOT update on its own. Refuses to start if the pin already
-    carries manual Make-Keyframe vertex-co fcurves; clear those first.
+    carries manual Make-Keyframe vertex-co fcurves; clear those first, and
+    while a capture (static or pin) or a bake is running.
 
     Args:
         group_uuid: UUID of the SHELL/SOLID/ROD group containing the pin
@@ -2508,10 +2598,15 @@ def capture_pin_deformation(group_uuid: str, vertex_group_identifier: str):
 
     pin_index = _resolve_pin_index(group, pin_item)
     group_index = get_group_index_by_uuid(group_uuid)
-    bpy.ops.object.capture_pin_deformation(
-        "EXEC_DEFAULT",
-        group_index=group_index,
-        pin_index=pin_index,
+    _refuse_cancelled(
+        bpy.ops.object.capture_pin_deformation(
+            "EXEC_DEFAULT",
+            group_index=group_index,
+            pin_index=pin_index,
+        ),
+        f"Capture Deformation did not start for pin "
+        f"'{vertex_group_identifier}': it carries manual keyframes, which "
+        "delete_pin_keyframes clears, or it has nothing to record.",
     )
     return {
         "message": (
@@ -2810,26 +2905,26 @@ def remove_isolated_static_vertices():
         _delete_vertices,
         _static_isolated_offenders,
     )
+    from ...mesh_ops.cleaning_ops import edit_mode_refusal
+    from .mesh_cleaning import _object_mode
 
-    if bpy.context.mode != "OBJECT":
-        try:
-            bpy.ops.object.mode_set(mode="OBJECT")
-        except RuntimeError:
-            pass
+    with _object_mode():
+        offenders = _static_isolated_offenders(bpy.context)
+        if not offenders:
+            return {
+                "message": "No isolated vertices found on STATIC colliders",
+                "removed_total": 0,
+                "objects": [],
+            }
+        refusal = edit_mode_refusal(offenders)
+        if refusal:
+            raise MCPError(refusal)
 
-    offenders = _static_isolated_offenders(bpy.context)
-    if not offenders:
-        return {
-            "message": "No isolated vertices found on STATIC colliders",
-            "removed_total": 0,
-            "objects": [],
-        }
-
-    results, total = [], 0
-    for obj, indices in offenders.items():
-        removed = _delete_vertices(obj, indices)
-        total += removed
-        results.append({"object_name": obj.name, "removed": removed})
+        results, total = [], 0
+        for obj, indices in offenders.items():
+            removed = _delete_vertices(obj, indices)
+            total += removed
+            results.append({"object_name": obj.name, "removed": removed})
 
     from ...core.client import communicator as com
 
@@ -2946,7 +3041,12 @@ def recapture_all_deformations():
             "Re-capture applies to deforming STATIC colliders and animated "
             "pins in active groups."
         )
-    bpy.ops.solver.recapture_all_deformations()
+    _refuse_cancelled(
+        bpy.ops.solver.recapture_all_deformations(),
+        "Re-capture All Deformations did not start: nothing it found could "
+        "be recorded (a STATIC object with no vertices, an empty frame "
+        "range or no UUID, or a pin carrying manual keyframes).",
+    )
     return {
         "message": (
             "Started Re-capture All Deformations. The captures run in the "
@@ -2974,3 +3074,56 @@ def clear_all_deformations():
         )
     bpy.ops.solver.clear_all_deformations()
     return {"message": "Cleared every captured deformation cache in the scene"}
+
+
+@mcp_handler
+def set_pin_animation(
+    group_uuid: str,
+    vertex_group_identifier: str,
+    positions: list[list[list[float]]],
+):
+    """Drive a mesh pin through a per-frame sequence of vertex positions.
+
+    Writes the same cache capture_pin_deformation records for a mesh that a
+    deformer moves, from positions given here: no deformer is needed and the
+    write is complete when the call returns. The pinned vertices follow the
+    sequence and the rest of the mesh is simulated. The pin gets its embedded
+    move operation, as a capture gives it; get_pin_deformation_status then
+    reports the frame count, and clear_pin_deformation removes it. This is
+    the Python API's Pin.set_animation.
+
+    Refused for a pin on anything but a mesh, in a STATIC group, carrying a
+    torque, or carrying manual vertex keyframes (delete_pin_keyframes), and
+    for positions of the wrong shape, with fewer than two frames, or holding
+    a non-finite value.
+
+    Args:
+        group_uuid: UUID of the group containing the pin
+        vertex_group_identifier: Pin id in 'object::vertex_group' form
+        positions: One entry per frame, row k being the pose k frames after
+            the solve's starting frame (row 0 is the mesh as it is now); each
+            entry holds [x, y, z] for EVERY vertex of the mesh, in the mesh's
+            own coordinates, where mesh.vertices[i].co lives
+    """
+    from ...ui.dynamics.pin_capture_ops import write_pin_animation
+
+    group = get_active_group_by_uuid_helper(group_uuid)
+    pin_item, _obj_uuid, vg_name = _resolve_pin(group, vertex_group_identifier)
+    object_name = _parse_pin_identifier(vertex_group_identifier)[0]
+    try:
+        frames = write_pin_animation(
+            group,
+            pin_item,
+            bpy.data.objects.get(object_name),
+            vg_name,
+            positions,
+            object_name=object_name,
+        )
+    except ValueError as exc:
+        raise MCPError(str(exc)) from None
+    return {
+        "message": f"Wrote {frames} frames of animation for pin '{vertex_group_identifier}'",
+        "group_uuid": group_uuid,
+        "vertex_group_identifier": vertex_group_identifier,
+        "frame_count": frames,
+    }

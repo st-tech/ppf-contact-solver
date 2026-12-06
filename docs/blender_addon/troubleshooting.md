@@ -654,12 +654,20 @@ with an assigned object differs from the ID the object itself carries.
 as it is. Select the object in its group, click **Remove Object**, and add it
 again with **Add Selected Objects**, which stores the object's current ID.
 
-### "Project name out of sync: UI='...' but active session='...'"
+### "Project '...' is still busy (...). Wait for it to finish, or Abort it, before switching to '...'"
 
-The session takes the project name when you press **Connect**. The name
-shown in **Project Name** was changed afterward, for example by an MCP call.
-**Transfer**, **Run**, **Resume** and **Update Params on Remote** refuse until
-the two match. Press **Disconnect**, then **Connect**.
+**Project Name** was changed while the connected project still had a build,
+run, transfer or fetch in flight. Renaming a project while connected switches
+the connection to the new name, but not while the old project is working,
+since leaving it would orphan that work; the panel reads *Still on project
+'...': the next Transfer or Run switches* meanwhile. Wait for the work to finish, or
+click **Abort**, then click the action again: it switches first.
+
+### "Switched to project '...', but the server has not answered for it yet"
+
+The connection switched to the renamed project, and the server did not report
+the new project's status within ten seconds, so the action did not run yet.
+Click it again in a moment.
 
 ### "Object '...' has N isolated vertex(es)" (the message says "isolated vert")
 

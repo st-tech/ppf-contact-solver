@@ -53,6 +53,9 @@ name: All Examples
 on:
   workflow_dispatch:
     inputs:
+      # The heavy runs, every example to completion, stay on the L40S
+      # (g6e.2xlarge) in ap-northeast-1; the lighter CI defaults to the T4
+      # in us-east-2.
       instance_type:
         description: 'EC2 instance type'
         required: true
@@ -61,6 +64,7 @@ on:
         options:
           - g6.2xlarge
           - g6e.2xlarge
+          - g4dn.2xlarge
       region:
         description: 'AWS Region'
         required: true
@@ -73,20 +77,46 @@ on:
           - ap-northeast-3
           - ap-northeast-2
 
+env:
+  # Reserves, launches on and releases the EC2 capacity of the run.
+  CAPACITY_PY: .github/workflows/scripts/aws/capacity.py
+
+permissions:
+  contents: read
+
 jobs:
+  # Every EC2 instance this workflow launches, reserved before any job runs
+  # (capacity.yml; scripts/aws/capacity.py describes the plan).
+  capacity:
+    name: Reserve EC2 capacity
+    uses: ./.github/workflows/capacity.yml
+    permissions:
+      id-token: write
+      contents: read
+    secrets: inherit
+    with:
+      region: ${{ inputs.region }}
+      inputs: ${{ toJSON(inputs) }}
+      plan: |
+        # key  type  platform  count  [conditions]
 """
+    for idx in range(1, len(examples_chunks) + 1):
+        workflow += f"        run-batch-{idx}  $instance_type  linux  1\n"
+    workflow += "\n"
 
     for idx, chunk in enumerate(examples_chunks, 1):
         examples_list = " ".join(chunk)
 
         workflow += f"""  run-batch-{idx}:
     name: Run Batch {idx}
+    needs: capacity
     runs-on: ubuntu-latest
     permissions:
       id-token: write
       contents: read
 
     env:
+      CAPACITY: ${{{{ needs.capacity.outputs.CAPACITY }}}}
       AWS_REGION: ${{{{ github.event.inputs.region }}}}
       INSTANCE_TYPE: ${{{{ github.event.inputs.instance_type }}}}
       BRANCH: ${{{{ github.ref_name }}}}
@@ -230,6 +260,12 @@ jobs:
           SSH_PUBKEY=$(cat /tmp/ec2key.pub)
           cat > /tmp/user-data.sh << EOF
           #!/bin/bash
+          # The six-hour self-destruct: launched with
+          # --instance-initiated-shutdown-behavior terminate, so this ends the
+          # instance even when no cleanup of its run ever reached it (a run
+          # cancelled mid-launch once left two running for weeks). Past every
+          # job timeout, with margin.
+          shutdown -h +360 "CI self-destruct: this instance outlived its workflow"
           set -x
           exec > >(tee /var/log/user-data.log) 2>&1
 
@@ -271,16 +307,8 @@ jobs:
           # Base64 encode for AWS
           USER_DATA=$(base64 -w 0 /tmp/user-data.sh)
 
-          # A subnet pins the availability zone, and a zone may not offer this
-          # instance type at all or may have no capacity for it right now, while
-          # another zone in the same VPC would take it. Try each subnet in turn, and
-          # report every refusal if none launches.
-          INSTANCE_ID=""
-          for SUBNET in ${{{{ steps.setup.outputs.SUBNET_IDS }}}}; do
-            if INSTANCE_ID=$(aws ec2 run-instances \\
+          INSTANCE_ID=$(python3 "$CAPACITY_PY" launch run-batch-{idx} "${{{{ steps.setup.outputs.SUBNET_IDS }}}}" -- \\
               --image-id "${{{{ steps.setup.outputs.AMI_ID }}}}" \\
-              --instance-type "$INSTANCE_TYPE" \\
-              --subnet-id "$SUBNET" \\
               --security-group-ids "${{{{ steps.setup.outputs.SG_ID }}}}" \\
               --associate-public-ip-address \\
               --user-data "$USER_DATA" \\
@@ -301,19 +329,7 @@ jobs:
                   {{Key=Purpose,Value=GPURunner}},\\
                   {{Key=Batch,Value={idx}}}\\
                 ]" \\
-              --instance-initiated-shutdown-behavior terminate \\
-              --query 'Instances[0].InstanceId' \\
-              --region "$AWS_REGION" \\
-              --output text 2>/tmp/run-instances.err); then
-              break
-            fi
-            cat /tmp/run-instances.err
-            INSTANCE_ID=""
-          done
-          if [ -z "$INSTANCE_ID" ]; then
-            echo "ERROR: no subnet in the VPC could launch the instance in $AWS_REGION"
-            exit 1
-          fi
+              --instance-initiated-shutdown-behavior terminate) || exit 1
 
           echo "INSTANCE_ID=$INSTANCE_ID" >> $GITHUB_OUTPUT
           echo "$INSTANCE_ID" > /tmp/instance_id.txt
@@ -471,15 +487,14 @@ jobs:
           echo "Running cargo build --release..."
           cargo build --release
 
-          # Build the Rust ppf-cts-server (workspace member). The
-          # line above only builds the root `ppf-contact-solver`
-          # package; ppf-cts-server is a separate workspace member.
-          # The Blender addon launcher
+          # The workspace build above already made ppf-cts-server: it is a
+          # default member (Cargo.toml `default-members`), and this is the
+          # build every shipped artifact uses. A separate `-p ppf-cts-server`
+          # build recompiled the dependencies under the server's own feature
+          # set, about 30 s, and left a server built differently from the one
+          # users get. The Blender addon launcher
           # (blender_addon/core/connection.py) looks for it under
-          # target/release/ when USE_RUST_SERVER=1 is set, so
-          # build it now and smoke-check --help.
-          echo "Running cargo build --release -p ppf-cts-server..."
-          cargo build --release -p ppf-cts-server
+          # target/release/ when USE_RUST_SERVER=1 is set; check it is there.
           if [ ! -f target/release/ppf-cts-server ]; then
             echo "ERROR: target/release/ppf-cts-server not found after build"
             exit 1
@@ -691,6 +706,23 @@ jobs:
 
 """
 
+    batches = ", ".join(f"run-batch-{idx}" for idx in range(1, len(examples_chunks) + 1))
+    workflow += f"""
+  # After every job that launches, however the run went (passed, failed or
+  # cancelled): cancel any reservation still open, then confirm none is.
+  capacity-release:
+    name: Release EC2 capacity
+    needs: [capacity, {batches}]
+    if: ${{{{ always() }}}}
+    uses: ./.github/workflows/capacity.yml
+    permissions:
+      id-token: write
+      contents: read
+    secrets: inherit
+    with:
+      region: ${{{{ inputs.region }}}}
+      release: true
+"""
     return workflow
 
 

@@ -30,6 +30,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import threading
 import time
 import traceback
 from dataclasses import asdict, dataclass, field
@@ -649,6 +650,210 @@ def _shutdown_server(proc: subprocess.Popen, *, timeout: float = 5.0) -> None:
                     pass
 
 
+# How long a stray process gets to end on SIGTERM before it is killed.
+_STRAY_GRACE_S = 3.0
+
+# The variables the rig points under a worker, and so the only ones whose
+# value ties a process to it: any other variable may name the worker without
+# the rig having started the process (PWD or OLDPWD of a shell someone opened
+# in a kept worker directory, and whatever that shell runs).
+_RIG_ROOT_VARS = frozenset({b"PPF_CTS_DATA_ROOT", b"TMPDIR"})
+
+
+class _ProcessScanError(Exception):
+    """A process listing the teardown could not read, so it cannot tell what
+    the worker left running."""
+
+
+def _scan_output(argv: list[str], what: str, timeout: float) -> bytes:
+    """stdout of the process listing *argv*, or ``_ProcessScanError`` naming
+    *what* failed: it could not start, timed out, or exited non-zero."""
+    try:
+        done = subprocess.run(argv, capture_output=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        raise _ProcessScanError(f"{what} timed out after {timeout:g} s") from None
+    except (OSError, subprocess.SubprocessError) as e:
+        raise _ProcessScanError(f"{what} could not run: {e}") from None
+    if done.returncode != 0:
+        err = " ".join(done.stderr.decode(errors="replace").split())
+        raise _ProcessScanError(
+            f"{what} exited {done.returncode}: {err[:300] or '(no stderr)'}")
+    return done.stdout
+
+
+def _windows_command_lines() -> list[tuple[int, str]]:
+    """(pid, command line) of every process on a Windows host whose command
+    line this user can read, from one CIM query. Raises
+    ``_ProcessScanError`` when the query fails or answers something else."""
+    script = (
+        "[Console]::OutputEncoding = [Text.Encoding]::UTF8; "
+        "@(Get-CimInstance Win32_Process -Property ProcessId,CommandLine "
+        "| Where-Object { $_.CommandLine } "
+        "| Select-Object ProcessId,CommandLine) | ConvertTo-Json -Compress"
+    )
+    what = "the PowerShell process query"
+    out = _scan_output(
+        ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+        what, 60)
+    try:
+        rows = json.loads(out.decode("utf-8-sig") or "[]")
+        if isinstance(rows, dict):
+            rows = [rows]
+        return [(int(row["ProcessId"]), str(row["CommandLine"]).strip())
+                for row in rows]
+    except (ValueError, TypeError, KeyError) as e:
+        raise _ProcessScanError(
+            f"{what} answered something unreadable ({type(e).__name__}: {e}): "
+            f"{out[:200]!r}") from None
+
+
+def _ps_command_lines() -> list[tuple[int, str]]:
+    """(pid, command line) of every process, from ``ps`` (hosts with no
+    /proc, such as macOS). Raises ``_ProcessScanError`` when ``ps`` fails or
+    answers something else."""
+    what = "the ps process listing"
+    out = _scan_output(["ps", "-A", "-ww", "-o", "pid=,args="], what, 10)
+    rows = []
+    for line in out.decode(errors="replace").splitlines():
+        pid_text, _, args = line.strip().partition(" ")
+        if pid_text.isdigit():
+            rows.append((int(pid_text), args.strip()))
+    # The listing always holds this process, so one with no row at all was
+    # not read.
+    if not rows:
+        raise _ProcessScanError(
+            f"{what} answered no process: {out[:200]!r}")
+    return rows
+
+
+def _processes_under(directory: str) -> list[tuple[int, str]]:
+    """(pid, command line) of every process tied to *directory*: its command
+    line names a path under it, or (Linux) one of ``_RIG_ROOT_VARS`` in its
+    environment is a path under it.
+
+    The server starts its build worker and its solver launcher each in a
+    process group of their own, so that a server shutdown leaves a long run
+    alone, and both name the session they serve under the server's data root
+    on their command lines. The environment catches what a worker's server or
+    Blender started under some other directory: the server's data root
+    (``PPF_CTS_DATA_ROOT``) and Blender's temp root (``TMPDIR``) are both
+    under the worker, and every descendant inherits them. That path, not a
+    process's name, is what ties a process to the worker that started it;
+    another session's solver on the same host names a directory of its own.
+    """
+    marker = os.path.join(os.path.abspath(directory), "")
+    found = []
+    if os.path.isdir("/proc/self"):
+        needle = os.fsencode(marker)
+        for entry in os.listdir("/proc"):
+            if not entry.isdigit() or int(entry) == os.getpid():
+                continue
+            try:
+                with open(f"/proc/{entry}/cmdline", "rb") as f:
+                    cmdline = f.read()
+            except OSError:
+                continue
+            tied = needle in cmdline
+            if not tied:
+                try:
+                    with open(f"/proc/{entry}/environ", "rb") as f:
+                        environ = f.read()
+                except OSError:
+                    environ = b""
+                tied = any(
+                    key in _RIG_ROOT_VARS
+                    and (value + b"/").startswith(needle)
+                    for key, _, value in (
+                        item.partition(b"=") for item in environ.split(b"\0")
+                    )
+                )
+            if tied:
+                args = cmdline.replace(b"\0", b" ").decode(errors="replace")
+                found.append((int(entry), args.strip()))
+        return found
+    if os.name == "nt":
+        # Paths on Windows match without regard to case, and a command line
+        # may spell the same directory with either separator.
+        needle = marker.casefold()
+        return [
+            (pid, args) for pid, args in _windows_command_lines()
+            if pid != os.getpid()
+            and needle in args.replace("/", "\\").casefold()
+        ]
+    return [
+        (pid, args) for pid, args in _ps_command_lines()
+        if marker in args and pid != os.getpid()
+    ]
+
+
+def _stop_processes_under(directory: str) -> tuple[list[str], str | None]:
+    """Stop every process left running under *directory* and return their
+    command lines, with why the process listing could not be read when it
+    could not (``None`` when it was): what was left running past that point
+    is unknown and not stopped.
+
+    A process leading its own group is stopped with its group, which holds
+    whatever it started. SIGTERM first, SIGKILL for whatever is still there
+    after the grace period. Windows has neither groups nor a polite signal a
+    console process answers, so each process found is stopped at once with
+    the processes it started (``taskkill /F /T``): the server's own tree kill
+    reaches nothing once the server has exited, and its solver and build
+    worker outlive it.
+    """
+    if os.name == "nt":
+        try:
+            found = _processes_under(directory)
+        except _ProcessScanError as e:
+            return [], str(e)
+        if found:
+            pid_args = [a for pid, _ in found for a in ("/PID", str(pid))]
+            try:
+                subprocess.run(["taskkill", "/F", "/T", *pid_args],
+                               capture_output=True, timeout=30)
+            except (OSError, subprocess.SubprocessError):
+                pass
+        return [f"{pid} {args}" for pid, args in found], None
+    import signal
+    stopped: list[str] = []
+    own_group = os.getpgrp()
+    try:
+        for sig in (signal.SIGTERM, signal.SIGKILL):
+            found = _processes_under(directory)
+            if not found:
+                break
+            for pid, args in found:
+                if sig == signal.SIGTERM:
+                    stopped.append(f"{pid} {args}")
+                try:
+                    if os.getpgid(pid) == pid and pid != own_group:
+                        os.killpg(pid, sig)
+                    else:
+                        os.kill(pid, sig)
+                except (ProcessLookupError, PermissionError):
+                    pass
+            deadline = time.monotonic() + _STRAY_GRACE_S
+            while time.monotonic() < deadline and _processes_under(directory):
+                time.sleep(0.1)
+    except _ProcessScanError as e:
+        return stopped, str(e)
+    return stopped, None
+
+
+# A listing that could not be read is printed: stopping nothing in silence
+# reads exactly like a worker that left nothing running.
+def _report_stopped(label: str, stopped: list[str],
+                    scan_error: str | None = None) -> None:
+    if scan_error:
+        print(f"[orchestrator] {label}: the process listing failed, so "
+              f"processes left running may not have been stopped: "
+              f"{scan_error}", flush=True)
+    if stopped:
+        print(f"[orchestrator] {label}: stopped {len(stopped)} process(es) "
+              f"left running:", flush=True)
+        for line in stopped:
+            print(f"[orchestrator]   {' '.join(line.split())[:300]}", flush=True)
+
+
 def _read_text(path: str) -> str:
     if not os.path.exists(path):
         return ""
@@ -891,6 +1096,11 @@ def run_one(scenario_name: str, *, slot: int, run_root: str,
             import blender_harness as bh
             bh.shutdown(blender_proc)
         _shutdown_server(proc)
+        # The solver and the build worker are not in the server's group, so
+        # stopping the server leaves them; a solve that never ends would run
+        # on after the rig, writing its log.
+        _report_stopped(f"slot {slot:02d}",
+                        *_stop_processes_under(spec.workspace))
 
 
 # ---------------------------------------------------------------------------
@@ -1044,6 +1254,42 @@ def run_many(scenario_names: list[str], *,
     reads as a complete suite."""
     run_id = _new_run_id()
     run_root = _run_root(run_id)
+    # Every process a worker started is stopped when its scenario ends, in
+    # run_one. A worker the pool terminates, or a run stopped by Ctrl-C or
+    # SIGTERM, never reaches that, so the run's own directory is swept once
+    # more on the way out, whichever way it ends.
+    import signal
+
+    def _interrupt(signum, _frame):
+        raise KeyboardInterrupt(f"signal {signum}")
+
+    previous = None
+    if os.name != "nt" and threading.current_thread() is threading.main_thread():
+        previous = signal.signal(signal.SIGTERM, _interrupt)
+    try:
+        return _run_many(
+            run_id, run_root, scenario_names, backend=backend, python=python,
+            knobs=knobs, keep_on_fail=keep_on_fail, keep_all=keep_all,
+            timeout=timeout, parallel=parallel, repeat=repeat,
+            report_path=report_path, unrunnable=unrunnable,
+        )
+    finally:
+        _report_stopped("run", *_stop_processes_under(run_root))
+        if previous is not None:
+            signal.signal(signal.SIGTERM, previous)
+
+
+def _run_many(run_id: str, run_root: str, scenario_names: list[str], *,
+              backend: str,
+              python: str,
+              knobs: dict[str, str] | None,
+              keep_on_fail: bool,
+              keep_all: bool,
+              timeout: float,
+              parallel: int,
+              repeat: int,
+              report_path: str | None,
+              unrunnable: dict[str, str] | None) -> dict:
     unrunnable = dict(unrunnable or {})
     print(f"[orchestrator] run_id={run_id} root={run_root} "
           f"backend={backend} parallel={parallel} repeat={repeat} "
@@ -1389,14 +1635,36 @@ def _cli(argv: list[str]) -> int:
     return 0 if summary["failed"] == 0 else 1
 
 
-def select_shard(names: list[str], spec: str) -> list[str]:
-    """Return the ``I/N`` share of *names*: every N-th, starting at the I-th.
+# Recorded scenario durations, seconds, per platform: what select_shard
+# balances on. Regenerate from the rig reports of a passing run with
+# shard_weights.py; a stale or missing entry costs balance, never coverage.
+SHARD_WEIGHTS_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                  "shard_weights.json")
 
-    THE SPLIT IS BY INDEX IN THE REGISTRY'S ORDER, which is what ``--list``
-    prints and what every host sees identically, so N hosts given
-    ``0/N .. N-1/N`` partition the selection with no overlap and no gap;
-    CI runs one instance per shard. A malformed spec raises rather than
-    reading as "everything".
+
+def _shard_weights() -> dict[str, float]:
+    platform = "windows" if os.name == "nt" else "linux"
+    try:
+        with open(SHARD_WEIGHTS_PATH, encoding="utf-8") as f:
+            table = json.load(f).get(platform, {})
+    except (OSError, ValueError):
+        return {}
+    return {k: float(v) for k, v in table.items()}
+
+
+def select_shard(names: list[str], spec: str) -> list[str]:
+    """Return the ``I/N`` share of *names*, balanced by recorded duration.
+
+    Scenarios are dealt longest first, each to the shard with the least
+    recorded time so far (ties: the lowest shard index), and each share is
+    returned in the registry's order. Only the selection and the weights file
+    decide the split, both identical on every host, so N hosts given
+    ``0/N .. N-1/N`` still partition the selection with no overlap and no
+    gap; CI runs one instance per shard. Dealing by index instead (every N-th
+    name) left one shard minutes behind the rest, since a few scenarios take
+    minutes and most take seconds. A scenario with no recorded duration
+    weighs the median. A malformed spec raises rather than reading as
+    "everything".
     """
     try:
         index, count = (int(part) for part in spec.split("/", 1))
@@ -1404,11 +1672,23 @@ def select_shard(names: list[str], spec: str) -> list[str]:
         raise ValueError(f"expected I/N, got {spec!r}") from None
     if count < 1 or not 0 <= index < count:
         raise ValueError(f"{spec!r}: need 0 <= I < N and N >= 1")
-    share = [n for k, n in enumerate(names) if k % count == index]
+    weights = _shard_weights()
+    known = sorted(weights[n] for n in names if n in weights)
+    default = known[len(known) // 2] if known else 1.0
+    order = sorted(range(len(names)),
+                   key=lambda k: (-weights.get(names[k], default), k))
+    load = [0.0] * count
+    owner = [0] * len(names)
+    for k in order:
+        shard = min(range(count), key=lambda i: (load[i], i))
+        owner[k] = shard
+        load[shard] += weights.get(names[k], default)
+    share = [n for k, n in enumerate(names) if owner[k] == index]
     # On stderr: `runtests --list` prints the share on stdout, and a line
     # about the share is not a scenario name.
     print(f"[orchestrator] shard {index}/{count}: {len(share)} of "
-          f"{len(names)} scenarios", file=sys.stderr)
+          f"{len(names)} scenarios, ~{load[index] / 60:.1f} of "
+          f"{sum(load) / 60:.1f} recorded minutes", file=sys.stderr)
     return share
 
 

@@ -236,8 +236,8 @@ try:
         if s.solver.name == "RUNNING":
             saw_running = True
         # Accept READY/RESUMABLE without requiring saw_running first.
-        # The addon's stale-poll guard (starting_poll_guard) holds the
-        # state in STARTING for the first few polls after RunRequested,
+        # The addon's starting guard (starting_poll_guard) holds the
+        # state in STARTING until the start request is answered,
         # so any subsequent READY/RESUMABLE transition is from the
         # actual run finishing — for fast-finish solvers (sub-second
         # CUDA runs on simple pin scenes) the addon view jumps STARTING

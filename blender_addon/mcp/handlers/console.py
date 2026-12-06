@@ -35,3 +35,26 @@ def show_console():
     """Show console window."""
     services.show_console()
     return "Console window shown"
+
+
+@mcp_handler
+def set_console_max_lines(max_console_lines: int):
+    """Set how many lines the add-on console keeps, as Max Console Lines does.
+
+    The console drops its oldest lines past this count, so it bounds what
+    get_console_lines returns. A count outside the setting's own limits is
+    refused rather than clamped.
+
+    Args:
+        max_console_lines: Lines to keep, 8 to 10000.
+    """
+    import bpy  # pyright: ignore
+
+    from ...models.groups import get_addon_data
+
+    state = get_addon_data(bpy.context.scene).state
+    state.max_console_lines = max_console_lines
+    return {
+        "message": f"The console keeps {state.max_console_lines} lines",
+        "max_console_lines": int(state.max_console_lines),
+    }

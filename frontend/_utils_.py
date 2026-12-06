@@ -23,7 +23,10 @@ from typing import Optional
 
 import numpy as np
 
-from . import _rust  # type: ignore[attr-defined]
+from . import (
+    _disk_,
+    _rust,  # type: ignore[attr-defined]
+)
 
 
 def _as_c(arr, dtype):
@@ -53,7 +56,46 @@ def _tree_root() -> str:
 
 def get_cache_dir() -> str:
     """Get the ppf-cts cache directory."""
-    return _rust.get_cache_dir(_tree_root())
+    path = _rust.get_cache_dir(_tree_root())
+    confine(path, "the cache directory")
+    return path
+
+
+# THE ONE PLACE THE FRONTEND DECIDES A LOCATION OUTSIDE THE TREE IS ALLOWED.
+# A packaged tree (one carrying the marker ``datamodel::app::is_selfcontained``
+# reads) writes only inside itself; a developer checkout is unchanged. The
+# rules are the Rust resolver's, reached through ``_rust``, so the server, the
+# solver and this frontend cannot disagree about them.
+
+
+def is_packaged() -> bool:
+    """Whether this frontend runs from a packaged distribution."""
+    return _rust.is_selfcontained(_tree_root())
+
+
+def confine(path: str, what: str) -> str:
+    """*path*, refused with ``PermissionError`` when it lies outside a
+    packaged tree. Unchanged in a developer checkout."""
+    if not is_packaged():
+        return path
+    return _rust.confine_to_tree(_tree_root(), path, what)
+
+
+def apply_tree_env() -> None:
+    """Point every location a library of this process picks for itself inside
+    a packaged tree: the temporary directory, matplotlib's and numba's caches,
+    the XDG directories and the GPU caches the solvers this process starts
+    inherit. Run once, at the frontend's import, before any of those libraries
+    has read its variable. Nothing happens in a developer checkout."""
+    if not is_packaged():
+        return
+    import tempfile
+
+    for name, value in _rust.resolve_tree_env(_tree_root()):
+        os.environ[name] = value
+    # ``tempfile`` caches its directory on first use, which may already have
+    # happened in this interpreter.
+    tempfile.tempdir = os.environ["TMPDIR"]
 
 
 def fetch_asset(
@@ -82,7 +124,12 @@ def fetch_asset(
         RuntimeError: every attempt failed. The message names the URL,
             the attempt count, and the last error.
     """
-    tmp_path = dest_path + ".part"
+    dest_path = _disk_.output(dest_path)
+    # Named per process: two notebooks fetching the same asset at once (two
+    # kernels, or a suite running scenes side by side) would otherwise write
+    # one ``.part`` file together, and the replace below would publish the
+    # interleaved bytes of both.
+    tmp_path = f"{dest_path}.{os.getpid()}.part"
     last_error = None
     for attempt in range(attempts):
         try:
@@ -90,10 +137,10 @@ def fetch_asset(
                 urllib.request.urlopen(
                     url, timeout=timeout, context=ssl_context
                 ) as response,
-                open(tmp_path, "wb") as out_file,
+                _disk_.open(tmp_path, "wb") as out_file,
             ):
                 out_file.write(response.read())
-            os.replace(tmp_path, dest_path)
+            _disk_.replace(tmp_path, dest_path)
             return
         except urllib.error.HTTPError as e:
             if e.code < 500:
@@ -115,8 +162,8 @@ def fetch_asset(
             OSError,
         ) as e:
             last_error = e
-        if os.path.exists(tmp_path):
-            os.remove(tmp_path)
+        if _disk_.exists(tmp_path):
+            _disk_.remove(tmp_path)
         if attempt < attempts - 1:
             delay = base_delay * (2**attempt) + random.uniform(0, 0.5)
             print(

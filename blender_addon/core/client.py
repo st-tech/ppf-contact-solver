@@ -15,12 +15,14 @@
 
 import collections
 import os
+import struct
 
 import bpy  # pyright: ignore
 import numpy
 
 from ..models.console import console
 from ..models.groups import get_addon_data, iterate_active_object_groups
+from . import cache_files
 from .facade import communicator, engine
 from .pc2 import (
     append_pc2_frame,
@@ -43,11 +45,7 @@ from .pc2 import (
     read_pc2_n_verts,
     setup_mesh_cache_modifier,
 )
-from .status import (
-    CommunicatorInfo,
-    ConnectionInfo,
-    RemoteStatus,
-)
+from .status import RemoteStatus
 from .transform import inv_world_matrix, world_matrix
 
 
@@ -168,90 +166,99 @@ def _apply_post_snap_closure(context, world_by_uuid):
     surface embedding upstream) and the intra-object loose-edge stitches.
     The caller gates this on the global ``post_snap_exactly`` toggle.
     """
-    try:
-        import json
+    import json
 
-        # Snapshot so chained stitches read original (pre-move) targets.
-        snap = {uid: arr.copy() for uid, arr in world_by_uuid.items()}
+    # Snapshot so chained stitches read original (pre-move) targets.
+    snap = {uid: arr.copy() for uid, arr in world_by_uuid.items()}
 
-        # Cross-object stitches (snap/merge pairs, all supported type pairs).
-        state = get_addon_data(context.scene).state
-        for pair in state.merge_pairs:
-            if not pair.cross_stitch_json:
+    # Cross-object stitches (snap/merge pairs, all supported type pairs).
+    state = get_addon_data(context.scene).state
+    for pair in state.merge_pairs:
+        if not pair.cross_stitch_json:
+            continue
+        try:
+            data = json.loads(pair.cross_stitch_json)
+        except ValueError as e:
+            raise ValueError(
+                f"client: the stored stitch of merge pair {pair.object_a} <-> "
+                f"{pair.object_b} cannot be read ({e}); click Re-snap"
+            ) from e
+        if not isinstance(data, dict):
+            raise ValueError(
+                f"client: the stored stitch of merge pair {pair.object_a} <-> "
+                f"{pair.object_b} is not an object; click Re-snap"
+            )
+        src_uid = data.get("source_uuid")
+        tgt_uid = data.get("target_uuid")
+        if src_uid not in world_by_uuid or tgt_uid not in snap:
+            continue
+        src_arr = world_by_uuid[src_uid]
+        tgt = snap[tgt_uid]
+        n_src, n_tgt = len(src_arr), len(tgt)
+        if "ind" not in data or "w" not in data:
+            raise ValueError(
+                f"client: the stored stitch of merge pair {pair.object_a} <-> "
+                f"{pair.object_b} has no index or weight rows; click Re-snap"
+            )
+        for row, wt in zip(data["ind"], data["w"]):
+            # The snap-time JSON keeps the source as a single Blender
+            # vertex (the SOLID-source tet re-projection is solver-only),
+            # so this Blender-space closure snaps that source vertex onto
+            # the target barycentric point. New rows are 6-wide
+            # [s, s, s, t0, t1, t2] / [1, 0, 0, a, b, c] (target bary in
+            # slots 3..5); legacy rows are 4-wide [s, t0, t1, t2] /
+            # [1, a, b, c]. Accept both so pre-migration scenes still
+            # snap until they are re-snapped.
+            if len(row) >= 6 and len(wt) >= 6:
+                si = int(row[0])
+                t0, t1, t2 = int(row[3]), int(row[4]), int(row[5])
+                a, b, c = float(wt[3]), float(wt[4]), float(wt[5])
+            elif len(row) >= 4 and len(wt) >= 4:
+                si = int(row[0])
+                t0, t1, t2 = int(row[1]), int(row[2]), int(row[3])
+                a, b, c = float(wt[1]), float(wt[2]), float(wt[3])
+            else:
                 continue
-            try:
-                data = json.loads(pair.cross_stitch_json)
-            except Exception:
+            if si >= n_src or t0 >= n_tgt or t1 >= n_tgt or t2 >= n_tgt:
                 continue
-            src_uid = data.get("source_uuid")
-            tgt_uid = data.get("target_uuid")
-            if src_uid not in world_by_uuid or tgt_uid not in snap:
-                continue
-            src_arr = world_by_uuid[src_uid]
-            tgt = snap[tgt_uid]
-            n_src, n_tgt = len(src_arr), len(tgt)
-            for row, wt in zip(data.get("ind", []), data.get("w", [])):
-                # The snap-time JSON keeps the source as a single Blender
-                # vertex (the SOLID-source tet re-projection is solver-only),
-                # so this Blender-space closure snaps that source vertex onto
-                # the target barycentric point. New rows are 6-wide
-                # [s, s, s, t0, t1, t2] / [1, 0, 0, a, b, c] (target bary in
-                # slots 3..5); legacy rows are 4-wide [s, t0, t1, t2] /
-                # [1, a, b, c]. Accept both so pre-migration scenes still
-                # snap until they are re-snapped.
-                if len(row) >= 6 and len(wt) >= 6:
-                    si = int(row[0])
-                    t0, t1, t2 = int(row[3]), int(row[4]), int(row[5])
-                    a, b, c = float(wt[3]), float(wt[4]), float(wt[5])
-                elif len(row) >= 4 and len(wt) >= 4:
-                    si = int(row[0])
-                    t0, t1, t2 = int(row[1]), int(row[2]), int(row[3])
-                    a, b, c = float(wt[1]), float(wt[2]), float(wt[3])
-                else:
-                    continue
-                if si >= n_src or t0 >= n_tgt or t1 >= n_tgt or t2 >= n_tgt:
-                    continue
-                src_arr[si] = a * tgt[t0] + b * tgt[t1] + c * tgt[t2]
+            src_arr[si] = a * tgt[t0] + b * tgt[t1] + c * tgt[t2]
 
-        # Intra-object loose-edge stitches. Skip ROD: every rod edge is
-        # "loose", so averaging endpoints would corrupt the rod.
-        from .encoder import detect_stitch_edges
-        from .encoder.params import object_contact_lengths
-        from .uuid_registry import get_object_uuid, resolve_assigned
-        for group in iterate_active_object_groups(context.scene):
-            if group.object_type == "ROD":
+    # Intra-object loose-edge stitches. Skip ROD: every rod edge is
+    # "loose", so averaging endpoints would corrupt the rod.
+    from .encoder import detect_stitch_edges
+    from .encoder.params import object_contact_lengths
+    from .uuid_registry import get_object_uuid, resolve_assigned
+    for group in iterate_active_object_groups(context.scene):
+        if group.object_type == "ROD":
+            continue
+        for obj_ref in group.assigned_objects:
+            if not obj_ref.included:
                 continue
-            for obj_ref in group.assigned_objects:
-                if not obj_ref.included:
-                    continue
-                obj = resolve_assigned(obj_ref)
-                if not obj or obj.type != "MESH":
-                    continue
-                uid = get_object_uuid(obj)
-                if uid is None or uid not in world_by_uuid:
-                    continue
-                sd = detect_stitch_edges(obj.data)
-                if not sd:
-                    continue
-                # The object's own distances, since a stitch is closed
-                # against the gap the solver held THIS object to.
-                gap, offset = object_contact_lengths(group, obj_ref)
-                thr = 2 * gap + offset
-                arr = world_by_uuid[uid]
-                base = snap[uid]
-                Ind, _ = sd
-                v1 = numpy.asarray(Ind[:, 0], dtype=numpy.intp)
-                v2 = numpy.asarray(Ind[:, 1], dtype=numpy.intp)
-                ok = (v1 < len(arr)) & (v2 < len(arr))
-                v1, v2 = v1[ok], v2[ok]
-                close = numpy.linalg.norm(base[v1] - base[v2], axis=1) < thr
-                v1, v2 = v1[close], v2[close]
-                mid = 0.5 * (base[v1] + base[v2])
-                arr[v1] = mid
-                arr[v2] = mid
-
-    except Exception as e:
-        console.write(f"post-snap closure failed: {e}")
+            obj = resolve_assigned(obj_ref)
+            if not obj or obj.type != "MESH":
+                continue
+            uid = get_object_uuid(obj)
+            if uid is None or uid not in world_by_uuid:
+                continue
+            sd = detect_stitch_edges(obj.data)
+            if not sd:
+                continue
+            # The object's own distances, since a stitch is closed
+            # against the gap the solver held THIS object to.
+            gap, offset = object_contact_lengths(group, obj_ref)
+            thr = 2 * gap + offset
+            arr = world_by_uuid[uid]
+            base = snap[uid]
+            Ind, _ = sd
+            v1 = numpy.asarray(Ind[:, 0], dtype=numpy.intp)
+            v2 = numpy.asarray(Ind[:, 1], dtype=numpy.intp)
+            ok = (v1 < len(arr)) & (v2 < len(arr))
+            v1, v2 = v1[ok], v2[ok]
+            close = numpy.linalg.norm(base[v1] - base[v2], axis=1) < thr
+            v1, v2 = v1[close], v2[close]
+            mid = 0.5 * (base[v1] + base[v2])
+            arr[v1] = mid
+            arr[v2] = mid
 
 
 def _validate_curve_mapping(display_name, map_indices, vert, spline_meta):
@@ -430,9 +437,14 @@ def _append_leading_gap_frames(pc2_path, frame_idx, n_verts, obj, start_frame,
         hidden = display_only_modifier_names(obj, _group_type_of(obj))
         scene = bpy.context.scene
         saved_frame = scene.frame_current
+        # The scene is moved only when it is not already at the gap frame,
+        # which is where a live run's first frame usually finds it: setting
+        # the frame it is on evaluated the whole scene again, once per
+        # object, on the first frame of every run.
         try:
             for gap_i in range(frame_idx):
-                scene.frame_set(gap_i + start_frame)
+                if scene.frame_current != gap_i + start_frame:
+                    scene.frame_set(gap_i + start_frame)
                 co = eval_deform_local_positions(
                     obj, exclude_modifier_names=hidden,
                 )
@@ -511,17 +523,26 @@ def _write_mesh_frame_to_pc2(obj, map_vert, blender_frame, start_frame,
     # (e.g. the user edited the mesh and re-transferred), discard it and
     # start fresh — appending/overwriting against a stale header produces
     # a corrupt PC2 that MESH_CACHE silently ignores.
-    if os.path.exists(pc2_path):
+    file_present = os.path.exists(pc2_path)
+    if file_present:
         try:
             cached_n_verts = read_pc2_n_verts(pc2_path)
-        except Exception:
-            cached_n_verts = -1
+        except (OSError, struct.error) as e:
+            raise RuntimeError(
+                f"cannot read the PC2 header of {pc2_path}: {e}"
+            ) from e
         if cached_n_verts != n_verts:
             try:
+                cache_files.release(pc2_path)
                 os.remove(pc2_path)
-            except OSError:
-                pass
+            except OSError as e:
+                raise RuntimeError(
+                    f"cannot discard the PC2 cache {pc2_path}, recorded "
+                    f"with {cached_n_verts} vertices for a mesh of "
+                    f"{n_verts}: {e}"
+                ) from e
             clear_gap_tracking(key)
+            file_present = False
 
     # An existing file whose header reports 0 frames (header-only: an
     # interrupted write between create and the first append, a disk-full
@@ -529,12 +550,14 @@ def _write_mesh_frame_to_pc2(obj, map_vert, blender_frame, start_frame,
     # duplicate, so it cannot go through the fill_gap_frames path below.
     # Treat it like a missing file and re-run the create/gap-fill flow so
     # the appended real frame still lands at PC2 index ``frame_idx``.
-    file_present = os.path.exists(pc2_path)
     if file_present:
         try:
-            file_present = read_pc2_frame_count(pc2_path) >= 1
-        except Exception:
-            file_present = False
+            current_frame_count = read_pc2_frame_count(pc2_path)
+        except (OSError, struct.error) as e:
+            raise RuntimeError(
+                f"cannot read the PC2 header of {pc2_path}: {e}"
+            ) from e
+        file_present = current_frame_count >= 1
 
     if not file_present:
         # First frame to arrive (or a 0-frame file we discard): create
@@ -555,26 +578,17 @@ def _write_mesh_frame_to_pc2(obj, map_vert, blender_frame, start_frame,
             # Hair Curves play back through the same handler, which writes
             # the frame to a point attribute; the ContactSolverCache placed
             # here is the Geometry Nodes modifier that sets the positions
-            # from it. Same defensive try/except as the mesh bind below.
+            # from it.
             load_hair_cache(key)
             ensure_curve_handler()
-            try:
-                from .hair_curves import setup_cache_modifier
-                setup_cache_modifier(obj)
-            except Exception:
-                pass
+            from .hair_curves import setup_cache_modifier
+            setup_cache_modifier(obj)
         else:
-            # Defensive try/except: if ID-write is momentarily denied,
-            # the next PPF_OT_FramePump tick heals the modifier.
-            try:
-                setup_mesh_cache_modifier(
-                    obj, pc2_path, frame_start=float(start_frame),
-                    place_after_deformers=place_after_deformers,
-                )
-            except Exception:
-                pass
+            setup_mesh_cache_modifier(
+                obj, pc2_path, frame_start=float(start_frame),
+                place_after_deformers=place_after_deformers,
+            )
     else:
-        current_frame_count = read_pc2_frame_count(pc2_path)
         if frame_idx >= current_frame_count:
             if frame_idx > current_frame_count:
                 fill_gap_frames(
@@ -607,15 +621,27 @@ def _write_mesh_frame_to_pc2(obj, map_vert, blender_frame, start_frame,
 _BATCH_FRAMES_PER_TICK = 1
 
 
-def _get_curve_cv_count(obj):
-    """Return total CV count for a curve in Blender's modifier layout."""
-    total = 0
-    for spline in obj.data.splines:
-        if spline.type == "BEZIER":
-            total += 3 * len(spline.bezier_points)
-        else:
-            total += len(spline.points)
-    return total
+def _stamp_record_run(record, run: str) -> None:
+    """Stamp the scene's record of fetched frames with *run*, the run the
+    add-on knows its frames to be of, on the entry just recorded and, when the
+    record named another, on every entry.
+
+    The engine drops the record whenever an answer names a run other than
+    the one known, unless it is this add-on's own start (whose resume keeps
+    the frames below its checkpoint, the same frames in both runs) or a run
+    resumed from the one known (whose frames up to its start the record
+    keeps, stamped with the new run), so the record is of the run known
+    whenever it takes a frame. What a later
+    connection reads off the record (``Connected.saved_run_id``) is then the
+    run all of its frames are of.
+    """
+    if not record:
+        return
+    if record[0].run != run:
+        for item in record:
+            item.run = run
+    else:
+        record[len(record) - 1].run = run
 
 
 def _display_pins_by_uuid(display_pin_map, display_pin_frame, n):
@@ -649,10 +675,15 @@ def _display_pins_by_uuid(display_pin_map, display_pin_frame, n):
     return grouped
 
 
-def _apply_single_frame(context, n, vert, map_by_uuid, surface_map_by_uuid,
-                        target_objects, world_inv_by_uuid, start_frame,
-                        curve_fit_cache=None, *, display_pins_by_uuid):
+def _apply_single_frame_steps(context, n, vert, map_by_uuid, surface_map_by_uuid,
+                              target_objects, world_inv_by_uuid, start_frame,
+                              curve_fit_cache=None, *, display_pins_by_uuid):
     """Process one simulation frame: write vertex/CV data to PC2 files.
+
+    A generator. Everything read from Blender (matrices, the stitch
+    closure) is read before the first yield; after that it yields once per
+    object written, so the caller can hand the main thread back between
+    cache files. Its return value is the frame's Blender frame.
 
     Both mesh and curve objects are written to PC2 without calling
     frame_set() here — the caller has already done so for frame N when
@@ -672,7 +703,7 @@ def _apply_single_frame(context, n, vert, map_by_uuid, surface_map_by_uuid,
     # displays on Blender frame n + start_frame.
     blender_frame = n + start_frame
 
-    from .curve_rod import apply_fit_cached, build_fit_cache
+    from .curve_rod import apply_fit_cached, build_fit_cache, get_curve_cv_count
 
     # Phase 1: reconstruct every object's deformed positions for this frame,
     # carried in WORLD space so the post-snap closure can move stitched
@@ -777,6 +808,9 @@ def _apply_single_frame(context, n, vert, map_by_uuid, surface_map_by_uuid,
     if get_addon_data(context.scene).state.post_snap_exactly:
         _apply_post_snap_closure(context, world_by_uuid)
 
+    # Everything read from Blender is in hand; the caller may stop here.
+    yield
+
     # Phase 3: convert each object's world positions back to local, write PC2.
     for rec in records:
         obj = rec["obj"]
@@ -797,14 +831,16 @@ def _apply_single_frame(context, n, vert, map_by_uuid, surface_map_by_uuid,
                 vi_offset += n_sp_verts
             if all_cvs:
                 curve_cvs = numpy.concatenate(all_cvs, axis=0)
-                n_cvs = _get_curve_cv_count(obj)
+                n_cvs = get_curve_cv_count(obj)
                 _write_mesh_frame_to_pc2(obj, curve_cvs[:n_cvs], blender_frame,
                                          start_frame, n_verts_override=n_cvs)
+            yield
         else:
             map_vert = _apply_matrix_np(mat, rec["world"])
             _write_mesh_frame_to_pc2(obj, map_vert, blender_frame, start_frame,
                                      place_after_deformers=rec["after"],
                                      carry=rec["carry"])
+            yield
 
     return blender_frame
 
@@ -858,117 +894,182 @@ def heal_mesh_caches_if_stale():
       * vertex count mismatch between live mesh and PC2 → skip (the next
         fresh frame arrival will delete the stale PC2 and start over)
 
-    Runs from the main-thread timer where ID writes are permitted. Each
-    rebind is wrapped in try/except because certain Blender states briefly
-    deny ID writes — the next tick will retry. Fast early-out when
-    everything is already fine.
+    Runs from the main-thread timer where ID writes are permitted. A rebind
+    that fails is reported once and retried on the next tick. Fast early-out
+    when everything is already fine.
     """
-    try:
-        scene = bpy.context.scene
-        if scene is None:
-            return
-        from .uuid_registry import resolve_assigned
-        from ..models.groups import iterate_active_object_groups
-        from .encoder import resolve_start_frame_or_default
-        # Hoisted: this timer fires every 0.1s, so resolve the offset once
-        # per tick rather than once per object. Defaulted rather than raised:
-        # the timer can tick during addon register, and a bare raise here
-        # would be swallowed by the outer except and silently stop healing.
-        heal_frame_start = float(resolve_start_frame_or_default(scene))
-        for g in iterate_active_object_groups(scene):
-            for assigned in g.assigned_objects:
-                if not assigned.included:
-                    continue
-                obj = resolve_assigned(assigned)
-                if obj is not None and obj.type == "CURVES":
-                    _heal_hair_cache(obj)
-                    continue
-                if obj is None or obj.type != "MESH":
-                    continue
-                # Read-only key: this timer fires every 0.1s, and the
-                # side-effecting variant runs an O(N) duplicate scan per
-                # object (O(N^2) across the scene). An object that owns a
-                # cache already has a UUID, so an empty key means "no
-                # cache" and there is nothing to heal.
-                key = object_pc2_key_readonly(obj)
-                if not key:
-                    continue
-                pc2 = get_pc2_path(key)
-                if not os.path.exists(pc2):
-                    continue
-                # Decide whether the modifier needs (re)binding BEFORE
-                # touching the PC2 file. In steady state every modifier is
-                # already healthy, so this skips the per-object PC2 header
-                # read (1.6k file reads/tick on a large scene) that only
-                # exists to validate vertex count before a rebind.
-                mod = obj.modifiers.get("ContactSolverCache")
-                needs_setup = (
-                    mod is None
-                    or mod.cache_format != "PC2"
-                    or not mod.filepath
-                    # Starting Frame changed since this cache was bound. The
-                    # PC2 contents are offset-independent (index i is always
-                    # solver frame i), so the modifier's frame_start is the
-                    # only thing that has to move, and rebinding is what makes
-                    # an already-fetched animation follow the setting instead
-                    # of waiting for a re-fetch. Cheap float compare; the
-                    # header read below still only runs on a real rebind, and
-                    # setup stamps frame_start so this settles in one tick.
-                    or mod.frame_start != heal_frame_start
-                    # A cache bound before the visibility keying existed, or
-                    # whose keys the user deleted. Gated on a late start inside
-                    # the helper, so the common frame-1 scene never pays the
-                    # fcurve walk.
-                    or needs_cache_visibility_keys(obj, heal_frame_start)
-                    # The cache sits at whatever index it was BOUND at, and
-                    # a bind only happens when no PC2 exists yet, so a stack
-                    # that gains a deformer after a solve keeps the cache
-                    # above it and re-deforms the solver output on top of
-                    # itself. Nothing else re-places it: a re-run appends to
-                    # the PC2 already on disk instead of rebinding. Gated
-                    # on the stack holding more than the cache itself: a
-                    # lone cache has only one possible index, so the common
-                    # case pays no deformer scan.
-                    or (
-                        len(obj.modifiers) > 1
-                        and cache_placement_is_stale(
-                            obj, _needs_after_deformers(g.object_type, obj)
-                        )
+    scene = bpy.context.scene
+    if scene is None:
+        return
+    from .uuid_registry import resolve_assigned
+    from ..models.groups import iterate_active_object_groups
+    from .encoder import resolve_start_frame_or_default
+    # Hoisted: this timer fires every 0.1s, so resolve the offset once
+    # per tick rather than once per object. Defaulted rather than raised:
+    # the timer can tick during addon register, before a start frame exists.
+    heal_frame_start = float(resolve_start_frame_or_default(scene))
+    for g in iterate_active_object_groups(scene):
+        for assigned in g.assigned_objects:
+            if not assigned.included:
+                continue
+            obj = resolve_assigned(assigned)
+            if obj is not None and obj.type == "CURVES":
+                _heal_hair_cache(obj)
+                continue
+            if obj is None or obj.type != "MESH":
+                continue
+            # Read-only key: this timer fires every 0.1s, and the
+            # side-effecting variant runs an O(N) duplicate scan per
+            # object (O(N^2) across the scene). An object that owns a
+            # cache already has a UUID, so an empty key means "no
+            # cache" and there is nothing to heal.
+            key = object_pc2_key_readonly(obj)
+            if not key:
+                continue
+            pc2 = get_pc2_path(key)
+            if not os.path.exists(pc2):
+                continue
+            # Decide whether the modifier needs (re)binding BEFORE
+            # touching the PC2 file. In steady state every modifier is
+            # already healthy, so this skips the per-object PC2 header
+            # read (1.6k file reads/tick on a large scene) that only
+            # exists to validate vertex count before a rebind.
+            mod = obj.modifiers.get("ContactSolverCache")
+            needs_setup = (
+                mod is None
+                or mod.cache_format != "PC2"
+                or not mod.filepath
+                # Starting Frame changed since this cache was bound. The
+                # PC2 contents are offset-independent (index i is always
+                # solver frame i), so the modifier's frame_start is the
+                # only thing that has to move, and rebinding is what makes
+                # an already-fetched animation follow the setting instead
+                # of waiting for a re-fetch. Cheap float compare; the
+                # header read below still only runs on a real rebind, and
+                # setup stamps frame_start so this settles in one tick.
+                or mod.frame_start != heal_frame_start
+                # A cache bound before the visibility keying existed, or
+                # whose keys the user deleted. Gated on a late start inside
+                # the helper, so the common frame-1 scene never pays the
+                # fcurve walk.
+                or needs_cache_visibility_keys(obj, heal_frame_start)
+                # The cache sits at whatever index it was BOUND at, and
+                # a bind only happens when no PC2 exists yet, so a stack
+                # that gains a deformer after a solve keeps the cache
+                # above it and re-deforms the solver output on top of
+                # itself. Nothing else re-places it: a re-run appends to
+                # the PC2 already on disk instead of rebinding. Gated
+                # on the stack holding more than the cache itself: a
+                # lone cache has only one possible index, so the common
+                # case pays no deformer scan.
+                or (
+                    len(obj.modifiers) > 1
+                    and cache_placement_is_stale(
+                        obj, _needs_after_deformers(g.object_type, obj)
                     )
                 )
-                if not needs_setup:
+            )
+            if not needs_setup:
+                continue
+            try:
+                if read_pc2_n_verts(pc2) != len(obj.data.vertices):
                     continue
-                try:
-                    if read_pc2_n_verts(pc2) != len(obj.data.vertices):
-                        continue
-                except Exception as e:
-                    # Log once per (pc2, error-kind) so a broken file doesn't
-                    # spam the console on every heal tick.
-                    log_key = (pc2, type(e).__name__)
-                    if log_key not in _heal_logged:
-                        _heal_logged.add(log_key)
-                        from ..models.console import console
-                        console.write(
-                            f"[heal_mesh_caches] skipping {obj.name}: could "
-                            f"not read {pc2}: {e}"
-                        )
-                    continue
-                try:
-                    setup_mesh_cache_modifier(
-                        obj, pc2, frame_start=heal_frame_start,
-                        place_after_deformers=_needs_after_deformers(
-                            g.object_type, obj
-                        ),
+            except Exception as e:
+                # Log once per (pc2, error-kind) so a broken file doesn't
+                # spam the console on every heal tick.
+                log_key = (pc2, type(e).__name__)
+                if log_key not in _heal_logged:
+                    _heal_logged.add(log_key)
+                    console.write(
+                        f"[heal_mesh_caches] skipping {obj.name}: could "
+                        f"not read {pc2}: {e}"
                     )
-                except Exception:
-                    # ID-write may be briefly blocked; next tick retries.
-                    pass
-    except Exception:
-        pass
+                continue
+            try:
+                setup_mesh_cache_modifier(
+                    obj, pc2, frame_start=heal_frame_start,
+                    place_after_deformers=_needs_after_deformers(
+                        g.object_type, obj
+                    ),
+                )
+            except Exception as e:
+                # The next tick retries; the cause is reported once per
+                # (pc2, error-kind) like an unreadable file above.
+                log_key = (pc2, "bind", type(e).__name__)
+                if log_key not in _heal_logged:
+                    _heal_logged.add(log_key)
+                    console.write(
+                        f"[heal_mesh_caches] could not bind {obj.name} to "
+                        f"{pc2}: {e}"
+                    )
 
 
-def apply_animation():
+# How long one frame-pump tick may spend applying frames before it hands
+# the main thread back. Applying a frame writes one cache file per object
+# (two with statistics), and a scene of a hundred objects on a slow disk
+# takes over a second per frame; the pump ticks every 0.1 s, so this
+# leaves the interface about half of every tick.
+PUMP_BUDGET_S = 0.05
+
+# The apply a budgeted call left unfinished: its generator, and the
+# animation epoch it belongs to (a Clear or a new fetch ends that epoch,
+# and what is left of the apply with it).
+_suspended = None
+
+# Yielded by the apply while it waits on worker threads: there is nothing
+# for the main thread to do until they are done.
+_WAITING = object()
+
+
+def apply_animation(budget_s=None):
+    """Apply queued animation frames; see :func:`_apply_animation_steps`.
+
+    With no budget the call returns when the queue is drained, as every
+    caller but the frame pump wants. With ``budget_s`` it stops once that
+    much time has gone and keeps its place; the next call, budgeted or
+    not, goes on from there. The frame pump passes ``PUMP_BUDGET_S`` so
+    that applying frames never holds the interface for longer than that
+    plus one cache file.
+    """
+    import time
+    global _suspended
+    epoch = communicator.animation_epoch
+    steps = None
+    if _suspended is not None:
+        steps, begun = _suspended
+        _suspended = None
+        if begun != epoch:
+            # The animation it was writing was cleared or replaced.
+            steps.close()
+            steps = None
+    if steps is None:
+        steps = _apply_animation_steps()
+    deadline = None if budget_s is None else time.perf_counter() + budget_s
+    try:
+        for step in steps:
+            if step is _WAITING:
+                if deadline is None:
+                    cache_files.wait_read()
+                    continue
+                _suspended = (steps, epoch)
+                return
+            if deadline is not None and time.perf_counter() >= deadline:
+                _suspended = (steps, epoch)
+                return
+    finally:
+        communicator.set_applying(_suspended is not None)
+        if budget_s is None:
+            # Asked to finish in one call: nothing more is coming on this
+            # call's account, so the cache files are let go. The frame
+            # pump keeps them from tick to tick and lets go when it stops.
+            cache_files.release_all()
+
+
+def _apply_animation_steps():
     """Drain queued animation frames, writing vertex/CV data to PC2.
+
+    A generator: it yields after each cache file it writes, and
+    :func:`apply_animation` decides whether to go on.
 
     One call handles both live simulation (``total==0``) and batch fetch
     (``total>0``):
@@ -1019,8 +1120,10 @@ def apply_animation():
         # default). On subsequent calls we clamp non-decreasing so an
         # out-of-order chunk (lower max_blender_frame than a previous
         # call) cannot make the timeline go backward, which surfaced as
-        # ``advanced_first10: [3, 2, 4, ...]`` on macOS CI.
-        first_apply_in_run = len(state.fetched_frame) == 0
+        # ``advanced_first10: [3, 2, 4, ...]`` on macOS CI. A record of
+        # another project's frames reads as empty: the first fetch after a
+        # change of project is the first apply of that project's run.
+        first_apply_in_run = not state.convert_fetched_frames_to_list()
         applied_this_tick = 0
         any_per_frame = False
 
@@ -1036,7 +1139,7 @@ def apply_animation():
                 continue
 
             if statistics_manifest:
-                from .statistics_cache import install_manifest, write_frame_blob
+                from .statistics_cache import install_manifest, write_frame_blob_steps
 
                 manifest = install_manifest(statistics_manifest)
                 if not statistics_blobs:
@@ -1046,10 +1149,10 @@ def apply_animation():
                 # The vertex frame index bounds the statistics: each blob
                 # belongs to a frame already fetched, and the last one is the
                 # frame this iteration carries.
-                statistics_frames = [
-                    write_frame_blob(blob, manifest, max_solver_frame=n)
-                    for blob in statistics_blobs
-                ]
+                statistics_frames = []
+                for blob in statistics_blobs:
+                    statistics_frames.append((yield from write_frame_blob_steps(
+                        blob, manifest, max_solver_frame=n)))
                 statistics_frame = statistics_frames[-1]
                 if statistics_frame != n:
                     raise ValueError(
@@ -1147,7 +1250,7 @@ def apply_animation():
                             inv_world_matrix(t.obj), dtype=numpy.float64,
                         )
 
-            bf = _apply_single_frame(
+            bf = yield from _apply_single_frame_steps(
                 context, n, vert, map_by_uuid, surface_map_by_uuid,
                 target_objects, world_inv_by_uuid, start_frame,
                 curve_fit_cache=curve_fit_cache,
@@ -1157,6 +1260,7 @@ def apply_animation():
             )
             max_blender_frame = max(max_blender_frame, bf)
             state.add_fetched_frame(n)
+            _stamp_record_run(state.fetched_frame, engine.state.known_run_id)
             applied_this_tick += 1
             # Yield the main thread between batches during a Fetch All
             # so the progress bar can repaint. Live sim (total==0) keeps
@@ -1165,6 +1269,13 @@ def apply_animation():
                 break
 
         if max_blender_frame > 0:
+            # Moving the scene to the new frame has every Mesh Cache
+            # modifier read its file. They are read once beforehand on
+            # worker threads (cache_files says why), and the interface is
+            # free until that is done.
+            cache_files.read_ahead()
+            while cache_files.reading():
+                yield _WAITING
             context.scene.frame_start = start_frame
             # Track the latest fetched frame; first apply in a run
             # overwrites Blender's 250 default, later calls clamp
@@ -1204,10 +1315,16 @@ def apply_animation():
     except Exception as e:
         # Restore the playhead so the user isn't stranded on whatever
         # frame the per-frame scene.frame_set last set before the error.
+        restore_failure = ""
         try:
             context.scene.frame_set(original_frame)
-        except Exception:
-            pass
-        console.write(f"Error applying animation frame: {e}")
+        except Exception as restore_error:
+            restore_failure = (
+                f"; the playhead could not be restored to frame "
+                f"{original_frame}: {restore_error}"
+            )
+        console.write(f"Error applying animation frame: {e}{restore_failure}")
         from .events import FetchFailed
-        engine.dispatch(FetchFailed(reason=f"apply: {e}"))
+        engine.dispatch(FetchFailed(
+            reason=f"apply: {e}{restore_failure}",
+            fetch_id=engine.state.fetch_id))

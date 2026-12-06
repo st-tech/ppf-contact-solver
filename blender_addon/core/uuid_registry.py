@@ -456,7 +456,11 @@ def _on_depsgraph_update(scene, depsgraph):
     for update in depsgraph.updates:
         if not isinstance(update.id, bpy.types.Object):
             continue
-        obj = update.id
+        # An update carries the evaluated copy; the index above holds the
+        # objects of ``bpy.data``, so compare and write through the original.
+        # Compared as is, every moved or edited object looked like a copy of
+        # itself.
+        obj = update.id.original
         uid = obj.get(_OBJ_UUID_KEY)
         if not uid:
             continue

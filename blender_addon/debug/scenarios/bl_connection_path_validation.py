@@ -21,7 +21,8 @@
 #     False for a bad path and True for a clean one, for the backend types
 #     whose poll has no external-module dependency: the three natives.
 #   * the project name is held to a stricter rule (find_invalid_name_char):
-#     no spaces, special characters, or path separators. The same warning
+#     no spaces, special characters, path separators, and not "." or
+#     "..", which name the server's data root or its parent. The same warning
 #     line and poll gate apply.
 #   * core.utils.windows_path_too_long projects the deepest cache-file path
 #     the build writes under a Windows solver root and flags it when it
@@ -248,6 +249,12 @@ try:
     record("name_space", fin("my project") == " ", {"v": fin("my project")})
     record("name_ampersand", fin("proj&run") == "&", {"v": fin("proj&run")})
     record("name_slash_rejected", fin("a/b") == "/", {"v": fin("a/b")})
+    # "." and ".." are the data root and its parent on the server, not a
+    # project folder of their own: a Delete there removed every project.
+    record("name_dot_rejected", fin(".") == ".", {"v": fin(".")})
+    record("name_dotdot_rejected", fin(" .. ") == "..", {"v": fin(" .. ")})
+    record("name_dots_inside_kept", fin("a..b") is None and fin(".hidden") is None,
+           {"a..b": fin("a..b"), ".hidden": fin(".hidden")})
 
     # ---- project-name warning helper ----
     fl_name_bad = _FakeLayout()

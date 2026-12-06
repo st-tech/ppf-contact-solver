@@ -23,11 +23,8 @@ from . import (
     _swap_axes,
     _to_solver,
     check_frame_window,
-    frame_to_time,
     op_type_label,
-    resolve_solver_fps,
     resolve_start_frame,
-    resolve_time_scale,
 )
 from .pin import pin_vertex_indices
 
@@ -372,27 +369,40 @@ def detect_hanging_stitch_vertices(mesh, pinned=None):
         vertex.
     """
     pinned = set() if pinned is None else set(pinned)
-    verts_in_faces = set()
-    edges_in_faces = set()
-    for poly in mesh.polygons:
-        verts = poly.vertices
-        n = len(verts)
-        for i in range(n):
-            v1 = verts[i]
-            v2 = verts[(i + 1) % n]
-            verts_in_faces.add(v1)
-            edges_in_faces.add(tuple(sorted((v1, v2))))
+    n_edges = len(mesh.edges)
+    if n_edges == 0:
+        return []
+    # A polygon's corner i is loop ``loop_start + i``, and its side i runs
+    # from corner i to corner (i + 1) % loop_total, read here for every
+    # polygon at once.
+    n_polys = len(mesh.polygons)
+    starts = np.empty(n_polys, dtype=np.int32)
+    totals = np.empty(n_polys, dtype=np.int32)
+    mesh.polygons.foreach_get("loop_start", starts)
+    mesh.polygons.foreach_get("loop_total", totals)
+    loop_verts = np.empty(len(mesh.loops), dtype=np.int32)
+    mesh.loops.foreach_get("vertex_index", loop_verts)
+    starts = starts.astype(np.int64)
+    totals = totals.astype(np.int64)
+    poly_start = np.repeat(starts, totals)
+    poly_total = np.repeat(totals, totals)
+    corner = np.arange(len(poly_start), dtype=np.int64) - np.repeat(
+        np.cumsum(totals) - totals, totals,
+    )
+    v1 = loop_verts[poly_start + corner].astype(np.int64)
+    v2 = loop_verts[poly_start + (corner + 1) % poly_total].astype(np.int64)
+    # An unordered vertex pair as one integer: vertex indices are 32-bit,
+    # so (low << 32) | high is distinct for distinct pairs.
+    face_sides = (np.minimum(v1, v2) << 32) | np.maximum(v1, v2)
 
-    hanging = set()
-    for edge in mesh.edges:
-        v1, v2 = edge.vertices[0], edge.vertices[1]
-        if tuple(sorted((v1, v2))) in edges_in_faces:
-            continue
-        if v1 not in verts_in_faces and v1 not in pinned:
-            hanging.add(v1)
-        if v2 not in verts_in_faces and v2 not in pinned:
-            hanging.add(v2)
-    return sorted(hanging)
+    edge_verts = np.empty(n_edges * 2, dtype=np.int32)
+    mesh.edges.foreach_get("vertices", edge_verts)
+    edge_verts = edge_verts.astype(np.int64).reshape(n_edges, 2)
+    e1, e2 = edge_verts[:, 0], edge_verts[:, 1]
+    loose = ~np.isin((np.minimum(e1, e2) << 32) | np.maximum(e1, e2), face_sides)
+    ends = np.concatenate((e1[loose], e2[loose]))
+    ends = ends[~np.isin(ends, v1)]
+    return sorted({v for v in ends.tolist() if v not in pinned})
 
 
 def _group_pinned_vertex_indices(group, obj):
@@ -467,7 +477,8 @@ def detect_isolated_vertices(mesh, pinned=None):
 
 
 def _local_mesh_hash(obj):
-    """Compute a content hash of an object's local-space triangulated mesh.
+    """Compute a content hash of an object's local-space triangulated mesh,
+    returned with the arrays it hashes: ``(digest, vertices, tri, uv)``.
 
     Two non-linked duplicates with identical geometry (same vertices + the
     same loop-triangle tessellation in local space) AND the same UVs produce
@@ -483,10 +494,10 @@ def _local_mesh_hash(obj):
     materials, so collapsing them onto one canonical mesh would silently hand
     every one of them the first object's material directions.
     """
-    from ..numpy_mesh_utils import extract_mesh_to_numpy, loop_triangulate_mesh
+    from ..numpy_mesh_utils import loop_triangulate_mesh, mesh_vertex_positions
 
     mesh = obj.data
-    vertices, _ = extract_mesh_to_numpy(mesh)
+    vertices = mesh_vertex_positions(mesh)
     tri, uv = loop_triangulate_mesh(mesh)
     h = hashlib.sha256()
     h.update(vertices.tobytes())
@@ -495,7 +506,7 @@ def _local_mesh_hash(obj):
     # unchanged from before UV entered the key.
     if len(uv) > 0:
         h.update(np.ascontiguousarray(uv, dtype=np.float32).tobytes())
-    return h.hexdigest()
+    return h.hexdigest(), vertices, tri, uv
 
 
 def _encode_bend_reference_verts(group, assigned, source_obj, context):
@@ -653,6 +664,92 @@ def _encode_bend_reference_anim(group, assigned, source_obj, context, state):
         or not (np.array_equal(frames[k], frames[k - 1])
                 and np.array_equal(frames[k], frames[k + 1]))
     ]
+    return {
+        "frame_offset": [float(k) for k in keep],
+        "vert": [np.ascontiguousarray(frames[k], dtype=np.float32) for k in keep],
+    }
+
+
+def rest_shape_configured(group, assigned) -> bool:
+    """Whether *assigned* takes its elastic rest shape from its shape-key mix.
+
+    Read for SHELL groups only today; a mix chosen in another group is refused
+    by name by :func:`_encode_rest_shape_anim` rather than ignored.
+    """
+    return getattr(assigned, "rest_shape_source", "INITIAL") == "SHAPE_KEY_MIX"
+
+
+def _encode_rest_shape_anim(group, assigned, source_obj, context, state):
+    """The animated rest shape of an object whose rest shape follows its
+    shape-key mix, or ``None`` when its rest shape is its starting pose.
+
+    The mix is sampled at every solve frame (``scene.frame_set``, so curves,
+    drivers and NLA on the shape keys all count), from the starting frame for
+    ``frame_count`` frames, and the current frame is restored afterward. A
+    frame equal to both neighbors is dropped: the solver interpolates linearly
+    between the keyframes it receives, so a held stretch needs only its ends.
+    A mix that never changes still ships its one frame, so the rest shape is
+    the mix even where a modifier makes the starting pose differ from it.
+    Returns ``{"frame_offset": [...], "vert": [...]}`` with frame offsets from
+    the starting frame, the convention ``transform_animation`` uses.
+
+    A Solid group ships the mix over its Blender vertices; the decoder carries
+    each frame onto the tetrahedra, interior included.
+
+    Refused by name: a group other than a Shell or Solid group, a strain limit
+    in a Shell group (a shrinking rest shape would leave the cloth past the
+    limit before it can follow) and plasticity in the group (it rewrites the
+    same rest shape). Plasticity elsewhere and a keyframed shrink are refused by the
+    scene build, which sees every object of the scene.
+    """
+    from ..utils import shape_key_mix_local_positions, validate_bend_shape_key_mix
+    from . import resolve_start_frame
+
+    if not rest_shape_configured(group, assigned):
+        return None
+    label = f"Rest Shape of '{source_obj.name}' in group '{group.name}'"
+    if group.object_type not in ("SHELL", "SOLID"):
+        raise ValueError(
+            f"{label}: a shape-key rest shape applies to Shell and Solid "
+            "groups only. Set its Rest Shape to Starting Pose, or use a Shell "
+            "or Solid group."
+        )
+    ok, msg = validate_bend_shape_key_mix(source_obj)
+    if not ok:
+        raise ValueError(f"{label}: {msg}")
+    if group.object_type == "SHELL" and getattr(group, "enable_strain_limit", False):
+        raise ValueError(
+            f"{label}: the rest shape follows the shape-key mix and the group "
+            "has a Strain Limit; a rest shape that shrinks would leave the "
+            "cloth stretched past the limit before it can follow. Turn the "
+            "Strain Limit off, or set the Rest Shape to Starting Pose."
+        )
+    if getattr(group, "enable_plasticity", False):
+        raise ValueError(
+            f"{label}: the rest shape follows the shape-key mix and the group "
+            "has Plasticity, which also rewrites the rest shape. Turn "
+            "Plasticity off, or set the Rest Shape to Starting Pose."
+        )
+
+    scene = context.scene
+    start = resolve_start_frame(state)
+    count = max(1, int(state.frame_count))
+    saved = scene.frame_current
+    frames = []
+    try:
+        for k in range(count):
+            scene.frame_set(start + k)
+            frames.append(shape_key_mix_local_positions(source_obj))
+    finally:
+        scene.frame_set(saved)
+    keep = [
+        k for k in range(count)
+        if k in (0, count - 1)
+        or not (np.array_equal(frames[k], frames[k - 1])
+                and np.array_equal(frames[k], frames[k + 1]))
+    ]
+    if all(np.array_equal(f, frames[0]) for f in frames[1:]):
+        keep = [0]
     return {
         "frame_offset": [float(k) for k in keep],
         "vert": [np.ascontiguousarray(frames[k], dtype=np.float32) for k in keep],
@@ -1080,10 +1177,9 @@ def _encode_obj_inner(context, scene, state, data):
                     # on top, matching the CURVE+ROD and SHELL/SOLID paths.
                     # The positions are the starting-frame evaluation, as
                     # for SHELL/SOLID.
+                    from ..numpy_mesh_utils import mesh_vertex_positions
                     vert = _shipped_local_verts(
-                        obj, context, state, group,
-                        np.array([v.co.copy() for v in mesh.vertices],
-                                 dtype=np.float32),
+                        obj, context, state, group, mesh_vertex_positions(mesh),
                     )
                     edges = []
                     for edge in mesh.edges:
@@ -1134,12 +1230,18 @@ def _encode_obj_inner(context, scene, state, data):
                         group.object_type == "SHELL"
                         and bend_reference_configured(group, assigned)
                     )
+                    # Likewise an object whose rest shape follows its
+                    # shape-key mix ships keyframes in its own vertex order.
+                    _has_rest_anim = rest_shape_configured(group, assigned)
                     _dedup_ok = (
                         not _has_sd and not _has_deform and not _has_bend_ref
+                        and not _has_rest_anim
                     )
 
                     # Deduplication: check if this mesh is a duplicate
-                    content_hash = _local_mesh_hash(obj)
+                    content_hash, local_verts, mesh_tri, mesh_uv = (
+                        _local_mesh_hash(obj)
+                    )
                     if content_hash in canonical_meshes and _dedup_ok:
                         # Duplicate: reference the canonical mesh, send only transform
                         mesh_ref = canonical_meshes[content_hash]
@@ -1152,11 +1254,6 @@ def _encode_obj_inner(context, scene, state, data):
                         from ..uuid_registry import get_or_create_object_uuid
                         if _dedup_ok:
                             canonical_meshes[content_hash] = get_or_create_object_uuid(obj)
-                        from ..numpy_mesh_utils import (
-                            extract_mesh_to_numpy,
-                            loop_triangulate_mesh,
-                        )
-                        local_verts, _ = extract_mesh_to_numpy(mesh)
                         # Triangulation and UVs come off the rest topology
                         # via Blender's loop_triangles, so quads and N-gons
                         # split exactly the way the viewport shows them
@@ -1164,7 +1261,7 @@ def _encode_obj_inner(context, scene, state, data):
                         # solver are the starting-frame evaluation, pinned
                         # vertices included, which is the pose every pin
                         # track starts from (``_shipped_local_verts``).
-                        tri, uv = loop_triangulate_mesh(mesh)
+                        tri, uv = mesh_tri, mesh_uv
                         vert = _shipped_local_verts(
                             obj, context, state, group, local_verts,
                         )
@@ -1407,6 +1504,28 @@ def _encode_obj_inner(context, scene, state, data):
                 )
                 if bend_ref_anim is not None:
                     info["bend_rest_vert_anim"] = bend_ref_anim
+
+            # Per-object animated rest shape (SHELL): the shape-key mix over
+            # the solve, which the elastic rest shape follows with no pin.
+            rest_anim = _encode_rest_shape_anim(
+                group, assigned, obj, context, state,
+            )
+            if rest_anim is not None:
+                if vert is None:
+                    raise ValueError(
+                        f"Rest Shape of '{obj.name}' in group '{group.name}': "
+                        "the object does not ship its own vertices, so a "
+                        "shape-key rest shape cannot be lined up with them"
+                    )
+                if len(rest_anim["vert"][0]) != len(vert):
+                    raise ValueError(
+                        f"Rest Shape of '{obj.name}' in group '{group.name}': "
+                        f"its shape keys hold {len(rest_anim['vert'][0])} "
+                        f"vertices but the object ships {len(vert)}; a "
+                        "modifier that changes the vertex count cannot sit "
+                        "under a shape-key rest shape."
+                    )
+                info["rest_vert_anim"] = rest_anim
 
             # Case-3 (static-deform pin shell): the cache is in solver
             # world space, so we override the rest mesh + world matrix

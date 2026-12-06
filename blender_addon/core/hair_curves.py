@@ -167,11 +167,6 @@ def local_positions(obj) -> np.ndarray:
     return _positions_of(obj.data)
 
 
-def root_indices(obj) -> np.ndarray:
-    """Point index of the first point of every curve."""
-    return curve_offsets(obj.data)[:-1].astype(np.int64)
-
-
 def root_segment_indices(obj) -> np.ndarray:
     """Point indices of the first two points of every curve, in point order:
     the segment the roots pin holds. A curve of a single point contributes

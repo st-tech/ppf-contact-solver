@@ -18,7 +18,7 @@ from bpy.app.translations import pgettext_iface as iface_, pgettext_tip as tip_ 
 
 from ..models.enum_props import EnumProperty, dynamic_enum_items
 from ..models.groups import OBJECT_GROUP_DEFAULTS, get_object_type, get_vertex_group_items
-from ..models.material_locks import LOCKABLE_MATERIAL_PROPS, lock_name
+from ..models.material_locks import LOCKABLE_MATERIAL_PROPS, lock_name, unlocked_values
 from .state_types import (
     NOT_ANIMATABLE,
     AssignedObject,
@@ -26,6 +26,10 @@ from .state_types import (
     MaterialMapItem,
     PinVertexGroupItem,
 )
+
+
+# The contact and bending values a group takes when its Type becomes Rod.
+_ROD_SWITCH_VALUES = {"contact_gap": 0.001, "contact_offset": 0.005, "bend": 1.0}
 
 
 def _build_assigned_object_enum_items(group) -> list:
@@ -63,15 +67,9 @@ def _invalidate_overlay_from_group(self=None, ctx=None):
 @dynamic_enum_items
 def _get_material_profile_items(self, context):
     """Dynamic callback for material_profile_selection EnumProperty."""
-    from ..core.profile import get_profile_names
+    from .dynamics.profile_ops import profile_enum_items
 
-    path = self.material_profile_path
-    if not path:
-        return [("NONE", iface_("(No Profile)"), "")]
-    names = get_profile_names(bpy.path.abspath(path))
-    if not names:
-        return [("NONE", iface_("(No Profile)"), "")]
-    return [(n, n, tip_("Material profile: {name}").format(name=n)) for n in names]
+    return profile_enum_items(self.material_profile_path, tip_("Material profile: {name}"))
 
 
 def _on_material_profile_selected(self, context):
@@ -130,15 +128,9 @@ def _on_material_preset_selected(self, context):
 @dynamic_enum_items
 def _get_pin_profile_items(self, context):
     """Dynamic callback for pin_profile_selection EnumProperty."""
-    from ..core.profile import get_profile_names
+    from .dynamics.profile_ops import profile_enum_items
 
-    path = self.pin_profile_path
-    if not path:
-        return [("NONE", iface_("(No Profile)"), "")]
-    names = get_profile_names(bpy.path.abspath(path))
-    if not names:
-        return [("NONE", iface_("(No Profile)"), "")]
-    return [(n, n, tip_("Pin profile: {name}").format(name=n)) for n in names]
+    return profile_enum_items(self.pin_profile_path, tip_("Pin profile: {name}"))
 
 
 def _on_pin_profile_selected(self, context):
@@ -175,7 +167,7 @@ class ObjectGroup(PropertyGroup):
     material_profile_path: StringProperty(
         name="Material Profile",
         subtype="FILE_PATH",
-        default="",
+        default=OBJECT_GROUP_DEFAULTS["material_profile_path"],
         description="Path to a TOML material parameter profile file",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
@@ -197,7 +189,7 @@ class ObjectGroup(PropertyGroup):
     pin_profile_path: StringProperty(
         name="Pin Profile",
         subtype="FILE_PATH",
-        default="",
+        default=OBJECT_GROUP_DEFAULTS["pin_profile_path"],
         description="Path to a TOML pin configuration profile file",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
@@ -232,7 +224,7 @@ class ObjectGroup(PropertyGroup):
     )  # pyright: ignore
     preview_velocity: BoolProperty(
         name="Preview Direction",
-        default=False,
+        default=OBJECT_GROUP_DEFAULTS["preview_velocity"],
         description="Show velocity directions in viewport for all objects in this group",
         update=_invalidate_overlay_from_group,
         options=NOT_ANIMATABLE,
@@ -240,7 +232,7 @@ class ObjectGroup(PropertyGroup):
 
     use_collision_windows: BoolProperty(
         name="Collision Active Duration Windows",
-        default=False,
+        default=OBJECT_GROUP_DEFAULTS["use_collision_windows"],
         description="Restrict collision detection to specific time windows per object",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
@@ -337,9 +329,10 @@ class ObjectGroup(PropertyGroup):
         if self.object_type == "ROD":
             self.rod_model = "ARAP"
             self.use_group_bounding_box_diagonal = False
-            self.contact_gap = 0.001
-            self.contact_offset = 0.005
-            self.bend = 1.0
+            # The rod values are written like a preset's: a padlocked value
+            # keeps what the artist set.
+            for prop, value in unlocked_values(_ROD_SWITCH_VALUES, self).items():
+                setattr(self, prop, value)
         from .dynamics.overlay import apply_object_overlays
         apply_object_overlays()
 
@@ -460,9 +453,9 @@ class ObjectGroup(PropertyGroup):
         description=(
             "How much of its approach speed the body keeps when it bounces. 0 stops "
             "it dead on impact; 1 asks for a perfectly elastic bounce. Approximate: "
-            "a value near 1 can occasionally gain a little energy, and a bounce off "
-            "another body may differ from one off an invisible wall. Keyframe it "
-            "down to 0 to let a bouncing body come to rest"
+            "a bounce off another body may differ from one off an invisible wall, "
+            "but a bounce never returns more energy than the body brought in. "
+            "Keyframe it down to 0 to let a bouncing body come to rest"
         ),
     )  # pyright: ignore
     sand_grain_radius: FloatProperty(
@@ -561,6 +554,16 @@ class ObjectGroup(PropertyGroup):
         name="Object",
         items=_get_bend_ref_object_items,
         description="Select which object's reference rest angle to edit",
+        options={"SKIP_SAVE"},
+    )  # pyright: ignore
+    @dynamic_enum_items
+    def _get_rest_shape_object_items(self, context):
+        return _build_assigned_object_enum_items(self)
+
+    rest_shape_object_selection: EnumProperty(
+        name="Object",
+        items=_get_rest_shape_object_items,
+        description="Select which object's rest shape to edit",
         options={"SKIP_SAVE"},
     )  # pyright: ignore
     rod_young_modulus: FloatProperty(
@@ -736,6 +739,37 @@ class ObjectGroup(PropertyGroup):
         soft_max=100.0,
         precision=3,
         description="Inflation pressure applied uniformly along face normals (Pa)",
+    )  # pyright: ignore
+    enable_skin: BoolProperty(
+        name="Skin",
+        default=OBJECT_GROUP_DEFAULTS["enable_skin"],
+        description=(
+            "Give the solid's surface a stretch stiffness of its own, separate "
+            "from the interior: a taut skin over a soft body"
+        ),
+        options=NOT_ANIMATABLE,
+    )  # pyright: ignore
+    skin_young_modulus: FloatProperty(
+        name="Skin Young's Modulus (Pa)",
+        default=OBJECT_GROUP_DEFAULTS["skin_young_modulus"],
+        min=0.0,
+        soft_max=1e6,
+        precision=2,
+        description=(
+            "Stretch stiffness of the surface, in pascals: the surface "
+            "resists stretching as a Shell with this Young's modulus "
+            "(Density-Normalized off) would. Not divided by density"
+        ),
+        options=NOT_ANIMATABLE,
+    )  # pyright: ignore
+    skin_poisson_ratio: FloatProperty(
+        name="Skin Poisson's Ratio",
+        default=OBJECT_GROUP_DEFAULTS["skin_poisson_ratio"],
+        min=0.0001,
+        max=0.4999,
+        precision=4,
+        description="Poisson's ratio of the surface's skin",
+        options=NOT_ANIMATABLE,
     )  # pyright: ignore
     enable_plasticity: BoolProperty(
         name="Plasticity",

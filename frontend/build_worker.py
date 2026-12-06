@@ -45,6 +45,25 @@ import traceback
 
 from typing import Optional
 
+try:
+    from . import _disk_
+except ImportError:
+    # Run as a script. Loaded by path rather than by name: an embedded
+    # Windows interpreter (python311._pth) does not put a script's folder on
+    # sys.path, and importing the package here would load all of it before
+    # an import failure can be reported.
+    import importlib.util as _ilu
+
+    _spec = _ilu.spec_from_file_location(
+        "_ppf_frontend_disk_", os.path.join(os.path.dirname(os.path.abspath(__file__)), "_disk_.py")
+    )
+    _disk_ = _ilu.module_from_spec(_spec)
+    _spec.loader.exec_module(_disk_)
+
+# A packaged distribution writes only inside its own folder; the guard holds
+# that for everything this worker does from here on (frontend/_disk_.py).
+_disk_.install_guard()
+
 # Dump a Python-level traceback to stderr on a hard crash (SIGSEGV /
 # Windows access violation, etc.). A native crash inside a C extension,
 # e.g. an ABI-mismatched scipy/numpy blowing up in the SuperLU solve of
@@ -572,7 +591,14 @@ def main(argv: list[str]) -> int:
         _emit("ERROR usage: build_worker.py <name> <root>")
         return 2
     name = argv[1]
-    root = argv[2]
+    # The build writes the scene under <root>: resolved through the frontend's
+    # one disk policy, so a packaged tree refuses a root outside its folder
+    # here, with the path named, before anything is decoded.
+    try:
+        root = _disk_.output(argv[2])
+    except PermissionError as e:
+        _emit(f"ERROR {e}")
+        return 2
     # Optional trailing flag: when present, the build re-decodes the scene
     # input while keeping the solver `output/` subtree (saved checkpoints),
     # so a resume can pick up edited animation without wiping the states.
@@ -608,7 +634,7 @@ def main(argv: list[str]) -> int:
             app._data_dirpath = os.path.dirname(root)
             app._root = root
             cache_root = os.path.join(root, ".cash")
-            os.makedirs(cache_root, exist_ok=True)
+            _disk_.makedirs(cache_root, exist_ok=True)
             if hasattr(app, "_mesh_manager"):
                 # `set_cache_dir` redirects BOTH `MeshManager._cache_dir`
                 # and its `CreateManager._cache_dir`. The tetra cache path
@@ -644,88 +670,85 @@ def main(argv: list[str]) -> int:
         # build runs in this subprocess, so any field derived from the
         # parsed app must be persisted to disk before we exit. The
         # addon's panel renders this dict as the "Scene Info" box after
-        # a successful build.
+        # a successful build. A write that fails fails the build, with the
+        # cause: the server and the add-on read the file later and a build
+        # reported complete beside a missing one would leave them with none.
+        info: dict[str, str] = {}
+        fmt = lambda n: f"{n:,}"
+        fs = app._fixed_scene
+        if fs is not None:
+            if fs._vert is not None and len(fs._vert) > 0:
+                info["Vertices"] = fmt(len(fs._vert[0]))
+            if fs._tri is not None:
+                info["Triangles"] = fmt(len(fs._tri))
+            if fs._tet is not None:
+                info["Tetrahedra"] = fmt(len(fs._tet))
+            if fs._rod is not None and len(fs._rod) > 0:
+                info["Rod Edges"] = fmt(len(fs._rod))
+        sd = getattr(app, "_scene_decoder", None)
+        if sd is not None and getattr(sd, "_data", None) is not None:
+            n_dynamic = 0
+            n_static = 0
+            ref_groups: dict[str, str] = {}
+            canonical_refs: dict[str, set[str]] = {}
+            for group in sd._data:
+                gt = group.get("type", "")
+                objs = group.get("object", [])
+                if gt == "STATIC":
+                    n_static += len(objs)
+                else:
+                    n_dynamic += len(objs)
+                for obj in objs:
+                    mesh_ref = obj.get("mesh_ref")
+                    if mesh_ref:
+                        ref_groups.setdefault(mesh_ref, gt)
+                        canonical_refs.setdefault(mesh_ref, set()).add(
+                            obj.get("name", "")
+                        )
+                        canonical_refs[mesh_ref].add(mesh_ref)
+            info["Dynamic Objects"] = fmt(n_dynamic)
+            info["Static Objects"] = fmt(n_static)
+            if canonical_refs:
+                by_type: dict[str, list[int]] = {}
+                for ref_name, names in canonical_refs.items():
+                    gt = ref_groups.get(ref_name, "")
+                    by_type.setdefault(gt, []).append(len(names))
+                for gt in sorted(by_type):
+                    counts = sorted(by_type[gt], reverse=True)
+                    label = f"Shared {gt.capitalize()}s"
+                    info[label] = "(" + ",".join(str(c) for c in counts) + ")"
+        # Static session params (resolved by `make()` from static +
+        # dyn merges) populate the "Total Frames" / "FPS" rows.
+        # Dynamic rows ("Simulated Frames" / "Last Saved") are added
+        # by the response builder per poll, since they change as the
+        # solver runs.
+        if total_frames is not None and total_frames > 0:
+            info["Total Frames"] = fmt(total_frames)
         try:
-            info: dict[str, str] = {}
-            fmt = lambda n: f"{n:,}"
-            fs = app._fixed_scene
-            if fs is not None:
-                if fs._vert is not None and len(fs._vert) > 0:
-                    info["Vertices"] = fmt(len(fs._vert[0]))
-                if fs._tri is not None:
-                    info["Triangles"] = fmt(len(fs._tri))
-                if fs._tet is not None:
-                    info["Tetrahedra"] = fmt(len(fs._tet))
-                if fs._rod is not None and len(fs._rod) > 0:
-                    info["Rod Edges"] = fmt(len(fs._rod))
-            sd = getattr(app, "_scene_decoder", None)
-            if sd is not None and getattr(sd, "_data", None) is not None:
-                n_dynamic = 0
-                n_static = 0
-                ref_groups: dict[str, str] = {}
-                canonical_refs: dict[str, set[str]] = {}
-                for group in sd._data:
-                    gt = group.get("type", "")
-                    objs = group.get("object", [])
-                    if gt == "STATIC":
-                        n_static += len(objs)
-                    else:
-                        n_dynamic += len(objs)
-                    for obj in objs:
-                        mesh_ref = obj.get("mesh_ref")
-                        if mesh_ref:
-                            ref_groups.setdefault(mesh_ref, gt)
-                            canonical_refs.setdefault(mesh_ref, set()).add(
-                                obj.get("name", "")
-                            )
-                            canonical_refs[mesh_ref].add(mesh_ref)
-                info["Dynamic Objects"] = fmt(n_dynamic)
-                info["Static Objects"] = fmt(n_static)
-                if canonical_refs:
-                    by_type: dict[str, list[int]] = {}
-                    for ref_name, names in canonical_refs.items():
-                        gt = ref_groups.get(ref_name, "")
-                        by_type.setdefault(gt, []).append(len(names))
-                    for gt in sorted(by_type):
-                        counts = sorted(by_type[gt], reverse=True)
-                        label = f"Shared {gt.capitalize()}s"
-                        info[label] = "(" + ",".join(str(c) for c in counts) + ")"
-            # Static session params (resolved by `make()` from static +
-            # dyn merges) populate the "Total Frames" / "FPS" rows.
-            # Dynamic rows ("Simulated Frames" / "Last Saved") are added
-            # by the response builder per poll, since they change as the
-            # solver runs.
-            if total_frames is not None and total_frames > 0:
-                info["Total Frames"] = fmt(total_frames)
-            try:
-                fss = app.session
-                if fss is not None and getattr(fss, "_param", None) is not None:
-                    fps = fss._param.get("fps")
-                    if fps is not None:
-                        # Float-safe: the session fps carries Time Scale
-                        # (scene fps * time_scale) and is fractional whenever
-                        # the scale is not 1; int() would misreport the rate
-                        # the solver is actually running at.
-                        info["FPS"] = f"{float(fps):g}"
-            except Exception:
-                pass
-            with open(os.path.join(root, "scene_info.json"), "w") as fp:
-                json.dump(info, fp)
-        except Exception as exc:
-            _warn(f"scene_info write failed: {exc}\n")
+            fss = app.session
+            if fss is not None and getattr(fss, "_param", None) is not None:
+                fps = fss._param.get("fps")
+                if fps is not None:
+                    # Float-safe: the session fps carries Time Scale
+                    # (scene fps * time_scale) and is fractional whenever
+                    # the scale is not 1; int() would misreport the rate
+                    # the solver is actually running at.
+                    info["FPS"] = f"{float(fps):g}"
+        except Exception:
+            pass
+        with _disk_.open(os.path.join(root, "scene_info.json"), "w") as fp:
+            json.dump(info, fp)
         # Allow Existing Intersections: what the build exempted, for the
         # overlay. Written only when something was exempted; the server
         # clears any previous file before every build, so absence is the
-        # "nothing exempted" answer. Best-effort like scene_info: the build
-        # has already succeeded, and a lost overlay must not undo that.
-        try:
-            fs = app._fixed_scene
-            exemptions = fs.start_link_exemptions() if fs is not None else []
-            if exemptions:
-                with open(os.path.join(root, "build_exemptions.json"), "w") as fp:
-                    json.dump({"exemptions": exemptions}, fp)
-        except Exception as exc:
-            _warn(f"build_exemptions write failed: {exc}\n")
+        # "nothing exempted" answer. A write that fails fails the build: a
+        # build reported complete beside a lost record would draw nothing
+        # where the scene starts tangled.
+        fs = app._fixed_scene
+        exemptions = fs.start_link_exemptions() if fs is not None else []
+        if exemptions:
+            with _disk_.open(os.path.join(root, "build_exemptions.json"), "w") as fp:
+                json.dump({"exemptions": exemptions}, fp)
         # Final progress beat so the parent sees 100% before EOF.
         _progress(1.0, "Build complete.")
         return 0
@@ -753,13 +776,22 @@ def main(argv: list[str]) -> int:
         # offending faces in the viewport. ``getattr`` keeps this a
         # no-op for ordinary errors that carry no violations.
         violations = getattr(exc, "violations", None)
+        sidecar_error = None
         if violations:
             try:
-                with open(os.path.join(root, "build_violations.json"), "w") as fp:
+                with _disk_.open(os.path.join(root, "build_violations.json"), "w") as fp:
                     json.dump({"violations": violations}, fp)
-            except Exception as werr:  # best-effort; never mask the build error
-                _warn(f"build_violations write failed: {werr}\n")
+            except Exception as werr:
+                # The build error stays the verdict; the report names the
+                # record that is missing beside it.
+                sidecar_error = werr
         _emit_error(exc)
+        if sidecar_error is not None:
+            _emit(
+                "ERRORDETAIL build_violations.json could not be written, so the "
+                f"offending geometry is not available: {type(sidecar_error).__name__}: "
+                f"{sidecar_error}"
+            )
         # stderr carries the untruncated traceback for the server log, so
         # the caps on the stdout report bound the protocol and never the
         # record; stdout stays parseable for the line-oriented protocol.

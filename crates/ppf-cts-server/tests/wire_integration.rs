@@ -12,6 +12,9 @@
 // we can run from cargo test, so it locks in byte compatibility for
 // whatever PROTOCOL_VERSION the crate currently advertises.
 
+// An integration test writes its own scratch directories (clippy.toml).
+#![allow(clippy::disallowed_methods)]
+
 use std::time::Duration;
 
 use ppf_cts_server::PROTOCOL_VERSION;
@@ -39,9 +42,8 @@ async fn tcmd_ping_returns_status_response() {
     // No data uploaded yet, so status must be NO_DATA.
     assert_eq!(response["status"], "NO_DATA");
     assert_eq!(response["data"], "NO_DATA");
-    // protocol_version + hardware + git_branch always present.
+    // protocol_version + hardware always present.
     assert!(response.get("hardware").is_some());
-    assert!(response.get("git_branch").is_some());
 
     let _ = cancel.send(());
 }
@@ -263,6 +265,134 @@ async fn tcmd_reconciles_existing_project_from_disk() {
         "status should be a runnable state, got: {status} body={body}"
     );
 
+    let _ = cancel.send(());
+}
+
+/// One TCMD round trip: `args` sent, the response parsed.
+async fn tcmd(addr: std::net::SocketAddr, args: &[u8]) -> Value {
+    let mut s = TcpStream::connect(addr).await.unwrap();
+    send_tcmd(&mut s, args).await;
+    let bytes = read_to_eof(&mut s).await;
+    let body = std::str::from_utf8(&bytes).unwrap().trim_end();
+    serde_json::from_str(body).expect(body)
+}
+
+/// A project at `root` as a successful build of upload `id` leaves it.
+fn plant_built_project(root: &std::path::Path, id: &str) {
+    std::fs::create_dir_all(root).unwrap();
+    std::fs::write(root.join("data.pickle"), b"DUMMY").unwrap();
+    std::fs::write(root.join("param.pickle"), b"DUMMY").unwrap();
+    std::fs::write(root.join("upload_id.txt"), id).unwrap();
+    std::fs::write(root.join("app_state.pickle"), b"DUMMY").unwrap();
+}
+
+// An upload replaces the payload the project's build was made from. The
+// server stops reporting that build at once; a selection of the project from
+// another one (or by a restarted server) reads the project's files, and must
+// not report it either, under the new upload's id and hashes, which is what
+// lets a client run the old scene as this upload's.
+#[tokio::test]
+async fn reselect_after_upload_reads_no_build() {
+    let dir = tempfile::tempdir().unwrap();
+    let project_root = dir.path().join("p");
+    plant_built_project(&project_root, "old000000000");
+    std::fs::create_dir_all(dir.path().join("q")).unwrap();
+
+    let (addr, cancel) = spawn_server_with_data_root(Some(dir.path().to_path_buf())).await;
+    let r = tcmd(addr, b"--name p").await;
+    assert_eq!((r["status"].as_str(), r["upload_id"].as_str()), (Some("READY"), Some("old000000000")));
+
+    let header = serde_json::json!({
+        "request": "upload_notify", "name": "p", "upload_id": "new000000000",
+        "data_hash": "d1", "param_hash": "p1", "has_data": true, "has_param": true,
+    });
+    let mut s = TcpStream::connect(addr).await.unwrap();
+    s.write_all(b"JSON").await.unwrap();
+    s.write_all(format!("{header}\n").as_bytes()).await.unwrap();
+    s.flush().await.unwrap();
+    let mut buf = [0u8; 32];
+    let n = tokio::time::timeout(Duration::from_secs(2), s.read(&mut buf)).await.unwrap().unwrap();
+    assert_eq!(&buf[..n], b"OK\n");
+    drop(s);
+
+    let r = tcmd(addr, b"--name p").await;
+    assert_eq!((r["status"].as_str(), r["upload_id"].as_str()), (Some("NO_BUILD"), Some("new000000000")));
+    tcmd(addr, b"--name q").await;
+    let r = tcmd(addr, b"--name p").await;
+    assert_eq!(
+        (r["status"].as_str(), r["upload_id"].as_str()),
+        (Some("NO_BUILD"), Some("new000000000")),
+        "a re-selection reported the earlier upload's build as this upload's: {r}"
+    );
+    let _ = cancel.send(());
+}
+
+// A build that does not complete leaves the project unbuilt, as the server
+// reports it: the build begins by replacing what the previous build left, so
+// a selection of the project from another one must not read that build back.
+#[tokio::test]
+async fn reselect_after_failed_rebuild_reads_no_build() {
+    let dir = tempfile::tempdir().unwrap();
+    let project_root = dir.path().join("p");
+    plant_built_project(&project_root, "old000000000");
+    std::fs::create_dir_all(dir.path().join("q")).unwrap();
+
+    let (addr, cancel) = spawn_server_with_data_root(Some(dir.path().to_path_buf())).await;
+    let r = tcmd(addr, b"--name p").await;
+    assert_eq!(r["status"], "READY", "{r}");
+    tcmd(addr, b"--name p --request build").await;
+    // The test binary has no build worker, so the build ends unbuilt.
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        let r = tcmd(addr, b"--name p").await;
+        if r["status"] != "BUILDING" {
+            assert_eq!(r["status"], "NO_BUILD", "{r}");
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "the build never ended");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    tcmd(addr, b"--name q").await;
+    let r = tcmd(addr, b"--name p").await;
+    assert_eq!(r["status"], "NO_BUILD", "a re-selection reported a build the server had not: {r}");
+    let _ = cancel.send(());
+}
+
+// A parameter-only upload (Update Params) carries no data hash and leaves the
+// data in place, so the data's hash stays what it was, on disk as in the
+// state: a status reads it back from disk, and a client that reads it empty
+// stops refusing a Run over geometry edited since the data was sent.
+#[tokio::test]
+async fn param_only_upload_notify_keeps_the_data_hash() {
+    let dir = tempfile::tempdir().unwrap();
+    let project_root = dir.path().join("p");
+    plant_built_project(&project_root, "old000000000");
+    std::fs::write(project_root.join("data_hash.txt"), b"dh0").unwrap();
+    std::fs::write(project_root.join("param_hash.txt"), b"ph0").unwrap();
+
+    let (addr, cancel) = spawn_server_with_data_root(Some(dir.path().to_path_buf())).await;
+    let r = tcmd(addr, b"--name p").await;
+    assert_eq!(r["data_hash"], "dh0", "{r}");
+
+    let header = serde_json::json!({
+        "request": "upload_notify", "name": "p", "upload_id": "new000000000",
+        "data_hash": "", "param_hash": "ph1", "has_data": false, "has_param": true,
+    });
+    let mut s = TcpStream::connect(addr).await.unwrap();
+    s.write_all(b"JSON").await.unwrap();
+    s.write_all(format!("{header}\n").as_bytes()).await.unwrap();
+    s.flush().await.unwrap();
+    let mut buf = [0u8; 32];
+    let n = tokio::time::timeout(Duration::from_secs(2), s.read(&mut buf)).await.unwrap().unwrap();
+    assert_eq!(&buf[..n], b"OK\n");
+    drop(s);
+
+    let r = tcmd(addr, b"--name p").await;
+    assert_eq!(
+        (r["data_hash"].as_str(), r["param_hash"].as_str()),
+        (Some("dh0"), Some("ph1")),
+        "a parameter-only upload lost the data's hash: {r}"
+    );
     let _ = cancel.send(());
 }
 

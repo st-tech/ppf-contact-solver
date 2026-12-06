@@ -15,7 +15,8 @@
 # endpoint and the whole point of the dual-era design is that neither client
 # can break the other:
 #   - 2026-07-28: stateless, per-request `_meta`, mirrored headers.
-#   - 2025-06-18: initialize handshake, minted Mcp-Session-Id.
+#   - 2025-11-25 and 2025-06-18: initialize handshake, which negotiates one of
+#     the two, and a minted Mcp-Session-Id.
 
 from __future__ import annotations
 
@@ -1001,3 +1002,734 @@ def test_boolean_request_id_is_refused(server):
     assert reply.error["code"] == INVALID_REQUEST
 
 
+# =====================================================================
+# Conformance to the released revisions as they stand upstream: the
+# initialize era brought up to 2025-11-25, its session and status rules,
+# subscriptions/listen, notifications, Host checks, and a schema pass over
+# real responses in every era the server answers.
+# =====================================================================
+
+LEGACY_NEWEST = "2025-11-25"
+LEGACY_VERSIONS = (LEGACY_NEWEST, LEGACY)
+LEGACY_RESOURCE_NOT_FOUND = -32002
+
+
+def _initialize_as(port: int, version) -> tuple[Reply, str]:
+    params = {"capabilities": {}, "clientInfo": {"name": "gate", "version": "1.0"}}
+    if version is not None:
+        params["protocolVersion"] = version
+    reply = post_raw(
+        port, {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": params}
+    )
+    return reply, reply.headers.get("Mcp-Session-Id", "")
+
+
+def post_legacy(port: int, message: dict, session_id: str, *, version=None,
+                accept="application/json, text/event-stream") -> Reply:
+    headers = {"Content-Type": "application/json", "Accept": accept,
+               "Mcp-Session-Id": session_id}
+    if version is not None:
+        headers["MCP-Protocol-Version"] = version
+    return _request(port, "POST", "/mcp", message, headers)
+
+
+@pytest.mark.parametrize(
+    ("requested", "answered"),
+    [
+        ("2025-11-25", "2025-11-25"),
+        ("2025-06-18", "2025-06-18"),
+        # Not served in this era: answered with the newest version that is,
+        # which is what negotiation in the initialize revisions requires.
+        ("2025-03-26", "2025-11-25"),
+        ("1900-01-01", "2025-11-25"),
+    ],
+)
+def test_initialize_negotiates_the_legacy_version(server, requested, answered):
+    reply, session_id = _initialize_as(server, requested)
+    assert reply.status == 200
+    assert session_id
+    assert reply.result["protocolVersion"] == answered
+
+
+def test_initialize_result_carries_the_instructions(server):
+    """Both initialize revisions define `instructions`; discover is not the only way."""
+    reply, _ = _initialize_as(server, LEGACY_NEWEST)
+    discovered = post_raw(server, {"jsonrpc": "2.0", "id": 2, "method": "server/discover"})
+    assert reply.result["instructions"] == discovered.result["instructions"]
+
+
+def test_malformed_initialize_mints_no_session(server):
+    """A handshake without the client's version cannot negotiate anything."""
+    reply, session_id = _initialize_as(server, None)
+    assert reply.error["code"] == INVALID_PARAMS
+    assert not session_id
+
+
+def test_legacy_ping_answers_an_empty_result(server):
+    _, session_id = _initialize_as(server, LEGACY_NEWEST)
+    reply = post_legacy(server, {"jsonrpc": "2.0", "id": 2, "method": "ping"}, session_id)
+    assert reply.status == 200
+    assert reply.result == {}
+
+
+def test_ping_is_an_unknown_method_in_the_modern_era(server):
+    """2026-07-28 removed ping, so a stateless request for it is method-not-found."""
+    reply = post_modern(server, {"jsonrpc": "2.0", "id": 1, "method": "ping"})
+    assert reply.status == 404
+    assert reply.error["code"] == METHOD_NOT_FOUND
+
+
+@pytest.mark.parametrize("version", LEGACY_VERSIONS)
+def test_legacy_unknown_resource_is_32002(server, version):
+    """The initialize revisions define -32002; only 2026-07-28 retired it."""
+    _, session_id = _initialize_as(server, version)
+    reply = post_legacy(
+        server,
+        {"jsonrpc": "2.0", "id": 2, "method": "resources/read",
+         "params": {"uri": "blender://scene/other"}},
+        session_id,
+    )
+    error = reply.error
+    assert error["code"] == LEGACY_RESOURCE_NOT_FOUND
+    assert error["data"]["uri"] == "blender://scene/other"
+
+
+def test_modern_unknown_resource_names_its_uri(server):
+    reply = post_modern(
+        server,
+        {"jsonrpc": "2.0", "id": 1, "method": "resources/read",
+         "params": {"uri": "blender://scene/other", "_meta": _meta()}},
+    )
+    assert reply.status == 400
+    assert reply.error["code"] == INVALID_PARAMS
+    assert reply.error["data"]["uri"] == "blender://scene/other"
+
+
+@pytest.mark.parametrize(
+    ("message", "code"),
+    [
+        ({"jsonrpc": "2.0", "id": 2, "method": "no/such/method"}, METHOD_NOT_FOUND),
+        ({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+          "params": {"name": "no_such_tool", "arguments": {}}}, INVALID_PARAMS),
+        ({"jsonrpc": "2.0", "id": 2, "method": "prompts/get",
+          "params": {"name": "no_such_prompt"}}, INVALID_PARAMS),
+        # subscriptions/listen exists only in 2026-07-28.
+        ({"jsonrpc": "2.0", "id": 2, "method": "subscriptions/listen",
+          "params": {"notifications": {}}}, METHOD_NOT_FOUND),
+    ],
+)
+def test_legacy_method_errors_travel_with_200(server, message, code):
+    """The initialize era fixes no status for a method's own error.
+
+    Its clients read any non-2xx answer as the transport failing, so a
+    JSON-RPC error answering a well-formed request on a session goes out with
+    200, and the client sees the error rather than a broken connection.
+    """
+    _, session_id = _initialize_as(server, LEGACY_NEWEST)
+    reply = post_legacy(server, message, session_id)
+    assert reply.status == 200
+    assert reply.error["code"] == code
+
+
+def test_legacy_missing_session_is_400(server):
+    reply = post_raw(server, {"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
+    assert reply.status == 400
+    assert reply.error["code"] == INVALID_REQUEST
+    assert "Mcp-Session-Id" in reply.error["message"]
+
+
+def test_ended_session_is_404_on_every_verb(server):
+    """A request naming a session that has ended is 404, which tells the client to re-initialize."""
+    _, session_id = _initialize_as(server, LEGACY_NEWEST)
+    assert _request(server, "DELETE", "/mcp", None, {"Mcp-Session-Id": session_id}).status == 204
+    reply = post_legacy(server, {"jsonrpc": "2.0", "id": 3, "method": "tools/list"}, session_id)
+    assert reply.status == 404
+    assert reply.error["code"] == INVALID_REQUEST
+    get = _request(server, "GET", "/mcp", None,
+                   {"Accept": "text/event-stream", "Mcp-Session-Id": session_id})
+    assert get.status == 404
+    again = _request(server, "DELETE", "/mcp", None, {"Mcp-Session-Id": session_id})
+    assert again.status == 404
+    note = post_legacy(server, {"jsonrpc": "2.0", "method": "notifications/initialized"},
+                       session_id)
+    assert note.status == 404
+
+
+def test_reinitialize_after_404_opens_a_new_session(server):
+    _, old = _initialize_as(server, LEGACY_NEWEST)
+    _request(server, "DELETE", "/mcp", None, {"Mcp-Session-Id": old})
+    reply, new = _initialize_as(server, LEGACY_NEWEST)
+    assert reply.status == 200 and new and new != old
+
+
+@pytest.mark.parametrize(("header", "status"), [
+    ("2025-11-25", 200),
+    # Supported, though not the negotiated one: served under the session's.
+    ("2025-06-18", 200),
+    ("2025-03-26", 400),
+    ("not-a-version", 400),
+])
+def test_legacy_version_header_must_name_a_served_version(server, header, status):
+    _, session_id = _initialize_as(server, LEGACY_NEWEST)
+    reply = post_legacy(
+        server, {"jsonrpc": "2.0", "id": 2, "method": "tools/list"}, session_id,
+        version=header,
+    )
+    assert reply.status == status
+    if status == 400:
+        assert reply.error["code"] == INVALID_REQUEST
+        assert reply.error["data"]["requested"] == header
+
+
+def test_modern_notification_needs_no_request_meta(server):
+    """A notification's `_meta` has no protocol version, so none is demanded of it.
+
+    This is the official CancelledNotification example, sent the way a
+    2026-07-28 client sends any POST.
+    """
+    reply = _request(
+        server, "POST", "/mcp",
+        {"jsonrpc": "2.0", "method": "notifications/cancelled",
+         "params": {"requestId": "123", "reason": "User requested cancellation"}},
+        {"Content-Type": "application/json",
+         "Accept": "application/json, text/event-stream",
+         "MCP-Protocol-Version": MODERN, "Mcp-Method": "notifications/cancelled"},
+    )
+    assert reply.status == 202
+    assert reply.raw == b""
+
+
+@pytest.mark.parametrize("params", [
+    {"inputResponses": "not-an-object"},
+    {"requestState": 5},
+])
+def test_input_response_members_are_type_checked(server, echo_tool, params):
+    body = {"name": "_gate_echo", "arguments": {"value": 1}}
+    body.update(params)
+    reply = post_modern(server, {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                 "params": body})
+    assert reply.status == 400
+    assert reply.error["code"] == INVALID_PARAMS
+
+
+def test_well_typed_input_responses_are_ignored(server, echo_tool):
+    """This server never asks for input, so a retry's answers change nothing."""
+    reply = post_modern(server, {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                 "params": {"name": "_gate_echo",
+                                            "arguments": {"value": 4},
+                                            "inputResponses": {}, "requestState": "x"}})
+    assert reply.result["structuredContent"]["echoed"] == 4
+
+
+# ---------------------------------------------------------- Host and Origin
+
+
+@pytest.mark.parametrize("verb", ["POST", "GET", "DELETE", "OPTIONS"])
+def test_foreign_host_is_refused(server, verb):
+    """A DNS-rebinding page names its own domain in Host, even on a same-origin GET."""
+    body = {"jsonrpc": "2.0", "id": 1, "method": "server/discover"} if verb == "POST" else None
+    reply = _request(server, verb, "/mcp", body,
+                     {"Host": f"rebind.example:{server}", "Content-Type": "application/json"})
+    assert reply.status == 403
+    payload = reply.json
+    assert payload["error"]["code"] == INVALID_REQUEST
+    assert "id" not in payload
+
+
+@pytest.mark.parametrize("host", ["localhost", "127.0.0.1", "[::1]"])
+def test_loopback_hosts_are_served(server, host):
+    reply = _request(server, "POST", "/mcp",
+                     {"jsonrpc": "2.0", "id": 1, "method": "server/discover"},
+                     {"Host": f"{host}:{server}", "Content-Type": "application/json"})
+    assert reply.status == 200
+
+
+def test_foreign_origin_is_refused_with_a_json_rpc_body(server):
+    reply = _request(server, "POST", "/mcp",
+                     {"jsonrpc": "2.0", "id": 1, "method": "server/discover"},
+                     {"Origin": "https://rebind.example", "Content-Type": "application/json"})
+    assert reply.status == 403
+    payload = reply.json
+    assert "Origin" in payload["error"]["message"]
+    assert "id" not in payload
+
+
+# ------------------------------------------------------ subscriptions/listen
+
+
+def _open_listen(port: int, request_id, params, *, accept="application/json, text/event-stream"):
+    message = {"jsonrpc": "2.0", "id": request_id, "method": "subscriptions/listen",
+               "params": dict(params, _meta=_meta())}
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    conn.request("POST", "/mcp", body=json.dumps(message).encode(), headers={
+        "Content-Type": "application/json", "Accept": accept,
+        "MCP-Protocol-Version": MODERN, "Mcp-Method": "subscriptions/listen"})
+    return conn, conn.getresponse()
+
+
+def _next_event(response) -> dict:
+    """Read one SSE data event, skipping comment lines."""
+    buffer = b""
+    while True:
+        line = response.fp.readline()
+        if not line:
+            raise AssertionError(f"stream ended; partial event {buffer!r}")
+        if line in (b"\n", b"\r\n"):
+            if buffer:
+                return json.loads(buffer)
+            continue
+        if line.startswith(b"data: "):
+            buffer += line[6:].rstrip(b"\r\n")
+
+
+def test_listen_acknowledges_first_then_ends_gracefully(server, mcp_module):
+    from blender_addon.mcp.subscriptions import end_all_subscriptions  # noqa: PLC0415
+
+    conn, response = _open_listen(
+        server, "listen-1",
+        {"notifications": {"toolsListChanged": True,
+                           "resourceSubscriptions": ["blender://scene/current"]}})
+    try:
+        assert response.status == 200
+        assert "text/event-stream" in response.getheader("Content-Type", "")
+        ack = _next_event(response)
+        assert ack["method"] == "notifications/subscriptions/acknowledged"
+        assert ack["params"]["_meta"]["io.modelcontextprotocol/subscriptionId"] == "listen-1"
+        # Nothing requested is honored: every list is fixed, no resource is
+        # watched, which the capabilities already say.
+        assert ack["params"]["notifications"] == {}
+        end_all_subscriptions()
+        closed = _next_event(response)
+        assert closed["id"] == "listen-1"
+        assert closed["result"]["resultType"] == "complete"
+        assert closed["result"]["_meta"]["io.modelcontextprotocol/subscriptionId"] == "listen-1"
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("params", [
+    {},
+    {"notifications": []},
+    {"notifications": {"toolsListChanged": "yes"}},
+    {"notifications": {"resourceSubscriptions": "blender://scene/current"}},
+])
+def test_listen_refuses_a_malformed_filter(server, params):
+    conn, response = _open_listen(server, 9, params)
+    try:
+        assert response.status == 400
+        assert json.loads(response.read())["error"]["code"] == INVALID_PARAMS
+    finally:
+        conn.close()
+
+
+def test_listen_needs_a_client_that_reads_streams(server):
+    conn, response = _open_listen(server, 9, {"notifications": {}}, accept="application/json")
+    try:
+        assert response.status == 406
+    finally:
+        conn.close()
+
+
+# ------------------------------------------------- cancellation, by era
+
+
+_GATE_RELEASE = threading.Event()
+
+
+@pytest.fixture(scope="session")
+def blocking_tool(mcp_module):
+    """A handler that holds the main-thread pump until the test releases it."""
+    from blender_addon.mcp.decorators import mcp_handler  # noqa: PLC0415
+
+    @mcp_handler
+    def _gate_block():
+        """Wait for the test to release it, for cancellation gating."""
+        _GATE_RELEASE.wait(timeout=10.0)
+        return {"released": True}
+
+    return "_gate_block"
+
+
+def _tool_call_headers(name: str, *, legacy_session=None, accept="application/json, text/event-stream"):
+    headers = {"Content-Type": "application/json", "Accept": accept}
+    if legacy_session is None:
+        headers.update({"MCP-Protocol-Version": MODERN, "Mcp-Method": "tools/call",
+                        "Mcp-Name": name})
+    else:
+        headers["Mcp-Session-Id"] = legacy_session
+    return headers
+
+
+def _call_block(port, request_id, headers, *, meta):
+    params = {"name": "_gate_block", "arguments": {}}
+    if meta:
+        params["_meta"] = _meta()
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=15)
+    conn.request("POST", "/mcp", body=json.dumps(
+        {"jsonrpc": "2.0", "id": request_id, "method": "tools/call", "params": params}
+    ).encode(), headers=headers)
+    return conn
+
+
+def test_legacy_cancelled_notification_ends_the_call_with_no_response(server, blocking_tool):
+    """On a session, notifications/cancelled is the cancellation, and the call gets no answer."""
+    _GATE_RELEASE.clear()
+    _, session_id = _initialize_as(server, LEGACY_NEWEST)
+    conn = _call_block(server, 77, _tool_call_headers("_gate_block", legacy_session=session_id),
+                       meta=False)
+    try:
+        response = conn.getresponse()  # the stream opens after the inline window
+        assert "text/event-stream" in response.getheader("Content-Type", "")
+        accepted = post_legacy(
+            server, {"jsonrpc": "2.0", "method": "notifications/cancelled",
+                     "params": {"requestId": 77, "reason": "gate"}}, session_id)
+        assert accepted.status == 202
+        started = time.monotonic()
+        remainder = response.read()
+        assert time.monotonic() - started < 5.0, "the stream outlived its cancellation"
+        assert b'"result"' not in remainder and b'"error"' not in remainder
+    finally:
+        _GATE_RELEASE.set()
+        conn.close()
+
+
+def test_legacy_cancel_before_any_response_sends_none(server, blocking_tool):
+    """A client that reads no stream is still answered with nothing once it cancels."""
+    _GATE_RELEASE.clear()
+    _, session_id = _initialize_as(server, LEGACY_NEWEST)
+    conn = _call_block(server, 78, _tool_call_headers("_gate_block", legacy_session=session_id,
+                                                      accept="application/json"), meta=False)
+    try:
+        time.sleep(1.3)  # past the inline window, so the server is waiting on the call
+        post_legacy(server, {"jsonrpc": "2.0", "method": "notifications/cancelled",
+                             "params": {"requestId": 78}}, session_id)
+        with pytest.raises((http.client.RemoteDisconnected, ConnectionError)):
+            conn.getresponse()
+    finally:
+        _GATE_RELEASE.set()
+        conn.close()
+
+
+def test_cancelling_a_finished_or_unknown_request_is_ignored(server):
+    _, session_id = _initialize_as(server, LEGACY_NEWEST)
+    for target in (12345, "never-sent", {"not": "an id"}):
+        reply = post_legacy(server, {"jsonrpc": "2.0", "method": "notifications/cancelled",
+                                     "params": {"requestId": target}}, session_id)
+        assert reply.status == 202
+
+
+def _wait_for_result_entry(ts, task_id, seconds):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        with ts._mcp_lock:
+            if task_id in ts._mcp_results:
+                return True
+        time.sleep(0.05)
+    return False
+
+
+@pytest.mark.parametrize("era", ["modern", "legacy"])
+def test_a_dropped_stream_cancels_only_in_the_modern_era(server, blocking_tool, mcp_module,
+                                                          monkeypatch, era):
+    """2026-07-28: a closed stream IS the cancellation. 2025-x: it SHOULD NOT be one.
+
+    The tell is the handler's result once it finishes: a cancelled task's is
+    discarded, an uncancelled one's is stored for a reader that has gone.
+    """
+    from blender_addon.mcp import task_system as ts  # noqa: PLC0415
+
+    # Write the keep-alive comments often, so the drop is noticed in a moment.
+    monkeypatch.setattr(mcp_module, "_TOOL_CALL_PROGRESS_SECONDS", 0.1)
+    _GATE_RELEASE.clear()
+    if era == "legacy":
+        _, session_id = _initialize_as(server, LEGACY_NEWEST)
+        headers = _tool_call_headers("_gate_block", legacy_session=session_id)
+    else:
+        headers = _tool_call_headers("_gate_block")
+    with ts._mcp_lock:
+        task_id = f"mcp_task_{ts._mcp_task_id_counter + 1}"
+    conn = _call_block(server, 5, headers, meta=(era == "modern"))
+    try:
+        response = conn.getresponse()
+        assert "text/event-stream" in response.getheader("Content-Type", "")
+    finally:
+        # The response holds its own reference to the socket, so both must
+        # close before the connection is really gone.
+        response.close()
+        conn.close()
+    time.sleep(1.5)  # long past the second failed keep-alive write
+    with ts._mcp_lock:
+        recorded = task_id in ts._cancelled_tasks
+    _GATE_RELEASE.set()
+    stored = _wait_for_result_entry(ts, task_id, 3.0)
+    assert recorded == (era == "modern"), (
+        f"{era}: cancellation recorded={recorded}; only 2026-07-28 cancels on a drop"
+    )
+    assert stored == (era == "legacy"), (
+        f"{era}: result stored={stored}; a dropped stream must cancel only in 2026-07-28"
+    )
+
+
+# ------------------------------------------- schema conformance, every era
+#
+# The official schema.json of each revision validates what the server really
+# sends. The schemas are upstream's (modelcontextprotocol/modelcontextprotocol,
+# under schema/<version>/), vendored unchanged in addon_host_tests/mcp_spec;
+# MCP_SPEC_ROOTS (os.pathsep separated checkouts) replaces that copy. Without
+# jsonschema these tests skip and say why. The loader is the one the rig's
+# bl_mcp_schema_conformance validates its capture with.
+
+import glob as _glob  # noqa: E402
+import os as _os  # noqa: E402
+
+_SCHEMA_VERSIONS = (MODERN, LEGACY_NEWEST, LEGACY)
+
+
+@pytest.fixture(scope="session")
+def mcp_schema(load_addon_module_fn):
+    return load_addon_module_fn("debug.scenarios._mcp_schema")
+
+
+@pytest.fixture(scope="session")
+def schema_check(mcp_schema):
+    """``check(version, instance, type_name) -> [violation, ...]``."""
+    check, reason = mcp_schema.load_checker(_SCHEMA_VERSIONS)
+    if check is None:
+        pytest.skip(reason)
+    return check
+
+
+def _assert_valid(check, version, instance, type_name):
+    violations = check(version, instance, type_name)
+    assert not violations, f"{version} {type_name}: {violations[:5]}\n{json.dumps(instance)[:600]}"
+
+
+# Every client request the server answers, with the result type it must
+# validate as in 2026-07-28.
+_MODERN_CASES = [
+    ("server/discover", {}, "DiscoverResultResponse"),
+    ("tools/list", {}, "ListToolsResultResponse"),
+    ("tools/call", {"name": "_gate_echo", "arguments": {"value": 3}}, "CallToolResultResponse"),
+    # A tool that ran and refused: an isError result, never a protocol error.
+    ("tools/call", {"name": "_gate_echo", "arguments": {"undeclared": 1}},
+     "CallToolResultResponse"),
+    ("resources/list", {}, "ListResourcesResultResponse"),
+    ("resources/templates/list", {}, "ListResourceTemplatesResultResponse"),
+    ("prompts/list", {}, "ListPromptsResultResponse"),
+    ("prompts/get", {"name": "diagnose_failure", "arguments": {"symptom": "hang"}},
+     "GetPromptResultResponse"),
+]
+
+
+@pytest.mark.parametrize(("method", "params", "type_name"), _MODERN_CASES)
+def test_modern_results_validate_against_the_2026_schema(
+    server, echo_tool, schema_check, method, params, type_name
+):
+    reply = post_modern(server, {"jsonrpc": "2.0", "id": 1, "method": method,
+                                 "params": dict(params)})
+    _assert_valid(schema_check, MODERN, reply.json, type_name)
+
+
+@pytest.mark.parametrize(("message", "headers", "type_name"), [
+    # A missing header is a HeaderMismatchError.
+    ({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {"_meta": _meta()}},
+     {"MCP-Protocol-Version": MODERN}, "HeaderMismatchError"),
+    ({"jsonrpc": "2.0", "id": 1, "method": "tools/list",
+      "params": {"_meta": _meta("1900-01-01")}},
+     {"MCP-Protocol-Version": "1900-01-01", "Mcp-Method": "tools/list"},
+     "UnsupportedProtocolVersionError"),
+    ({"jsonrpc": "2.0", "id": 1, "method": "no/such", "params": {"_meta": _meta()}},
+     {"MCP-Protocol-Version": MODERN, "Mcp-Method": "no/such"}, "JSONRPCErrorResponse"),
+])
+def test_modern_errors_validate_against_the_2026_schema(server, schema_check, message,
+                                                        headers, type_name):
+    reply = post_raw(server, message, headers=headers)
+    _assert_valid(schema_check, MODERN, reply.json, type_name)
+
+
+def test_parse_error_validates_against_the_2026_schema(server, schema_check):
+    reply = post_raw(server, b"{not json")
+    _assert_valid(schema_check, MODERN, reply.json, "JSONRPCErrorResponse")
+    # The schema's type for this error pins nothing beyond its code.
+    assert reply.json["error"]["code"] == PARSE_ERROR
+
+
+def test_streamed_events_validate_against_the_2026_schema(server, slow_tool, schema_check):
+    meta = _meta()
+    meta["progressToken"] = "tok-schema"
+    message = {"jsonrpc": "2.0", "id": 9, "method": "tools/call",
+               "params": {"name": "_gate_slow", "arguments": {"seconds": 4.5}, "_meta": meta}}
+    _, events = _read_sse_events(server, message, {
+        "Content-Type": "application/json", "Accept": "application/json, text/event-stream",
+        "MCP-Protocol-Version": MODERN, "Mcp-Method": "tools/call", "Mcp-Name": "_gate_slow"})
+    progress = [event for event in events if event.get("method") == "notifications/progress"]
+    assert progress
+    for event in progress:
+        _assert_valid(schema_check, MODERN, event, "ProgressNotification")
+    _assert_valid(schema_check, MODERN, events[-1], "CallToolResultResponse")
+
+
+def test_listen_messages_validate_against_the_2026_schema(server, schema_check, mcp_module):
+    from blender_addon.mcp.subscriptions import end_all_subscriptions  # noqa: PLC0415
+
+    conn, response = _open_listen(server, 21, {"notifications": {"promptsListChanged": True}})
+    try:
+        ack = _next_event(response)
+        _assert_valid(schema_check, MODERN, ack, "SubscriptionsAcknowledgedNotification")
+        end_all_subscriptions()
+        _assert_valid(schema_check, MODERN, _next_event(response),
+                      "SubscriptionsListenResultResponse")
+    finally:
+        conn.close()
+
+
+# The initialize-era envelope is named differently in each revision.
+_LEGACY_ENVELOPE = {LEGACY: ("JSONRPCResponse", "JSONRPCError"),
+                    LEGACY_NEWEST: ("JSONRPCResultResponse", "JSONRPCErrorResponse")}
+
+_LEGACY_CASES = [
+    ("tools/list", {}, "ListToolsResult"),
+    ("tools/call", {"name": "_gate_echo", "arguments": {"value": 2}}, "CallToolResult"),
+    ("resources/list", {}, "ListResourcesResult"),
+    ("resources/templates/list", {}, "ListResourceTemplatesResult"),
+    ("prompts/list", {}, "ListPromptsResult"),
+    ("prompts/get", {"name": "run_simulation", "arguments": {}}, "GetPromptResult"),
+    ("ping", {}, "EmptyResult"),
+]
+
+
+@pytest.mark.parametrize("version", LEGACY_VERSIONS)
+def test_legacy_results_validate_against_their_own_schema(server, echo_tool, schema_check,
+                                                          version):
+    """Each negotiated revision is answered in that revision's shapes."""
+    envelope, error_envelope = _LEGACY_ENVELOPE[version]
+    reply, session_id = _initialize_as(server, version)
+    _assert_valid(schema_check, version, reply.json, envelope)
+    _assert_valid(schema_check, version, reply.result, "InitializeResult")
+    for request_id, (method, params, type_name) in enumerate(_LEGACY_CASES, start=2):
+        reply = post_legacy(server, {"jsonrpc": "2.0", "id": request_id, "method": method,
+                                     "params": dict(params)}, session_id, version=version)
+        _assert_valid(schema_check, version, reply.json, envelope)
+        _assert_valid(schema_check, version, reply.result, type_name)
+    for request_id, message in enumerate([
+        {"method": "resources/read", "params": {"uri": "blender://scene/other"}},
+        {"method": "no/such/method"},
+    ], start=100):
+        reply = post_legacy(server, dict(message, jsonrpc="2.0", id=request_id), session_id,
+                            version=version)
+        _assert_valid(schema_check, version, reply.json, error_envelope)
+
+
+def test_official_example_requests_are_accepted(server, echo_tool, schema_check, mcp_schema):
+    """Every client-to-server example upstream ships gets past the transport.
+
+    Each is posted as a conformant client would, headers mirrored from the
+    body. The answer is a result or a METHOD's error (an example names a
+    weather tool and a code-review prompt this server does not have), never
+    an envelope, header, version or `_meta` refusal, and it validates.
+    """
+    examples = mcp_schema.find_spec_file("schema", MODERN, "examples")
+    if examples is None:
+        pytest.skip(f"schema/2026-07-28/examples not found under {mcp_schema.spec_roots()}")
+    refusals = (INVALID_REQUEST, HEADER_MISMATCH, -32021, UNSUPPORTED_PROTOCOL_VERSION)
+    seen = 0
+    for path in sorted(_glob.glob(_os.path.join(examples, "*Request", "*.json"))):
+        with open(path, encoding="utf-8") as handle:
+            message = json.load(handle)
+        if message.get("jsonrpc") != "2.0" or "id" not in message:
+            continue  # an input request the SERVER would send, not one it receives
+        method = message["method"]
+        headers = {"MCP-Protocol-Version": MODERN, "Mcp-Method": method,
+                   "Accept": "application/json, text/event-stream"}
+        source = {"tools/call": "name", "resources/read": "uri", "prompts/get": "name"}
+        if method in source:
+            headers["Mcp-Name"] = message["params"][source[method]]
+        if method == "subscriptions/listen":
+            conn, response = _open_listen(server, message["id"],
+                                          {k: v for k, v in message["params"].items()
+                                           if k != "_meta"})
+            try:
+                _assert_valid(schema_check, MODERN, _next_event(response),
+                              "SubscriptionsAcknowledgedNotification")
+            finally:
+                conn.close()
+            seen += 1
+            continue
+        reply = post_raw(server, message, headers=headers)
+        payload = reply.json
+        if "error" in payload:
+            error = payload["error"]
+            assert error["code"] not in refusals, f"{path}: refused {error}"
+            assert not error["message"].startswith("Missing required request metadata"), path
+            _assert_valid(schema_check, MODERN, payload, "JSONRPCErrorResponse")
+        else:
+            _assert_valid(schema_check, MODERN, payload, "JSONRPCResultResponse")
+        seen += 1
+    assert seen >= 8, f"only {seen} example requests found under {examples}"
+
+
+# ------------------------------------------------ the rig's own client
+
+
+@pytest.fixture(scope="session")
+def debug_client():
+    """``blender_addon/debug/client.py``, which is stdlib only, loaded by path."""
+    import importlib.util  # noqa: PLC0415
+
+    from conftest import ADDON_ROOT  # noqa: PLC0415
+
+    spec = importlib.util.spec_from_file_location(
+        "_gate_debug_client", ADDON_ROOT / "debug" / "client.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_debug_client_reads_a_streamed_tool_result(server, slow_tool, debug_client):
+    """A client must read a stream as well as JSON; the rig's own one included."""
+    client = debug_client.MCPClient(server, "127.0.0.1", timeout=20.0)
+    reply = client.call("tools/call", {"name": "_gate_slow", "arguments": {"seconds": 1.6}})
+    assert reply["result"]["structuredContent"]["slept"] == 1.6
+
+
+def test_debug_client_still_reads_plain_json(server, echo_tool, debug_client):
+    client = debug_client.MCPClient(server, "127.0.0.1")
+    reply = client.call("tools/call", {"name": "_gate_echo", "arguments": {"value": 9}})
+    assert reply["result"]["structuredContent"]["echoed"] == 9
+    assert client.discover()["result"]["resultType"] == "complete"
+
+
+@pytest.mark.parametrize("version", LEGACY_VERSIONS)
+def test_legacy_stream_and_session_errors_validate(server, slow_tool, schema_check, version):
+    """A session's progress events and its 404 answer, in that revision's shapes."""
+    envelope, error_envelope = _LEGACY_ENVELOPE[version]
+    _, session_id = _initialize_as(server, version)
+    message = {"jsonrpc": "2.0", "id": 31, "method": "tools/call",
+               "params": {"name": "_gate_slow", "arguments": {"seconds": 4.5},
+                          "_meta": {"progressToken": 7}}}
+    _, events = _read_sse_events(server, message, {
+        "Content-Type": "application/json", "Accept": "application/json, text/event-stream",
+        "Mcp-Session-Id": session_id, "MCP-Protocol-Version": version})
+    progress = [event for event in events if event.get("method") == "notifications/progress"]
+    assert progress
+    for event in progress:
+        _assert_valid(schema_check, version, event, "ProgressNotification")
+    _assert_valid(schema_check, version, events[-1], envelope)
+    _assert_valid(schema_check, version, events[-1]["result"], "CallToolResult")
+    _request(server, "DELETE", "/mcp", None, {"Mcp-Session-Id": session_id})
+    ended = post_legacy(server, {"jsonrpc": "2.0", "id": 32, "method": "tools/list"},
+                        session_id, version=version)
+    assert ended.status == 404
+    _assert_valid(schema_check, version, ended.json, error_envelope)
+
+
+def test_refusals_without_an_id_validate(server, schema_check):
+    """An Origin or Host refusal carries a JSON-RPC error that has no id."""
+    for headers in ({"Origin": "https://rebind.example"},
+                    {"Host": f"rebind.example:{server}"}):
+        reply = _request(server, "POST", "/mcp",
+                         {"jsonrpc": "2.0", "id": 1, "method": "server/discover"},
+                         dict(headers, **{"Content-Type": "application/json"}))
+        assert reply.status == 403
+        _assert_valid(schema_check, MODERN, reply.json, "JSONRPCErrorResponse")

@@ -33,6 +33,11 @@
 // The CPU target's recipe, kept with the rest of that target in `cpu/` the way
 // `cuda/Makefile` is kept in `cuda/`. The module name is the target's name at
 // the seam; `src/lib.rs` says why that is `host`.
+// Build-time code only (the `build` feature, used by build scripts): it runs on
+// the build machine and is never part of a distribution, so it reads and
+// writes the source tree and OUT_DIR directly (clippy.toml).
+#![allow(clippy::disallowed_methods)]
+
 #[path = "../../cpu/recipe.rs"]
 pub mod host;
 

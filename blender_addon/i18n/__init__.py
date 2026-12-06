@@ -74,6 +74,37 @@ def _build_translations():
     return translations
 
 
+def join_operator_descriptions(package):
+    """Give every registered operator of *package* a ``bl_description``:
+    its own docstring with the lines joined by single spaces.
+
+    Blender shows an operator's docstring as its tooltip and looks the
+    tooltip up in the catalogs verbatim, line breaks included, while a
+    catalog key is the docstring's text on one line, so a docstring wrapped
+    in the source was never translated. Every registered operator with a
+    docstring gets one, single-line ones included: a description set on one
+    operator is inherited by its subclasses and would override a
+    subclass's own docstring otherwise. Must run before the classes are
+    registered, since Blender reads the description at registration.
+    """
+    import sys
+
+    for name, module in list(sys.modules.items()):
+        if module is None or not (name == package or name.startswith(package + ".")):
+            continue
+        for cls in list(vars(module).values()):
+            if (
+                isinstance(cls, type)
+                and issubclass(cls, bpy.types.Operator)
+                and cls.__module__ == name
+                and "bl_idname" in cls.__dict__
+                and "bl_description" not in cls.__dict__
+            ):
+                doc = cls.__dict__.get("__doc__")
+                if doc and doc.strip():
+                    cls.bl_description = " ".join(doc.split())
+
+
 def register():
     """Register the addon translation catalogs. Idempotent."""
     global _registered

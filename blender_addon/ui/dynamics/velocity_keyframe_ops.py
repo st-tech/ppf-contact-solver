@@ -5,13 +5,14 @@
 import bpy  # pyright: ignore
 from bpy.props import BoolProperty, PointerProperty  # pyright: ignore
 from bpy.types import Operator  # pyright: ignore
-from bpy.app.translations import pgettext_iface as iface_, pgettext_tip as tip_
+from bpy.app.translations import pgettext_iface as iface_
 
 from ...core.param_introspect import copy_scalar_props
 from ...core.utils import redraw_all_areas
 from ...models.collection_utils import safe_update_index, sort_keyframes_by_frame
 from ...models.groups import invalidate_overlays
 from .utils import get_assigned_by_selection_uuid, get_group_from_index
+from ...core.availability import refuse_when_unavailable
 
 # VelocityKeyframe.preview is a per-keyframe viewport toggle, not
 # simulation state — don't shuttle it across objects.
@@ -130,6 +131,7 @@ class OBJECT_OT_CopyVelocityKeyframes(Operator):
         return {"FINISHED"}
 
 
+@refuse_when_unavailable
 class OBJECT_OT_PasteVelocityKeyframes(Operator):
     """Paste velocity keyframes from clipboard, replacing existing ones"""
 

@@ -39,23 +39,55 @@ def _init_collider(state, collider_type, name_prefix):
     return item
 
 
-def _delete_collider(target):
-    """Remove *target* from the active scene's invisible colliders.
+def _collider_index(key) -> int:
+    """Index of the collider named by *key*, ``(collider_type, name)``, in the
+    active scene's invisible colliders.
+
+    A builder or parameter proxy holds this key rather than a reference to
+    the list item. Blender's references into a collection point at a slot of
+    its storage, so deleting an earlier collider slides a later one under a
+    held reference and adding colliders can move the storage altogether; the
+    reference then names another collider, or none. The name is unique within
+    its type, since it is generated so (``generate_unique_name``).
+
+    Raises:
+        ValueError: If no such collider exists any more (deleted, renamed,
+            or ``solver.clear()``).
+    """
+    collider_type, name = key
+    state = get_addon_data(bpy.context.scene).state
+    for i, item in enumerate(state.invisible_colliders):
+        if item.collider_type == collider_type and item.name == name:
+            return i
+    raise ValueError(f"Invisible collider '{name}' not found")
+
+
+def _collider_item(key):
+    """The live collider item named by *key* (see :func:`_collider_index`)."""
+    state = get_addon_data(bpy.context.scene).state
+    return state.invisible_colliders[_collider_index(key)]
+
+
+def _collider_key(item) -> tuple:
+    return (item.collider_type, item.name)
+
+
+def _delete_collider(key):
+    """Remove the collider named by *key* from the active scene's invisible
+    colliders.
 
     Shared by the Wall and Sphere builders' ``delete`` methods so the
     index fix-up and overlay invalidation live in one place.
     """
+    index = _collider_index(key)
     state = get_addon_data(bpy.context.scene).state
-    for i, item in enumerate(state.invisible_colliders):
-        if item == target:
-            state.invisible_colliders.remove(i)
-            state.invisible_colliders_index = safe_update_index(
-                state.invisible_colliders_index,
-                len(state.invisible_colliders),
-            )
-            from ...models.groups import invalidate_overlays
-            invalidate_overlays()
-            break
+    state.invisible_colliders.remove(index)
+    state.invisible_colliders_index = safe_update_index(
+        state.invisible_colliders_index,
+        len(state.invisible_colliders),
+    )
+    from ...models.groups import invalidate_overlays
+    invalidate_overlays()
 
 
 @blender_api
@@ -89,17 +121,17 @@ class _ColliderParamProxy:
     """
 
     def __init__(self, item):
-        object.__setattr__(self, "_item", item)
+        object.__setattr__(self, "_key", _collider_key(item))
 
     def __setattr__(self, key, value):
-        item = object.__getattribute__(self, "_item")
+        item = _collider_item(object.__getattribute__(self, "_key"))
         if key in ("contact_gap", "friction", "thickness", "enable_active_duration", "active_duration"):
             setattr(item, key, value)
         else:
             raise AttributeError(f"Unknown collider param '{key}'")
 
     def __getattr__(self, key):
-        item = object.__getattribute__(self, "_item")
+        item = _collider_item(object.__getattribute__(self, "_key"))
         if key in ("contact_gap", "friction", "thickness", "enable_active_duration", "active_duration"):
             return getattr(item, key)
         raise AttributeError(f"Unknown collider param '{key}'")
@@ -120,7 +152,8 @@ class _InvisibleWallBuilder:
 
     def __init__(self, position, normal):
         state = get_addon_data(bpy.context.scene).state
-        self._item = _init_collider(state, "WALL", "Wall")
+        item = _init_collider(state, "WALL", "Wall")
+        self._key = _collider_key(item)
         self._item.position = tuple(position)
         self._item.normal = tuple(normal)
         self._frame = 1
@@ -132,9 +165,13 @@ class _InvisibleWallBuilder:
         has already performed the add."""
         inst = cls.__new__(cls)
         state = get_addon_data(bpy.context.scene).state
-        inst._item = state.invisible_colliders[-1]
+        inst._key = _collider_key(state.invisible_colliders[-1])
         inst._frame = 1
         return inst
+
+    @property
+    def _item(self):
+        return _collider_item(self._key)
 
     @property
     @blender_api
@@ -236,12 +273,16 @@ class _InvisibleWallBuilder:
     def delete(self) -> None:
         """Remove this wall collider from the scene.
 
+        Raises:
+            ValueError: If the collider no longer exists (already deleted,
+                renamed, or after ``solver.clear()``).
+
         Example::
 
             wall = solver.add_wall((0, 0, 0), (0, 0, 1))
             wall.delete()
         """
-        _delete_collider(self._item)
+        _delete_collider(self._key)
 
     def _add_keyframe(self, use_hold=False, position=None):
         validate_no_duplicate_frame(self._item.keyframes, self._frame)
@@ -268,7 +309,8 @@ class _InvisibleSphereBuilder:
 
     def __init__(self, position, radius):
         state = get_addon_data(bpy.context.scene).state
-        self._item = _init_collider(state, "SPHERE", "Sphere")
+        item = _init_collider(state, "SPHERE", "Sphere")
+        self._key = _collider_key(item)
         self._item.position = tuple(position)
         self._item.radius = float(radius)
         self._frame = 1
@@ -279,9 +321,13 @@ class _InvisibleSphereBuilder:
         adding a new one (the service already did)."""
         inst = cls.__new__(cls)
         state = get_addon_data(bpy.context.scene).state
-        inst._item = state.invisible_colliders[-1]
+        inst._key = _collider_key(state.invisible_colliders[-1])
         inst._frame = 1
         return inst
+
+    @property
+    def _item(self):
+        return _collider_item(self._key)
 
     @property
     @blender_api
@@ -422,12 +468,16 @@ class _InvisibleSphereBuilder:
     def delete(self) -> None:
         """Remove this sphere collider from the scene.
 
+        Raises:
+            ValueError: If the collider no longer exists (already deleted,
+                renamed, or after ``solver.clear()``).
+
         Example::
 
             sphere = solver.add_sphere((0, 0, 0), 1.0)
             sphere.delete()
         """
-        _delete_collider(self._item)
+        _delete_collider(self._key)
 
     def _add_keyframe(self, use_hold=False, position=None, radius=None):
         validate_no_duplicate_frame(self._item.keyframes, self._frame)

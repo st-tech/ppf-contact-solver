@@ -696,7 +696,7 @@ class DriverHelpers:
             s = self.facade.engine.state
             if s.phase.name == "ONLINE" and s.server.name == "RUNNING":
                 return
-            time.sleep(0.3)
+            time.sleep(0.1)  # each tick queries the server; 0.3 s idled up to 0.3 s a wait
         s = self.facade.engine.state
         raise RuntimeError(
             f"ssh server never reached ONLINE/RUNNING within {timeout}s "
@@ -744,7 +744,7 @@ class DriverHelpers:
             if (s.activity.name == "IDLE"
                     and s.solver.name in ("READY", "RESUMABLE", "FAILED")):
                 break
-            time.sleep(0.3)
+            time.sleep(0.1)  # each tick queries the server; 0.3 s idled up to 0.3 s a wait
         s = self.facade.engine.state
         if s.solver.name == "FAILED":
             raise RuntimeError(build_failure_message(self.facade, self.com))
@@ -787,6 +787,21 @@ class DriverHelpers:
         # build's. That holds whatever the two builds' verdicts are and
         # whether or not their payloads differ, and it is persistent state:
         # nothing here depends on catching a phase between two polls.
+        #
+        # A build dispatched while the project's folder is unknown (just
+        # after a project switch, before the server answers for the new
+        # name) is dropped, and the answer then restores the previous
+        # build's id and verdict, which would read as this build's. So the
+        # folder is waited for first.
+        deadline = time.time() + timeout
+        while not self.facade.engine.state.remote_root:
+            if time.time() > deadline:
+                raise RuntimeError(
+                    f"build {message!r}: the server never answered for the "
+                    f"project, so no build could be dispatched")
+            self.facade.engine.dispatch(self.events.PollTick())
+            self.facade.tick()
+            time.sleep(0.05)
         data_hash = self.encoder_mesh.compute_data_hash(bpy.context)
         param_hash = self.encoder_param.compute_param_hash(bpy.context)
         data_bytes, param_bytes = self.encode_payload()
@@ -856,11 +871,33 @@ class DriverHelpers:
         # final count after a run completes. QueryRequested has only
         # the ``not state.busy`` guard, so we drive it until state.frame
         # catches up.
+        #
+        # Or until it cannot. A run of N frames ends on frame N - 1, so a
+        # caller asking for N (several do) used to hold this loop for its
+        # whole timeout, a minute apiece in CI, and then return anyway. Once
+        # the solver has stopped, the frame a finished query reports is the
+        # server's final one: when FINAL_AGREE answered queries in a row
+        # report the same frame, no later query can report more, and the
+        # loop returns with what the timeout would have left it.
+        FINAL_AGREE = 3
         deadline = time.time() + timeout
+        in_flight = False
+        agreeing, last_frame = 0, None
         while time.time() < deadline:
-            if not self.facade.engine.state.busy:
+            s = self.facade.engine.state
+            if not s.busy:
+                if in_flight:
+                    # The query dispatched earlier has been answered.
+                    stopped = s.solver.name not in ("STARTING", "RUNNING", "SAVING")
+                    agreeing = agreeing + 1 if (stopped and s.frame == last_frame) else 1
+                    last_frame = s.frame
+                    if stopped and agreeing >= FINAL_AGREE:
+                        self.log(f"force_frame_query: frame {s.frame} is final "
+                                 f"(asked for {expected_frames})")
+                        return
                 self.facade.engine.dispatch(
                     self.events.QueryRequested(request={}, message=""))
+                in_flight = True
             self.facade.tick()
             if self.facade.engine.state.frame >= expected_frames:
                 # The query dispatched just above may still be in flight,
@@ -884,10 +921,16 @@ class DriverHelpers:
                 return False
             time.sleep(0.05)
 
-    def settle_idle(self, *, timeout=15.0, stable_for=1.0):
+    def settle_idle(self, *, timeout=15.0, stable_for=0.3):
         # Wait for activity=IDLE for ``stable_for`` consecutive seconds.
         # Drains in-flight live-fetch / query side effects so the next
         # dispatch starts from a known clean state.
+        #
+        # 0.3 s, three ticks at the 0.1 s poll below. With the solver stopped
+        # a PollTick starts nothing (transitions.py, `case PollTick()`), so
+        # the engine leaves IDLE only for work already in flight, which the
+        # next tick shows; the 1 s this used to hold was a floor paid by all
+        # 81 call sites, every one of them, on the passing path.
         deadline = time.time() + timeout
         stable_since = None
         while time.time() < deadline:

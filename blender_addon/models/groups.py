@@ -172,6 +172,12 @@ OBJECT_GROUP_DEFAULTS = {
     "shrink_y": 1.0,
     "enable_inflate": False,
     "inflate_pressure": 0.0,
+    # A solid's skin: off, and the surface stretch stiffness it ships while
+    # on, in pascals like an undensity-normalized shell Young's modulus. Off
+    # ships 0.0, so a group that never touches it reaches the solver as before.
+    "enable_skin": False,
+    "skin_young_modulus": 1000.0,
+    "skin_poisson_ratio": 0.35,
     "force_field_weight": 1.0,
     "enable_plasticity": False,
     "plasticity": 0.5,
@@ -194,6 +200,13 @@ OBJECT_GROUP_DEFAULTS = {
     "show_pdrd_hinge": False,
     "pdrd_hinge_visualize": True,
     "preview_lock_translation": False,
+    "preview_velocity": False,
+    "use_collision_windows": False,
+    # Profile files. Reset with the rest, or a group made in a deleted
+    # group's slot would show that group's file and entry, and Reload or Save
+    # would act on it.
+    "material_profile_path": "",
+    "pin_profile_path": "",
     # Pin overlay settings
     "pin_overlay_size": 12.0,
     # Collection indices

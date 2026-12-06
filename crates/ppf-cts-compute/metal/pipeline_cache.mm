@@ -98,6 +98,10 @@ const std::string &resolve_directory() {
         if (override_dir && override_dir[0] != '\0') {
             return std::string(override_dir);
         }
+        // A packaged tree's solver sets PPF_METAL_ARCHIVE_DIR inside the tree
+        // before the backend opens (datamodel::app::guard_packaged_process),
+        // so only a developer checkout reaches the home directory here.
+        // bundle-paths: allow -- developer checkout only; a packaged solver sets PPF_METAL_ARCHIVE_DIR
         const char *home = std::getenv("HOME");
         if (!home || home[0] == '\0') {
             // No home to put a cache in. Running without one is correct and

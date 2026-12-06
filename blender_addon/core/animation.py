@@ -175,14 +175,31 @@ def _has_frame_one_geometry_keys(obj):
 
 def prepare_animation_targets(context, *, clear_existing: bool):
     """Preserve the current visible shape as frame 1 before run/fetch work begins."""
+    apply_animation_targets(context, capture_animation_targets(context),
+                            clear_existing=clear_existing)
+
+
+def capture_animation_targets(context) -> dict:
+    """The current visible shape of every dynamic object, by uuid: the first
+    half of :func:`prepare_animation_targets`, for a caller that clears the
+    animation later (a Run, once the server takes it up)."""
     from .uuid_registry import get_or_create_object_uuid
 
-    scene = context.scene
     snapshots = {}
-    for obj in _iterate_dynamic_objects(scene):
+    for obj in _iterate_dynamic_objects(context.scene):
         uid = get_or_create_object_uuid(obj)
         if uid:
             snapshots[uid] = _capture_object_geometry(obj)
+    return snapshots
+
+
+def apply_animation_targets(context, snapshots: dict, *, clear_existing: bool):
+    """The second half of :func:`prepare_animation_targets`: clear the
+    animation (``clear_existing``) and key the shapes ``snapshots`` holds
+    (:func:`capture_animation_targets`) as frame 1."""
+    from .uuid_registry import get_or_create_object_uuid
+
+    scene = context.scene
     if clear_existing:
         clear_animation_data(context, move_to_frame=False)
     for obj in _iterate_dynamic_objects(scene):

@@ -43,7 +43,7 @@ import bpy  # pyright: ignore
 from bpy.props import StringProperty  # pyright: ignore
 from bpy.types import Operator  # pyright: ignore
 from bpy_extras.io_utils import ExportHelper  # pyright: ignore
-from bpy.app.translations import pgettext_iface as iface_, pgettext_tip as tip_
+from bpy.app.translations import pgettext_iface as iface_
 
 from ...core.client import communicator as com
 from ...core.derived import is_server_busy_from_response as is_running
@@ -57,6 +57,7 @@ from ...core.pc2 import (
 from .bake_ops import _has_unfetched_frames, is_bake_running
 from .pin_capture_ops import is_pin_capture_running
 from .static_deform_ops import is_capture_running
+from ...core.availability import refuse_when_unavailable
 
 
 # ---------------------------------------------------------------------------
@@ -123,8 +124,10 @@ def _exportable_meshes(context):
             continue
         try:
             n_frames = read_pc2_frame_count(path)
-        except (OSError, struct.error):
-            continue
+        except (OSError, struct.error) as e:
+            raise RuntimeError(
+                f"Cannot read the PC2 cache {path} of {obj.name}: {e}"
+            ) from e
         if n_frames > 0:
             out.append((obj, n_frames))
     return out
@@ -167,11 +170,16 @@ def preflight_error(context):
             "Unfetched animation frames exist. "
             "Fetch all animation frames first."
         )
-    if not _exportable_meshes(context):
+    try:
+        exportable = _exportable_meshes(context)
+    except RuntimeError as e:
+        return str(e)
+    if not exportable:
         return iface_("No simulated mesh sequence to export")
     return None
 
 
+@refuse_when_unavailable
 class _ExportSimCacheBase(ExportHelper):
     """Select / frame-range / visibility save-restore shared by both exporters.
 

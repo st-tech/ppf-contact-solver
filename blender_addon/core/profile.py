@@ -66,6 +66,10 @@ _SSH_STATE_FIELDS = {
 }
 
 
+class ProfileFileError(RuntimeError):
+    """A profile file that exists but cannot be read or parsed."""
+
+
 def load_profiles(path: str) -> dict[str, dict]:
     """Parse a TOML profile file and return all profiles.
 
@@ -73,15 +77,20 @@ def load_profiles(path: str) -> dict[str, dict]:
         path: Absolute path to the .toml file.
 
     Returns:
-        dict mapping profile name → profile data dict.
-        Empty dict on any error (file not found, parse error, etc.).
+        dict mapping profile name → profile data dict. A file that does
+        not exist holds no profiles ({}); a file that exists and cannot be
+        read or parsed raises ProfileFileError naming the file and cause.
     """
+    path = os.path.expanduser(path)
     try:
-        path = os.path.expanduser(path)
         with open(path, "rb") as f:
             return tomllib.load(f)
-    except Exception:
+    except FileNotFoundError:
         return {}
+    except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError) as e:
+        raise ProfileFileError(
+            f"cannot read the profile file {path}: {e}"
+        ) from e
 
 
 def get_profile_names(path: str) -> list[str]:
@@ -229,6 +238,9 @@ _MATERIAL_PARAM_FIELDS = {
     "strain_limit_percent": "strain_limit_percent",
     "enable_inflate": "enable_inflate",
     "inflate_pressure": "inflate_pressure",
+    "enable_skin": "enable_skin",
+    "skin_young_modulus": "skin_young_modulus",
+    "skin_poisson_ratio": "skin_poisson_ratio",
     "enable_soft_constraint": "enable_soft_constraint",
     "soft_constraint_stiffness": "soft_constraint_stiffness",
     "stitch_stiffness": "stitch_stiffness",
@@ -295,9 +307,17 @@ def apply_scene_profile(profile: dict, state) -> bool:
 
 
 def apply_material_profile(profile: dict, object_group) -> bool:
-    """Apply a material param profile dict to ObjectGroup properties."""
+    """Apply a material param profile dict to ObjectGroup properties.
+
+    A parameter the group has padlocked keeps its value, as it does against a
+    preset and a paste. Every load of a material profile comes through here:
+    the panel's dropdown and Reload button, and MCP load_profile.
+    """
+    from ..models.material_locks import locked_props
+
+    locked = locked_props(object_group)
     for toml_key, prop_name in _MATERIAL_PARAM_FIELDS.items():
-        if toml_key in profile:
+        if toml_key in profile and prop_name not in locked:
             value = profile[toml_key]
             if prop_name in _VECTOR_PROPERTIES and isinstance(value, list):
                 value = tuple(value)

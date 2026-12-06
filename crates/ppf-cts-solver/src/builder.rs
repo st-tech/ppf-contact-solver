@@ -409,8 +409,10 @@ pub(crate) fn shell_rest_frame(
         (x2 - x0).map(f32::from),
     ]);
     let d_mat = shell_rest_tangent_matrix(&dx);
-    if let Some(uv) = mesh.uv.as_ref() {
-        let uv_e0 = (uv[i].column(1) - uv[i].column(0)).map(f32::from);
+    // A solid's skin face may lie past the faces the UV table covers; it has
+    // no material frame and takes the geometric one.
+    if let Some(uv_i) = mesh.uv.as_ref().and_then(|uv| uv.get(i)) {
+        let uv_e0 = (uv_i.column(1) - uv_i.column(0)).map(f32::from);
         let lu0 = uv_e0.norm();
         if lu0 > 0.0 {
             let uv_dir = uv_e0 / lu0;
@@ -457,8 +459,10 @@ pub(crate) struct ShrinkRest {
 }
 
 impl ShrinkRest {
-    pub(crate) fn new(rest_v: &Matrix3xX<f32>, mesh: &MeshSet) -> Self {
-        let n_shell = mesh.mesh.mesh.shell_face_count;
+    /// `n_membrane` is the membrane's face count (`membrane_face_count`), so
+    /// the matrices this rebuilds cover exactly the faces the build gave one.
+    pub(crate) fn new(rest_v: &Matrix3xX<f32>, mesh: &MeshSet, n_membrane: usize) -> Self {
+        let n_shell = n_membrane;
         let face_frame = (0..n_shell)
             .into_par_iter()
             .map(|i| shell_rest_frame(rest_v, mesh, i))
@@ -534,6 +538,27 @@ impl ShrinkRest {
     }
 }
 
+/// How many faces carry a membrane rest matrix: the shell prefix, or every
+/// face when a solid's surface face takes an elastic membrane of its own (a
+/// skin, `mu > 0` on a face past the prefix). The skin faces follow the shell
+/// prefix in `mesh.face`, so either way the membrane walks a prefix.
+pub(crate) fn membrane_face_count(
+    mesh: &MeshSet,
+    face_props: &[FaceProp],
+    face_params: &[FaceParam],
+) -> usize {
+    let n_shell = mesh.mesh.mesh.shell_face_count;
+    let skin = face_props
+        .iter()
+        .skip(n_shell)
+        .any(|prop| face_params[prop.param_index as usize].mu > 0.0);
+    if skin {
+        mesh.mesh.mesh.face.ncols()
+    } else {
+        n_shell
+    }
+}
+
 pub(crate) fn compute_inv_rest(
     rest_v: &Matrix3xX<f32>,
     mesh: &MeshSet,
@@ -544,7 +569,7 @@ pub(crate) fn compute_inv_rest(
     exclude_singular: bool,
 ) -> (Vec<Matrix2<f32>>, Vec<Matrix3<f32>>, Vec<u8>, Vec<u8>) {
     let (inv_rest2x2, exclude_face): (Vec<Matrix2<f32>>, Vec<u8>) =
-        (0..mesh.mesh.mesh.shell_face_count)
+        (0..membrane_face_count(mesh, face_props, face_params))
             .into_par_iter()
             .map(|i| {
                 let f = mesh.mesh.mesh.face.column(i);
@@ -613,7 +638,7 @@ pub(crate) fn compute_inv_rest(
 const MAX_SUBSTEP_FRAME_FRACTION: f32 = 0.9999;
 
 /// Clamp a requested substep dt to stay strictly under one frame.
-fn clamp_substep_dt(dt: f32, fps: f64) -> f32 {
+pub(crate) fn clamp_substep_dt(dt: f32, fps: f64) -> f32 {
     dt.min(MAX_SUBSTEP_FRAME_FRACTION / fps as f32)
 }
 

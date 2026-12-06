@@ -47,8 +47,8 @@
 #      the refusals above meaningful rather than a blanket failure.
 #   H. ``session_tools_report_the_disconnected_state`` -- update_remote_status
 #      refuses, resume_simulation_from names the status it saw, the two
-#      teardown tools report an initiation even with nothing running (they
-#      signal, they do not wait), and show_console answers either way: it
+#      teardown tools refuse and name it too (with no connection nothing
+#      carries their request), and show_console answers either way: it
 #      opens a window under the rig's Xvfb UI, and names the UI context it
 #      needs in a --background Blender.
 #   I. ``one_install_at_a_time`` -- an install is initiated and a second one
@@ -213,12 +213,12 @@ try:
               and "Not connected" in update.get("message", "")
               and resume_from.get("status") == "error"
               and "Disconnected" in resume_from.get("message", "")
-              # These two raise a flag for a run to notice; with no run they
-              # still report the initiation and carry the status they saw.
-              and terminate.get("status") == "success"
-              and terminate.get("current_status") == "Disconnected"
-              and save_quit.get("status") == "success"
-              and save_quit.get("current_status") == "Disconnected"
+              # With no connection nothing carries either request, so both
+              # refuse and name the status they saw.
+              and terminate.get("status") == "error"
+              and "Disconnected" in terminate.get("message", "")
+              and save_quit.get("status") == "error"
+              and "Disconnected" in save_quit.get("message", "")
               and receive.get("status") == "error"
               # show_console needs a window. The rig runs Blender with a UI, a
               # --background one has none, so only the answered-either-way
@@ -227,8 +227,8 @@ try:
               and bool(console.get("message")),
               {"update": update.get("message"),
                "resume_from": resume_from.get("message"),
-               "terminate": terminate.get("current_status"),
-               "save_quit": save_quit.get("current_status"),
+               "terminate": terminate.get("message"),
+               "save_quit": save_quit.get("message"),
                "receive": receive.get("message"),
                "console": console.get("message")})
 

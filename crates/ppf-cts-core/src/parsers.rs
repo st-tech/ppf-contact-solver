@@ -26,8 +26,8 @@
 //   * If the docstring contains a `Map: <other_name>` field, the
 //     entry is keyed under `<other_name>` instead of the original.
 
+use ppf_cts_disk::PathExt as _;
 use std::collections::BTreeMap;
-use std::fs;
 use std::path::Path;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -57,13 +57,13 @@ pub fn get_logging_docstrings(root: impl AsRef<Path>) -> BTreeMap<String, LogDoc
 }
 
 fn walk(dir: &Path, out: &mut BTreeMap<String, LogDocEntry>) {
-    let entries = match fs::read_dir(dir) {
+    let entries = match ppf_cts_disk::read_dir(dir) {
         Ok(e) => e,
         Err(_) => return,
     };
     for entry in entries.flatten() {
         let path = entry.path();
-        if path.is_dir() {
+        if path.disk_is_dir() {
             walk(&path, out);
             continue;
         }
@@ -87,7 +87,7 @@ fn walk(dir: &Path, out: &mut BTreeMap<String, LogDocEntry>) {
         if !name.ends_with(".cu") && !name.ends_with(".rs") {
             continue;
         }
-        if let Ok(text) = fs::read_to_string(&path) {
+        if let Ok(text) = ppf_cts_disk::read_to_string(&path) {
             parse_file(&text, out);
         }
     }
@@ -268,9 +268,9 @@ mod tests {
     fn write_file(dir: &Path, name: &str, body: &str) {
         let path = dir.join(name);
         if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).unwrap();
+            ppf_cts_disk::create_dir_all(parent).unwrap();
         }
-        std::fs::write(path, body).unwrap();
+        ppf_cts_disk::write(path, body).unwrap();
     }
 
     #[test]
@@ -490,7 +490,7 @@ logging.push("real");
     fn nested_directories_recurse() {
         let dir = tempfile::tempdir().unwrap();
         let sub = dir.path().join("subsystem");
-        std::fs::create_dir(&sub).unwrap();
+        ppf_cts_disk::create_dir(&sub).unwrap();
         write_file(
             &sub,
             "deep.rs",

@@ -11,6 +11,7 @@ from bpy.app.translations import pgettext_iface as iface_
 
 from ..core.client import RemoteStatus, communicator as com
 from ..models.console import console
+from ..core.availability import refuse_when_unavailable
 
 
 class SOLVER_OT_ShowConsole(Operator):
@@ -24,6 +25,7 @@ class SOLVER_OT_ShowConsole(Operator):
         return {"FINISHED"}
 
 
+@refuse_when_unavailable
 class SOLVER_OT_OpenSessionFolder(Operator):
     """Open the folder holding the solver logs and status record for this run."""
 
@@ -69,6 +71,7 @@ class SOLVER_OT_Terminate(Operator):
         return {"FINISHED"}
 
 
+@refuse_when_unavailable
 class SOLVER_OT_SaveAndQuit(Operator):
     """Save the current state and quit the solver."""
 
@@ -92,6 +95,7 @@ class SOLVER_OT_SaveAndQuit(Operator):
         return {"FINISHED"}
 
 
+@refuse_when_unavailable
 class SOLVER_OT_UpdateStatus(Operator):
     """Update server status."""
 
@@ -116,7 +120,45 @@ class SOLVER_OT_UpdateStatus(Operator):
         return {"FINISHED"}
 
 
+@refuse_when_unavailable
+class SOLVER_OT_KillOtherSolvers(Operator):
+    """Stop the solvers on the server that are not this project's, such as a run left behind by an earlier session."""
+
+    bl_idname = "solver.kill_other_solvers"
+    bl_label = "Stop Other Solvers"
+
+    QUERY = {"request": "kill_other_solvers"}
+
+    @classmethod
+    def count(cls) -> int:
+        """How many solvers the server last reported that are not this
+        project's (its ``other_solvers`` field), 0 when it reported none or
+        nothing is connected.
+
+        The server counts them for the project the request names, so a run
+        of this project is never among them. One is there when an earlier
+        session quit and left its run going, or when a solver was started
+        outside the server: the server then refuses to start a run beside
+        it, and to act for this project while it tracks the other's run.
+        """
+        if not (com.is_connected() and com.is_server_running()):
+            return 0
+        return com.other_solvers
+
+    @classmethod
+    def poll(cls, _):
+        return cls.count() > 0 and not com.busy()
+
+    def invoke(self, context, event):
+        return context.window_manager.invoke_confirm(self, event)
+
+    def execute(self, _):
+        com.query(self.QUERY, "Stopping Other Solvers...")
+        return {"FINISHED"}
+
+
 classes = [
+    SOLVER_OT_KillOtherSolvers,
     SOLVER_OT_ShowConsole,
     SOLVER_OT_OpenSessionFolder,
     SOLVER_OT_Terminate,

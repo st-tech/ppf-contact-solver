@@ -12,7 +12,7 @@ class keeps the dynamic-parameter time cursor + dyn_param dict.
 import copy
 from typing import Any, Optional
 
-from . import _rust  # type: ignore[attr-defined]
+from . import _disk_, _rust  # type: ignore[attr-defined]
 
 from ._param_ import ParamHolder, app_param
 from ._utils_ import Utils
@@ -243,6 +243,7 @@ class ParamManager:
 
                 session.param.export(fixed_session.info.path)
         """
+        path = _disk_.output(path)
         _rust.param_export_to_disk(
             path,
             self._param,

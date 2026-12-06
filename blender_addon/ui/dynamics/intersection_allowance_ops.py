@@ -20,6 +20,7 @@ from ...models.intersection_allowances import (
     allowance_objects,
 )
 from .utils import get_group_from_index
+from ...core.availability import refuse_when_unavailable
 
 
 def _resolve(self, context):
@@ -41,6 +42,7 @@ def _resolve(self, context):
     return group, spec, allowance_objects(group, spec)
 
 
+@refuse_when_unavailable
 class OBJECT_OT_AddIntersectionAllowanceObjects(Operator):
     """Narrow this allowance to the selected objects"""
 

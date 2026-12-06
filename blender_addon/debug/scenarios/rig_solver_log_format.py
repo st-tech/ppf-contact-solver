@@ -68,7 +68,22 @@ import numpy as np
 REPO_ROOT = sys.argv[1]
 sys.path.insert(0, REPO_ROOT)
 
-from frontend import App
+from frontend import App, _debug_runtime_
+
+# Two things would tie this probe to whatever else runs on the host, and
+# under the rig's parallel slots both did:
+# * Session.start refuses ("Solver is already running") when ANY solver runs
+#   on the host, so another slot's solve left this one with no output and
+#   every check failed. The rig's own patches make that check count only
+#   this process's solvers, as they do for the build worker.
+# * The project would go under the per-branch data folder in the home
+#   directory, where every copy of this probe shares one session folder and
+#   two at once delete each other's files mid-solve. Those patches redirect
+#   only the build worker's BlenderApp, so the plain App here is redirected
+#   to this slot's workspace the way the frontend's own tests do it.
+_debug_runtime_.install_debug_patches()
+_WORKSPACE = os.environ["PPF_CTS_DATA_ROOT"]
+App.get_data_dirpath = staticmethod(lambda: _WORKSPACE)
 
 
 # A hinge of two triangles with three corners pinned, which is the smallest

@@ -1,0 +1,105 @@
+# File: addon-state-machine.yml
+# Code: Claude Code
+# Review: Ryoichi Ando (ryoichi.ando@zozo.com)
+# License: Apache v2.0
+#
+# THE STATE MACHINES' CHECKS, ON THEIR OWN: the add-on's machine and the
+# server's, the two sides of one protocol. Run from the Actions tab to test
+# them alone, and called by full-deploy.yml as one of its stages, so both run
+# the same steps. One free hosted runner; no EC2.
+#
+#   - The server machine's Rust tests (`transitions::` in ppf-cts-core),
+#     property tests among them, and the server crate's own lib tests.
+#   - The add-on machine's host tests: the four addon_host_tests suites that
+#     drive the transition table directly.
+#   - The model checks, where this tree carries them: a script under
+#     scripts/private/ that the public tree does not ship. Without it the
+#     step says so and passes, so the public copy of this workflow runs the
+#     two parts above and nothing else. Where the script exists it checks
+#     both machines, the server's as well as the add-on's.
+#
+# unit-tests.yml also runs the first two parts, inside the whole workspace
+# and every testpath. This file exists so the state machine can be tested
+# alone, in a few minutes, and so Full Deploy, which does not run
+# unit-tests.yml, covers it.
+
+name: Add-on State Machine
+
+on:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    name: Add-on state machine checks
+    # Pinned, as unit-tests.yml pins its Linux leg: ppf-cts-core's build.rs
+    # compiles C++ through cc-rs, so a silent compiler bump is a real variable.
+    runs-on: ubuntu-24.04
+    # A hosted runner here has 2 cores and about 6 GB free, which makes the
+    # model checks one run at a time: 23 minutes in all when measured.
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    env:
+      PYTHONUNBUFFERED: '1'
+    steps:
+      # A full checkout: ppf-cts-core's build.rs compiles against headers under
+      # crates/ppf-cts-solver (unit-tests.yml says which).
+      - uses: actions/checkout@v5
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: state-machine
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      # Node, for the model checks where this tree carries them.
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+
+      # The host suites load the add-on's modules directly (conftest's
+      # load_addon_module); the effect runner among them imports numpy.
+      - name: Install Python deps
+        run: python -m pip install pytest numpy
+
+      - name: Server machine (Rust)
+        run: cargo test -p ppf-cts-core --lib 'transitions::'
+
+      # The server's own regression tests of the same machine. The variable
+      # keeps their kill and busy checks to the tests' own process tree.
+      - name: Server (Rust)
+        env:
+          PPF_SOLVER_SCAN_DESCENDANTS: '1'
+        run: cargo test -p ppf-cts-server --lib
+
+      - name: Add-on machine (Python host tests)
+        run: |
+          pytest -q -rxX --strict-markers \
+            addon_host_tests/_state_machine_properties_.py \
+            addon_host_tests/_no_build_during_a_run_.py \
+            addon_host_tests/_lost_server_reported_by_poll_.py \
+            addon_host_tests/_pipeline_flags_cleared_on_abort_.py
+
+      # The model checks proper (conformance, witnesses of every coverage goal,
+      # mutants, invariants) are the gate's, run by gate.py on the dev boxes,
+      # sharded over all of them: on a 2-core hosted runner their witness search
+      # alone outlasts this job's limit (the model grew from 23 minutes of work
+      # to hours). What a hosted runner can check cheaply stays: the generated
+      # spec types are current.
+      - name: Generated model files are current, where this tree carries them
+        run: |
+          CHECKS=.github/workflows/scripts/private/model-checks.sh
+          if [ -f "$CHECKS" ]; then
+            bash "$CHECKS" generated
+          else
+            echo "This tree carries no model checks; the steps above are the whole of it."
+          fi

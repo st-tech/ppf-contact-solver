@@ -32,7 +32,7 @@
 //     reads bytes and calls `pickle.loads` (or the CBOR byte-sniff
 //     wrapper around it).
 
-use std::fs;
+use ppf_cts_disk::PathExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -78,7 +78,7 @@ const UNKNOWN_BRANCH: &str = "unknown";
 /// --show-current`. Returns the trimmed branch name on success.
 fn read_branch_file(base_dir: &Path) -> Option<String> {
     let p = base_dir.join(".git").join("branch_name.txt");
-    let raw = fs::read_to_string(&p).ok()?;
+    let raw = ppf_cts_disk::read_to_string(&p).ok()?;
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         None
@@ -94,7 +94,7 @@ fn read_branch_file(base_dir: &Path) -> Option<String> {
 /// `symlink_metadata` also answers for a dangling symlink, where
 /// `exists()` reports nothing.
 fn has_git_entry(base_dir: &Path) -> bool {
-    fs::symlink_metadata(base_dir.join(".git")).is_ok()
+    ppf_cts_disk::symlink_metadata(base_dir.join(".git")).is_ok()
 }
 
 /// `git branch --show-current` in `base_dir`, falling back to
@@ -143,37 +143,145 @@ fn branch_for(base_dir: &Path, query_git: impl FnOnce(&Path) -> String) -> Strin
     query_git(base_dir)
 }
 
-/// The file a PACKAGED tree carries at its root to say it keeps its own
-/// state.
-///
-/// WHY A MARKER RATHER THAN AN OS TEST OR AN ENVIRONMENT VARIABLE.
-/// Windows already roots everything at the tree, and the macOS and Linux
-/// distributions want the same property for the same reason: a person who
-/// downloaded a folder should be able to remove it and have nothing of this
-/// program left behind. What must NOT change is a developer CHECKOUT, where
-/// `~/.local/share/ppf-cts` is the established data root and several machines'
-/// worth of tooling names it.
-///
-/// So the question is not "which OS is this" but "is this tree a packaged
-/// one", and only the packaging step knows. An environment variable would
-/// answer it for whoever the launcher starts and for nobody else, and that
-/// split is real rather than theoretical: the Blender add-on spawns the
-/// distribution's `ppf-cts-server` DIRECTLY, without going through the
-/// launcher, so a launcher-only answer would have one distribution keep its
-/// state in two places depending on how it was started.
-///
-/// A file at the tree root is the same answer to every entry point.
-pub const SELFCONTAINED_MARKER: &str = ".ppf-selfcontained";
+// THE PACKAGED-TREE RULES LIVE IN ppf-cts-disk, the crate every disk access
+// goes through, and are re-exported here under the names this module has
+// always offered.
+pub use ppf_cts_disk::{
+    confine_to_tree, current_packaged_root, is_selfcontained, packaged_root_of_exe,
+    OutsideTree, SELFCONTAINED_MARKER,
+};
 
-/// Whether `base_dir` is a packaged tree that keeps its own state.
+/// The user's home directory as the environment names it.
 ///
-/// The `.git/branch_name.txt` a distribution also ships is NOT reused for
-/// this. That file says which branch the tree was built from and is read by
-/// `branch_for`; letting it decide where state lands would tie two unrelated
-/// decisions together, so a later change to branch handling would silently
-/// move a user's data.
-pub fn is_selfcontained(base_dir: &Path) -> bool {
-    base_dir.join(SELFCONTAINED_MARKER).is_file()
+/// THE ONE PLACE A HOME DIRECTORY IS READ. Every resolver that may answer a
+/// location under the home directory takes it from here, so the static scan
+/// over the sources (`.github/workflows/scripts/check-bundle-paths.py`) can
+/// hold every other file to "never names a location outside the tree", and a
+/// packaged tree never consults it at all: `compose_data_dir` and
+/// `default_cache_dir` root a packaged tree at itself whatever this answers.
+pub fn home_dir() -> Option<PathBuf> {
+    // bundle-paths: allow -- the chokepoint itself; a packaged tree ignores it
+    std::env::var_os("HOME").map(PathBuf::from)
+}
+
+/// The tree an executable runs from: the packaged tree it belongs to, else the
+/// third parent, `<root>` of a checkout's `<root>/target/release/<binary>`.
+pub fn tree_root_of_exe(exe: &Path) -> Option<PathBuf> {
+    packaged_root_of_exe(exe).or_else(|| {
+        exe.parent()
+            .and_then(Path::parent)
+            .and_then(Path::parent)
+            .map(Path::to_path_buf)
+    })
+}
+
+/// The variables through which a process or a library it loads picks a
+/// location of its own, each with the directory a packaged tree gives it under
+/// its cache directory.
+///
+/// Every one of them would otherwise land under the home directory or the
+/// system temporary directory: the temporary directory itself (`TMPDIR` on
+/// Linux and macOS, `TEMP` and `TMP` on Windows), the NVIDIA driver's compute
+/// cache (`~/.nv/ComputeCache`, `%APPDATA%\NVIDIA\ComputeCache`), the Metal
+/// pipeline archive (`~/.cache/ppf-cts`), matplotlib's configuration and font
+/// cache, numba's function cache, and whatever honours the XDG base
+/// directories.
+pub const TREE_ENV_DIRS: &[(&str, &str)] = &[
+    ("TMPDIR", "tmp"),
+    ("TEMP", "tmp"),
+    ("TMP", "tmp"),
+    ("CUDA_CACHE_PATH", "nv-compute-cache"),
+    ("PPF_METAL_ARCHIVE_DIR", "metal-pipeline-archive"),
+    ("MPLCONFIGDIR", "matplotlib"),
+    ("NUMBA_CACHE_DIR", "numba"),
+    ("XDG_CACHE_HOME", "xdg/cache"),
+    ("XDG_CONFIG_HOME", "xdg/config"),
+    ("XDG_DATA_HOME", "xdg/data"),
+    ("XDG_STATE_HOME", "xdg/state"),
+];
+
+/// Each `TREE_ENV_DIRS` variable with the directory the packaged tree at
+/// `root` gives it.
+pub fn tree_env(root: &Path) -> Vec<(&'static str, PathBuf)> {
+    let cache = default_cache_dir(root, None);
+    TREE_ENV_DIRS
+        .iter()
+        // Joined component by component, so a Windows value has one separator.
+        .map(|(name, dir)| (*name, dir.split('/').fold(cache.clone(), |p, c| p.join(c))))
+        .collect()
+}
+
+/// The value each `TREE_ENV_DIRS` variable should have in a process of the
+/// packaged tree at `root`, given what the environment holds now.
+///
+/// A value already inside the tree is kept, which is what the launchers set;
+/// any other value is replaced, since it names a location outside the folder,
+/// and the system sets some of them for every process (`TMPDIR` on macOS, `TEMP`
+/// on Windows). Every returned directory exists on return: a tree that cannot
+/// create them is refused rather than sent back to the home directory.
+pub fn resolve_tree_env(
+    root: &Path,
+    current: impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> Result<Vec<(&'static str, PathBuf)>, String> {
+    let mut out = Vec::new();
+    for (name, dir) in tree_env(root) {
+        // An absolute value kept keeps the spelling it was given: the resolved
+        // form is for the check (on Windows it carries the verbatim `\\?\`
+        // prefix, which a TEMP handed to every child must not carry).
+        let kept = current(name)
+            .filter(|v| !v.is_empty())
+            .and_then(|v| {
+                let given = PathBuf::from(&v);
+                let resolved = confine_to_tree(root, &given, name).ok()?;
+                Some(if given.is_absolute() { given } else { resolved })
+            })
+            .filter(|p| p.disk_is_dir());
+        let value = match kept {
+            Some(p) => p,
+            None => {
+                ppf_cts_disk::create_dir_all(&dir).map_err(|e| {
+                    format!(
+                        "cannot create {} for {name} inside the packaged folder {}: {e}. \
+                         This distribution writes only inside its own folder, so it \
+                         needs that folder to be writable.",
+                        dir.display(),
+                        root.display()
+                    )
+                })?;
+                dir
+            }
+        };
+        out.push((name, value));
+    }
+    Ok(out)
+}
+
+/// Point every `TREE_ENV_DIRS` variable of THIS process inside the packaged
+/// tree at `root`, so it and every process it starts writes there.
+///
+/// Called first thing in `main`, before any thread exists, by each binary of a
+/// packaged tree, and by the frontend at import.
+pub fn apply_tree_env(root: &Path) -> Result<(), String> {
+    // bundle-paths: allow -- reads the variables the guard then overrides
+    let resolved = resolve_tree_env(root, |name| std::env::var_os(name))?;
+    for (name, value) in resolved {
+        std::env::set_var(name, value);
+    }
+    Ok(())
+}
+
+/// The guard every binary of a packaged tree runs at start: the environment
+/// pointed inside the tree, then each location it was told to write checked.
+/// Answers `Ok` with nothing done outside a packaged tree.
+pub fn guard_packaged_process(writes: &[(&str, &Path)]) -> Result<(), String> {
+    let Some(root) = current_packaged_root() else {
+        return Ok(());
+    };
+    apply_tree_env(&root)?;
+    for (what, path) in writes {
+        confine_to_tree(&root, path, what).map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 /// Whether state for `base_dir` is rooted at the tree rather than at `$HOME`.
@@ -279,9 +387,9 @@ pub fn recover_session_path(name: &str, data_dir: &Path) -> Result<RecoverablePa
     // 1. Symlink (POSIX). `read_link` returns the raw target; a relative
     // target is resolved against the symlink's own directory, matching how
     // the OS resolves the link itself.
-    if let Ok(meta) = fs::symlink_metadata(&symlink_path) {
+    if let Ok(meta) = ppf_cts_disk::symlink_metadata(&symlink_path) {
         if meta.file_type().is_symlink() {
-            if let Ok(target) = fs::read_link(&symlink_path) {
+            if let Ok(target) = ppf_cts_disk::read_link(&symlink_path) {
                 let resolved = if target.is_relative() {
                     symlink_path
                         .parent()
@@ -299,7 +407,7 @@ pub fn recover_session_path(name: &str, data_dir: &Path) -> Result<RecoverablePa
     // `.txt` file's own directory, mirroring the symlink branch above.
     if session_dir.is_none() {
         let txt_path = symlink_path.with_extension("txt");
-        if let Ok(raw) = fs::read_to_string(&txt_path) {
+        if let Ok(raw) = ppf_cts_disk::read_to_string(&txt_path) {
             let target = PathBuf::from(raw.trim().to_string());
             let resolved = if target.is_relative() {
                 txt_path
@@ -315,7 +423,7 @@ pub fn recover_session_path(name: &str, data_dir: &Path) -> Result<RecoverablePa
 
     if let Some(dir) = session_dir {
         let pickle_path = dir.join(RECOVERABLE_FIXED_SESSION_NAME);
-        if pickle_path.exists() {
+        if pickle_path.disk_exists() {
             return Ok(RecoverablePath {
                 pickle_path,
                 via_symlink: true,
@@ -331,7 +439,7 @@ pub fn recover_session_path(name: &str, data_dir: &Path) -> Result<RecoverablePa
         .join(name)
         .join("session")
         .join(RECOVERABLE_FIXED_SESSION_NAME);
-    if fallback.exists() {
+    if fallback.disk_exists() {
         return Ok(RecoverablePath {
             pickle_path: fallback,
             via_symlink: false,
@@ -346,16 +454,16 @@ pub fn recover_session_path(name: &str, data_dir: &Path) -> Result<RecoverablePa
 /// individually) without removing the directory itself. Errors on
 /// individual entries are surfaced as `Err`.
 pub fn clear_cache_dir(cache_dir: &Path) -> std::io::Result<()> {
-    if !cache_dir.exists() || !cache_dir.is_dir() {
+    if !cache_dir.disk_exists() || !cache_dir.disk_is_dir() {
         return Ok(());
     }
-    for entry in fs::read_dir(cache_dir)? {
+    for entry in ppf_cts_disk::read_dir(cache_dir)? {
         let entry = entry?;
         let path = entry.path();
-        if path.is_dir() {
-            fs::remove_dir_all(&path)?;
+        if path.disk_is_dir() {
+            ppf_cts_disk::remove_dir_all(&path)?;
         } else {
-            fs::remove_file(&path)?;
+            ppf_cts_disk::remove_file(&path)?;
         }
     }
     Ok(())
@@ -409,7 +517,7 @@ mod tests {
         // now does too.
         let tmp = tempfile::tempdir().unwrap();
         let base = tmp.path();
-        fs::write(base.join(SELFCONTAINED_MARKER), "").unwrap();
+        ppf_cts_disk::write(base.join(SELFCONTAINED_MARKER), "").unwrap();
         assert!(is_selfcontained(base));
 
         let data = compose_data_dir(base, Some(Path::new("/home/u")), "feature-x");
@@ -455,16 +563,121 @@ mod tests {
         // that name does not silently relocate a user's data.
         let tmp = tempfile::tempdir().unwrap();
         let base = tmp.path();
-        fs::create_dir_all(base.join(SELFCONTAINED_MARKER)).unwrap();
+        ppf_cts_disk::create_dir_all(base.join(SELFCONTAINED_MARKER)).unwrap();
         assert!(!is_selfcontained(base));
+    }
+
+    #[test]
+    fn a_distribution_binary_four_levels_down_finds_its_tree() {
+        // `<root>/target/<backend>/release/<binary>` is how every Linux build
+        // and the macOS CPU build ship; three parents up is `<root>/target`.
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        ppf_cts_disk::write(root.join(SELFCONTAINED_MARKER), "").unwrap();
+        let deep = root.join("target/cpu/release/ppf-cts-server");
+        let shallow = root.join("target/release/ppf-cts-server");
+        assert_eq!(tree_root_of_exe(&deep).as_deref(), Some(root));
+        assert_eq!(tree_root_of_exe(&shallow).as_deref(), Some(root));
+        assert_eq!(packaged_root_of_exe(&deep).as_deref(), Some(root));
+    }
+
+    #[test]
+    fn a_checkout_binary_keeps_the_three_parent_root() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let exe = root.join("target/release/ppf-cts-server");
+        assert_eq!(tree_root_of_exe(&exe).as_deref(), Some(root));
+        assert_eq!(packaged_root_of_exe(&exe), None);
+    }
+
+    #[test]
+    fn confine_accepts_inside_and_refuses_outside() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("dist");
+        let other = tmp.path().join("home");
+        ppf_cts_disk::create_dir_all(&root).unwrap();
+        ppf_cts_disk::create_dir_all(&other).unwrap();
+        assert!(confine_to_tree(&root, &root.join("local/share/x/y"), "data").is_ok());
+        assert!(confine_to_tree(&root, &root.join("cache/../local"), "data").is_ok());
+        assert!(confine_to_tree(&root, &other.join("x"), "data").is_err());
+        // A `..` below a directory that does not exist yet still climbs out.
+        assert!(confine_to_tree(&root, &root.join("new/../../home/x"), "data").is_err());
+        // A sibling whose name starts with the root's is not inside it.
+        let twin = tmp.path().join("dist-twin");
+        ppf_cts_disk::create_dir_all(&twin).unwrap();
+        assert!(confine_to_tree(&root, &twin.join("x"), "data").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn confine_follows_symlinks_out_of_the_tree() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("dist");
+        let other = tmp.path().join("home");
+        ppf_cts_disk::create_dir_all(&root).unwrap();
+        ppf_cts_disk::create_dir_all(&other).unwrap();
+        ppf_cts_disk::symlink(&other, root.join("escape")).unwrap();
+        assert!(confine_to_tree(&root, &root.join("escape/x"), "data").is_err());
+        ppf_cts_disk::symlink(other.join("gone"), root.join("dangling")).unwrap();
+        assert!(confine_to_tree(&root, &root.join("dangling"), "data").is_err());
+        // The tree reached through a link is still the tree.
+        let alias = tmp.path().join("alias");
+        ppf_cts_disk::symlink(&root, &alias).unwrap();
+        assert!(confine_to_tree(&alias, &root.join("x"), "data").is_ok());
+    }
+
+    #[test]
+    fn tree_env_replaces_outside_values_and_keeps_inside_ones() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("dist");
+        let outside = tmp.path().join("home");
+        ppf_cts_disk::create_dir_all(&outside).unwrap();
+        let inside = root.join("state/matplotlib");
+        ppf_cts_disk::create_dir_all(&inside).unwrap();
+        ppf_cts_disk::write(root.join(SELFCONTAINED_MARKER), "").unwrap();
+        let env = resolve_tree_env(&root, |name| match name {
+            "TMPDIR" => Some(outside.clone().into_os_string()),
+            "MPLCONFIGDIR" => Some(inside.clone().into_os_string()),
+            _ => None,
+        })
+        .unwrap();
+        assert_eq!(env.len(), TREE_ENV_DIRS.len());
+        let real_root = ppf_cts_disk::canonicalize(&root).unwrap();
+        for (name, value) in &env {
+            assert!(value.starts_with(&real_root) || value.starts_with(&root), "{name}={value:?}");
+            assert!(value.disk_is_dir(), "{name}={value:?} was not created");
+        }
+        let get = |n: &str| env.iter().find(|(k, _)| *k == n).unwrap().1.clone();
+        assert!(get("TMPDIR").ends_with("cache/ppf-cts/tmp"));
+        assert_eq!(get("MPLCONFIGDIR"), ppf_cts_disk::canonicalize(&inside).unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn tree_env_refuses_an_unwritable_tree() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("dist");
+        ppf_cts_disk::create_dir_all(&root).unwrap();
+        ppf_cts_disk::write(root.join(SELFCONTAINED_MARKER), "").unwrap();
+        ppf_cts_disk::set_permissions(&root, fs::Permissions::from_mode(0o555)).unwrap();
+        // Root ignores permission bits, so the refusal is only observable as
+        // an ordinary user.
+        let writable = ppf_cts_disk::create_dir(root.join("probe")).is_ok();
+        let result = resolve_tree_env(&root, |_| None);
+        ppf_cts_disk::set_permissions(&root, fs::Permissions::from_mode(0o755)).unwrap();
+        if !writable {
+            let err = result.unwrap_err();
+            assert!(err.contains("writes only inside its own folder"), "{err}");
+        }
     }
 
     #[test]
     fn read_branch_file_round_trips() {
         let tmp = tempfile::tempdir().unwrap();
         let git = tmp.path().join(".git");
-        fs::create_dir_all(&git).unwrap();
-        fs::write(git.join("branch_name.txt"), "release/2026-05\n").unwrap();
+        ppf_cts_disk::create_dir_all(&git).unwrap();
+        ppf_cts_disk::write(git.join("branch_name.txt"), "release/2026-05\n").unwrap();
         assert_eq!(
             read_branch_file(tmp.path()),
             Some("release/2026-05".to_string())
@@ -475,8 +688,8 @@ mod tests {
     fn read_branch_file_empty_returns_none() {
         let tmp = tempfile::tempdir().unwrap();
         let git = tmp.path().join(".git");
-        fs::create_dir_all(&git).unwrap();
-        fs::write(git.join("branch_name.txt"), "   \n").unwrap();
+        ppf_cts_disk::create_dir_all(&git).unwrap();
+        ppf_cts_disk::write(git.join("branch_name.txt"), "   \n").unwrap();
         assert!(read_branch_file(tmp.path()).is_none());
     }
 
@@ -509,8 +722,8 @@ mod tests {
     fn branch_for_prefers_the_branch_file() {
         let tmp = tempfile::tempdir().unwrap();
         let git = tmp.path().join(".git");
-        fs::create_dir_all(&git).unwrap();
-        fs::write(git.join("branch_name.txt"), "release/2026-05\n").unwrap();
+        ppf_cts_disk::create_dir_all(&git).unwrap();
+        ppf_cts_disk::write(git.join("branch_name.txt"), "release/2026-05\n").unwrap();
         let branch = branch_for(tmp.path(), |_: &Path| {
             panic!("the branch file must be preferred over a git query")
         });
@@ -522,7 +735,7 @@ mod tests {
     #[test]
     fn branch_for_queries_git_in_a_checkout() {
         let tmp = tempfile::tempdir().unwrap();
-        fs::create_dir_all(tmp.path().join(".git")).unwrap();
+        ppf_cts_disk::create_dir_all(tmp.path().join(".git")).unwrap();
         let branch = branch_for(tmp.path(), |_: &Path| "feature-x".to_string());
         assert_eq!(branch, "feature-x");
     }
@@ -533,7 +746,7 @@ mod tests {
     #[test]
     fn branch_for_queries_git_in_a_linked_worktree() {
         let tmp = tempfile::tempdir().unwrap();
-        fs::write(
+        ppf_cts_disk::write(
             tmp.path().join(".git"),
             "gitdir: /repo/.git/worktrees/feature\n",
         )
@@ -569,9 +782,9 @@ mod tests {
     fn recover_via_fallback_directory() {
         let tmp = tempfile::tempdir().unwrap();
         let session_dir = tmp.path().join("hello").join("session");
-        fs::create_dir_all(&session_dir).unwrap();
+        ppf_cts_disk::create_dir_all(&session_dir).unwrap();
         let pickle = session_dir.join(RECOVERABLE_FIXED_SESSION_NAME);
-        fs::write(&pickle, b"\x80fake").unwrap();
+        ppf_cts_disk::write(&pickle, b"\x80fake").unwrap();
 
         let resolved = recover_session_path("hello", tmp.path()).unwrap();
         assert_eq!(resolved.pickle_path, pickle);
@@ -582,16 +795,16 @@ mod tests {
     fn recover_via_txt_fallback() {
         let tmp = tempfile::tempdir().unwrap();
         let actual_session = tmp.path().join("elsewhere");
-        fs::create_dir_all(&actual_session).unwrap();
-        fs::write(
+        ppf_cts_disk::create_dir_all(&actual_session).unwrap();
+        ppf_cts_disk::write(
             actual_session.join(RECOVERABLE_FIXED_SESSION_NAME),
             b"\x80data",
         )
         .unwrap();
 
         let symlink_dir = tmp.path().join("symlinks");
-        fs::create_dir_all(&symlink_dir).unwrap();
-        fs::write(
+        ppf_cts_disk::create_dir_all(&symlink_dir).unwrap();
+        ppf_cts_disk::write(
             symlink_dir.join("namedrun.txt"),
             actual_session.to_string_lossy().as_bytes(),
         )
@@ -606,12 +819,12 @@ mod tests {
     fn recover_named_location_missing_pickle() {
         let tmp = tempfile::tempdir().unwrap();
         let actual_session = tmp.path().join("elsewhere");
-        fs::create_dir_all(&actual_session).unwrap();
+        ppf_cts_disk::create_dir_all(&actual_session).unwrap();
         // Note: deliberately no fixed_session.pickle written.
 
         let symlink_dir = tmp.path().join("symlinks");
-        fs::create_dir_all(&symlink_dir).unwrap();
-        fs::write(
+        ppf_cts_disk::create_dir_all(&symlink_dir).unwrap();
+        ppf_cts_disk::write(
             symlink_dir.join("namedrun.txt"),
             actual_session.to_string_lossy().as_bytes(),
         )
@@ -646,16 +859,16 @@ mod tests {
     fn clear_cache_dir_removes_files_and_subdirs() {
         let tmp = tempfile::tempdir().unwrap();
         let cache = tmp.path().join("cache");
-        fs::create_dir_all(&cache).unwrap();
-        fs::write(cache.join("a.bin"), b"abc").unwrap();
+        ppf_cts_disk::create_dir_all(&cache).unwrap();
+        ppf_cts_disk::write(cache.join("a.bin"), b"abc").unwrap();
         let sub = cache.join("sub");
-        fs::create_dir_all(&sub).unwrap();
-        fs::write(sub.join("b.bin"), b"def").unwrap();
+        ppf_cts_disk::create_dir_all(&sub).unwrap();
+        ppf_cts_disk::write(sub.join("b.bin"), b"def").unwrap();
 
         clear_cache_dir(&cache).unwrap();
 
-        assert!(cache.exists(), "cache dir itself stays put");
-        let mut leftover: Vec<_> = fs::read_dir(&cache)
+        assert!(cache.disk_exists(), "cache dir itself stays put");
+        let mut leftover: Vec<_> = ppf_cts_disk::read_dir(&cache)
             .unwrap()
             .map(|e| e.unwrap().file_name())
             .collect();

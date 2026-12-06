@@ -48,6 +48,49 @@ class ValidationError(MCPError):
     """Exception for parameter validation errors."""
 
 
+def parse_bool_text(text: str) -> bool | None:
+    """The checkbox value *text* names, or None when it names none.
+
+    The one reading of a boolean given as text, shared by MCP arguments and
+    the ``zozo_contact_solver.set`` operator behind ``solver.param``, so the
+    same text sets the same value through either. ``bool("false")`` is
+    truthy, so the builtin would invert the off case.
+    """
+    normalized = text.strip().lower()
+    if normalized in ("true", "1", "yes", "on"):
+        return True
+    if normalized in ("false", "0", "no", "off", ""):
+        return False
+    return None
+
+
+def integer_argument(name: str, value: Any) -> int:
+    """The integer *value* names, or a ValidationError naming *name*.
+
+    A whole number given as a float (``10.0``) or as text (``"10"``) is that
+    integer. A fractional one is refused: ``int()`` truncates it, so the tool
+    would act on a different frame, count or index than the caller asked for
+    and report that as the answer. A boolean is refused too, although bool is
+    a subclass of int: JSON ``true`` is not an integer.
+    """
+    if isinstance(value, bool) or not isinstance(value, int | float | str):
+        raise ValidationError(f"Parameter '{name}' must be an integer, got {value!r}")
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        if not value.is_integer():
+            raise ValidationError(
+                f"Parameter '{name}' must be a whole number, got {value!r}"
+            )
+        return int(value)
+    try:
+        return int(value)
+    except ValueError as exc:
+        raise ValidationError(
+            f"Parameter '{name}' must be an integer, got {value!r}"
+        ) from exc
+
+
 def parse_docstring(func: Callable) -> dict[str, Any]:
     """Parse function docstring to extract description and parameter info.
 
@@ -371,45 +414,40 @@ def validate_and_convert_args(func: Callable, args: dict[str, Any]) -> dict[str,
         expected_type = type_hints.get(param_name)
         if expected_type:
             try:
-                # Handle Optional types
-                if (
-                    hasattr(expected_type, "__origin__")
-                    and expected_type.__origin__ is Union
-                ):
-                    args_types = expected_type.__args__
-                    if len(args_types) == 2 and type(None) in args_types:
-                        # Optional[T] - get the non-None type
-                        expected_type = (
-                            args_types[0]
-                            if args_types[1] is type(None)
-                            else args_types[1]
-                        )
+                # Optional[T] and 'T | None' are both read as T: the None
+                # case returned above, so the value given is held to T.
+                union_args = _union_args(expected_type)
+                if union_args is not None:
+                    non_none = [a for a in union_args if a is not type(None)]
+                    if len(non_none) == 1 and len(union_args) == 2:
+                        expected_type = non_none[0]
 
+                if expected_type is int:
+                    value = integer_argument(param_name, value)
+                elif expected_type is float and isinstance(value, bool):
+                    # bool is a subclass of int, so float() reads JSON true
+                    # as 1.0: a boolean is not a number.
+                    raise ValidationError(
+                        f"Parameter '{param_name}' must be a number, got {value!r}"
+                    )
                 # Basic type checking (don't convert, just validate)
-                if expected_type in (
+                elif expected_type in (
                     str,
-                    int,
                     float,
                     bool,
                     dict,
                     list,
                 ) and not isinstance(value, expected_type):
                     # Try conversion for basic types
-                    if expected_type is int and isinstance(value, str | float):
-                        value = int(value)
-                    elif expected_type is float and isinstance(value, str | int):
+                    if expected_type is float and isinstance(value, str | int):
                         value = float(value)
                     elif expected_type is str and not isinstance(value, str):
                         value = str(value)
                     elif expected_type is bool:
-                        # Parse booleans explicitly: bool("false")/bool("0") are
-                        # truthy, so the builtin would invert the False case.
                         if isinstance(value, str):
-                            normalized = value.strip().lower()
-                            if normalized in ("true", "1", "yes", "on"):
-                                value = True
-                            elif normalized in ("false", "0", "no", "off", ""):
-                                value = False
+                            parsed = parse_bool_text(value)
+                            if parsed is not None:
+                                value = parsed
                             else:
                                 raise ValidationError(
                                     f"Parameter '{param_name}' must be a boolean, "
@@ -506,6 +544,18 @@ def mcp_handler(
         try:
             # Validate and convert arguments
             validated_args = validate_and_convert_args(func, args)
+
+            # An argument that carries an add-on property's value is held to
+            # that property's limits, which mcp.rna_bindings reads off the
+            # property. Imported at call time like core.client below: it
+            # touches Blender only for a tool its table names.
+            from .rna_bindings import check_arguments
+
+            check_arguments(
+                func.__name__,
+                func,
+                {name: validated_args[name] for name in args if name in validated_args},
+            )
 
             # Call the original function
             result = func(**validated_args)

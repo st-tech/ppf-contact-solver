@@ -51,6 +51,8 @@ LOCKABLE_MATERIAL_PROPS = (
     "shrink",
     "shrink_x",
     "shrink_y",
+    "skin_poisson_ratio",
+    "skin_young_modulus",
     "solid_density",
     "solid_poisson_ratio",
     "solid_young_modulus",
@@ -129,3 +131,16 @@ def is_locked(group, prop: str) -> bool:
 def locked_props(group) -> set:
     """Every locked property on `group`."""
     return {p for p in LOCKABLE_MATERIAL_PROPS if is_locked(group, p)}
+
+
+def unlocked_values(values: dict, group) -> dict:
+    """`values`, keyed by property, less every entry that would write a locked
+    property of `group`.
+
+    The rule every tool that writes many material values at once follows, a
+    material profile and a Type switch as much as a preset or a paste: a
+    padlocked value is left as it is. A key that names no lockable property
+    passes.
+    """
+    locked = locked_props(group)
+    return {key: value for key, value in values.items() if key not in locked}

@@ -283,6 +283,11 @@ def run(ctx: r.ScenarioContext) -> dict:
                 "_E", (), {"dispatch": lambda self, event: None}
             )()
 
+        def _report(self, event) -> None:
+            # The runner's reports go through _report, which drops one from
+            # an earlier connection; this job's connection is current.
+            self._engine.dispatch(event)
+
     # The body is compiled on its own with the names it closes over supplied,
     # so the gate reads the shipping source rather than a transcription of it.
     namespace = {

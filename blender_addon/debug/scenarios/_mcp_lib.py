@@ -36,7 +36,10 @@ import urllib.error
 import urllib.request
 
 MCP_PROTOCOL_VERSION = "2026-07-28"
-MCP_LEGACY_VERSION = "2025-06-18"
+# The initialize-era revisions the server negotiates, newest first; an
+# initialize naming either is answered with that same version.
+MCP_LEGACY_VERSIONS = ("2025-11-25", "2025-06-18")
+MCP_LEGACY_VERSION = MCP_LEGACY_VERSIONS[0]
 
 # The params member each method sources its Mcp-Name header from.
 _MCP_NAME_SOURCE = {
@@ -322,4 +325,71 @@ def mcp_check(result, name, ok, details):
     # Record one assertion in the shape report_named_checks expects.
     result.setdefault("checks", {})[name] = {"ok": bool(ok), "details": details}
     return bool(ok)
+
+
+def mcp_listen_first_event(host, port, request_id, notifications, timeout=5.0,
+                           accept=None):
+    # Open a subscriptions/listen stream on a raw socket, read the response
+    # head and the first event, and close it. The stream stays open by design,
+    # so a urllib read would block until the server stopped. A refusal is a
+    # plain JSON body, read to the end. Returns status, lower-cased headers,
+    # the first event parsed (or {}), and the raw body text.
+    body, headers = mcp_build(
+        "subscriptions/listen", {"notifications": notifications},
+        request_id=request_id,
+    )
+    if accept is not None:
+        headers["Accept"] = accept
+    payload = json.dumps(body).encode("utf-8")
+    lines = ["POST /mcp HTTP/1.1", "Host: %s:%d" % (host, port),
+             "Content-Length: %d" % len(payload), "Connection: close"]
+    lines += ["%s: %s" % item for item in headers.items()]
+    request = ("\r\n".join(lines) + "\r\n\r\n").encode("ascii") + payload
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.settimeout(timeout)
+    data = b""
+    error = None
+    try:
+        sock.connect((host, port))
+        sock.sendall(request)
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            _, separator, rest = data.partition(b"\r\n\r\n")
+            if separator and b"\n\n" in rest:
+                break
+            chunk = sock.recv(4096)
+            if not chunk:
+                break
+            data += chunk
+    except Exception as exc:
+        error = "%s: %s" % (type(exc).__name__, exc)
+    finally:
+        try:
+            sock.shutdown(socket.SHUT_RDWR)
+        except Exception:
+            pass
+        sock.close()
+    head, _, rest = data.partition(b"\r\n\r\n")
+    head_lines = head.decode("latin-1").split("\r\n")
+    status = -1
+    if head_lines and head_lines[0].startswith("HTTP/"):
+        parts = head_lines[0].split(" ")
+        if len(parts) > 1 and parts[1].isdigit():
+            status = int(parts[1])
+    response_headers = {}
+    for line in head_lines[1:]:
+        if ":" in line:
+            key, value = line.split(":", 1)
+            response_headers[key.strip().lower()] = value.strip()
+    text = rest.decode("utf-8", "replace")
+    event = {}
+    data_lines = [line[6:] for line in text.split("\n\n", 1)[0].splitlines()
+                  if line.startswith("data: ")]
+    if data_lines:
+        try:
+            event = json.loads("\n".join(data_lines))
+        except Exception:
+            event = {}
+    return {"status": status, "headers": response_headers, "event": event,
+            "body": text, "error": error}
 """

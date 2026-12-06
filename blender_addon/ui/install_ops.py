@@ -8,8 +8,10 @@
 from ..core.async_op import AsyncOperator
 from ..core.utils import redraw_all_areas
 from ..core.module import clear_install_status, get_installing_status, install_module
+from ..core.availability import refuse_when_unavailable
 
 
+@refuse_when_unavailable
 class REMOTE_OT_InstallCbor2(AsyncOperator):
     """Install the cbor2 library.
 
@@ -44,6 +46,7 @@ class REMOTE_OT_InstallCbor2(AsyncOperator):
         redraw_all_areas(context)
 
 
+@refuse_when_unavailable
 class REMOTE_OT_InstallParamiko(AsyncOperator):
     """Install the Paramiko library."""
 
@@ -70,6 +73,7 @@ class REMOTE_OT_InstallParamiko(AsyncOperator):
         redraw_all_areas(context)
 
 
+@refuse_when_unavailable
 class REMOTE_OT_InstallDocker(AsyncOperator):
     """Install the Docker library."""
 

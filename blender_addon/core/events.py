@@ -25,7 +25,8 @@ class Event:
 @dataclass(frozen=True)
 class ConnectRequested(Event):
     """User requested a connection (SSH, Docker, local, win_native, mac_native)."""
-    backend_type: str = ""       # "ssh" | "docker" | "local" | "win_native" | "mac_native"
+    # "ssh" | "docker" | "local" | "win_native" | "mac_native"
+    backend_type: str = ""
     config: dict = field(default_factory=dict)
     server_port: int = 0
 
@@ -44,6 +45,10 @@ class Connected(Event):
     remote_root: str = ""
     session_id: str = ""
     saved_session_id: str = ""
+    # The run the scene's record of fetched frames was taken under (empty for
+    # an empty record, or one saved before runs were named), read with
+    # ``saved_session_id``.
+    saved_run_id: str = ""
 
 
 @dataclass(frozen=True)
@@ -55,11 +60,6 @@ class ConnectionFailed(Event):
 @dataclass(frozen=True)
 class DisconnectRequested(Event):
     """User explicitly requested disconnection."""
-
-
-@dataclass(frozen=True)
-class Disconnected(Event):
-    """Connection was closed (either by request or loss)."""
 
 
 @dataclass(frozen=True)
@@ -141,6 +141,11 @@ class ServerStopped(Event):
 @dataclass(frozen=True)
 class ServerLost(Event):
     """Server stopped responding (empty response to query)."""
+    # The server was lost on a start or resume request: the start went
+    # unanswered, so none is still to be waited for.
+    answers_start: bool = False
+    # The same for a build request.
+    answers_build: bool = False
 
 
 # ---------------------------------------------------------------------------
@@ -156,6 +161,13 @@ class ServerPolled(Event):
     and derives the new solver state.
     """
     response: dict[str, Any] = field(default_factory=dict)
+    # The response is the server's answer to a start or resume request, as
+    # opposed to a status poll or the answer to anything else. Until it
+    # arrives, what the server says is from before it had the request.
+    answers_start: bool = False
+    # The same for a build request: until its answer, the server's verdict
+    # is on the build before it.
+    answers_build: bool = False
 
 
 # ---------------------------------------------------------------------------
@@ -169,7 +181,16 @@ class BuildRequested(Event):
 
 @dataclass(frozen=True)
 class RunRequested(Event):
-    """User requested simulation start."""
+    """User requested simulation start.
+
+    ``fetched`` is the list of frames the runner is to take as fetched once
+    the request is accepted (none, for a fresh run), or ``None`` to keep its
+    list. It rides on the request rather than being handed to the runner
+    before it, so a request the engine refuses changes nothing: a Fetch All
+    in flight checks that list and fails when it is replaced under it.
+    """
+
+    fetched: tuple[int, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -182,6 +203,13 @@ class ResumeRequested(Event):
     """
 
     from_frame: int | None = None
+    # As on ``RunRequested``: the scene's applied frames up to the resume
+    # point, or ``None`` to keep the runner's list.
+    fetched: tuple[int, ...] | None = None
+    # The frame the run resumes from, as the facade read it off the last
+    # answer (``from_frame``, else the latest checkpoint), or -1 when it
+    # knows none.
+    point: int = -1
 
 
 @dataclass(frozen=True)
@@ -205,15 +233,22 @@ class SaveAndQuitRequested(Event):
 
 @dataclass(frozen=True)
 class SendDataRequested(Event):
-    """User requested sending data to the remote."""
+    """User requested sending data to the remote.
+
+    ``command_id`` names this request (see ``AppState.command_id``); the
+    facade gives every data send, data receive and shell command a new one,
+    and its report carries it back.
+    """
     remote_path: str = ""
     data: bytes = b""
     message: str = ""
+    command_id: int = 0
 
 
 @dataclass(frozen=True)
 class SendDataComplete(Event):
     """Data send finished successfully."""
+    command_id: int = 0
 
 
 @dataclass(frozen=True)
@@ -239,6 +274,9 @@ class BuildPipelineRequested(Event):
     # in place (a resume-rebuild that re-decodes edited scene input);
     # False is a fresh build that wipes the output directory.
     preserve_output: bool = False
+    # The facade names every upload request (``AppState.upload_req``); the
+    # report of the upload carries it back.
+    upload_id: int = 0
 
 
 @dataclass(frozen=True)
@@ -253,27 +291,39 @@ class UploadOnlyRequested(Event):
     data_hash: str = ""
     param_hash: str = ""
     message: str = ""
+    upload_id: int = 0
 
 
 @dataclass(frozen=True)
 class UploadPipelineComplete(Event):
-    """Atomic upload finished. Whether a build follows is driven by
-    ``state.pending_build`` which the transition sets from whichever
+    """Atomic upload finished: the server took it. Whether a build follows is
+    driven by ``state.pending_build`` which the transition sets from whichever
     upstream event (BuildPipelineRequested vs UploadOnlyRequested)
-    initiated the upload."""
+    initiated the upload.
+
+    ``upload_id`` is the request's (``BuildPipelineRequested.upload_id``) and
+    ``pipeline`` says the request was a Transfer's, whose scene record is made
+    when the report arrives: an Abort or a Terminate that gave the upload up
+    meanwhile does not undo the server taking it.
+    """
+    upload_id: int = 0
+    pipeline: bool = False
 
 
 @dataclass(frozen=True)
 class ReceiveDataRequested(Event):
-    """User requested receiving data from the remote."""
+    """User requested receiving data from the remote (``command_id`` as on
+    ``SendDataRequested``)."""
     remote_path: str = ""
     message: str = ""
+    command_id: int = 0
 
 
 @dataclass(frozen=True)
 class ReceiveDataComplete(Event):
     """Data receive finished successfully."""
     data: bytes = b""
+    command_id: int = 0
 
 
 # ---------------------------------------------------------------------------
@@ -282,27 +332,30 @@ class ReceiveDataComplete(Event):
 
 @dataclass(frozen=True)
 class FetchRequested(Event):
-    """User requested fetching animation frames."""
+    """User requested fetching animation frames.
+
+    ``fetch_id`` names this fetch (see ``AppState.fetch_id``); the facade
+    gives every request a new one. ``fetched`` is as on ``RunRequested``: the
+    frames the scene has applied, or ``None`` to keep the runner's list.
+    """
+    fetch_id: int = 0
+    fetched: tuple[int, ...] | None = None
 
 
 @dataclass(frozen=True)
 class FetchMapComplete(Event):
     """Animation map and surface_map downloads finished."""
-    map_data: Any = None      # dict[str, numpy.ndarray]
-    surface_map: Any = None   # dict
-
-
-@dataclass(frozen=True)
-class FrameFetched(Event):
-    """One animation frame was downloaded from the remote."""
-    frame_number: int = 0
-    vertices: Any = None   # numpy.ndarray
+    # map_data: dict[str, numpy.ndarray]; surface_map: dict
+    map_data: Any = None
+    surface_map: Any = None
+    fetch_id: int = 0
 
 
 @dataclass(frozen=True)
 class FetchComplete(Event):
     """All requested frames have been downloaded."""
     total_frames: int = 0
+    fetch_id: int = 0
 
 
 @dataclass(frozen=True)
@@ -311,9 +364,12 @@ class FetchFailed(Event):
 
     Dispatched by worker-thread fetch paths (on precondition miss or
     exception), by the apply side (on exception), and by the liveness
-    watchdog (on stuck progress).
+    watchdog (on stuck progress). ``fetch_id`` is the fetch it reports on:
+    the one the worker job was started for, or the one the main thread
+    finds in flight.
     """
     reason: str = ""
+    fetch_id: int = 0
 
 
 @dataclass(frozen=True)
@@ -327,20 +383,34 @@ class AllFramesApplied(Event):
 
 @dataclass(frozen=True)
 class ExecRequested(Event):
-    """User requested command execution on the remote."""
+    """User requested command execution on the remote (``command_id`` as on
+    ``SendDataRequested``)."""
     command: str = ""
     shell: bool = False
+    command_id: int = 0
 
 
 @dataclass(frozen=True)
 class ExecComplete(Event):
     """Remote command execution finished."""
     output: dict = field(default_factory=dict)
+    command_id: int = 0
 
 
 # ---------------------------------------------------------------------------
 # Query events (explicit user-initiated queries)
 # ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class ProjectSwitched(Event):
+    """The open connection now works on another project of the same server.
+
+    The runner already sends the new name (``EffectRunner.switch_project``);
+    the state still describes the old project, down to the directory an upload
+    would land in, until the new project's first status response replaces it.
+    """
+    name: str = ""
+
 
 @dataclass(frozen=True)
 class QueryRequested(Event):
@@ -364,7 +434,13 @@ class ProgressUpdated(Event):
 class ErrorOccurred(Event):
     """An error happened in a background operation."""
     error: str = ""
-    source: str = ""   # which subsystem raised it
+    # which subsystem raised it
+    source: str = ""
+    # The error is a start or resume request failing: the server gave no
+    # answer to it, so none is still to be waited for.
+    answers_start: bool = False
+    # The same for a build request.
+    answers_build: bool = False
 
 
 @dataclass(frozen=True)

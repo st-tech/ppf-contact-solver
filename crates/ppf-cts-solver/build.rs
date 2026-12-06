@@ -3,6 +3,10 @@
 // Review: Ryoichi Ando (ryoichi.ando@zozo.com)
 // License: Apache v2.0
 
+// A build script runs on the build machine and is never part of a distribution,
+// so it reads and writes the source tree and OUT_DIR directly (clippy.toml).
+#![allow(clippy::disallowed_methods)]
+
 use std::env;
 use std::path::Path;
 use std::process::Command;

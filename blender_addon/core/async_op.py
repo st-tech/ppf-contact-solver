@@ -5,7 +5,7 @@
 import time
 
 from bpy.types import Operator  # pyright: ignore
-from bpy.app.translations import pgettext_iface as iface_, pgettext_tip as tip_
+from bpy.app.translations import pgettext_iface as iface_
 
 from . import encode_progress
 from .utils import get_timer_wait_time, redraw_all_areas
@@ -146,9 +146,10 @@ class AsyncOperator(Operator):
             self._timer = None
 
     def cancel(self, context):
-        """Called by Blender when the operator class is torn down (e.g.
-        addon reload). Drop the event timer so it can't fire against a
-        freed handler, and clear any in-flight encode-progress bar."""
+        """Called by Blender when a file load or a closing window ends the
+        operator, and by the add-on's unregister before it removes the class
+        (Blender frees an unregistered operator without calling this). Drop
+        the event timer and clear any in-flight encode-progress bar."""
         self._end_stages()
         self.cleanup_modal(context)
 

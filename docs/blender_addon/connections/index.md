@@ -104,12 +104,19 @@ later with the same name reaches the same project again, from the `.blend`
 after you reopen it or from a notebook (see
 [JupyterLab](../workflow/sim/jupyterlab.md)).
 
-The session takes the name when you press **Connect**, and the field is
-grayed out while the server is starting or running. If the name differs from
-the session's afterward, **Transfer**, **Run**, **Resume** and **Update
-Params on Remote** refuse until you press **Disconnect** and **Connect**
-again (see
-[Troubleshooting](../troubleshooting.md#project-name-out-of-sync-ui-but-active-session)).
+Renaming the project while connected switches the connection to that
+project on the same server, with no reconnect: the next **Transfer** builds
+under the new name in its own folder, and the project you left stays on the
+solver host as it was. Renaming back reaches it again, with its built scene
+and simulated frames. The switch also forgets which frames the scene has
+fetched, since those belong to the project you left, so **Fetch All
+Animation** fetches every frame of the new project; the animation already on
+the objects stays until it is overwritten or you clear it. The field is grayed out while the server is starting
+or stopping, while a request to the server is still in flight, and while the
+current project has a build, run, transfer or fetch in flight; a name set then
+by a script or MCP waits, the panel reads *Still on project '...': the next
+Transfer or Run switches*, and that action switches once it can (see
+[Troubleshooting](../troubleshooting.md#project-is-still-busy-wait-for-it-to-finish-or-abort-it-before-switching-to)).
 When the `.blend` is saved and **Project Name** is empty or reads
 `unnamed`, a copy icon beside the field fills in the `.blend` file name
 without its extension.
@@ -369,8 +376,9 @@ value you last set.
 
 From a script, set them as `native_device` and `native_gpu_backend` (see
 [Connection Settings](../integrations/python_api.md#connection-settings)).
-The MCP tools `connect_linux_native` and `connect_win_native` also take a
-`gpu_backend` argument, `"AUTO"`, `"CUDA"` or `"ROCM"`.
+Over MCP, `set_connection_settings` sets both, and the tools
+`connect_linux_native` and `connect_win_native` also take a `gpu_backend`
+argument, `"AUTO"`, `"CUDA"` or `"ROCM"`.
 
 ### When the rows are drawn, and what they are based on
 
@@ -580,8 +588,9 @@ Three MCP tools mirror the picker (see the
   and prefers, or by `index`, which is reliable only while the host's devices
   do not change. A `uuid` or `index` that the list read from the host does
   not contain is refused. An `index` of `-1` with no `uuid` selects
-  **Automatic**. Called with neither argument, it selects the device at
-  index `0`, not **Automatic**.
+  **Automatic**, and so does a call with neither argument. Like the picker,
+  it is refused while a server is running or starting: stop the server,
+  choose, then start it.
 
 From Python, the selection is held by `solver.param.solver_gpu_uuid` and
 `solver.param.solver_gpu_index`. To return to **Automatic**, set the index

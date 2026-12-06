@@ -1,0 +1,142 @@
+# File: scenarios/bl_frame_pump_unregister_timer.py
+# Code: Claude Code
+# Review: Ryoichi Ando (ryoichi.ando@zozo.com)
+# License: GPL-3.0-or-later
+#
+# Disabling or reloading the add-on while the frame pump runs leaves no
+# event timer behind.
+#
+# Background: the pump's modal holds a window event timer that fires every
+# 0.1 s. Its cancel() removes it, but Blender does not call cancel() on an
+# operator whose class is unregistered: it frees the operator and its
+# handler, assuming whoever unregisters cleans up. The timer then kept
+# sending TIMER events into the window for the rest of the session, one
+# more for every reload during a run.
+#
+# A modal probe with no timer of its own counts the TIMER events the window
+# receives.
+#
+#   A. pump_timer_reaches_probe: while the pump runs, the probe receives its
+#      timer's events (the control: the probe sees a pump timer at all).
+#   B. pump_gone_after_unregister: unregistering the frame pump detaches
+#      its modal.
+#   C. no_timer_left_after_unregister: after the unregister, the probe
+#      receives no TIMER event for over a second, counted once the event
+#      queue has drained.
+#
+# Pure UI scenario: no server, no solver, no transfer. Needs the event loop,
+# so it does not run headless.
+
+from __future__ import annotations
+
+
+from . import _runner as r
+
+
+NEEDS_BLENDER = True
+
+# Left out where Blender runs --background (the Windows CI leg): it drives Blender's timers, which fire only in an event loop.
+NEEDS_EVENT_LOOP = True
+
+BACKENDS = ("real",)
+
+
+_DRIVER_TEMPLATE = r"""
+import bpy, time, traceback
+result.setdefault("errors", [])
+result.setdefault("checks", {})
+
+
+class PPF_RIG_OT_timer_probe(bpy.types.Operator):
+    bl_idname = "ppf_rig.timer_probe"
+    bl_label = "Rig timer probe"
+    bl_options = {"INTERNAL"}
+    timer_events = 0
+
+    def invoke(self, context, event):
+        context.window_manager.modal_handler_add(self)
+        return {"RUNNING_MODAL"}
+
+    def modal(self, context, event):
+        if event.type == "TIMER":
+            type(self).timer_events += 1
+        return {"PASS_THROUGH"}
+
+
+def record(name, ok, details=None):
+    result["checks"][name] = {"ok": bool(ok), "details": details or {}}
+
+
+fp = __import__(pkg + ".core.frame_pump",
+                fromlist=["ensure_modal_running", "unregister", "register"])
+window = bpy.context.window_manager.windows[0]
+original_work_pending = fp.work_pending
+st = {"phase": "start", "t": time.monotonic()}
+
+
+def pump_attached():
+    return any(op is not None and op.bl_idname == "PPF_OT_frame_pump"
+               for op in window.modal_operators)
+
+
+def tick():
+    now = time.monotonic()
+    if st["phase"] == "start":
+        bpy.utils.register_class(PPF_RIG_OT_timer_probe)
+        # Work stays pending, so the pump keeps running until unregistered.
+        fp.work_pending = lambda: True
+        with bpy.context.temp_override(window=window):
+            bpy.ops.ppf_rig.timer_probe("INVOKE_DEFAULT")
+            st["ensure"] = fp.ensure_modal_running()
+        st.update(phase="running", t=now)
+        return 0.5
+    if st["phase"] == "running":
+        PPF_RIG_OT_timer_probe.timer_events = 0
+        st.update(phase="counting", t=now)
+        return 1.2
+    if st["phase"] == "counting":
+        events = PPF_RIG_OT_timer_probe.timer_events
+        attached = pump_attached()
+        record("A_pump_timer_reaches_probe", attached and events >= 5,
+               {"ensure": st["ensure"], "pump_attached": attached,
+                "timer_events": events})
+        fp.unregister()
+        gone = not pump_attached()
+        record("B_pump_gone_after_unregister", gone,
+               {"pump_attached": not gone})
+        st.update(phase="settle", t=now)
+        # A TIMER event already queued when the timer went can still be
+        # delivered once, so the count starts after the queue drains.
+        return 0.3
+    if st["phase"] == "settle":
+        PPF_RIG_OT_timer_probe.timer_events = 0
+        st.update(phase="after", t=now)
+        return 1.2
+    events = PPF_RIG_OT_timer_probe.timer_events
+    record("C_no_timer_left_after_unregister", events == 0,
+           {"timer_events": events})
+    fp.work_pending = original_work_pending
+    fp.register()
+    return None
+
+
+try:
+    if bpy.app.background:
+        result["errors"].append("needs the event loop; cannot run headless")
+    else:
+        DEFERRED = tick
+except Exception as exc:
+    result["errors"].append(type(exc).__name__ + ": " + str(exc))
+    result["errors"].append(traceback.format_exc())
+"""
+
+
+def build_driver(ctx: r.ScenarioContext) -> str:
+    return _DRIVER_TEMPLATE
+
+
+def run(ctx: r.ScenarioContext) -> dict:
+    result, err = r.wait_blender_result(ctx)
+    if err is not None:
+        return err
+    return r.report_named_checks(result.get("checks", {}))

@@ -16,6 +16,10 @@
 # new Blender scene by default (so nothing the artist has is touched) or in the
 # current one. The script is loaded fresh from its file on every press, so an
 # edited example is what gets built.
+#
+# THE BACKEND IS LEFT ALONE. Populate changes neither the connection nor the
+# Backend Communicator panel's fields: `solver.clear()` keeps them, and a new
+# scene takes them from the scene Populate was pressed in.
 
 from __future__ import annotations
 
@@ -183,24 +187,42 @@ def _unique_scene_name(base: str) -> str:
 
 
 def populate(context, state: EXAMPLES_PG_State) -> bpy.types.Scene:
-    """Build the selected example. Returns the populated scene; raises on any
-    failure, after removing a scene it created for the attempt."""
-    from ..ops.api import solver
-
+    """Build the selected example with the parameters the panel shows.
+    Returns the populated scene; raises on any failure, after removing a
+    scene it created for the attempt."""
     example = find_example(state.example)
     if example is None:
         raise LookupError(f"no example named '{state.example}'")
-    if example.error:
-        raise RuntimeError(f"{example.title}: {example.error}")
     if state.loaded != state.example:
         load_params(state)
-    kwargs = build_kwargs(state)
+    return populate_example(context, example, build_kwargs(state), state.target)
+
+
+def populate_example(context, example: catalog.Example, kwargs: dict,
+                     target: str) -> bpy.types.Scene:
+    """Build *example* with *kwargs*, into a new scene or the current one.
+
+    What the Populate button and the MCP tool ``populate_example`` both run.
+    *target* is ``"NEW"`` (a new scene, switched to) or ``"CURRENT"`` (this
+    scene's solver setup is cleared first, as the script itself does). A
+    parameter *kwargs* leaves out takes the script's own default. Returns the
+    populated scene; raises on any failure, after removing a scene it created
+    for the attempt.
+    """
+    from ..ops.api import solver
+    from .state import carry_backend_settings
+
+    if example.error:
+        raise RuntimeError(f"{example.title}: {example.error}")
+    if target not in ("NEW", "CURRENT"):
+        raise ValueError(f"target must be NEW or CURRENT, got {target!r}")
 
     window = context.window or (
         context.window_manager.windows[0] if context.window_manager.windows else None)
     previous = window.scene if window is not None else context.scene
-    if state.target == "NEW":
+    if target == "NEW":
         scene = bpy.data.scenes.new(_unique_scene_name(example.title))
+        carry_backend_settings(previous, scene)
     else:
         scene = context.scene
     try:
@@ -211,7 +233,7 @@ def populate(context, state: EXAMPLES_PG_State) -> bpy.types.Scene:
             solver.clear()
             module.build(**kwargs)
     except Exception:
-        if state.target == "NEW":
+        if target == "NEW":
             if window is not None:
                 window.scene = previous
             bpy.data.scenes.remove(scene)
@@ -317,12 +339,9 @@ def _sync_params():
     # so the fill is deferred to a timer.
     global _SYNC_PENDING
     _SYNC_PENDING = False
-    try:
-        state = get_state()
-        if state.loaded != state.example:
-            load_params(state)
-    except Exception:
-        pass
+    state = get_state()
+    if state.loaded != state.example:
+        load_params(state)
     return None
 
 

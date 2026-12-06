@@ -5,10 +5,12 @@
 //
 // Upload-id and content-hash file helpers. All writes are atomic:
 // temp file in the same directory + `fs::rename` so concurrent
-// readers never see a half-written upload-id. Empty hash strings
-// delete the file rather than write blanks.
+// readers never see a half-written upload-id. An empty hash is not
+// written: the upload did not carry that side's hash, and the hash on
+// disk stays, as in the state (`UploadLanded`). An upload's files are
+// staged first and put in place together as it lands (`Staged`).
 
-use std::fs;
+use ppf_cts_disk::PathExt as _;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
@@ -31,10 +33,31 @@ use ppf_cts_formats::files::{DATA_HASH_FILE, PARAM_HASH_FILE, UPLOAD_ID_FILE};
 ///
 /// Branch resolution mirrors `data_dirpath_for`: read
 /// `<repo_root>/.git/branch_name.txt` first (release packaging stamps
-/// it), fall back to `git branch --show-current`, then `"unknown"`.
-pub fn make_root(name: &str, config: &crate::EngineConfig) -> PathBuf {
-    let repo_root = repo_root_from_exe();
-    let home_dir = std::env::var_os("HOME").map(PathBuf::from);
+/// it; its absence is the unstamped tree), then `git branch --show-current`
+/// when the tree has a `.git`, and `"unknown"` for a tree with none or a
+/// detached head. A stamp that cannot be read, a git that cannot run or
+/// answers with a failure, and a working directory that cannot be read are
+/// refused with the cause: a project root under a guessed branch is another
+/// project's folder.
+///
+/// A name that is not one directory name is refused with the message to
+/// answer: `.` and `..` resolve to the data directory and its parent, and a
+/// separator or a root reaches anywhere, so a delete of the project would
+/// remove what is there.
+pub fn make_root(name: &str, config: &crate::EngineConfig) -> Result<PathBuf, String> {
+    let mut parts = Path::new(name).components();
+    let single = matches!(
+        (parts.next(), parts.next()),
+        (Some(std::path::Component::Normal(part)), None) if part == std::ffi::OsStr::new(name)
+    );
+    if !single {
+        return Err(format!(
+            "Invalid project name '{name}': a project name is one folder name, \
+             not '.', '..' or a path."
+        ));
+    }
+    let repo_root = repo_root_from_exe()?;
+    let home_dir = ppf_cts_core::datamodel::app::home_dir();
 
     // Override roots (config.data_root, PPF_CTS_DATA_ROOT) layout:
     // `<override>/<name>` -- flat. The test rig orchestrator allocates
@@ -50,69 +73,82 @@ pub fn make_root(name: &str, config: &crate::EngineConfig) -> PathBuf {
         if !over.as_os_str().is_empty() {
             over
         } else {
-            let branch = resolve_branch(&repo_root);
+            let branch = resolve_branch(&repo_root)?;
             compose_data_dir(&repo_root, home_dir.as_deref(), &branch)
         }
     } else {
-        let branch = resolve_branch(&repo_root);
+        let branch = resolve_branch(&repo_root)?;
         compose_data_dir(&repo_root, home_dir.as_deref(), &branch)
     };
-    data_dir.join(name)
+    let root = data_dir.join(name);
+    // A packaged tree's projects stay inside it, whichever override named
+    // their parent.
+    if let Some(tree) = ppf_cts_core::datamodel::app::current_packaged_root() {
+        ppf_cts_core::datamodel::app::confine_to_tree(&tree, &root, "the project folder")
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(root)
 }
 
 /// Resolve the repo root from the running binary, or `None` when it
 /// can't be recovered. The binary lives at
 /// `<repo>/target/release/ppf-cts-server`, so walk three parents up
 /// (file -> release -> target -> root). Returns `None` inside
-/// `cargo test`, where the test binary lives somewhere unrelated to the
-/// repo root. Callers keep their own fallback so the single definition
+/// `cargo test`, where the test binary lives somewhere unrelated to
+/// the repo root. Callers keep their own fallback so the single definition
 /// of the parent-walk depth is shared without changing each site's
 /// fallback behavior.
-pub(crate) fn repo_root_from_exe_opt() -> Option<PathBuf> {
-    std::env::current_exe().ok().and_then(|exe| {
-        exe.parent()
-            .and_then(|p| p.parent())
-            .and_then(|p| p.parent())
-            .map(Path::to_path_buf)
-    })
+pub(crate) fn repo_root_from_exe_opt() -> Result<Option<PathBuf>, String> {
+    let exe = std::env::current_exe()
+        .map_err(|e| format!("cannot resolve the path of the running binary: {e}"))?;
+    Ok(ppf_cts_core::datamodel::app::tree_root_of_exe(&exe))
 }
 
-fn repo_root_from_exe() -> PathBuf {
-    // Falls back to cwd when current_exe can't be resolved (e.g. inside
-    // `cargo test`, where the test binary lives somewhere unrelated to
-    // the repo root).
-    repo_root_from_exe_opt()
-        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")))
+/// The repo root of the running binary; the working directory for a binary
+/// outside a tree (`cargo test`), which is then a defined place, and an
+/// error when the working directory cannot be read either.
+fn repo_root_from_exe() -> Result<PathBuf, String> {
+    match repo_root_from_exe_opt()? {
+        Some(root) => Ok(root),
+        None => std::env::current_dir()
+            .map_err(|e| format!("cannot resolve the repo root: the working directory is unreadable: {e}")),
+    }
 }
 
-fn resolve_branch(repo_root: &Path) -> String {
+fn resolve_branch(repo_root: &Path) -> Result<String, String> {
     // Match `app::data_dirpath_for`: branch_name.txt first, then
     // `git branch --show-current`, then "unknown". Inlined because the
     // helpers are private to ppf_cts_core::datamodel::app, but the
     // logic is short enough to duplicate.
     let branch_file = repo_root.join(".git").join("branch_name.txt");
-    if let Ok(raw) = fs::read_to_string(&branch_file) {
-        let trimmed = raw.trim();
-        if !trimmed.is_empty() {
-            return trimmed.to_string();
+    match ppf_cts_disk::read_to_string(&branch_file) {
+        Ok(raw) => {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() {
+                return Ok(trimmed.to_string());
+            }
         }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("cannot read {}: {e}", branch_file.display())),
     }
-    if !repo_root.join(".git").is_dir() {
-        return "unknown".to_string();
+    if !repo_root.join(".git").disk_is_dir() {
+        return Ok("unknown".to_string());
     }
-    if let Ok(out) = std::process::Command::new("git")
+    let out = std::process::Command::new("git")
         .args(["branch", "--show-current"])
         .current_dir(repo_root)
         .output()
-    {
-        if out.status.success() {
-            let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            if !s.is_empty() {
-                return s;
-            }
-        }
+        .map_err(|e| format!("cannot run git to name the branch of {}: {e}", repo_root.display()))?;
+    if !out.status.success() {
+        return Err(format!(
+            "git branch --show-current failed in {}: {}",
+            repo_root.display(),
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
     }
-    "unknown".to_string()
+    let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    // A detached head names no branch.
+    Ok(if s.is_empty() { "unknown".to_string() } else { s })
 }
 
 /// Mint a 12-character hex upload id (`uuid.uuid4().hex[:12]`).
@@ -131,7 +167,7 @@ fn param_hash_path(root: impl AsRef<Path>) -> PathBuf {
 }
 
 /// Per-write temp-file suffix: process id plus nanoseconds since the
-/// UNIX epoch. Shared by the sync `atomic_write` here and the async
+/// UNIX epoch. Shared by the sync `Staged` writes here and the async
 /// wire-layer stagers (`wire::data`, `wire::upload`) so all three agree
 /// on one `tmp.{pid}.{nanos}` naming scheme. The suffix only needs to
 /// avoid collisions between concurrent writers in the same directory;
@@ -148,49 +184,140 @@ pub(crate) fn temp_suffix() -> String {
     )
 }
 
-fn atomic_write(path: &Path, content: &str) -> io::Result<()> {
-    let tmp = path.with_extension(format!("tmp.{}", temp_suffix()));
-    {
-        let mut f = fs::File::create(&tmp)?;
-        f.write_all(content.as_bytes())?;
-        f.sync_all()?;
-    }
-    match fs::rename(&tmp, path) {
-        Ok(()) => Ok(()),
-        Err(e) => {
-            // Cleanup on rename failure.
-            let _ = fs::remove_file(&tmp);
-            Err(e)
-        }
-    }
-}
-
 /// Async single-file atomic stage: write `bytes` to `tmp`, then rename
 /// onto `final_`, removing `tmp` if the rename fails. Unlike the sync
-/// `atomic_write` above this does NOT fsync: the wire payloads it backs
+/// id/hash writes of `Staged` this does NOT fsync: the wire payloads it backs
 /// can be hundreds of MB and the cross-restart durability that the tiny
 /// id/hash metadata needs is not worth the latency here. Callers own
 /// the `tmp` name (build it with `temp_suffix`); this helper only
 /// stages and commits the one file, so it is unsuitable for the
-/// multi-file two-phase commit in `wire::upload`.
+/// multi-file commit of an upload (`Staged`).
 pub(crate) async fn stage_and_rename(tmp: &Path, final_: &Path, bytes: &[u8]) -> io::Result<()> {
-    tokio::fs::write(tmp, bytes).await?;
-    if let Err(e) = tokio::fs::rename(tmp, final_).await {
-        let _ = tokio::fs::remove_file(tmp).await;
+    ppf_cts_disk::tokio::write(tmp, bytes).await?;
+    if let Err(e) = ppf_cts_disk::tokio::rename(tmp, final_).await {
+        let _ = ppf_cts_disk::tokio::remove_file(tmp).await;
         return Err(e);
     }
     Ok(())
 }
 
-// `read_text_file` and the `read_*` helpers below are only exercised
-// by the unit tests in this file: production code only writes these
-// scratch files (the engine reads them via Python through other entry
-// points). They stay gated on `cfg(test)` so the test roundtrips keep
-// documenting the format without leaking dead-code warnings into
-// release builds. `UploadError` itself is un-gated so the wire-layer
-// `ServerError` can `From`-convert it.
-fn read_text_file(path: &Path) -> String {
-    fs::read_to_string(path).unwrap_or_default().trim().to_string()
+/// An upload's files, written beside the places they go to, and put in place
+/// together by [`Staged::commit`] as the upload lands
+/// (`ServerEngine::land_upload`). Whatever is not put in place is removed
+/// when this is dropped, so a refused or failed upload leaves the project's
+/// files as they were.
+#[derive(Default)]
+pub(crate) struct Staged {
+    /// Payload files, the upload id and the hashes, in order: one that cannot be put in
+    /// place fails the upload.
+    required: Vec<(PathBuf, PathBuf)>,
+    /// The marker of the build made from the payload this upload replaces,
+    /// removed before anything is put in place.
+    superseded_build: Option<PathBuf>,
+}
+
+impl Staged {
+    /// A payload file already written at `tmp`, to go to `final_`.
+    pub(crate) fn payload(&mut self, tmp: PathBuf, final_: PathBuf) {
+        self.required.push((tmp, final_));
+    }
+
+    /// Stage the upload id of the project at `root`.
+    pub(crate) fn upload_id(&mut self, root: &Path, id: &str) -> io::Result<()> {
+        let path = upload_id_path(root);
+        let tmp = write_temp(&path, id)?;
+        self.required.push((tmp, path));
+        Ok(())
+    }
+
+    /// Retire the build of the project at `root`: it was made from the
+    /// payload this upload replaces, so once the upload lands a selection of
+    /// the project reads it as not built, as the state reports it from then
+    /// on (`UploadLanded`).
+    pub(crate) fn supersede_build(&mut self, root: &Path) {
+        self.superseded_build = Some(crate::executor::build_marker(root));
+    }
+
+    /// Stage the data hash of the project at `root`; empty keeps the one in
+    /// place.
+    pub(crate) fn data_hash(&mut self, root: &Path, hash: &str) -> io::Result<()> {
+        self.hash(data_hash_path(root), hash)
+    }
+
+    /// Stage the param hash of the project at `root`; empty keeps the one in
+    /// place.
+    pub(crate) fn param_hash(&mut self, root: &Path, hash: &str) -> io::Result<()> {
+        self.hash(param_hash_path(root), hash)
+    }
+
+    /// A hash that cannot be staged fails the upload: a payload that lands
+    /// beside the hash of the one before it reads as the one it replaced.
+    fn hash(&mut self, path: PathBuf, hash: &str) -> io::Result<()> {
+        if hash.is_empty() {
+            return Ok(());
+        }
+        let tmp = write_temp(&path, hash)?;
+        self.required.push((tmp, path));
+        Ok(())
+    }
+
+    /// Put every staged file in place: renames and removals only, so this is
+    /// quick enough to make under the state's lock. The superseded build
+    /// goes first: when it cannot be removed, nothing is put in place and
+    /// the upload fails.
+    pub(crate) fn commit(&mut self) -> io::Result<()> {
+        if let Some(marker) = self.superseded_build.take() {
+            match ppf_cts_disk::remove_file(&marker) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => {
+                    return Err(io::Error::new(e.kind(), format!("{}: {e}", marker.display())));
+                }
+                _ => {}
+            }
+        }
+        for (tmp, final_) in std::mem::take(&mut self.required) {
+            if let Err(e) = ppf_cts_disk::rename(&tmp, &final_) {
+                let _ = ppf_cts_disk::remove_file(&tmp);
+                return Err(io::Error::new(e.kind(), format!("{}: {e}", final_.display())));
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Staged {
+    fn drop(&mut self) {
+        for (tmp, _) in &self.required {
+            let _ = ppf_cts_disk::remove_file(tmp);
+        }
+    }
+}
+
+/// `content` written and synced to a temp file beside `path`; its name.
+fn write_temp(path: &Path, content: &str) -> io::Result<PathBuf> {
+    let tmp = path.with_extension(format!("tmp.{}", temp_suffix()));
+    let written = (|| {
+        let mut f = ppf_cts_disk::File::create(&tmp)?;
+        f.write_all(content.as_bytes())?;
+        f.sync_all()
+    })();
+    if let Err(e) = written {
+        let _ = ppf_cts_disk::remove_file(&tmp);
+        return Err(e);
+    }
+    Ok(tmp)
+}
+
+// `read_text_file` and the `read_*` helpers below read the identity and
+// hashes back when a TCMD request reconciles a project from disk
+// (`wire::reconcile_project_from_disk`).
+// A file that is not there is the modelled `None`; any other failure is the
+// error to answer.
+fn read_text_file(path: &Path) -> io::Result<Option<String>> {
+    match ppf_cts_disk::read_to_string(path) {
+        Ok(text) => Ok(Some(text.trim().to_string())),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(io::Error::new(e.kind(), format!("{}: {e}", path.display()))),
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -201,8 +328,9 @@ pub(crate) enum UploadError {
     /// violation worth flagging (we log rather than panic).
     #[error("upload_id.txt is missing or empty in {0}")]
     MissingId(PathBuf),
-    #[error("io: {0}")]
-    Io(#[from] io::Error),
+    /// The file is there and cannot be read.
+    #[error("upload_id.txt cannot be read: {0}")]
+    Unreadable(io::Error),
 }
 
 /// Read the persisted upload id. Returns `MissingId` if the file
@@ -210,54 +338,40 @@ pub(crate) enum UploadError {
 /// raise).
 pub(crate) fn read_upload_id(root: impl AsRef<Path>) -> Result<String, UploadError> {
     let p = upload_id_path(&root);
-    let s = read_text_file(&p);
-    if s.is_empty() {
-        return Err(UploadError::MissingId(p));
+    match read_text_file(&p).map_err(UploadError::Unreadable)? {
+        Some(s) if !s.is_empty() => Ok(s),
+        _ => Err(UploadError::MissingId(p)),
     }
-    Ok(s)
 }
 
-/// Atomically write the upload id.
-pub(crate) fn write_upload_id(root: impl AsRef<Path>, id: &str) -> io::Result<()> {
-    atomic_write(&upload_id_path(&root), id)
+/// Read the data hash. Empty when the file is absent (a project from before
+/// hashes carried none); an error when it cannot be read.
+pub(crate) fn read_data_hash(root: impl AsRef<Path>) -> io::Result<String> {
+    Ok(read_text_file(&data_hash_path(&root))?.unwrap_or_default())
 }
 
-/// Read the data hash. Returns empty string if the file is absent
-/// (older projects without a hash file should not crash).
-pub(crate) fn read_data_hash(root: impl AsRef<Path>) -> String {
-    read_text_file(&data_hash_path(&root))
-}
-
-/// Atomically write the data hash. Empty string deletes the file.
-pub(crate) fn write_data_hash(root: impl AsRef<Path>, hash: &str) -> io::Result<()> {
-    write_hash(&data_hash_path(&root), hash)
-}
-
-/// Read the param hash. Returns empty string if absent.
-pub(crate) fn read_param_hash(root: impl AsRef<Path>) -> String {
-    read_text_file(&param_hash_path(&root))
-}
-
-/// Atomically write the param hash. Empty string deletes the file.
-pub(crate) fn write_param_hash(root: impl AsRef<Path>, hash: &str) -> io::Result<()> {
-    write_hash(&param_hash_path(&root), hash)
-}
-
-fn write_hash(path: &Path, hash: &str) -> io::Result<()> {
-    if hash.is_empty() {
-        match fs::remove_file(path) {
-            Ok(()) => Ok(()),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-            Err(e) => Err(e),
-        }
-    } else {
-        atomic_write(path, hash)
-    }
+/// Read the param hash. Empty when absent; an error when it cannot be read.
+pub(crate) fn read_param_hash(root: impl AsRef<Path>) -> io::Result<String> {
+    Ok(read_text_file(&param_hash_path(&root))?.unwrap_or_default())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_project_root_is_one_folder_under_the_data_root() {
+        let config = crate::EngineConfig {
+            data_root: Some(PathBuf::from("/data/root")),
+            ..Default::default()
+        };
+        assert_eq!(make_root("p", &config), Ok(PathBuf::from("/data/root/p")));
+        assert_eq!(make_root("__probe__", &config), Ok(PathBuf::from("/data/root/__probe__")));
+        assert_eq!(make_root("my.scene-1", &config), Ok(PathBuf::from("/data/root/my.scene-1")));
+        for bad in [".", "..", "a/b", "a/", "./a", "a/.", "/abs", "../p", ""] {
+            assert!(make_root(bad, &config).is_err(), "{bad:?} accepted");
+        }
+    }
 
     #[test]
     fn upload_id_is_12_hex() {
@@ -269,7 +383,10 @@ mod tests {
     #[test]
     fn upload_id_roundtrip() {
         let dir = tempfile::tempdir().unwrap();
-        write_upload_id(dir.path(), "abc123").unwrap();
+        let mut staged = Staged::default();
+        staged.upload_id(dir.path(), "abc123").unwrap();
+        assert!(read_upload_id(dir.path()).is_err(), "staged, not yet in place");
+        staged.commit().unwrap();
         assert_eq!(read_upload_id(dir.path()).unwrap(), "abc123");
     }
 
@@ -282,22 +399,79 @@ mod tests {
         }
     }
 
+    // A file that is there and cannot be read is an error, not an empty
+    // identity: here the id and the hashes are directories.
     #[test]
-    fn data_hash_roundtrip_and_empty_deletes() {
+    fn an_unreadable_identity_file_is_an_error_not_empty() {
         let dir = tempfile::tempdir().unwrap();
-        assert_eq!(read_data_hash(dir.path()), "");
-        write_data_hash(dir.path(), "deadbeef").unwrap();
-        assert_eq!(read_data_hash(dir.path()), "deadbeef");
-        // Empty hash should delete the file.
-        write_data_hash(dir.path(), "").unwrap();
-        assert!(!dir.path().join("data_hash.txt").exists());
-        assert_eq!(read_data_hash(dir.path()), "");
+        ppf_cts_disk::create_dir_all(dir.path().join(UPLOAD_ID_FILE)).unwrap();
+        ppf_cts_disk::create_dir_all(dir.path().join(DATA_HASH_FILE)).unwrap();
+        ppf_cts_disk::create_dir_all(dir.path().join(PARAM_HASH_FILE)).unwrap();
+        assert!(matches!(read_upload_id(dir.path()), Err(UploadError::Unreadable(_))));
+        assert!(read_data_hash(dir.path()).is_err());
+        assert!(read_param_hash(dir.path()).is_err());
+    }
+
+    // The branch of a tree whose stamp cannot be read is refused, not named
+    // "unknown".
+    #[test]
+    fn an_unreadable_branch_stamp_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        ppf_cts_disk::create_dir_all(dir.path().join(".git").join("branch_name.txt")).unwrap();
+        assert!(resolve_branch(dir.path()).is_err());
+        let bare = tempfile::tempdir().unwrap();
+        assert_eq!(resolve_branch(bare.path()).unwrap(), "unknown");
+        ppf_cts_disk::create_dir_all(bare.path().join(".git")).unwrap();
+        ppf_cts_disk::write(bare.path().join(".git").join("branch_name.txt"), b"rel\n").unwrap();
+        assert_eq!(resolve_branch(bare.path()).unwrap(), "rel");
+    }
+
+    fn commit(f: impl FnOnce(&mut Staged)) {
+        let mut staged = Staged::default();
+        f(&mut staged);
+        staged.commit().unwrap();
+    }
+
+    #[test]
+    fn data_hash_roundtrip_and_empty_keeps() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(read_data_hash(dir.path()).unwrap(), "");
+        commit(|s| s.data_hash(dir.path(), "deadbeef").unwrap());
+        assert_eq!(read_data_hash(dir.path()).unwrap(), "deadbeef");
+        // An upload that carried no data hash keeps the one in place.
+        commit(|s| s.data_hash(dir.path(), "").unwrap());
+        assert_eq!(read_data_hash(dir.path()).unwrap(), "deadbeef");
     }
 
     #[test]
     fn param_hash_roundtrip() {
         let dir = tempfile::tempdir().unwrap();
-        write_param_hash(dir.path(), "feedface").unwrap();
-        assert_eq!(read_param_hash(dir.path()), "feedface");
+        commit(|s| s.param_hash(dir.path(), "feedface").unwrap());
+        assert_eq!(read_param_hash(dir.path()).unwrap(), "feedface");
+    }
+
+    // A hash that cannot be staged fails the upload: the payload would land
+    // beside the hash of the one it replaced.
+    #[test]
+    fn a_hash_that_cannot_be_staged_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut staged = Staged::default();
+        let absent = dir.path().join("no-such-dir");
+        assert!(staged.data_hash(&absent, "deadbeef").is_err());
+    }
+
+    // What an upload staged and did not put in place is removed: a refused
+    // upload leaves the project's files as they were.
+    #[test]
+    fn a_staged_upload_dropped_leaves_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let tmp = dir.path().join("data.pickle.tmp.1");
+        ppf_cts_disk::write(&tmp, b"x").unwrap();
+        let mut staged = Staged::default();
+        staged.payload(tmp, dir.path().join("data.pickle"));
+        staged.upload_id(dir.path(), "abc").unwrap();
+        staged.data_hash(dir.path(), "d").unwrap();
+        drop(staged);
+        assert_eq!(ppf_cts_disk::read_dir(dir.path()).unwrap().count(), 0);
     }
 }

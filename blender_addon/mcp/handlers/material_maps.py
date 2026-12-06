@@ -160,21 +160,6 @@ def _check_target(group, parameter: str, target_value) -> float:
     return value
 
 
-def _check_enabled(enabled):
-    """`enabled` as a bool, or raise MCPError.
-
-    An optional boolean reaches the handler exactly as the client sent it, so a
-    string is checked rather than coerced: `bool("false")` is True, which would
-    turn a request to disable a map into a request to enable it.
-    """
-    if not isinstance(enabled, bool):
-        raise MCPError(
-            "enabled must be the JSON literal true or false, not "
-            f"{type(enabled).__name__}."
-        )
-    return enabled
-
-
 def _check_one_map_per_parameter(group, parameter: str, enabled: bool, skip: int):
     """Refuse a second enabled map on `parameter`, ignoring row `skip`.
 
@@ -291,7 +276,6 @@ def add_material_map(
     parameter = _check_parameter(group, parameter)
     source_type, source_name = _check_source(source_type, source_name)
     target = _check_target(group, parameter, target_value)
-    enabled = _check_enabled(enabled)
     _check_one_map_per_parameter(group, parameter, enabled, skip=-1)
 
     entry = group.material_maps.add()
@@ -365,9 +349,7 @@ def set_material_map(
         new_parameter,
         entry.target_value if target_value is None else target_value,
     )
-    new_enabled = _check_enabled(
-        bool(entry.enabled) if enabled is None else enabled
-    )
+    new_enabled = bool(entry.enabled) if enabled is None else enabled
     _check_one_map_per_parameter(group, new_parameter, new_enabled, skip=index)
 
     entry.parameter = new_parameter

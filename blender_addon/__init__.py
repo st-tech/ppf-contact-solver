@@ -6,7 +6,7 @@ from bpy.app.handlers import persistent  # pyright: ignore
 
 from .ui import main_panel, console, solver, state, examples
 from .ui import dynamics  # Import the dynamics package
-from . import mesh_ops  # Import the mesh_ops package (snap + merge only)
+from . import mesh_ops
 from . import i18n  # Import the localization package (bpy.app.translations catalogs)
 from .ops import zozo_contact_solver
 
@@ -43,17 +43,30 @@ def _persist_session_id(*_args):
 
 
 @persistent
+def _show_capture_caches_pre_save(*_args):
+    """save_pre hook: write the solver caches a running capture has hidden
+    as they were before it (hidden again by the save_post twin)."""
+    from .ui.dynamics.static_deform_ops import show_suspended_caches_for_save
+    show_suspended_caches_for_save(True)
+
+
+@persistent
+def _hide_capture_caches_post_save(*_args):
+    """save_post / save_post_fail hook: hide the solver caches again for
+    the rest of the running capture."""
+    from .ui.dynamics.static_deform_ops import show_suspended_caches_for_save
+    show_suspended_caches_for_save(False)
+
+
+@persistent
 def _save_manifest_post(*_args):
     """save_post hook: write the project manifest next to the .blend.
 
     Runs AFTER migrate_pc2_on_save so the PC2 inventory reflects the
-    final on-disk file set.  Silent on failure — manifest is advisory.
+    final on-disk file set.  A failed write raises ManifestError.
     """
-    try:
-        from .core.manifest import write_manifest_now
-        write_manifest_now()
-    except Exception:
-        pass
+    from .core.manifest import write_manifest_now
+    write_manifest_now()
 
 
 def _safe_disconnect():
@@ -114,6 +127,8 @@ def _reconcile_manifest_on_load(*_args):
     that now require UUIDs (merge_ops cleanup, encoder, overlay) don't
     silently drop un-migrated data.
     """
+    import bpy  # pyright: ignore
+
     # Renamed properties first: a stranded legacy key (e.g. the pre-rename fps
     # flag) otherwise leaves the scene reading a default that silently changes
     # its simulation time base. The retired Local connection is the same kind of
@@ -162,11 +177,8 @@ def _reconcile_manifest_on_load(*_args):
                 console.write(f"[auto-migrate] {summary}")
     except Exception:
         pass
-    try:
-        from .core.manifest import reconcile_on_load
-        reconcile_on_load()
-    except Exception:
-        pass
+    from .core.manifest import reconcile_on_load
+    reconcile_on_load()
 
 
 @persistent
@@ -317,6 +329,7 @@ def _register_body():
     # Register translation catalogs first so the very first UI draw is
     # already localized when the user has interface translation enabled.
     i18n.register()
+    i18n.join_operator_descriptions(__package__)
     state.register()
     main_panel.register()
     solver.register()
@@ -413,6 +426,18 @@ def _register_body():
     ):
         bpy.app.handlers.save_pre.append(_persist_session_id)
 
+    # A save while a capture runs writes the solver caches the capture has
+    # hidden as they were before it, then hides them again.
+    for handler_list, handler in (
+        (bpy.app.handlers.save_pre, _show_capture_caches_pre_save),
+        (bpy.app.handlers.save_post, _hide_capture_caches_post_save),
+        (bpy.app.handlers.save_post_fail, _hide_capture_caches_post_save),
+    ):
+        if not any(
+            getattr(h, "__name__", "") == handler.__name__ for h in handler_list
+        ):
+            handler_list.append(handler)
+
     # Manifest lifecycle: save_post writes (after pc2 migration has
     # moved temp files into place), load_post reconciles against the
     # current addon version and logs orphans.
@@ -441,6 +466,12 @@ def _register_body():
         for h in bpy.app.handlers.load_post
     ):
         bpy.app.handlers.load_post.append(_release_force_field_cache_on_load)
+    from .ui.debug_ops import end_render_anim_on_load
+    if not any(
+        getattr(h, "__name__", "") == "end_render_anim_on_load"
+        for h in bpy.app.handlers.load_post
+    ):
+        bpy.app.handlers.load_post.append(end_render_anim_on_load)
     if not any(
         getattr(h, "__name__", "") == "_disconnect_on_load"
         for h in bpy.app.handlers.load_pre
@@ -522,6 +553,13 @@ def unregister():
     except Exception as e:
         print(f"mark_addon_ready(False) failed: {e}")
 
+    # Let go of the cache files a run kept open for writing.
+    try:
+        from .core import cache_files
+        cache_files.release_all()
+    except Exception as e:
+        print(f"cache_files.release_all() failed: {e}")
+
     # Deregister any one-shot timers scheduled at register-time that
     # haven't fired yet. After reload they would call into a freed
     # module's globals.
@@ -588,12 +626,22 @@ def unregister():
         for h in list(bpy.app.handlers.save_post):
             if getattr(h, "__name__", "") == "_save_manifest_post":
                 bpy.app.handlers.save_post.remove(h)
+        for handler_list in (bpy.app.handlers.save_pre,
+                             bpy.app.handlers.save_post,
+                             bpy.app.handlers.save_post_fail):
+            for h in list(handler_list):
+                if getattr(h, "__name__", "") in (
+                    "_show_capture_caches_pre_save",
+                    "_hide_capture_caches_post_save",
+                ):
+                    handler_list.remove(h)
         for h in list(bpy.app.handlers.load_post):
             if getattr(h, "__name__", "") in (
                 "_reconcile_manifest_on_load",
                 "_reconcile_pin_captured_anim_on_load",
                 "_request_cache_heal_on_load",
                 "_release_force_field_cache_on_load",
+                "end_render_anim_on_load",
             ):
                 bpy.app.handlers.load_post.remove(h)
         for h in list(bpy.app.handlers.load_pre):

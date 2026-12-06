@@ -68,6 +68,9 @@ if "%WARMUP_LOGGING%"=="" (
     exit /b !ERRORLEVEL!
 )
 
+REM EVERY PHASE BELOW STARTS WITH A `[clock <time>]` LINE, so the log shows where
+REM a warmup's time goes: the gap between two of them is the phase between.
+echo [clock !TIME!]
 echo === ZOZO's Contact Solver Native Windows Environment Setup ===
 
 for %%I in ("%BUILD_WIN%\..") do set SRC=%%~fI
@@ -180,6 +183,7 @@ REM ============================================================
 REM Download and setup MinGit (used instead of full Git installation)
 REM ============================================================
 if not exist "%MINGIT_EXE%" (
+    echo [clock !TIME!]
     echo === Downloading MinGit ===
 
     call "%BUILD_WIN%\scripts\fetch-download.bat" MINGIT
@@ -224,6 +228,7 @@ REM a file out elsewhere, the check below stops here and lists where it is.
 if "!HAS_CUDA!"=="1" (
     REM CUDA_WANT and CUDA_HAVE were read before the download probe above.
     if not "!CUDA_HAVE!"=="!CUDA_WANT!" (
+        echo [clock !TIME!]
         echo === Assembling the CUDA toolkit ===
         if exist "%CUDA_DIR%" (
             if defined CUDA_HAVE (
@@ -307,6 +312,7 @@ REM extraction beside the tarball. Anything not named is extracted, so a file th
 REM toolchain turns out to need is present rather than filtered out by a guess.
 if "!HAS_ROCM!"=="1" (
     if not exist "%ROCM_DIR%\bin\hipcc.exe" (
+        echo [clock !TIME!]
         echo === Unpacking the ROCm SDK ===
         call "%BUILD_WIN%\scripts\fetch-download.bat" ROCM_SDK
         if errorlevel 1 exit /b 1
@@ -350,6 +356,7 @@ REM ============================================================
 where cargo >nul 2>&1
 if errorlevel 1 (
     if not exist "%CARGO%" (
+        echo [clock !TIME!]
         echo === Installing Rust locally ===
 
         call "%BUILD_WIN%\scripts\fetch-download.bat" RUSTUP
@@ -406,6 +413,7 @@ if not exist "%PYTHON%" (
         REM python-build-standalone's install_only tree: a full CPython layout
         REM with Lib\, DLLs\, libs\python3.lib, include\ and pip already in
         REM site-packages, all under one top-level python\ directory.
+        echo [clock !TIME!]
         echo === Downloading python-build-standalone CPython ===
 
         call "%BUILD_WIN%\scripts\fetch-download.bat" PYTHON
@@ -432,6 +440,7 @@ if not exist "%PYTHON%" (
 
         echo python-build-standalone CPython setup complete!
     ) else (
+        echo [clock !TIME!]
         echo === Downloading Embedded Python ===
 
         call "%BUILD_WIN%\scripts\fetch-download.bat" PYTHON
@@ -484,6 +493,7 @@ if not exist "%PYTHON%" (
     exit /b 1
 )
 
+echo [clock !TIME!]
 echo === Checking Python ===
 "%PYTHON%" --version
 if errorlevel 1 (
@@ -542,6 +552,7 @@ set PYTHON_FULL_DIR=%BUILD_WIN%\python_full
 set PYTHON_FULL=%PYTHON_FULL_DIR%\python.exe
 if "!PPF_WIN_ARCH!"=="x64" (
     if not exist "%PYTHON_FULL%" (
+        echo [clock !TIME!]
         echo === Installing Full Python 3.11.9 to %PYTHON_FULL_DIR% ^(NuGet, portable, no system pollution^) ===
         set "NUGET_EXE=%DOWNLOADS%\nuget.exe"
         if not exist "!NUGET_EXE!" (
@@ -567,9 +578,13 @@ if "!PPF_WIN_ARCH!"=="x64" (
             echo ERROR: NuGet package layout unexpected; tools\python.exe missing
             exit /b 1
         )
-        move "!NUGET_TMP!\python\tools" "%PYTHON_FULL_DIR%" >nul
-        if errorlevel 1 (
-            echo ERROR: Failed to move NuGet python\tools to %PYTHON_FULL_DIR%
+        REM Copy, not move: renaming a directory fails with "Access is
+        REM denied" while anything (Defender's scan of the files NuGet just
+        REM wrote) holds a file under it open; a copy needs no rename.
+        REM robocopy returns 0-7 for success, 8+ for errors.
+        robocopy "!NUGET_TMP!\python\tools" "%PYTHON_FULL_DIR%" /E /NFL /NDL /NJH /NJS /NC /NS /NP >nul
+        if errorlevel 8 (
+            echo ERROR: Failed to copy NuGet python\tools to %PYTHON_FULL_DIR%
             exit /b 1
         )
         rmdir /s /q "!NUGET_TMP!"
@@ -595,6 +610,7 @@ REM to x64, which on Windows on ARM installs a compiler that runs under
 REM emulation and emits x64 objects, so both are stated for every architecture.
 if not exist "%MSVC_SETUP%" (
     echo.
+    echo [clock !TIME!]
     echo === Downloading Portable MSVC ===
 
     set "PBT_SCRIPT=%DOWNLOADS%\%FILE_PORTABLE_MSVC%"
@@ -659,6 +675,7 @@ REM Check if jupyterlab is installed as proxy for "packages installed"
 "%PYTHON%" -c "import jupyterlab" >nul 2>&1
 if errorlevel 1 (
     echo.
+    echo [clock !TIME!]
     echo === Upgrading pip ===
     "%PYTHON%" -m pip install --upgrade pip
     if errorlevel 1 (
@@ -666,6 +683,7 @@ if errorlevel 1 (
     )
 
     echo.
+    echo [clock !TIME!]
     echo === Installing Python packages ===
 
     REM Core packages from warmup.py python_packages(). certifi is
@@ -787,6 +805,7 @@ if errorlevel 1 (
     )
 
     echo.
+    echo [clock !TIME!]
     echo === Verifying critical frontend dependencies ===
     REM pip can exit 0 and still leave a package out, through a partial index
     REM or a resolver backtrack (observed: pytetwild installed but tetgen/pyvista
@@ -830,6 +849,7 @@ if errorlevel 1 (
     )
 
     echo.
+    echo [clock !TIME!]
     echo === Disabling LSP for Windows (embedded Python compatibility) ===
     if not exist "%PYTHON_DIR%\share\jupyter\lab\settings" mkdir "%PYTHON_DIR%\share\jupyter\lab\settings"
     (
@@ -841,6 +861,7 @@ if errorlevel 1 (
     ) > "%PYTHON_DIR%\share\jupyter\lab\settings\overrides.json"
 
     echo.
+    echo [clock !TIME!]
     echo === Verifying installation ===
     "%PYTHON%" -m pip list
 ) else (
@@ -848,6 +869,7 @@ if errorlevel 1 (
 )
 
 echo.
+echo [clock !TIME!]
 echo === Setup complete! ===
 echo.
 echo Next step: Run build.bat to build the solver.

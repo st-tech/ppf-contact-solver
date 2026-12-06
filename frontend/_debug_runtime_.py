@@ -19,6 +19,8 @@
 
 import os
 
+from . import _disk_
+
 
 def install_debug_patches() -> None:
     """When the test rig launches the build worker,
@@ -76,7 +78,7 @@ def install_debug_patches() -> None:
         self._data_dirpath = shadow
         self._root = os.path.join(shadow, name)
         cache_root = os.path.join(self._root, ".cash")
-        os.makedirs(cache_root, exist_ok=True)
+        _disk_.makedirs(cache_root, exist_ok=True)
         if hasattr(self, "_mesh_manager"):
             self._mesh_manager.set_cache_dir(cache_root)
 

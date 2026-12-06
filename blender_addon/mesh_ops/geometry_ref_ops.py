@@ -18,6 +18,7 @@ from bpy.props import IntProperty, StringProperty  # pyright: ignore
 from bpy.types import Operator  # pyright: ignore
 
 from ..ui.dynamics.utils import get_assigned_by_selection_uuid, get_group_from_index
+from ..core.availability import refuse_when_unavailable
 
 
 def _resolve_target_assigned(self, context):
@@ -44,6 +45,7 @@ def _resolve_target_assigned(self, context):
     return group, assigned
 
 
+@refuse_when_unavailable
 class OBJECT_OT_PickBendReference(Operator):
     """Set the reference object (from the active selection) used to compute
     this object's bending rest angle. The reference must be a topological

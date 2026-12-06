@@ -16,8 +16,6 @@
 # the previous value, which is a CONSTANT interpolation segment, so it becomes
 # one rather than being flattened into a linear ramp.
 
-import bpy  # pyright: ignore
-
 
 # Legacy param_type -> the state property that now carries its curve, and the
 # keyframe field the legacy entry stored it in.

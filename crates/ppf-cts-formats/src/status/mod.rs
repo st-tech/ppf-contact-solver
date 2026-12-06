@@ -456,8 +456,53 @@ pub mod signal_sidecar {
 
     use crate::files;
 
-    /// Read the recorded signal name, but only when the record belongs to
-    /// `launch_id`.
+    /// What the sidecar of a launch holds, each case its own value so a
+    /// caller handles it as a defined outcome rather than as "no signal".
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub enum Read {
+        /// No sidecar, or the empty one the solver creates when it installs
+        /// its handler: the process died without the handler running (a
+        /// `SIGKILL`, a power loss, a death before the handler was
+        /// installed). Absence is the evidence, and it names no cause.
+        Absent,
+        /// A complete sidecar that names another launch: an earlier run's,
+        /// not this one's evidence.
+        Foreign,
+        /// A complete sidecar of this launch naming a handled signal.
+        Signal(&'static str),
+        /// A sidecar that is not one complete `"<NAME> <launch_id>\n"` line:
+        /// the handler died mid-write, or the file is not ours.
+        Torn,
+        /// A complete sidecar of this launch whose name is not one of
+        /// [`super::HANDLED_SIGNALS`]; the text is not echoed.
+        Unrecognized,
+        /// The sidecar exists and could not be read (permission, I/O error).
+        Unreadable(String),
+    }
+
+    impl Read {
+        /// The signal it names, when it names one.
+        pub fn signal(&self) -> Option<&'static str> {
+            match self {
+                Read::Signal(name) => Some(name),
+                _ => None,
+            }
+        }
+
+        /// Why a sidecar that should have named this launch's death cannot
+        /// be used, for the crash report; `None` for a sidecar that is
+        /// absent, another launch's or usable.
+        pub fn unusable(&self) -> Option<String> {
+            match self {
+                Read::Torn => Some("the signal record is incomplete".to_string()),
+                Read::Unrecognized => Some("the signal record names a signal this build does not handle".to_string()),
+                Read::Unreadable(why) => Some(format!("the signal record cannot be read: {why}")),
+                Read::Absent | Read::Foreign | Read::Signal(_) => None,
+            }
+        }
+    }
+
+    /// Read the sidecar of `launch_id`.
     ///
     /// The launch id is what makes the read safe. The file is also scrubbed
     /// at `status_writer::init`, but a resume skips the output-directory
@@ -465,30 +510,51 @@ pub mod signal_sidecar {
     /// before the scrub; matching the id is the check that does not depend
     /// on when the reader looks.
     ///
-    /// Returns the name only when it is one of [`super::HANDLED_SIGNALS`],
-    /// so a corrupt or foreign file cannot inject arbitrary text into a
-    /// user-visible message.
-    pub fn read(output_dir: &Path, launch_id: &str) -> Option<&'static str> {
-        let body = std::fs::read_to_string(output_dir.join(files::CRASH_SIGNAL)).ok()?;
-        let mut parts = body.split_whitespace();
-        let name = parts.next()?;
-        if parts.next()? != launch_id {
-            return None;
+    /// The name is validated against [`super::HANDLED_SIGNAL_NAMES`], so a
+    /// corrupt or foreign file cannot inject arbitrary text into a
+    /// user-visible message. It is validated against the NAMES rather than
+    /// the number table: the sidecar carries text, and the number table is
+    /// empty off unix, which would otherwise make every well-formed record
+    /// unreadable there.
+    ///
+    /// The writer makes one `write(2)` of the whole line from a signal
+    /// handler, so a reader sees all of it or, when the process died inside
+    /// that call, a cut line; the missing newline is what tells them apart.
+    pub fn read(output_dir: &Path, launch_id: &str) -> Read {
+        let body = match ppf_cts_disk::read_to_string(output_dir.join(files::CRASH_SIGNAL)) {
+            Ok(body) => body,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Read::Absent,
+            Err(e) if e.kind() == std::io::ErrorKind::InvalidData => return Read::Torn,
+            Err(e) => return Read::Unreadable(e.to_string()),
+        };
+        if body.is_empty() {
+            return Read::Absent;
         }
-        // Validated against the NAMES rather than the number table: the
-        // sidecar carries text, and the number table is empty off unix,
-        // which would otherwise make every well-formed record unreadable
-        // there.
-        super::HANDLED_SIGNAL_NAMES
-            .iter()
-            .find(|known| **known == name)
-            .copied()
+        let Some(line) = body.strip_suffix('\n') else {
+            return Read::Torn;
+        };
+        let mut parts = line.split_whitespace();
+        let (Some(name), Some(id), None) = (parts.next(), parts.next(), parts.next()) else {
+            return Read::Torn;
+        };
+        if id != launch_id {
+            return Read::Foreign;
+        }
+        match super::HANDLED_SIGNAL_NAMES.iter().find(|known| **known == name) {
+            Some(known) => Read::Signal(known),
+            None => Read::Unrecognized,
+        }
     }
 
     /// Remove a stale sidecar. Called once at solver startup, for the same
-    /// reason the status record is removed there.
-    pub fn scrub(output_dir: &Path) {
-        let _ = std::fs::remove_file(output_dir.join(files::CRASH_SIGNAL));
+    /// reason the status record is removed there. A file that is not there
+    /// needs nothing done; one that cannot be removed is an error the caller
+    /// refuses the start on, since this run would be reported with it.
+    pub fn scrub(output_dir: &Path) -> std::io::Result<()> {
+        match ppf_cts_disk::remove_file(output_dir.join(files::CRASH_SIGNAL)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        }
     }
 }
 
@@ -574,7 +640,31 @@ pub struct RunStatus {
     /// 12-hex identity stamped at launch; lets a reader reject a stale
     /// record left by a prior run in the same directory.
     pub launch_id: String,
+    /// The frame the run started from, stamped at launch with `launch_id`:
+    /// 0 for a fresh start, the checkpoint frame a resume loads. The frames
+    /// of the session at or below it are the earlier runs' and this run keeps
+    /// them; those above it are this run's. `None` reads as unknown: a record
+    /// written before the field existed, or a torn one the server sealed.
+    /// Additive, so the layout version stays.
+    #[serde(default)]
+    pub start_frame: Option<i32>,
+    /// The launch id of the run whose output this run resumed from: the run
+    /// that wrote the session's status record when this run started (read
+    /// before the record is replaced; a server launch passes it on in
+    /// [`RESUMED_FROM_ENV`], having scrubbed the record). The frames at or
+    /// below `start_frame` are the ones the session held under that run.
+    /// Empty when the run started at frame 0 (it keeps none of the session's
+    /// frames), when no record was there, or when the record does not say (a
+    /// record written before the field existed). Fixed for the run, like
+    /// `start_frame`. Additive, so the layout version stays.
+    #[serde(default)]
+    pub parent_launch_id: String,
 }
+
+/// The environment variable a server sets on the solver it launches for a
+/// resume: the launch id of the status record the session held before the
+/// launch scrubbed it ([`RunStatus::parent_launch_id`]).
+pub const RESUMED_FROM_ENV: &str = "PPF_RESUMED_FROM_LAUNCH";
 
 impl RunStatus {
     /// True once the run has reached a terminal outcome.
@@ -591,7 +681,7 @@ impl RunStatus {
 pub fn write_progress(output_dir: &Path, status: &RunStatus) -> Result<(), FormatError> {
     let bytes = to_cbor_with_version(STATUS_VERSION, KIND_RUN_STATUS, status)?;
     let path = output_dir.join(files::STATUS_RECORD);
-    std::fs::write(&path, &bytes).map_err(|e| FormatError::CborSer(format!("status write: {e}")))
+    ppf_cts_disk::write(&path, &bytes).map_err(|e| FormatError::CborSer(format!("status write: {e}")))
 }
 
 /// Write a TERMINAL outcome durably (tmp + fsync + atomic rename) and
@@ -615,14 +705,14 @@ pub fn write_terminal(output_dir: &Path, status: &RunStatus) -> Result<(), Forma
     let path = output_dir.join(files::STATUS_RECORD);
     let tmp = output_dir.join(format!("{}.tmp", files::STATUS_RECORD));
     {
-        let mut f = std::fs::File::create(&tmp)
+        let mut f = ppf_cts_disk::File::create(&tmp)
             .map_err(|e| FormatError::CborSer(format!("status tmp create: {e}")))?;
         f.write_all(&bytes)
             .map_err(|e| FormatError::CborSer(format!("status tmp write: {e}")))?;
         f.sync_all()
             .map_err(|e| FormatError::CborSer(format!("status tmp fsync: {e}")))?;
     }
-    std::fs::rename(&tmp, &path).map_err(|e| FormatError::CborSer(format!("status rename: {e}")))
+    ppf_cts_disk::rename(&tmp, &path).map_err(|e| FormatError::CborSer(format!("status rename: {e}")))
 }
 
 /// Read the current record.
@@ -633,18 +723,57 @@ pub fn write_terminal(output_dir: &Path, status: &RunStatus) -> Result<(), Forma
 ///   in-place write). The server routes this, on a confirmed-dead owning
 ///   PID, to the same `UnknownAbrupt` crux verdict as a non-terminal
 ///   record, never to a silent clean state.
+/// - `Err(KindMismatch)`   : a file of another payload kind.
+/// - `Err(Unreadable)`     : the file exists and the read failed (permission,
+///   I/O error, a directory in its place). Not a torn write: the content is
+///   unknown, so nothing is written over it.
 pub fn read(output_dir: &Path) -> Result<Option<RunStatus>, FormatError> {
     let path = output_dir.join(files::STATUS_RECORD);
-    let bytes = match std::fs::read(&path) {
+    let bytes = match ppf_cts_disk::read(&path) {
         Ok(b) => b,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(FormatError::CborDe(format!("status read: {e}"))),
+        Err(e) => return Err(FormatError::Unreadable(format!("status read: {e}"))),
     };
     if bytes.is_empty() {
         return Err(FormatError::CborDe("status.cbor is empty (torn write)".into()));
     }
     let status: RunStatus = from_cbor_with_version(STATUS_VERSION, KIND_RUN_STATUS, &bytes)?;
     Ok(Some(status))
+}
+
+/// A build refused because a run in progress holds the session output.
+pub const LIVE_RUN_REFUSAL: &str = "A run of this project is in progress; stop it before building.";
+
+/// A build refused because the solver of a run that has ended (crashed or
+/// finished) still holds the session output while it exits.
+pub const EXITING_RUN_REFUSAL: &str = "The previous run of this project has ended, but its solver \
+     is still exiting; build again in a moment, or Terminate it if it does not exit.";
+
+/// Why a build of the session whose output is `output_dir` is refused, or
+/// `None` when no solver holds that output's liveness lock.
+///
+/// A solver holds the lock until its process is gone, also after it wrote its
+/// outcome: a crashed run is reported as failed while its process may still be
+/// exiting for a moment. A build is refused then too, but the reason names
+/// that, and not a run in progress, which the user, shown the crash, has no
+/// run to stop for.
+pub fn build_refusal(output_dir: &Path) -> Option<String> {
+    match lock::is_held_by_other(output_dir) {
+        Ok(false) => None,
+        Ok(true) => Some(
+            match read(output_dir) {
+                Ok(Some(rec)) if rec.is_terminal() => EXITING_RUN_REFUSAL,
+                _ => LIVE_RUN_REFUSAL,
+            }
+            .to_string(),
+        ),
+        // Whether a run holds the session is not known: refused, never
+        // read as free.
+        Err(e) => Some(format!(
+            "Cannot tell whether a run of this project holds its session ({e}); \
+             the build was not started."
+        )),
+    }
 }
 
 #[cfg(test)]
@@ -661,6 +790,8 @@ mod tests {
             seq: 43,
             pid: 81231,
             launch_id: "a1b2c3d4e5f6".into(),
+            start_frame: Some(7),
+            parent_launch_id: "0123456789ab".into(),
         }
     }
 
@@ -672,6 +803,40 @@ mod tests {
         let back = read(dir.path()).unwrap().unwrap();
         assert_eq!(s, back);
         assert!(!back.is_terminal());
+    }
+
+    #[test]
+    fn a_record_written_without_a_start_frame_reads_as_unknown() {
+        // The layout before `start_frame`: an older solver's record still
+        // parses, and its start frame is unknown rather than 0.
+        #[derive(Serialize)]
+        struct OlderStatus {
+            phase: Phase,
+            frame: i32,
+            sim_time: f64,
+            resumable: bool,
+            outcome: Option<Outcome>,
+            seq: u64,
+            pid: u32,
+            launch_id: String,
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let older = OlderStatus {
+            phase: Phase::Running,
+            frame: 5,
+            sim_time: 0.1,
+            resumable: true,
+            outcome: None,
+            seq: 6,
+            pid: 1,
+            launch_id: "a1b2c3d4e5f6".into(),
+        };
+        let bytes = to_cbor_with_version(STATUS_VERSION, KIND_RUN_STATUS, &older).unwrap();
+        ppf_cts_disk::write(dir.path().join(files::STATUS_RECORD), &bytes).unwrap();
+        let back = read(dir.path()).unwrap().unwrap();
+        assert_eq!((back.frame, back.start_frame), (5, None));
+        // Nor does it name the run it resumed from.
+        assert_eq!(back.parent_launch_id, "");
     }
 
     #[test]
@@ -728,7 +893,7 @@ mod tests {
     fn empty_file_is_cbor_error_not_silent_none() {
         // The crux: a torn / zero-length record must not read as "clean".
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join(files::STATUS_RECORD), b"").unwrap();
+        ppf_cts_disk::write(dir.path().join(files::STATUS_RECORD), b"").unwrap();
         assert!(matches!(read(dir.path()), Err(FormatError::CborDe(_))));
     }
 
@@ -738,8 +903,8 @@ mod tests {
         // Truncate a valid record to simulate an interrupted write.
         write_progress(dir.path(), &base()).unwrap();
         let p = dir.path().join(files::STATUS_RECORD);
-        let full = std::fs::read(&p).unwrap();
-        std::fs::write(&p, &full[..full.len() / 2]).unwrap();
+        let full = ppf_cts_disk::read(&p).unwrap();
+        ppf_cts_disk::write(&p, &full[..full.len() / 2]).unwrap();
         assert!(matches!(read(dir.path()), Err(FormatError::CborDe(_))));
     }
 
@@ -750,7 +915,7 @@ mod tests {
         // SCHEMA_VERSION used by Scene / Param.
         let dir = tempfile::tempdir().unwrap();
         let bytes = to_cbor_with_version(STATUS_VERSION + 1, KIND_RUN_STATUS, &base()).unwrap();
-        std::fs::write(dir.path().join(files::STATUS_RECORD), &bytes).unwrap();
+        ppf_cts_disk::write(dir.path().join(files::STATUS_RECORD), &bytes).unwrap();
         assert!(matches!(
             read(dir.path()),
             Err(FormatError::VersionMismatch { .. })
@@ -792,7 +957,7 @@ mod tests {
             launch_id: "ffffffffffff".into(),
         };
         let bytes = to_cbor_with_version(STATUS_VERSION, KIND_RUN_STATUS, &future).unwrap();
-        std::fs::write(dir.path().join(files::STATUS_RECORD), &bytes).unwrap();
+        ppf_cts_disk::write(dir.path().join(files::STATUS_RECORD), &bytes).unwrap();
         let back = read(dir.path()).unwrap().unwrap();
         assert_eq!(
             back.outcome,
@@ -838,7 +1003,7 @@ mod tests {
             launch_id: "ffffffffffff".into(),
         };
         let bytes = to_cbor_with_version(STATUS_VERSION, KIND_RUN_STATUS, &s).unwrap();
-        std::fs::write(dir.path().join(files::STATUS_RECORD), &bytes).unwrap();
+        ppf_cts_disk::write(dir.path().join(files::STATUS_RECORD), &bytes).unwrap();
         let back = read(dir.path()).unwrap().unwrap();
         assert_eq!(
             back.outcome,
@@ -982,26 +1147,111 @@ mod tests {
 
     #[test]
     fn sidecar_rejects_foreign_launch_id() {
+        use signal_sidecar::Read;
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(
-            dir.path().join(files::CRASH_SIGNAL),
-            "SIGSEGV a1b2c3d4e5f6\n",
-        )
-        .unwrap();
-        assert_eq!(
-            signal_sidecar::read(dir.path(), "a1b2c3d4e5f6"),
-            Some("SIGSEGV")
-        );
+        let put = |body: &[u8]| ppf_cts_disk::write(dir.path().join(files::CRASH_SIGNAL), body).unwrap();
+        let id = "a1b2c3d4e5f6";
+        // absent: the process died without its handler
+        assert_eq!(signal_sidecar::read(dir.path(), id), Read::Absent);
+        // empty: the file the solver creates when it arms its handler
+        put(b"");
+        assert_eq!(signal_sidecar::read(dir.path(), id), Read::Absent);
+        put(b"SIGSEGV a1b2c3d4e5f6\n");
+        assert_eq!(signal_sidecar::read(dir.path(), id), Read::Signal("SIGSEGV"));
         // A sidecar left by a different launch is not this run's evidence.
-        assert_eq!(signal_sidecar::read(dir.path(), "ffffffffffff"), None);
+        assert_eq!(signal_sidecar::read(dir.path(), "ffffffffffff"), Read::Foreign);
         // An unrecognized name never reaches a user-visible message.
-        std::fs::write(
-            dir.path().join(files::CRASH_SIGNAL),
-            "NOT_A_SIGNAL a1b2c3d4e5f6\n",
-        )
-        .unwrap();
-        assert_eq!(signal_sidecar::read(dir.path(), "a1b2c3d4e5f6"), None);
-        signal_sidecar::scrub(dir.path());
-        assert_eq!(signal_sidecar::read(dir.path(), "a1b2c3d4e5f6"), None);
+        put(b"NOT_A_SIGNAL a1b2c3d4e5f6\n");
+        assert_eq!(signal_sidecar::read(dir.path(), id), Read::Unrecognized);
+        // A line cut short, whatever the cut falls on, is torn, never a signal or a foreign launch.
+        for cut in ["SIGSEGV", "SIGSEGV ", "SIGSEGV a1b2c3", "SIGSEGV a1b2c3d4e5f6", "SIGSE"] {
+            put(cut.as_bytes());
+            assert_eq!(signal_sidecar::read(dir.path(), id), Read::Torn, "{cut:?}");
+        }
+        put(b"SIGSEGV a1b2c3d4e5f6 extra\n");
+        assert_eq!(signal_sidecar::read(dir.path(), id), Read::Torn);
+        put(b"\xff\xfe\n");
+        assert_eq!(signal_sidecar::read(dir.path(), id), Read::Torn);
+        signal_sidecar::scrub(dir.path()).unwrap();
+        assert_eq!(signal_sidecar::read(dir.path(), id), Read::Absent);
+        // scrubbing what is not there needs nothing done
+        signal_sidecar::scrub(dir.path()).unwrap();
+    }
+
+    /// A sidecar that exists and cannot be read is reported as such, and one
+    /// that cannot be removed fails the scrub: neither reads as "no signal".
+    #[test]
+    fn sidecar_unreadable_and_unremovable_are_errors() {
+        use signal_sidecar::Read;
+        let dir = tempfile::tempdir().unwrap();
+        // a directory in the sidecar's place: it exists, reading it fails, removing it as a file fails
+        ppf_cts_disk::create_dir_all(dir.path().join(files::CRASH_SIGNAL)).unwrap();
+        assert!(matches!(signal_sidecar::read(dir.path(), "a1b2c3d4e5f6"), Read::Unreadable(_)));
+        assert!(signal_sidecar::scrub(dir.path()).is_err());
+        assert!(signal_sidecar::read(dir.path(), "a1b2c3d4e5f6").unusable().is_some());
+    }
+
+    #[test]
+    fn sidecar_unusable_names_only_a_damaged_record() {
+        use signal_sidecar::Read;
+        assert_eq!(Read::Absent.unusable(), None);
+        assert_eq!(Read::Foreign.unusable(), None);
+        assert_eq!(Read::Signal("SIGSEGV").unusable(), None);
+        assert!(Read::Torn.unusable().is_some());
+        assert!(Read::Unrecognized.unusable().is_some());
+    }
+
+    #[test]
+    fn status_read_tells_absent_empty_torn_version_kind_and_unreadable() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join(files::STATUS_RECORD);
+        assert!(matches!(read(dir.path()), Ok(None)));
+        ppf_cts_disk::write(&p, b"").unwrap();
+        assert!(matches!(read(dir.path()), Err(FormatError::CborDe(_))), "empty");
+        ppf_cts_disk::write(&p, b"\xa5torn").unwrap();
+        assert!(matches!(read(dir.path()), Err(FormatError::CborDe(_))), "garbage");
+        let newer = to_cbor_with_version(STATUS_VERSION + 1, KIND_RUN_STATUS, &base()).unwrap();
+        ppf_cts_disk::write(&p, &newer).unwrap();
+        assert!(matches!(read(dir.path()), Err(FormatError::VersionMismatch { .. })), "version");
+        let other = to_cbor_with_version(STATUS_VERSION, "Other", &base()).unwrap();
+        ppf_cts_disk::write(&p, &other).unwrap();
+        assert!(matches!(read(dir.path()), Err(FormatError::KindMismatch { .. })), "kind");
+        ppf_cts_disk::remove_file(&p).unwrap();
+        ppf_cts_disk::create_dir_all(&p).unwrap();
+        assert!(matches!(read(dir.path()), Err(FormatError::Unreadable(_))), "a directory in its place");
+    }
+
+    /// A held output refuses a build; the reason names a solver still
+    /// exiting once its record carries an outcome (a crash or a finish), and a
+    /// run in progress otherwise.
+    #[cfg(unix)]
+    #[test]
+    fn build_refusal_names_an_ended_run_still_exiting() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(build_refusal(dir.path()), None);
+        let held = lock::acquire(dir.path()).unwrap();
+        assert_eq!(build_refusal(dir.path()).as_deref(), Some(LIVE_RUN_REFUSAL));
+        write_progress(dir.path(), &base()).unwrap();
+        assert_eq!(build_refusal(dir.path()).as_deref(), Some(LIVE_RUN_REFUSAL));
+        for outcome in [
+            Outcome::Crashed { sub_kind: CrashKind::Ccd, detail: "x".into() },
+            Outcome::Finished,
+        ] {
+            let ended = RunStatus { phase: Phase::Ended, outcome: Some(outcome), ..base() };
+            ppf_cts_disk::remove_file(dir.path().join(files::STATUS_RECORD)).unwrap();
+            write_terminal(dir.path(), &ended).unwrap();
+            assert_eq!(build_refusal(dir.path()).as_deref(), Some(EXITING_RUN_REFUSAL));
+        }
+        drop(held);
+        assert_eq!(build_refusal(dir.path()), None);
+    }
+
+    /// A session whose lock cannot be probed refuses the build, naming why.
+    #[test]
+    fn build_refusal_refuses_a_lock_it_cannot_probe() {
+        let dir = tempfile::tempdir().unwrap();
+        ppf_cts_disk::create_dir_all(dir.path().join(files::STATUS_LOCK)).unwrap();
+        let why = build_refusal(dir.path()).expect("refused");
+        assert!(why.contains("Cannot tell whether a run"), "{why}");
     }
 }

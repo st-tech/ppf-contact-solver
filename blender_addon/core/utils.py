@@ -2,6 +2,7 @@
 # Code: Claude Code and Codex
 # Review: Ryoichi Ando (ryoichi.ando@zozo.com)
 # License: GPL-3.0-or-later
+import json
 import os
 
 import bpy  # pyright: ignore
@@ -228,7 +229,14 @@ def find_invalid_name_char(name: str) -> str | None:
     ``\\``, ``:``), none of which belong in a single name component. Returns
     ``None`` for an empty or whitespace-only name; emptiness is validated
     separately.
+
+    ``.`` and ``..`` are made of allowed characters but name no folder of
+    their own: as the project's folder they are the data root itself or its
+    parent, so a Delete would remove every project, or what lies outside. The
+    server refuses them too; here the whole name is returned as the offender.
     """
+    if name.strip() in (".", ".."):
+        return name.strip()
     for ch in name.strip():
         if not (ch.isalnum() or ch in "._-"):
             return ch
@@ -261,16 +269,13 @@ def count_duplicate_faces(obj) -> int:
     """
     if obj is None or obj.type != "MESH" or obj.data is None:
         return 0
+    import numpy as np
+
     from .numpy_mesh_utils import loop_triangle_indices
-    seen: set[tuple[int, ...]] = set()
-    duplicates = 0
-    for tri in loop_triangle_indices(obj.data):
-        key = tuple(sorted(int(v) for v in tri))
-        if key in seen:
-            duplicates += 1
-        else:
-            seen.add(key)
-    return duplicates
+    # A triangle is a duplicate when its sorted vertex triple occurred
+    # earlier, so the count is the triangles less the distinct triples.
+    tri = np.sort(loop_triangle_indices(obj.data), axis=1)
+    return len(tri) - len(np.unique(tri, axis=0))
 
 
 class DegenerateTessellationError(ValueError):
@@ -613,6 +618,39 @@ def find_degenerate_tessellation(obj, local_verts=None, conditioning=True) -> di
     }
 
 
+def accepts_object_type(obj, object_type: str) -> bool:
+    """Whether a group of *object_type* takes objects of *obj*'s type.
+
+    Every group takes meshes; a ROD group also takes legacy Curves and Hair
+    Curves, both simulated as rods. The Add Objects operator and the MCP
+    ``add_objects_to_group`` tool both decide with this.
+    """
+    return obj.type == "MESH" or (
+        obj.type in ("CURVE", "CURVES") and object_type == "ROD"
+    )
+
+
+def assignment_refusal(obj, object_type: str):
+    """Why a group of *object_type* refuses *obj*, or None.
+
+    Returns ``("not_particle_mesh", None)``, ``("linked_duplicate", sibling)``
+    or ``("duplicate_faces", count)``, tested in that order. The Add Objects
+    operator and the MCP ``add_objects_to_group`` tool both decide with this,
+    and each words the refusal for its own reader.
+    """
+    from ..mesh_ops.cleaning_ops import is_particle_mesh
+
+    if object_type == "SAND" and not is_particle_mesh(obj):
+        return ("not_particle_mesh", None)
+    siblings = find_linked_duplicate_siblings(obj)
+    if siblings:
+        return ("linked_duplicate", siblings[0])
+    dup_count = count_duplicate_faces(obj)
+    if dup_count > 0:
+        return ("duplicate_faces", dup_count)
+    return None
+
+
 def find_linked_duplicate_siblings(obj) -> list[str]:
     """Return the names of other Blender objects that share *obj*'s data
     block (i.e. ``obj`` is a Linked Duplicate / shallow copy, typically
@@ -821,10 +859,8 @@ def _nodes_modifier_can_deform(mod) -> bool:
     Blender's auto-added "Smooth by Angle" (which only sets shade-
     smooth flags), leaves every vertex at rest and is not a deformer.
 
-    Conservative on failure: if the node group can't be introspected,
-    returns True so the caller errs toward treating it as deforming
-    (``is_deforming_static_object``'s depsgraph backstop then settles
-    it per-frame for the one path that hard-fails on a missing cache).
+    A node group that cannot be introspected raises ``RuntimeError`` naming
+    the modifier: neither answer is known, and neither is assumed.
     """
     ng = getattr(mod, "node_group", None)
     if ng is None:
@@ -844,8 +880,10 @@ def _nodes_modifier_can_deform(mod) -> bool:
                 if nested is not None:
                     stack.append(nested)
         return False
-    except Exception:
-        return True
+    except Exception as e:
+        raise RuntimeError(
+            f"cannot inspect the node group of modifier '{mod.name}': {e}"
+        ) from e
 
 
 def has_deforming_modifier_stack(obj) -> bool:
@@ -1807,3 +1845,15 @@ def get_transform_keyframes(
     return sample_transform_animation(
         [obj], context, start_frame, frame_count,
     ).get(obj.name)
+
+
+def stored_json_record(text: str, field: str) -> dict:
+    """The dict a JSON string property holds; empty when nothing was stored.
+    Text that is present but is not JSON means the record is damaged, and
+    raises ``ValueError`` naming the field."""
+    if not text:
+        return {}
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"the stored {field} is not valid JSON: {exc}") from exc

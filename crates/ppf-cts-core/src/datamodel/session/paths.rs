@@ -7,6 +7,7 @@
 // the Python `Session*` wrappers. Each function below replaces one
 // branch / arithmetic block on the Python side.
 
+use ppf_cts_disk::PathExt as _;
 use std::path::{Path, PathBuf};
 
 use super::frames::list_saved_states;
@@ -17,7 +18,7 @@ use crate::datamodel::param_manager::ParamManager;
 /// stripped lines. Empty when the file is missing.
 pub fn param_summary_lines(session_path: &Path) -> Vec<String> {
     let p = session_path.join("param_summary.txt");
-    let raw = match std::fs::read_to_string(&p) {
+    let raw = match ppf_cts_disk::read_to_string(&p) {
         Ok(s) => s,
         Err(_) => return Vec::new(),
     };
@@ -32,7 +33,7 @@ pub fn nvidia_smi_text(session_path: &Path) -> String {
     let main = dir.join("nvidia-smi.txt");
     let q = dir.join("nvidia-smi-q.txt");
     let mut out = String::new();
-    match std::fs::read_to_string(&main) {
+    match ppf_cts_disk::read_to_string(&main) {
         Ok(body) => {
             out.push_str(&body);
             out.push('\n');
@@ -43,7 +44,7 @@ pub fn nvidia_smi_text(session_path: &Path) -> String {
             out.push_str("nvidia-smi.txt not found\n\n");
         }
     }
-    match std::fs::read_to_string(&q) {
+    match ppf_cts_disk::read_to_string(&q) {
         Ok(body) => out.push_str(&body),
         Err(_) => out.push_str("nvidia-smi-q.txt not found\n"),
     }
@@ -54,7 +55,7 @@ pub fn nvidia_smi_text(session_path: &Path) -> String {
 /// per-platform file exists.
 pub fn command_path(session_path: &Path, platform: Platform) -> Option<PathBuf> {
     let p = session_path.join(platform.script_filename());
-    if p.exists() {
+    if p.disk_exists() {
         Some(p)
     } else {
         None
@@ -66,7 +67,7 @@ pub fn command_path(session_path: &Path, platform: Platform) -> Option<PathBuf> 
 /// `marker` is the full filename including extension (e.g. `finished.txt`,
 /// `initialize_finish.txt`); no suffix is appended.
 pub fn marker_exists(output_path: &Path, marker: &str) -> bool {
-    output_path.join(marker).exists()
+    output_path.join(marker).disk_exists()
 }
 
 /// `save_and_quit` sentinel path.
@@ -78,16 +79,16 @@ pub fn save_and_quit_file_path(session_path: &Path) -> PathBuf {
 pub fn touch_save_and_quit(session_path: &Path) -> std::io::Result<PathBuf> {
     let p = save_and_quit_file_path(session_path);
     if let Some(parent) = p.parent() {
-        std::fs::create_dir_all(parent)?;
+        ppf_cts_disk::create_dir_all(parent)?;
     }
-    std::fs::write(&p, b"")?;
+    ppf_cts_disk::write(&p, b"")?;
     Ok(p)
 }
 
 /// Recursively delete the on-disk session directory if it exists.
 pub fn delete_session_dir(session_path: &Path) -> std::io::Result<()> {
-    if session_path.exists() {
-        std::fs::remove_dir_all(session_path)?;
+    if session_path.disk_exists() {
+        ppf_cts_disk::remove_dir_all(session_path)?;
     }
     Ok(())
 }
@@ -102,18 +103,18 @@ pub fn delete_session_dir(session_path: &Path) -> std::io::Result<()> {
 /// (the session directory itself is kept) when there is no `output/`
 /// child yet.
 pub fn delete_session_dir_keep_output(session_path: &Path) -> std::io::Result<()> {
-    if !session_path.exists() {
+    if !session_path.disk_exists() {
         return Ok(());
     }
-    for entry in std::fs::read_dir(session_path)? {
+    for entry in ppf_cts_disk::read_dir(session_path)? {
         let entry = entry?;
         if entry.file_name() == "output" {
             continue;
         }
         if entry.file_type()?.is_dir() {
-            std::fs::remove_dir_all(entry.path())?;
+            ppf_cts_disk::remove_dir_all(entry.path())?;
         } else {
-            std::fs::remove_file(entry.path())?;
+            ppf_cts_disk::remove_file(entry.path())?;
         }
     }
     Ok(())
@@ -124,7 +125,7 @@ pub fn delete_session_dir_keep_output(session_path: &Path) -> std::io::Result<()
 /// `<root>/session/output/`.
 pub fn is_saving_in_progress(project_root: &Path) -> bool {
     let session_path = project_root.join("session");
-    save_and_quit_file_path(&session_path).exists()
+    save_and_quit_file_path(&session_path).disk_exists()
 }
 
 /// Project-root convenience for `list_saved_states`. Returns true
@@ -205,13 +206,13 @@ pub fn param_export_to_disk(
 ) -> Result<(), crate::datamodel::param_manager::ParamManagerError> {
     let toml_body = param.to_toml_string(fast_check);
     if !toml_body.is_empty() {
-        std::fs::create_dir_all(path)?;
-        std::fs::write(path.join("param.toml"), toml_body)?;
+        ppf_cts_disk::create_dir_all(path)?;
+        ppf_cts_disk::write(path.join("param.toml"), toml_body)?;
     }
     let dyn_body = param.to_dyn_param_string()?;
     if !dyn_body.is_empty() {
-        std::fs::create_dir_all(path)?;
-        std::fs::write(path.join("dyn_param.txt"), dyn_body)?;
+        ppf_cts_disk::create_dir_all(path)?;
+        ppf_cts_disk::write(path.join("dyn_param.txt"), dyn_body)?;
     }
     Ok(())
 }
@@ -264,8 +265,8 @@ pub fn zip_target_path(dirpath: &Path) -> PathBuf {
 /// written next.
 pub fn prepare_zip_target(dirpath: &Path) -> std::io::Result<PathBuf> {
     let target = zip_target_path(dirpath);
-    if target.exists() {
-        std::fs::remove_file(&target)?;
+    if target.disk_exists() {
+        ppf_cts_disk::remove_file(&target)?;
     }
     Ok(target)
 }

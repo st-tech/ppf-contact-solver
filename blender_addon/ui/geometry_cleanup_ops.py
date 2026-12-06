@@ -24,10 +24,12 @@ from ..core.utils import (
     redraw_all_areas,
     triangulate_degenerate_faces,
 )
+from ..mesh_ops.cleaning_ops import edit_mode_refusal
 
 
 def _static_isolated_offenders(context):
-    """Map ``{object: [isolated vertex indices]}`` for active STATIC colliders.
+    """Map ``{object: [isolated vertex indices]}`` for active STATIC colliders,
+    one object per mesh datablock.
 
     Mirrors the encoder's STATIC isolated-vertex check
     (``encoder.mesh.detect_isolated_vertices``) so the button removes exactly
@@ -49,8 +51,12 @@ def _static_isolated_offenders(context):
                 continue
             isolated = detect_isolated_vertices(obj.data)
             if isolated:
-                offenders[obj] = isolated
-    return offenders
+                # By DATABLOCK: two colliders sharing one mesh would otherwise
+                # be cleaned twice, the second time through indices read
+                # before the first deletion renumbered the vertices, which
+                # deletes face vertices, and counted twice in the report.
+                offenders.setdefault(obj.data, (obj, isolated))
+    return dict(offenders.values())
 
 
 def _delete_vertices(obj, indices):
@@ -96,6 +102,10 @@ class MESH_OT_RemoveIsolatedVertices(bpy.types.Operator):
             self.report(
                 {"INFO"}, iface_("No isolated vertices found on STATIC colliders.")
             )
+            return {"CANCELLED"}
+        refusal = edit_mode_refusal(offenders)
+        if refusal:
+            self.report({"ERROR"}, refusal)
             return {"CANCELLED"}
 
         total = 0
@@ -182,6 +192,10 @@ class MESH_OT_TriangulateDegenerateFaces(bpy.types.Operator):
                 {"INFO"},
                 iface_("No degenerate tessellation found on the assigned meshes."),
             )
+            return {"CANCELLED"}
+        refusal = edit_mode_refusal([obj for obj, _ in offenders])
+        if refusal:
+            self.report({"ERROR"}, refusal)
             return {"CANCELLED"}
 
         total = 0

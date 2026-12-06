@@ -1,0 +1,603 @@
+# File: mcp/rna_bindings.py
+# Code: Claude Code
+# Review: Ryoichi Ando (ryoichi.ando@zozo.com)
+# License: GPL-3.0-or-later
+"""Which tool arguments carry the value of which add-on property.
+
+Most of the add-on's settings reach MCP as a named argument of a tool, and the
+argument takes exactly the values its property holds: ``set_pin_settings``'s
+``pull_strength`` is written into ``PinVertexGroupItem.pull_strength``,
+``set_scene_parameters``'s ``step_size`` into ``State.step_size``. The table
+below records that correspondence, and three things are derived from it rather
+than restated beside each handler:
+
+- ``tools/list`` states the property's own limits in the argument's schema:
+  ``minimum`` and ``maximum`` for a number, the offered identifiers as
+  ``enum`` for an enum, and ``minItems`` / ``maxItems`` for a vector.
+- A call carrying a number outside those limits is refused by name before the
+  handler runs. Blender stores the nearest limit for a write past one and says
+  nothing, so without the refusal the tool would report success for a value
+  the property never held.
+- The rig's ``bl_mcp_property_coverage`` reads the table to decide which
+  properties have an MCP route, so a property added to a panel without one
+  fails that scenario instead of going unnoticed.
+
+The limits are read off the property when they are asked for, so a range
+changed in the property definition changes the schema and the refusal with
+it. Nothing here imports Blender until it is used, which keeps
+``mcp.decorators`` (which calls ``check_arguments``) loadable on a plain
+interpreter.
+"""
+
+import inspect
+import math
+import struct
+
+# Tool name -> (RNA struct, {argument: property, or None}).
+#
+# An argument whose name is a property of the struct binds to that property.
+# The map renames an argument whose property is spelled differently, and None
+# keeps a same-named argument UNBOUND because its value is translated before it
+# is stored (an integer standing for an enum identifier, say), so the
+# property's own limits do not describe it. Arguments that name no property of
+# the struct (a group uuid, an index) bind to nothing.
+#
+# The struct is the class name of one of the add-on's registered
+# PropertyGroups.
+TOOL_PROPERTY_BINDINGS: dict[str, tuple[str, dict[str, str | None]]] = {
+    "set_scene_parameters": (
+        "State",
+        {
+            "gravity": "gravity_3d",
+            # An integer, 1 or 2, stored as the identifier LEVEL_1 / LEVEL_2.
+            "schwarz_levels": None,
+        },
+    ),
+    "set_force_field_settings": (
+        "State",
+        {
+            "visualize": "force_field_visualize",
+            "preview_resolution": "force_field_preview_resolution",
+        },
+    ),
+    "set_visualization_settings": ("State", {}),
+    "resolve_intersections": (
+        "State",
+        {
+            "max_iterations": "intersection_fix_iterations",
+            "clearance": "intersection_fix_clearance",
+        },
+    ),
+    "resolve_all_intersections": (
+        "State",
+        {
+            "max_iterations": "intersection_fix_iterations",
+            "clearance": "intersection_fix_clearance",
+        },
+    ),
+    "set_pin_settings": ("PinVertexGroupItem", {}),
+    # The enum also holds EMBEDDED_MOVE, which only a capture creates and
+    # this tool refuses, so its identifiers do not describe the argument.
+    "add_pin_operation": ("PinOperation", {"op_type": None}),
+    "set_pin_operation": ("PinOperation", {}),
+    "add_static_op": ("StaticOpItem", {}),
+    "set_static_op": ("StaticOpItem", {}),
+    "add_invisible_sphere": ("InvisibleColliderItem", {}),
+    "set_collider_properties": ("InvisibleColliderItem", {}),
+    "add_collider_keyframe": ("InvisibleColliderKeyframe", {}),
+    "add_dynamic_param_keyframe": (
+        "DynParamKeyframe",
+        {
+            "gravity": "gravity_value",
+            "wind_direction": "wind_direction_value",
+            "wind_strength": "wind_strength_value",
+            "value": "scalar_value",
+        },
+    ),
+    "add_velocity_keyframe": (
+        "VelocityKeyframe",
+        # An integer is accepted as shorthand for an axis identifier.
+        {"angular_axis": None},
+    ),
+    "set_velocity_keyframe": ("VelocityKeyframe", {"angular_axis": None}),
+    "add_collision_window": ("CollisionWindowEntry", {}),
+    "set_collision_window": ("CollisionWindowEntry", {}),
+    "set_object_locks": ("AssignedObject", {}),
+    "set_object_included": ("AssignedObject", {}),
+    "set_pdrd_hinge": (
+        "AssignedObject",
+        {
+            "enable": "pdrd_hinge_enable",
+            # An integer 0, 1 or 2, stored as the identifier "0", "1" or "2".
+        },
+    ),
+    "set_object_tet_settings": ("AssignedObject", {}),
+    "set_merge_pair_properties": ("MergePairItem", {}),
+    # The enum keeps "pressure" reserved, which no map may take, and each
+    # group type takes its own subset, which the tool checks and names.
+    "add_material_map": ("MaterialMapItem", {"parameter": None}),
+    "set_material_map": ("MaterialMapItem", {"parameter": None}),
+    "add_material_map_sample": ("MaterialMapSample", {}),
+    "set_use_collision_windows": (
+        "ObjectGroup", {"enable": "use_collision_windows"},
+    ),
+    "set_group_overlay_color": (
+        "ObjectGroup", {"show": "show_overlay_color"},
+    ),
+    "rename_group": ("ObjectGroup", {}),
+    "set_group_type": ("ObjectGroup", {"type": "object_type"}),
+    "create_group": ("ObjectGroup", {"type": "object_type"}),
+    "connect_ssh": (
+        "SSHState", {"remote_path": "ssh_remote_path"},
+    ),
+    "connect_docker": (
+        "SSHState", {"path": "docker_path", "port": "docker_port"},
+    ),
+    "connect_linux_native": (
+        "SSHState",
+        {
+            "path": "linux_native_path",
+            "port": "docker_port",
+            # "" keeps the stored backend, which no identifier of it names.
+            "gpu_backend": None,
+        },
+    ),
+    "connect_win_native": (
+        "SSHState",
+        {"path": "win_native_path", "port": "docker_port", "gpu_backend": None},
+    ),
+    "connect_mac_native": (
+        "SSHState", {"path": "mac_native_path", "port": "docker_port"},
+    ),
+    "set_console_max_lines": ("State", {}),
+    "add_merge_pair": ("MergePairItem", {}),
+    "add_dynamic_param": ("DynParamItem", {}),
+    "remove_dynamic_param": ("DynParamItem", {}),
+    "execute_server_command": ("State", {}),
+    "execute_shell_command": ("State", {}),
+    "debug_data_send": ("State", {"data_size_mb": "data_size"}),
+    "delete_log_file": ("State", {}),
+}
+
+# Properties reached over MCP other than as an argument carrying their value:
+# a collection whose rows tools add, list and remove, a reference written by
+# name or uuid, a value a tool translates from its argument, or a setting a
+# whole-surface tool owns. (RNA struct, property) -> the tool, or
+# "tool.argument", that reaches it. bl_mcp_property_coverage holds every entry
+# to a tool, and argument, that tools/list carries.
+PROPERTY_ROUTES: dict[tuple[str, str], str] = {
+    # ----- scene state
+    ("State", "schwarz_levels"): "set_scene_parameters.schwarz_levels",
+    ("State", "force_field_collection"): "set_force_field_settings.collection",
+    ("State", "force_field_script"): "set_force_field_settings.script_text",
+    ("State", "force_field_targets"): "set_force_field_targets.source",
+    ("State", "force_field_script_all"): "set_force_field_targets.group_uuids",
+    ("State", "force_field_script_groups"): "set_force_field_targets.group_uuids",
+    ("State", "intersection_fix_selected_only"): "resolve_intersections.object_names",
+    ("State", "scene_profile_path"): "load_profile.path",
+    ("State", "scene_profile_selection"): "load_profile.name",
+    ("State", "save_checkpoint_frames"): "set_save_checkpoint_frames.frames",
+    ("SaveCheckpointFrameItem", "frame"): "set_save_checkpoint_frames.frames",
+    ("State", "checkpoint_frames"): "list_checkpoint_frames",
+    ("CheckpointFrameItem", "frame"): "resume_simulation_from.frame",
+    ("State", "merge_pairs"): "list_merge_pairs",
+    ("State", "dyn_params"): "list_dynamic_params",
+    ("State", "invisible_colliders"): "list_invisible_colliders",
+    ("State", "snap_object_a"): "snap_to_vertices.object_a",
+    ("State", "snap_object_b"): "snap_to_vertices.object_b",
+    # ----- dynamics groups
+    ("ObjectGroup", "color"): "set_group_overlay_color.r",
+    ("ObjectGroup", "assigned_objects"): "add_objects_to_group.object_names",
+    ("ObjectGroup", "pin_vertex_groups"): "add_pin_vertex_group",
+    ("ObjectGroup", "material_maps"): "add_material_map",
+    ("ObjectGroup", "material_profile_path"): "load_profile.path",
+    ("ObjectGroup", "material_profile_selection"): "load_profile.name",
+    ("ObjectGroup", "pin_profile_path"): "load_profile.path",
+    ("ObjectGroup", "pin_profile_selection"): "load_profile.name",
+    ("ObjectGroup", "material_preset_selection"): "apply_material_preset.preset_name",
+    ("ObjectGroup", "active"): "create_group",
+    ("ObjectGroup", "allow_self_intersection_objects"):
+        "set_intersection_allowance_objects.object_names",
+    ("ObjectGroup", "allow_inter_object_intersection_objects"):
+        "set_intersection_allowance_objects.object_names",
+    ("ObjectGroup", "allow_inter_group_intersection_objects"):
+        "set_intersection_allowance_objects.object_names",
+    ("ObjectGroup", "allow_existing_intersection_objects"):
+        "set_intersection_allowance_objects.object_names",
+    ("IntersectionAllowanceObject", "name"):
+        "set_intersection_allowance_objects.object_names",
+    ("IntersectionAllowanceObject", "uuid"):
+        "set_intersection_allowance_objects.object_names",
+    # ----- objects of a group
+    ("AssignedObject", "name"): "add_objects_to_group.object_names",
+    ("AssignedObject", "uuid"): "add_objects_to_group.object_names",
+    ("AssignedObject", "pdrd_hinge_axis"): "set_pdrd_hinge.pca_axis",
+    ("AssignedObject", "velocity_keyframes"): "add_velocity_keyframe",
+    ("AssignedObject", "collision_windows"): "add_collision_window",
+    ("AssignedObject", "static_ops"): "add_static_op",
+    ("AssignedObject", "bend_ref_source"): "set_bend_reference_shape_key_mix",
+    ("AssignedObject", "rest_shape_source"): "set_rest_shape_source.source",
+    ("AssignedObject", "bend_ref_uuid"): "set_bend_reference.reference_object_name",
+    ("AssignedObject", "bend_ref_name"): "set_bend_reference.reference_object_name",
+    ("AssignedObject", "bend_ref_shape_key"): "set_bend_reference_shape_key.shape_key_name",
+    # Each override flag is set by writing its value and cleared by name.
+    ("AssignedObject", "ftetwild_override_edge_length_fac"):
+        "set_object_tet_settings.clear_overrides",
+    ("AssignedObject", "ftetwild_override_epsilon"):
+        "set_object_tet_settings.clear_overrides",
+    ("AssignedObject", "ftetwild_override_stop_energy"):
+        "set_object_tet_settings.clear_overrides",
+    ("AssignedObject", "ftetwild_override_num_opt_iter"):
+        "set_object_tet_settings.clear_overrides",
+    ("AssignedObject", "ftetwild_override_optimize"):
+        "set_object_tet_settings.clear_overrides",
+    ("AssignedObject", "ftetwild_override_simplify"):
+        "set_object_tet_settings.clear_overrides",
+    ("AssignedObject", "ftetwild_override_coarsen"):
+        "set_object_tet_settings.clear_overrides",
+    ("AssignedObject", "tetgen_override_min_ratio"):
+        "set_object_tet_settings.clear_overrides",
+    ("AssignedObject", "tetgen_override_max_volume"):
+        "set_object_tet_settings.clear_overrides",
+    ("VelocityKeyframe", "angular_axis"): "add_velocity_keyframe.angular_axis",
+    # ----- pins
+    ("PinVertexGroupItem", "name"): "rename_pin_vertex_group.new_name",
+    ("PinVertexGroupItem", "operations"): "add_pin_operation",
+    ("PinOperation", "op_type"): "add_pin_operation.op_type",
+    ("MaterialMapItem", "parameter"): "add_material_map.parameter",
+    # ----- scene lists
+    ("InvisibleColliderItem", "collider_type"): "add_invisible_wall",
+    ("InvisibleColliderItem", "keyframes"): "add_collider_keyframe",
+    ("DynParamItem", "keyframes"): "add_dynamic_param_keyframe",
+    ("MaterialMapItem", "samples"): "add_material_map_sample",
+    ("ForceFieldTarget", "apply_all"): "set_force_field_targets.group_uuids",
+    ("ForceFieldTarget", "groups"): "set_force_field_targets.group_uuids",
+    ("ForceFieldGroupRef", "uuid"): "set_force_field_targets.group_uuids",
+    # ----- connection
+    ("SSHState", "solver_gpu"): "set_solver_gpu.uuid",
+    ("SSHState", "solver_gpu_index"): "set_solver_gpu.index",
+    ("SSHState", "solver_gpu_uuid"): "set_solver_gpu.uuid",
+    ("SSHState", "profile_path"): "load_profile.path",
+    ("SSHState", "profile_selection"): "load_profile.name",
+}
+
+# The extremes a property reports when it was registered with no bound of
+# its own. A schema stating them would read as a limit the property sets.
+_UNBOUNDED_INT = (-(2 ** 31), 2 ** 31 - 1)
+_FLT_MAX = struct.unpack("f", struct.pack("I", 0x7F7FFFFF))[0]
+
+
+# The add-on's top-level package, whichever name Blender loaded it under.
+_ADDON_PACKAGE = __name__.rsplit(".", 2)[0]
+
+
+def _rna_struct(name: str):
+    """The RNA of the add-on's registered PropertyGroup class *name*.
+
+    A PropertyGroup is not reachable as ``bpy.types.<name>``, so the class is
+    found among the registered subclasses defined in this add-on, which also
+    keeps a same-named group of another add-on, or a class a reload left
+    behind unregistered, from answering.
+    """
+    import bpy  # pyright: ignore
+
+    pending = list(bpy.types.PropertyGroup.__subclasses__())
+    while pending:
+        cls = pending.pop()
+        pending.extend(cls.__subclasses__())
+        if (
+            cls.__name__ == name
+            and cls.__module__.startswith(_ADDON_PACKAGE + ".")
+            and getattr(cls, "is_registered", False)
+        ):
+            return cls.bl_rna
+    raise LookupError(f"the add-on registers no PropertyGroup named {name!r}")
+
+
+def tool_bindings(tool_name: str, func) -> dict:
+    """``{argument: RNA property}`` for every bound argument of a tool.
+
+    Empty for a tool the table does not name. *func* is the handler itself,
+    whose signature gives the arguments.
+    """
+    entry = TOOL_PROPERTY_BINDINGS.get(tool_name)
+    if entry is None:
+        return {}
+    struct_name, renamed = entry
+    properties = _rna_struct(struct_name).properties
+    bound = {}
+    for name in inspect.signature(func).parameters:
+        target = renamed.get(name, name)
+        if target is None:
+            continue
+        prop = properties.get(target)
+        if prop is not None:
+            bound[name] = prop
+    return bound
+
+
+def json_value(owner, prop):
+    """*owner*'s value of *prop*, as JSON carries it."""
+    value = getattr(owner, prop.identifier)
+    if prop.type in ("FLOAT", "INT", "BOOLEAN") and prop.array_length:
+        cast = {"FLOAT": float, "INT": int, "BOOLEAN": bool}[prop.type]
+        return [cast(v) for v in value]
+    if prop.type == "FLOAT":
+        return float(value)
+    if prop.type == "INT":
+        return int(value)
+    if prop.type == "BOOLEAN":
+        return bool(value)
+    return str(value)
+
+
+def written_values(tool_name: str, owner) -> dict:
+    """``{argument: value}`` *owner* holds for every argument *tool_name* binds.
+
+    A reader built on this reports every setting its writer takes, under the
+    name the writer takes it by, so an argument added to the writer is read
+    back without anyone extending the reader.
+    """
+    from .decorators import get_handler_registry
+
+    info = get_handler_registry()[tool_name]
+    func = getattr(info["func"], "_original_func", info["func"])
+    return {
+        argument: json_value(owner, prop)
+        for argument, prop in tool_bindings(tool_name, func).items()
+    }
+
+
+def float32_decimal(value: float) -> float:
+    """The shortest decimal whose single-precision image is *value*'s.
+
+    A float property is a C float, and so are the limits it reports, so a
+    minimum registered as 0.001 reads back as 0.0010000000474974513. A schema
+    stating that double would refuse the 0.001 a client means, which the
+    property itself stores at exactly its limit, so the schema states the
+    decimal the registration was written with instead.
+    """
+    try:
+        packed = struct.pack("f", value)
+    except OverflowError:
+        return float(value)
+    for digits in range(1, 18):
+        text = "%.*g" % (digits, value)
+        if struct.pack("f", float(text)) == packed:
+            return float(text)
+    return float(value)
+
+
+def _bounds(prop) -> tuple:
+    """``(minimum, maximum)`` a numeric property enforces, None where it sets none."""
+    low, high = prop.hard_min, prop.hard_max
+    if prop.type == "INT":
+        return (
+            None if low <= _UNBOUNDED_INT[0] else int(low),
+            None if high >= _UNBOUNDED_INT[1] else int(high),
+        )
+    return (
+        None if low <= -_FLT_MAX else float32_decimal(low),
+        None if high >= _FLT_MAX else float32_decimal(high),
+    )
+
+
+def offered_enum_identifiers(prop) -> list:
+    """The identifiers an enum property offers as a choice.
+
+    An item whose UI name is empty is not one of them: the add-on registers a
+    withdrawn identifier that way, so a `.blend` holding it still loads, and
+    an empty name is what keeps it out of the panel's picker.
+    """
+    return [item.identifier for item in prop.enum_items if item.name]
+
+
+# What a float property's number is counted in, by its RNA unit. Blender
+# shows a ROTATION property in degrees and stores it in radians, so a caller
+# reading only the stored number needs the word.
+_UNIT_WORDS = {
+    "ROTATION": "radians",
+    "LENGTH": "scene units",
+    "TIME": "seconds",
+    "MASS": "kilograms",
+    "VELOCITY": "scene units per second",
+    "ACCELERATION": "scene units per second squared",
+}
+
+
+def unit_of(prop) -> str | None:
+    """The unit a float property's stored number is in, or None for a plain one."""
+    if prop.type != "FLOAT":
+        return None
+    word = _UNIT_WORDS.get(prop.unit)
+    if word is not None:
+        return word
+    if prop.subtype == "PERCENTAGE":
+        return "percent"
+    return None
+
+
+def property_description(prop) -> str:
+    """What a property means, for a caller that reads only a tool's report.
+
+    A property registered without a description of its own carries an empty
+    one, which explains nothing to a caller who has no panel in front of
+    them. An enum's items each carry a description, so an enum falls back to
+    those, and any property falls back to the name its panel row is labeled
+    with.
+    """
+    if prop.description:
+        return prop.description
+    if prop.type == "ENUM":
+        described = [
+            f"{item.identifier}: {item.description}"
+            for item in prop.enum_items
+            if item.name and item.description
+        ]
+        if described:
+            return f"{prop.name}. {'; '.join(described)}"
+    return prop.name
+
+
+def property_report(owner, prop) -> dict | None:
+    """One setting as an MCP caller sees it, or None for a kind it has no rule for.
+
+    The current value, the add-on default, the description, the unit and the
+    limits all come from the property's own registration, which is also what
+    a write is held to, so a caller reads the same limits a later write is
+    subject to. A number reports the bounds the property enforces as it
+    stores them (single precision for a float), the extreme of its number
+    type where it was registered with none. An enum reports only the
+    identifiers its picker offers, and says with "value_withdrawn" when the
+    owner holds one it does not, loaded from a `.blend` that carries it.
+    """
+    value = getattr(owner, prop.identifier)
+    report: dict = {
+        "type": prop.type.lower(),
+        "description": property_description(prop),
+    }
+    if prop.type == "BOOLEAN" and not prop.array_length:
+        report["value"] = bool(value)
+        report["default"] = bool(prop.default)
+    elif prop.type == "STRING":
+        report["value"] = str(value)
+        report["default"] = str(prop.default)
+    elif prop.type == "ENUM" and not prop.is_enum_flag:
+        options = offered_enum_identifiers(prop)
+        report["value"] = str(value)
+        report["default"] = str(prop.default)
+        report["options"] = options
+        report["value_withdrawn"] = report["value"] not in options
+    elif prop.type in ("FLOAT", "INT"):
+        cast = float if prop.type == "FLOAT" else int
+        if prop.array_length:
+            report["value"] = [cast(v) for v in value]
+            report["default"] = [cast(v) for v in prop.default_array]
+        else:
+            report["value"] = cast(value)
+            report["default"] = cast(prop.default)
+        report["min"] = cast(prop.hard_min)
+        report["max"] = cast(prop.hard_max)
+    else:
+        return None
+    unit = unit_of(prop)
+    if unit is not None:
+        report["unit"] = unit
+    return report
+
+
+def schema_facts(prop) -> dict:
+    """What an argument's JSON schema states about the property it carries."""
+    facts: dict = {}
+    if prop.type in ("FLOAT", "INT"):
+        low, high = _bounds(prop)
+        scalar: dict = {}
+        if low is not None:
+            scalar["minimum"] = low
+        if high is not None:
+            scalar["maximum"] = high
+        if prop.array_length:
+            facts["minItems"] = prop.array_length
+            facts["maxItems"] = prop.array_length
+            if scalar:
+                facts["items"] = scalar
+        else:
+            facts.update(scalar)
+    elif prop.type == "ENUM" and not prop.is_enum_flag:
+        # A dynamic enum's items depend on the scene they are asked in, so it
+        # has no fixed set to state; the static ones do.
+        offered = offered_enum_identifiers(prop)
+        if offered:
+            facts["enum"] = offered
+    return facts
+
+
+def enrich_tool_schema(schema: dict, func) -> dict:
+    """*schema* with the limits of every bound argument's property stated."""
+    bound = tool_bindings(schema["name"], func)
+    if not bound:
+        return schema
+    enriched = dict(schema)
+    input_schema = dict(enriched["inputSchema"])
+    properties = dict(input_schema.get("properties", {}))
+    for name, prop in bound.items():
+        if name not in properties:
+            continue
+        argument = dict(properties[name])
+        facts = schema_facts(prop)
+        if "items" in facts and isinstance(argument.get("items"), dict):
+            facts["items"] = {**argument["items"], **facts["items"]}
+        argument.update(facts)
+        properties[name] = argument
+    input_schema["properties"] = properties
+    enriched["inputSchema"] = input_schema
+    return enriched
+
+
+def _float32_image(value: float) -> float:
+    try:
+        return struct.unpack("f", struct.pack("f", value))[0]
+    except OverflowError:
+        return float(value)
+
+
+def value_refusal(prop, label: str, value) -> str | None:
+    """Why *value* is one the property would not store as written, or None.
+
+    Only a number past the property's own minimum or maximum is judged here,
+    which is the write Blender silently turns into its nearest limit. A value
+    of the wrong type is left to the handler and to the assignment, which
+    name the type they take, and an enum identifier to the handler, which
+    accepts the spellings its description gives.
+    """
+    if prop.type not in ("FLOAT", "INT"):
+        return None
+    if prop.array_length:
+        if not isinstance(value, (list, tuple)):
+            return None
+        components = list(value)
+    else:
+        components = [value]
+    low, high = prop.hard_min, prop.hard_max
+    for component in components:
+        if isinstance(component, bool) or not isinstance(component, (int, float)):
+            continue
+        if isinstance(component, float) and not math.isfinite(component):
+            continue
+        image = (
+            float(component) if prop.type == "INT"
+            else _float32_image(float(component))
+        )
+        if not low <= image <= high:
+            shown_low, shown_high = _bounds(prop)
+            span = (
+                f"at least {shown_low}" if shown_high is None
+                else f"at most {shown_high}" if shown_low is None
+                else f"within [{shown_low}, {shown_high}]"
+            )
+            return (
+                f"{label} must be {span}, got {value!r}. The property stores "
+                "the nearest limit for a value past one, so the setting would "
+                "not be the value asked for."
+            )
+    return None
+
+
+def check_arguments(tool_name: str, func, passed: dict) -> None:
+    """Refuse a call whose bound argument lies outside its property's limits.
+
+    *passed* holds the arguments the caller gave; an argument left out takes
+    the handler's own default and is not judged. Raises the handler
+    ValidationError naming the argument and the limits.
+    """
+    if tool_name not in TOOL_PROPERTY_BINDINGS:
+        return
+    from .decorators import ValidationError
+
+    for name, prop in tool_bindings(tool_name, func).items():
+        value = passed.get(name)
+        if value is None:
+            continue
+        refusal = value_refusal(prop, name, value)
+        if refusal is not None:
+            raise ValidationError(refusal)

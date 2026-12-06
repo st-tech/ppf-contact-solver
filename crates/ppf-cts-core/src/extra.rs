@@ -19,7 +19,7 @@
 // PyO3 binding wraps them as numpy arrays the same way the rest of
 // the kernels do.
 
-use std::fs::File;
+use ppf_cts_disk::PathExt as _;
 use std::io::{BufRead, BufReader};
 use std::path::Path;
 use std::process::Command;
@@ -90,7 +90,7 @@ pub struct CipcStitchMesh {
 
 pub fn load_cipc_stitch_mesh<P: AsRef<Path>>(path: P) -> Result<CipcStitchMesh, ExtraError> {
     let path_ref = path.as_ref();
-    let file = File::open(path_ref).map_err(|e| ExtraError::OpenFailed {
+    let file = ppf_cts_disk::File::open(path_ref).map_err(|e| ExtraError::OpenFailed {
         path: path_ref.display().to_string(),
         error: e.to_string(),
     })?;
@@ -230,13 +230,13 @@ pub fn sparse_clone(
     if !git_available() {
         return Err(ExtraError::GitNotFound);
     }
-    if delete_exist && dest.exists() {
-        std::fs::remove_dir_all(dest).map_err(|e| ExtraError::FsError {
+    if delete_exist && dest.disk_exists() {
+        ppf_cts_disk::remove_dir_all(dest).map_err(|e| ExtraError::FsError {
             path: dest.display().to_string(),
             error: e.to_string(),
         })?;
     }
-    if !dest.exists() {
+    if !dest.disk_exists() {
         run_git(
             &[
                 "clone",
@@ -251,13 +251,13 @@ pub fn sparse_clone(
     }
     for path in paths {
         let target = dest.join(path);
-        if !target.exists() {
+        if !target.disk_exists() {
             let mut argv = vec!["sparse-checkout", "add"];
             argv.push(path);
             run_git(&argv, Some(dest))?;
             run_git(&["checkout"], Some(dest))?;
         }
-        if !target.exists() {
+        if !target.disk_exists() {
             return Err(ExtraError::SparseCheckoutMissing {
                 path: target.display().to_string(),
             });
@@ -273,7 +273,7 @@ mod tests {
 
     fn write_file(dir: &std::path::Path, name: &str, content: &str) -> std::path::PathBuf {
         let p = dir.join(name);
-        let mut f = std::fs::File::create(&p).unwrap();
+        let mut f = ppf_cts_disk::File::create(&p).unwrap();
         f.write_all(content.as_bytes()).unwrap();
         p
     }
@@ -377,12 +377,12 @@ mod tests {
         }
         let dir = tempfile::tempdir().unwrap();
         let dest = dir.path().join("repo");
-        std::fs::create_dir_all(&dest).unwrap();
-        std::fs::write(dest.join("placeholder"), "x").unwrap();
+        ppf_cts_disk::create_dir_all(&dest).unwrap();
+        ppf_cts_disk::write(dest.join("placeholder"), "x").unwrap();
         // Delete-exist path: removes the dir, then tries to clone a
         // bogus URL. We only care that the deletion fired before the
         // clone attempt.
         let err = sparse_clone("file:///dev/null/no-such-repo", &dest, &[], true).unwrap_err();
-        assert!(!dest.exists() || matches!(err, ExtraError::GitFailed(_)));
+        assert!(!dest.disk_exists() || matches!(err, ExtraError::GitFailed(_)));
     }
 }

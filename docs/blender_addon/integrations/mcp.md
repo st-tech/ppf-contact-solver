@@ -80,8 +80,8 @@ http://localhost:9633/mcp
 ```
 
 using the **Streamable HTTP** transport. The server answers protocol
-revisions `2026-07-28` and `2025-06-18` on that one URL, so a client of
-either revision connects without further setup (see
+revisions `2026-07-28`, `2025-11-25` and `2025-06-18` on that one URL, so a
+client of any of them connects without further setup (see
 [Protocol](#protocol)). If the add-on substituted another port, use the one
 in the **MCP Server (Running :port)** header.
 
@@ -124,21 +124,28 @@ through both tools, on the solver host as well as in Blender.
 
 These tools also act outside the scene. `git_pull_local` runs `git pull` in the
 add-on folder. `git_pull_remote` and `compile_project` run `git pull` and a
-release build on the connected host. `install_paramiko` and `install_docker`
-run `pip` with Blender's Python. `delete_log_file` deletes whatever file its
-`log_file_path` argument names. `save_profile` with a `path`, `export_usd`,
-`export_alembic` and `capture_viewport_image` write to a path the caller
-names, and a file already at that path is rewritten. None is marked
-open-world, and only `delete_log_file` is marked destructive, by its name. All
-of them work with **Debug Options** off, so keep your client's approval prompts
-on for them as well as for the tools marked destructive; see the annotations
-under [Exposed Tools](#exposed-tools).
+release build on the connected host. `install_paramiko`, `install_docker` and
+`install_cbor2` run `pip` with Blender's Python. `delete_log_file` deletes
+whatever file its `log_file_path` argument names. `force_terminate_server`,
+with no connection, ends whatever process listens on the configured port of
+this machine. `render_animation` with `overwrite` deletes the frame files at
+the scene's output paths before it renders. `migrate_pc2_cache` copies or
+moves the `.blend` file's `data/` folder. `populate_example` runs one of the
+add-on's example scripts as Python. `save_profile` with a `path`,
+`export_usd`, `export_alembic`, `export_jupyter_notebook` and
+`capture_viewport_image` write to a path the caller names, and a file already
+at that path is rewritten. None is marked open-world, and of them only
+`delete_log_file` is marked destructive, by its name. All of them work with
+**Debug Options** off, so keep your client's approval prompts on for them as
+well as for the tools marked destructive; see the annotations under
+[Exposed Tools](#exposed-tools).
 
 The server binds to `localhost` only, and the add-on has no setting to change
-that. It refuses a request whose `Origin` header is not `localhost`,
-`127.0.0.1` or `::1` with HTTP 403 (see [Protocol](#protocol)), which stops a
-web page you visit from driving the server through your browser. Neither
-protection authenticates a caller.
+that. It refuses with HTTP 403 a request whose `Origin` or `Host` header names
+anything but `localhost`, `127.0.0.1` or `::1` (see [Protocol](#protocol)),
+which stops a web page you visit from driving the server through your browser,
+including a page that points its own domain name at your machine. None of
+these protections authenticates a caller.
 [Security](../security.md#code-execution-risk-mcp) covers what to do about
 this risk, including the ports not to forward and reviewing an agent's tool
 calls, together with the debug server, a second port that runs Python.
@@ -151,7 +158,11 @@ docs build. A running server lists the same tools through `tools/list`, which
 also carries each input schema; the CLI's `tools` subcommand prints that list.
 
 Each tool's description and input schema state what it needs, its units and
-what it refuses. Do not match on a tool's description text; the wording can
+what it refuses. An argument that carries an add-on setting's value states
+that setting's own limits in its schema, as `minimum` and `maximum`, the
+`enum` identifiers its dropdown offers, or the length of a vector, and a
+number past them is refused by name instead of being stored as the nearest
+limit. Do not match on a tool's description text; the wording can
 change. A raw HTTP example of a `tools/call` is in the **Under the hood** box
 under [Protocol](#protocol).
 
@@ -165,9 +176,15 @@ annotation.
 ### Reading Errors and Panel State
 
 `get_latest_error` returns `local_error`, `remote_error` and `has_errors`.
+`get_remote_status` also carries `crash_kind`, the cause of a solver crash,
+and `violations`, what a refused Transfer found, as the viewport overlay draws
+them. `get_cache_status` reports what the Solver panel warns about under its
+bake buttons: missing cache files, the folder move a renamed `.blend` needs
+(`migrate_pc2_cache`), and cache modifiers left on objects that belong to no
+group (`remove_stale_caches`).
 `get_console_lines` returns the add-on console as `console_lines` and
 `line_count`, and `show_console` opens the console window. The console keeps
-the last **Max Console Lines** lines (see
+the last **Max Console Lines** lines, which `set_console_max_lines` sets (see
 [Console](../troubleshooting.md#console-max-console-lines-and-console-log-export)).
 
 `get_ui_element_status(element_type, element_name, category)` reports whether
@@ -187,9 +204,8 @@ current screen after a script changes state.
 The server's instructions tell an agent to read each tool's description and
 input schema before calling it, and give the order a scene is built in:
 connect, create a group, assign objects, constrain, set parameters, build,
-solve, fetch. A client gets them from `server/discover`. The `2025-06-18`
-`initialize` result carries no instructions, so a session-bound client must
-call `server/discover` to read them.
+solve, fetch. A client gets them from `server/discover`, and a session-bound
+client also from its `initialize` result.
 
 `prompts/list` and `prompts/get` offer four prompts. Each is a short starting
 point that names the ordered steps of one workflow and leaves the detail to the
@@ -221,16 +237,29 @@ continues in Blender. Poll for the outcome:
 | Tools that start work | Poll with |
 | --- | --- |
 | `connect` and the `connect_*` tools | `get_connection_info`, field `connection_status.connected` |
-| `start_remote_server`, `stop_remote_server`, `update_remote_status`, `transfer_data`, `run_simulation`, `resume_simulation`, `resume_simulation_from`, `update_params`, `terminate_simulation`, `save_and_quit_simulation`, `delete_remote_data` | `get_remote_status`: `current_status`, `progress`, `message`, `error` |
-| `refresh_solver_gpus` | `list_solver_gpus`: `probed` and the refreshed `devices` |
+| `start_remote_server`, `stop_remote_server`, `update_remote_status`, `transfer_data`, `run_simulation`, `resume_simulation`, `resume_simulation_from`, `update_params`, `terminate_simulation`, `save_and_quit_simulation`, `kill_other_solvers`, `delete_remote_data`, `debug_transfer_without_build`, `build_remote_scene` | `get_remote_status`: `current_status`, `progress`, `message`, `error` |
+| `force_terminate_server` while connected | `get_remote_status`: `server_running` and `kill_report` |
+| `refresh_solver_gpus` | `list_solver_gpus`: `probed` and the refreshed `devices`; `list_solver_builds` for the builds |
+| `install_cbor2`, `install_paramiko`, `install_docker` | `get_install_status`: `installing`, then `last_result` and `last_error` |
+| `render_animation` | `get_render_animation_status`: `running`, `frames_done` of `frames_total` |
+| `execute_shell_command`, `git_pull_remote`, `compile_project` | `get_shell_command_result`: `exit_code`, `stdout`, `stderr` |
 | `fetch_animation` | `get_fetch_status`: which frames are fetched into Blender |
 | `bake_group_animation`, `bake_all_animation`, `capture_static_deformation`, `capture_pin_deformation`, `recapture_all_deformations` | `get_modal_job_status`: the running bake or capture job |
 
 To stop work that has started, call `abort_operation` for a transfer or a
-fetch, `abort_bake` for a keyframe bake, and `abort_static_deformation_capture`
-or `abort_pin_deformation_capture` for a capture, then poll the same status
-tool until the job stops. `terminate_simulation` ends a solve at once, and
+fetch, `abort_bake` for a keyframe bake, `abort_static_deformation_capture`
+or `abort_pin_deformation_capture` for a capture, and `stop_render_animation`
+for a Debug Render, then poll the same status tool until the job stops.
+`stop_remote_server` also cancels a server start that is still launching. `terminate_simulation` ends a solve at once, and
 `save_and_quit_simulation` saves the current state, then quits the solver.
+`kill_other_solvers` ends the solvers that are not this project's (a run an
+earlier session left going), which `get_remote_status` counts as
+`other_solvers` and names, where it can, in `other_solver_projects`. While the
+server is building or running a different project, `get_remote_status`
+reports it as `busy_project` with `busy_with` (`build` or `run`). When the
+server takes up no run for a `run_simulation` or a resume, `get_remote_status`
+gives the reason as `start_refusal` until another start, a build or the end of
+the connection.
 `disconnect` ends a connection, or cancels one that is still connecting, and
 is refused while a transfer or a fetch is running.
 
@@ -285,29 +314,31 @@ The server offers one resource through `resources/list` and `resources/read`:
 | `blender://scene/current` | Objects, frame range and solver-relevant properties of the scene open in Blender, read on demand. |
 
 Each read returns the scene as it is at that moment. An unknown URI returns a
-JSON-RPC error with code `-32602`. The CLI's `read blender://scene/current`
-prints the resource body. A raw HTTP example of `resources/read` is in the
-**Under the hood** box under [Protocol](#protocol).
+JSON-RPC error with code `-32602` whose `data.uri` names it (`-32002`, the code
+those revisions define, on a `2025-11-25` or `2025-06-18` session). The CLI's
+`read blender://scene/current` prints the resource body. A raw HTTP example of
+`resources/read` is in the **Under the hood** box under [Protocol](#protocol).
 
 ## Protocol
 
-The server speaks MCP over Streamable HTTP on one endpoint and answers two
-protocol revisions, so a client of either connects without configuration.
+The server speaks MCP over Streamable HTTP on one endpoint and answers three
+protocol revisions, so a client of any of them connects without configuration.
 
 | Property  | Value                                                                                                   |
 | --------- | ------------------------------------------------------------------------------------------------------- |
-| Revisions | `2026-07-28` (stateless, no handshake) and `2025-06-18` (session-bound, opens with `initialize`)         |
+| Revisions | `2026-07-28` (stateless, no handshake), and `2025-11-25` and `2025-06-18` (session-bound, open with `initialize`) |
 | Transport | Streamable HTTP on the single endpoint `/mcp`                                                           |
 | Requests  | `POST /mcp`, one JSON-RPC request or notification per POST; batches are refused                         |
-| Methods   | `server/discover`, `tools/list`, `tools/call`, `resources/list`, `resources/templates/list` (always empty), `resources/read`, `prompts/list`, `prompts/get`, and `initialize` for `2025-06-18` |
+| Methods   | `server/discover`, `tools/list`, `tools/call`, `resources/list`, `resources/templates/list` (always empty), `resources/read`, `prompts/list`, `prompts/get`; `subscriptions/listen` for `2026-07-28`; `initialize` and `ping` for `2025-11-25` and `2025-06-18` |
 | Lists     | Never paged; a request carrying a `cursor` is refused                                                   |
-| Origin    | An `Origin` other than `localhost`, `127.0.0.1` or `::1` is refused with HTTP 403                       |
+| Origin    | An `Origin` or `Host` other than `localhost`, `127.0.0.1` or `::1` is refused with HTTP 403             |
 | CORS      | Enabled on every response                                                                               |
 
 The server reads the revision from the request itself. A request is
 `2026-07-28` when its `params._meta` carries
 `io.modelcontextprotocol/protocolVersion`, or when its `MCP-Protocol-Version`
-header names `2026-07-28` or later. Every other request is `2025-06-18`.
+header names `2026-07-28` or later. Every other request belongs to a
+`2025-11-25` or `2025-06-18` session, whichever its `initialize` negotiated.
 
 To learn what the server speaks before sending anything else, call
 `server/discover`. It needs no session in either revision and answers with
@@ -342,18 +373,36 @@ The results of `server/discover`, the four list methods (`tools/list`,
 `prompts/list`, `resources/list` and `resources/templates/list`) and
 `resources/read` also carry the caching hints `ttlMs` and `cacheScope`.
 
-**A `2025-06-18` session**
+**A `2025-11-25` or `2025-06-18` session**
 
-The client sends `initialize` first. The response names protocol version
-`2025-06-18` and carries an `Mcp-Session-Id` header, and every later request
-sends that id back. A request with a missing or unknown id is refused with HTTP
-400, except `server/discover`, which needs no session. A `GET /mcp` with
+The client sends `initialize` first, with `protocolVersion`, `capabilities`
+and `clientInfo`; one missing any of them is refused with `-32602`. The response
+names the version the client asked for when it is `2025-11-25` or `2025-06-18`,
+and `2025-11-25` otherwise, carries the server's instructions, and comes with
+an `Mcp-Session-Id` header. Every later request sends that id back, and may
+send an `MCP-Protocol-Version` header naming either version; one naming any
+other is refused with HTTP 400. A request with no id is refused with HTTP 400,
+except `server/discover`, which needs no session. A request naming a session
+that has ended is answered HTTP 404, which tells the client to send a new
+`initialize`. `ping` answers an empty result. A `GET /mcp` with
 `Accept: text/event-stream` and the session id opens a stream that carries only
 keep-alive comments, since the server never pushes events, and a `DELETE /mcp`
 with the id ends the session. Without a session, `GET` and `DELETE` are
-answered with HTTP 405. Results in this revision carry none of the fields
+answered with HTTP 405. Results in these revisions carry none of the fields
 listed above for `2026-07-28`, except the result of `server/discover`, which
-carries them in both revisions.
+carries them in every revision.
+
+**Change notifications**
+
+A `2026-07-28` client may open `subscriptions/listen`, with an `Accept` that
+allows `text/event-stream` and a `notifications` filter in `params`. The answer
+is an event stream whose first event is
+`notifications/subscriptions/acknowledged`. The tool, prompt and resource lists
+never change while the server runs and no resource is watched, which is what
+`listChanged: false` and `subscribe: false` in the capabilities say, so the
+acknowledgment honors none of the requested types and the stream then carries
+only keep-alive comments. Closing it ends the subscription. When the server
+stops, it ends each stream with the `subscriptions/listen` result.
 
 **Slow tool calls**
 
@@ -365,25 +414,34 @@ the request's `params._meta` carried a `progressToken`, or by a keep-alive
 comment otherwise. A client that does not accept a stream waits on the
 connection.
 
-On an event stream, closing the connection cancels the call. A client that
-does not accept a stream cannot cancel a call this way, because the server
-notices the disconnect only when it sends the result. A call still running
+In `2026-07-28`, closing the connection of an event stream cancels the call.
+A client that does not accept a stream cannot cancel a call this way, because
+the server notices the disconnect only when it sends the result. On a
+`2025-11-25` or `2025-06-18` session a dropped connection does not cancel the
+call, as those revisions ask; a `notifications/cancelled` naming the request's
+id does, and the cancelled call gets no response. A call still running
 after 900 seconds is abandoned and answered with an error result, though the
 handler may still be running on Blender's main thread.
 
 **Errors**
 
-A protocol failure is a JSON-RPC error carrying the HTTP status that belongs
-to it: `400` for a malformed request, invalid parameters (including an unknown
-tool name), a header mismatch or an unsupported version, `404` for an unknown
-method, and `500` for an internal error. A body that is not JSON, a JSON-RPC
-batch and a body over 10 MB are refused with `400`. A failure inside a tool is
-not a protocol error: the call succeeds with `isError` set.
+A protocol failure is a JSON-RPC error. In `2026-07-28` it carries the HTTP
+status that belongs to it: `400` for a malformed request, invalid parameters
+(including an unknown tool name), a header mismatch or an unsupported version,
+`404` for an unknown method, and `500` for an internal error. The
+`2025-11-25` and `2025-06-18` revisions define no status for a method's own
+error, and their clients read any status but 2xx as a broken connection, so on
+such a session the error travels with HTTP `200`; only the session and
+version-header refusals described above keep their `400` and `404`. A body that is
+not JSON, a JSON-RPC batch and a body over 10 MB are refused with `400`. A
+failure inside a tool is not a protocol error: the call succeeds with
+`isError` set.
 
-Four refusals happen before any JSON-RPC handling and are plain-text statuses:
-`403` for a disallowed `Origin`, `404` for any path other than `/mcp`, `405`
-for a `GET` or `DELETE` without a session, and `406` for an `Accept` header
-that does not allow `application/json`.
+Four refusals happen before any JSON-RPC handling: `403` for a disallowed
+`Origin` or `Host`, with a JSON-RPC error that has no `id`, and three
+plain-text statuses, `404` for any path other than `/mcp`, `405` for a `GET`
+or `DELETE` without a session, and `406` for an `Accept` header that does not
+allow `application/json`.
 
 **Thread model**
 
@@ -405,8 +463,9 @@ the main thread.
 
 Practical consequences:
 
-- A thread per HTTP request means the blocking `GET /mcp` keep-alive stream
-  of a `2025-06-18` session does not stall other requests.
+- A thread per HTTP request means a `subscriptions/listen` stream, or the
+  blocking `GET /mcp` keep-alive stream of a `2025-11-25` or `2025-06-18`
+  session, does not stall other requests.
 - Handlers run one at a time on the main thread, so two `tools/call` requests
   never change the scene together.
 - A handler runs from Blender's timer callback and can call `bpy.ops.*`.

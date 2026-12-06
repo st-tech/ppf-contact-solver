@@ -310,6 +310,18 @@ try:
     )
 
     # ----- D: data drift, click-time error -------------------------
+    # C's run must have ended: the click is refused (by Run's own poll) while
+    # a solver is running, so the drift test below is reached only from rest.
+    deadline = time.time() + 60.0
+    while time.time() < deadline:
+        dh.facade.engine.dispatch(dh.events.PollTick())
+        dh.facade.tick()
+        s = dh.facade.engine.state
+        if (s.activity.name == "IDLE"
+                and s.solver.name in ("READY", "RESUMABLE", "FAILED")):
+            break
+        time.sleep(0.3)
+
     bm = bmesh.new()
     bm.from_mesh(plane.data)
     bm.verts.new((1.5, 0.0, 0.0))

@@ -52,7 +52,7 @@ class OBJECT_OT_AddMaterialMap(Operator):
     def execute(self, context):
         group = _group_from_slot(context, self.slot)
         if group is None:
-            self.report({"ERROR"}, "No group in that slot")
+            self.report({"ERROR"}, iface_("No group in that slot"))
             return {"CANCELLED"}
         entry = group.material_maps.add()
         if _holds_only_hair(group):
@@ -75,11 +75,11 @@ class OBJECT_OT_RemoveMaterialMap(Operator):
     def execute(self, context):
         group = _group_from_slot(context, self.slot)
         if group is None:
-            self.report({"ERROR"}, "No group in that slot")
+            self.report({"ERROR"}, iface_("No group in that slot"))
             return {"CANCELLED"}
         i = group.material_maps_index
         if not (0 <= i < len(group.material_maps)):
-            self.report({"ERROR"}, "No material map selected")
+            self.report({"ERROR"}, iface_("No material map selected"))
             return {"CANCELLED"}
         group.material_maps.remove(i)
         # Keep the selection on a real row rather than one past the end, and on
@@ -111,7 +111,7 @@ class OBJECT_OT_AddMaterialMapSample(Operator):
     def execute(self, context):
         entry = _selected_map(context, self.slot)
         if entry is None:
-            self.report({"ERROR"}, "No material map selected")
+            self.report({"ERROR"}, iface_("No material map selected"))
             return {"CANCELLED"}
         # A sample at or before the start frame is refused at encode: the map's
         # own source already IS the weights at the start frame. Seeding the
@@ -154,11 +154,11 @@ class OBJECT_OT_RemoveMaterialMapSample(Operator):
     def execute(self, context):
         entry = _selected_map(context, self.slot)
         if entry is None:
-            self.report({"ERROR"}, "No material map selected")
+            self.report({"ERROR"}, iface_("No material map selected"))
             return {"CANCELLED"}
         i = entry.samples_index
         if not (0 <= i < len(entry.samples)):
-            self.report({"ERROR"}, "No map sample selected")
+            self.report({"ERROR"}, iface_("No map sample selected"))
             return {"CANCELLED"}
         entry.samples.remove(i)
         entry.samples_index = safe_update_index(i, len(entry.samples))

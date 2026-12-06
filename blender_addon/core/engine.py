@@ -23,7 +23,6 @@ import sys
 import threading
 import time
 import traceback
-from typing import Callable
 
 from .events import Event
 from .state import AppState
@@ -80,11 +79,6 @@ class _NonReentrantLock:
         self.release()
 
 
-# Type alias for state-change listeners.
-# ``fn(old_state, new_state)`` -- called on the main thread.
-StateListener = Callable[[AppState, AppState], None]
-
-
 # Capacity of the dispatch ring buffer used for debug/observability.
 # Large enough to capture a full fetch cycle (hundreds of ProgressUpdated
 # events) but bounded so it never grows without limit.
@@ -112,7 +106,6 @@ class Engine:
     def __init__(self) -> None:
         self._state = AppState()
         self._queue: queue.Queue[Event] = queue.Queue()
-        self._listeners: list[StateListener] = []
         self._lock = _NonReentrantLock()
         # Bounded ring buffer of recently-dispatched events for
         # post-mortem debugging. deque.append is thread-safe; the
@@ -152,7 +145,7 @@ class Engine:
 
     # -- main-thread processing --
 
-    def tick(self, runner: "EffectRunner") -> None:  # noqa: F821
+    def tick(self, runner: "EffectRunner", watch: Event | None = None):  # noqa: F821
         """Drain the event queue and process all pending events.
 
         Must be called from Blender's main thread (e.g. inside a timer
@@ -161,43 +154,29 @@ class Engine:
         For each event:
         1. Run ``transition(state, event)`` to get ``(new_state, effects)``.
         2. Update ``self._state``.
-        3. Notify listeners if state changed.
-        4. Execute each effect via the runner.
+        3. Execute each effect via the runner.
+
+        Returns the effects ``transition`` gave the event object *watch*
+        (an empty list for a request it refused), or ``None`` when *watch*
+        was not among the events processed.
         """
+        watched = None
         while True:
             try:
                 event = self._queue.get_nowait()
             except queue.Empty:
                 break
 
-            old_state = self._state
             new_state, effects = transition(self._state, event)
 
             with self._lock:
                 self._state = new_state
-
-            if old_state != new_state:
-                for listener in self._listeners:
-                    listener(old_state, new_state)
+            if event is watch:
+                watched = effects
 
             for effect in effects:
                 runner.execute(effect)
-
-    # -- listeners --
-
-    def on_change(self, fn: StateListener) -> None:
-        """Register a listener called whenever state changes.
-
-        Listeners run on the main thread (inside ``tick()``).
-        """
-        self._listeners.append(fn)
-
-    def remove_listener(self, fn: StateListener) -> None:
-        """Remove a previously registered listener."""
-        try:
-            self._listeners.remove(fn)
-        except ValueError:
-            pass
+        return watched
 
     # -- reset --
 

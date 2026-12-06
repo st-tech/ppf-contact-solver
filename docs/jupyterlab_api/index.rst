@@ -740,6 +740,54 @@ later than the cursor, so no entry lands before one already scheduled.
    # A second dyn on the same key continues from t = 1.5.
    session.param.dyn("gravity").time(2.0).change(g)
 
+Animating the Rest Shape
+~~~~~~~~~~~~~~~~~~~~~~~~
+
+``obj.set_rest_vert_anim(times, verts)`` moves the shape a shell or a solid
+rests in through the run, so the object changes its own shape while it stays
+fully dynamic: nothing is pinned, the elastic energy is measured against the
+current rest shape, and the body settles toward it while gravity and contact
+still act. ``times`` are seconds of simulated time and ``verts`` holds one
+world-space vertex set per time, in the order of ``obj.vertex(True)``; for a
+solid that is every tetrahedral-mesh vertex, interior included. The rest
+shape is interpolated linearly between keyframes and held at the first and
+last.
+
+.. code-block:: python
+
+   tube = scene.add("tube").at(0, 1, 0)  # a shell asset you added, axis along y
+   long = tube.vertex(True)
+   short = long.copy()
+   short[:, 1] = long[:, 1].max() - 0.6 * (long[:, 1].max() - long[:, 1])
+   tube.set_rest_vert_anim([0.0, 2.0], [long, short])  # shorten over 2 s
+
+A shell's stretch follows the rest shape; its bending rest angle does not
+(``obj.set_bend_rest_vert_anim`` animates that). Mass is the mass the object
+is built with. The scene build refuses a keyframe that collapses an element
+or turns a tetrahedron inside out, and refuses the animated rest shape
+beside a strain limit or plasticity on the same object, beside plasticity or
+a keyframed shrink on any object, and beside a pin tracking its rest shape.
+
+A Solid's Skin
+~~~~~~~~~~~~~~
+
+``skin-young-mod`` gives a solid's surface a stretch stiffness of its own, a
+membrane over the interior its tetrahedra carry, so a soft, nearly
+incompressible body can sit inside a taut surface:
+
+.. code-block:: python
+
+   ball = scene.add("ball")  # a tet asset you added
+   ball.param.set("model", "snhk").set("young-mod", 20.0).set("poiss-rat", 0.45)
+   ball.param.set("skin-young-mod", 2000.0).set("skin-poiss-rat", 0.3)
+
+The surface resists stretching as a shell would whose ``young-mod`` times its
+``density`` is ``skin-young-mod``: unlike ``young-mod``, it is not divided by
+density, and the skin adds no mass. ``0.0`` (the default) is no skin. The
+skin's rest shape is the surface of the solid's, so it follows ``shrink`` and
+an animated rest shape; a keyframed or mapped ``shrink`` beside a skin is
+refused, as is a skin on anything but a solid.
+
 .. _spatially-varying-parameters:
 
 Spatially Varying Parameters
@@ -1043,6 +1091,34 @@ solver runs and otherwise prints *No animation frames available to export.*
   ``mitsuba`` command, which must be on ``PATH``, and the ``mitsuba`` Python
   package. ``"skip_render": True`` writes only the meshes, and no video.
   :ref:`render-options` lists the other keys.
+
+.. _distribution-paths:
+
+Paths in a Self-Contained Distribution
+--------------------------------------
+
+The downloadable distribution (the folder with ``start.bat`` or the
+``ppf-contact-solver`` launcher) writes only inside its own folder. Every
+function that takes a location applies that rule before it does anything else:
+``App.create`` and ``App.load`` (``cache_dir``), ``fetch_asset``,
+``MeshManager`` and ``TriMesh`` (``export``, ``save_cache``,
+``set_cache_dir``), ``FixedScene.export`` and ``export_fixed``,
+``fixed_session.export.animation`` and ``export.frame``,
+``ParamManager.export`` and ``SDF.save``.
+
+- **Writing.** A location outside the folder raises ``PermissionError`` naming
+  it and the folder, and nothing is written. Give a path inside the folder, or
+  copy the result out afterwards. The defaults (``export/...``, the cache
+  folder) are already inside.
+- **Reading.** A file you name, such as your own mesh for
+  ``MeshManager.load_tri`` or ``load_tet``, is read wherever it is.
+- **Everything else in the notebook.** The same rule covers every write the
+  distribution's Python makes, a library's or your own code's included
+  (``open(..., "w")``, ``numpy.save``, ``matplotlib``'s ``savefig``): one
+  outside the folder raises ``PermissionError``. Each refusal is also noted in
+  ``cache/ppf-cts/outside-access.log`` inside the folder.
+
+A checkout of the repository (``git clone``) has none of these limits.
 
 .. _render-options:
 

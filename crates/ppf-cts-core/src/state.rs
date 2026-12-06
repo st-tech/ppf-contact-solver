@@ -86,6 +86,30 @@ pub struct ServerState {
     /// Extra context.
     pub resumable: bool,
     pub frame: i32,
+    /// The launch id (`RunStatus::launch_id`) of the status record the state
+    /// was last told of: the run its frame and its verdict speak of, empty
+    /// for none. A record of another launch is news, however the state got
+    /// here (a run that started and ended outside between two looks of the
+    /// monitor leaves no other trace). Set with the frame
+    /// (`SolverFrameUpdated`), and by a selection to the record whose crash
+    /// it rebuilds; a selection that rebuilds none clears it, so the record
+    /// on disk is told to the state it leaves.
+    #[serde(default)]
+    pub run_id: String,
+    /// The frame the run `run_id` names started from, as its status record
+    /// says (`RunStatus::start_frame`): 0 for a fresh start, the checkpoint
+    /// a resume loads. Set and cleared with `run_id`, so it is always that
+    /// run's; `None` when there is no run or its record does not say.
+    #[serde(default)]
+    pub run_start_frame: Option<i32>,
+    /// The launch id of the run whose output the run `run_id` names resumed
+    /// from, as its status record says (`RunStatus::parent_launch_id`): the
+    /// run whose frames at or below `run_start_frame` it kept. Empty when
+    /// there is no run, when that run started at frame 0, or when its record
+    /// does not say. Set and cleared with `run_id`, so it is always that
+    /// run's.
+    #[serde(default)]
+    pub run_parent_id: String,
     /// True once the running solver has finished its in-process
     /// `initialize()` call and written `<output>/initialize_finish.txt`.
     /// The legacy `solver = RUNNING if frame >= 1 else STARTING`
@@ -96,6 +120,19 @@ pub struct ServerState {
     /// every Start/Resume/Terminate/SolverFinished/SolverCrashed so a
     /// re-run starts uninitialized again.
     pub initialized: bool,
+    /// The launched solver program is up: it has written the first status
+    /// record of this launch (`SolverLoaded`). False from a Start or Resume
+    /// until then, which is the time the program takes to load; true and
+    /// not `initialized` while it sets the scene up. Reset wherever
+    /// `initialized` is.
+    pub loaded: bool,
+    /// The launch a Start or Resume asked for has been carried out
+    /// (`SolverLaunched`). False from the request until then: the executor
+    /// is still dealing with what runs on the host and scrubbing the
+    /// previous run's files, and the status record on disk is not this
+    /// run's. The monitor judges a run only once this is true. Reset
+    /// wherever `initialized` is.
+    pub launched: bool,
     pub build_progress: f64,
     pub build_info: String,
     pub error: String,
@@ -106,6 +143,13 @@ pub struct ServerState {
     /// and keeps `error` for the full report. Cleared wherever `error` is
     /// cleared, so a stale tag can never outlive the message it names.
     pub crash_kind: String,
+
+    /// Whether `error` is a build's refusal over the solver of a run that has
+    /// ended and is still exiting. A Terminate ends that solver, and the
+    /// refusal with it. Set by the refused `BuildFailed` alone, and cleared
+    /// wherever `error` is set or cleared, so it never marks another error.
+    #[serde(default)]
+    pub exiting_refusal: bool,
 
     /// Total frames in the current build's param set, captured by the
     /// build worker and reported back via `Event::BuildMetadata`. The
@@ -128,6 +172,13 @@ pub struct ServerState {
 }
 
 impl ServerState {
+    /// Whether a build or a run of the selected project is in flight. The
+    /// server tracks one project, so while it is busy it stays on that
+    /// project: a request or upload naming another one is refused.
+    pub fn is_busy(&self) -> bool {
+        self.build == Build::Building || matches!(self.solver, Solver::Running | Solver::Saving)
+    }
+
     /// Status string sent to clients on every poll. Branch order
     /// is significant: preserve it.
     pub fn status_string(&self) -> &'static str {

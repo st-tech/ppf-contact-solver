@@ -241,6 +241,17 @@ def _refuse_unmappable_object(group, key, assigned, obj):
     )
 
 
+def _property_floor(group, key, prop_name) -> float:
+    """The hard minimum of the property a map drives, or a refusal."""
+    try:
+        return float(group.bl_rna.properties[prop_name].hard_min)
+    except (KeyError, AttributeError, TypeError) as e:
+        raise ValueError(
+            f"group '{group.name}' has a '{key}' map, but its "
+            f"property '{prop_name}' has no readable minimum: {e}"
+        ) from e
+
+
 def encode_material_maps(context, groups, fps, start_frame):
     """Per-group spatial maps and the series their decimation needs.
 
@@ -292,11 +303,7 @@ def encode_material_maps(context, groups, fps, start_frame):
             # against zero: `young-mod` has a positive minimum, so a target of
             # 0.0 clears a non-negative test and then aborts the build.
             prop_name = base_property(key, obj_type)
-            floor = 0.0
-            try:
-                floor = float(group.bl_rna.properties[prop_name].hard_min)
-            except (KeyError, AttributeError, TypeError):
-                floor = 0.0
+            floor = _property_floor(group, key, prop_name)
             if not math.isfinite(entry.target_value):
                 raise ValueError(
                     f"group '{group.name}' has a '{key}' map whose target is "

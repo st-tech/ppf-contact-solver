@@ -13,7 +13,7 @@ from dataclasses import dataclass
 
 import bpy  # pyright: ignore
 from bpy.types import Panel  # pyright: ignore
-from bpy.app.translations import pgettext_iface as iface_, pgettext_tip as tip_
+from bpy.app.translations import pgettext_iface as iface_
 
 from ..core.client import RemoteStatus
 from ..core.client import communicator as com
@@ -22,6 +22,7 @@ from ..core.derived import (
     is_server_busy_from_response as is_running,
     is_sim_running_from_response as is_simulating,
 )
+from ..core.encoder import resolve_start_frame
 from ..models.groups import get_addon_data, has_addon_data
 from ..core.module import cbor2_available, get_install_error_message, get_install_result, get_installing_status, module_exists
 from ..core.reload_server import get_reload_server_status
@@ -36,6 +37,7 @@ from ..core.utils import (
     windows_path_too_long,
 )
 
+from .dynamics.utils import unregister_classes
 from .connection_ops import (
     REMOTE_OT_Abort,
     REMOTE_OT_CancelConnect,
@@ -47,6 +49,7 @@ from .connection_ops import (
     REMOTE_OT_StartServer,
     REMOTE_OT_StopServer,
     SOLVER_OT_ForceTerminatePort,
+    connection_settings_open,
     is_local_server_type,
     force_terminate_status,
     NATIVE_PATH_FIELDS,
@@ -86,6 +89,7 @@ from .solver_control_ops import (
     SOLVER_OT_SaveAndQuit,
     SOLVER_OT_ShowConsole,
     SOLVER_OT_Terminate,
+    SOLVER_OT_KillOtherSolvers,
     SOLVER_OT_UpdateStatus,
     classes as solver_control_classes,
 )
@@ -129,15 +133,16 @@ _UNDISPLAYED_HARDWARE_KEYS = frozenset({"GPU Index"})
 REMOTE_FRAME_OFFSET = 1
 
 
-def remote_frame_to_blender(value, *, grouped=False) -> str:
+def remote_frame_to_blender(value, *, grouped=False, start=REMOTE_FRAME_OFFSET) -> str:
     """Convert a remote 0-based frame index into a Blender 1-based frame for
     display. Strips thousands separators before parsing so the grouped
-    ``Total Frames`` string is tolerated, adds ``REMOTE_FRAME_OFFSET``, and
-    returns the result thousands-grouped when *grouped* is set. A value that
-    isn't an integer is returned unchanged (coerced to ``str``).
+    ``Total Frames`` string is tolerated, adds *start* (``REMOTE_FRAME_OFFSET``
+    unless a starting frame is given), and returns the result
+    thousands-grouped when *grouped* is set. A value that isn't an integer is
+    returned unchanged (coerced to ``str``).
     """
     try:
-        n = int(str(value).replace(",", "")) + REMOTE_FRAME_OFFSET
+        n = int(str(value).replace(",", "")) + int(start)
     except (ValueError, TypeError):
         return str(value)
     return f"{n:,}" if grouped else str(n)
@@ -661,6 +666,22 @@ def _names_port_in_use(err_lower: str) -> bool:
     return "in use" in err_lower and "port" in err_lower
 
 
+def _names_exiting_solver(server_error: str, exiting_refusal: bool | None) -> bool:
+    """True when the server refused a build because the solver of a run that
+    has ended still holds the project's session.
+
+    That refusal (``EXITING_RUN_REFUSAL`` in ``ppf_cts_formats::status``)
+    names Terminate as the way out when the solver does not exit by itself.
+    The server says so in its ``exiting_refusal`` field, which decides alone
+    when present; only a server that predates the field is read by the
+    refusal's text. A crash the server has reported leaves no process behind
+    once the solver exits, and there is then nothing for Terminate to end.
+    """
+    if exiting_refusal is not None:
+        return exiting_refusal
+    return "its solver is still exiting" in server_error
+
+
 def _force_terminate_offered(error: str, *, stale_port_error: bool) -> bool:
     """True when the panel is reporting a failure whose way out is Force
     Terminate Process, which is the only time its row is drawn.
@@ -724,6 +745,25 @@ def _draw_long_path_warning(layout, path, project_name) -> bool:
     )
     layout.label(text="Use a shorter solver path, or enable Windows long paths")
     return True
+
+
+def _project_name_editable() -> bool:
+    """Whether the Project Name field takes edits.
+
+    Editable while connected: a rename switches the connection to the new
+    project (``switch_project``). Locked exactly while that refuses: the
+    current project has work in flight, which a switch would orphan, or a
+    command is queued or running (a server start or stop, a probe), whose
+    report a switch would drop.
+    """
+    from ..core.facade import runner
+
+    return (
+        not com.is_server_launching()
+        and not com.busy()
+        and not com.info.status.in_progress()
+        and not runner.commands_pending()
+    )
 
 
 def _draw_name_warning(layout, name) -> bool:
@@ -817,8 +857,9 @@ class MAIN_PT_RemotePanel(Panel):
                 module_label="Docker-Py",
             )
 
+        settings_open = connection_settings_open()
         profile_row = layout.row(align=True)
-        profile_row.enabled = com.is_connected() is False
+        profile_row.enabled = settings_open
         if props.profile_path and os.path.isfile(bpy.path.abspath(props.profile_path)):
             profile_row.prop(props, "profile_selection", text="Profile")
             profile_row.operator(
@@ -854,7 +895,7 @@ class MAIN_PT_RemotePanel(Panel):
 
         if state.show_connection:
             col = box.column()
-            col.enabled = com.is_connected() is False
+            col.enabled = settings_open
             col.prop(props, "server_type")
             if props.server_type == "COMMAND":
                 col.prop(props, "command")
@@ -918,11 +959,23 @@ class MAIN_PT_RemotePanel(Panel):
             _draw_gpu_section(box, props)
 
             row = box.row(align=True)
-            row.enabled = not com.is_server_running() and not com.is_server_launching()
+            row.enabled = _project_name_editable()
             row.prop(state, "project_name", text="Project Name")
             if bpy.data.filepath and state.project_name.strip() in ("", "unnamed"):
                 row.operator("main.project_name_from_file", text="", icon="COPYDOWN")
             _draw_name_warning(box, state.project_name)
+            connected_to = (com.project_name or "").strip()
+            if (
+                com.is_connected()
+                and connected_to
+                and connected_to != state.project_name.strip()
+            ):
+                box.label(
+                    text=iface_(
+                        "Still on project '{name}': the next Transfer or Run switches"
+                    ).format(name=connected_to),
+                    icon="INFO",
+                )
             if "DOCKER" in props.server_type:
                 box.prop(props, "docker_port")
             _draw_connection_advanced(box, state, props)
@@ -1031,6 +1084,20 @@ class MAIN_PT_RemotePanel(Panel):
         if _force_terminate_offered(error, stale_port_error=stale_port_error):
             _draw_force_terminate(layout, props, context)
 
+        busy_project = com.busy_project
+        if busy_project:
+            # The server works for one project at a time and stays on it, so
+            # nothing can be sent for this one until that is over. Say whose
+            # work it is; the row below ends it when it is a run left behind.
+            text = (
+                iface_("The server is building project '{name}'.")
+                if com.busy_with == "build"
+                else iface_("The server is running project '{name}'.")
+            )
+            col = layout.column(align=True)
+            col.label(text=text.format(name=busy_project), icon="TIME")
+            col.label(text=iface_("It takes this project when that is done."))
+
         server_error = com.server_error
         crash_kind = com.crash_kind
         if server_error and crash_kind:
@@ -1058,6 +1125,47 @@ class MAIN_PT_RemotePanel(Panel):
             # on the next row opens the full report, one line each.
             headline = server_error.partition("\n")[0]
             layout.label(text=iface_("Remote: {error}").format(error=headline), icon="ERROR")
+            if _names_exiting_solver(headline, com.exiting_refusal):
+                # The refusal asks for Terminate, which is otherwise drawn
+                # only while a run is simulating: here the run has ended and
+                # only its solver is left, still holding the session.
+                layout.operator(SOLVER_OT_Terminate.bl_idname, icon="CANCEL")
+
+        # Why the server took up no run for the latest Run or Resume. The
+        # answer to that request carries it as the server's error too, drawn
+        # above while it is the same text; the reason stays here after the
+        # next answer replaces that error.
+        start_refusal = com.start_refusal
+        if start_refusal and start_refusal != server_error:
+            layout.label(
+                text=iface_("Start refused: {reason}").format(
+                    reason=start_refusal.partition("\n")[0]
+                ),
+                icon="ERROR",
+            )
+
+        # A solver that is not this project's: a run an earlier session left
+        # going, or one started outside the server. The server will not start
+        # a run beside it, so the count and the way to end it are drawn
+        # whenever there is one, with or without a refusal above.
+        other_solvers = SOLVER_OT_KillOtherSolvers.count()
+        if other_solvers:
+            col = layout.column(align=True)
+            col.label(
+                text=iface_("Other solvers running on the server: {count}").format(
+                    count=other_solvers
+                ),
+                icon="INFO",
+            )
+            projects = com.other_solver_projects
+            if projects:
+                # Project names are the artist's own, drawn as they are.
+                col.label(
+                    text=iface_("Their projects: {names}").format(
+                        names=", ".join(projects)
+                    )
+                )
+            col.operator(SOLVER_OT_KillOtherSolvers.bl_idname, icon="CANCEL")
 
         row = layout.row()
         row.operator(SOLVER_OT_UpdateStatus.bl_idname, icon="FILE_REFRESH")
@@ -1144,9 +1252,11 @@ class MAIN_PT_RemotePanel(Panel):
             if state.show_statistics:
                 col = stats_box.column(align=True)
                 for key, value in displayed_summary.items():
-                    # Remap remote frame index to Blender frame (0-based → 1-based)
+                    # The solver's frame index shown as the Blender frame it
+                    # plays at, from the starting frame, like Last Saved.
                     if key == "frame":
-                        value = remote_frame_to_blender(value)
+                        value = remote_frame_to_blender(
+                            value, start=resolve_start_frame(state))
                     add_statistic_row(col, key, value)
 
         scene_info = com.response.get("scene_info", {})
@@ -1157,9 +1267,12 @@ class MAIN_PT_RemotePanel(Panel):
                 scene_info["Total Frames"] = remote_frame_to_blender(
                     scene_info["Total Frames"], grouped=True
                 )
+            # "Last Saved" is a checkpoint, shown as the Blender frame it
+            # saved like the Resume dialog lists it, from the starting frame.
             if "Last Saved" in scene_info and scene_info["Last Saved"] != "None":
                 scene_info["Last Saved"] = remote_frame_to_blender(
-                    scene_info["Last Saved"], grouped=True
+                    scene_info["Last Saved"], grouped=True,
+                    start=resolve_start_frame(state),
                 )
         if scene_info:
             info_box = layout.box()
@@ -1354,5 +1467,4 @@ def register():
 
 
 def unregister():
-    for cls in reversed(classes):
-        bpy.utils.unregister_class(cls)
+    unregister_classes(classes)

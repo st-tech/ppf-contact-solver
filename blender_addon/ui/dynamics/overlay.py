@@ -69,10 +69,10 @@ _overlay_cache = {
     "rotation_lock_batches": [],
     "violation_batches": [],
     "violation_labels": [],
-    "violation_version": -1,
+    "violation_source": None,
     "exemption_batches": [],
     "exemption_labels": [],
-    "exemption_version": None,
+    "exemption_source": None,
 }
 
 def exemptions_to_draw(scene, exemptions):
@@ -155,6 +155,122 @@ def _rebuild_cached(name, key, build, *, force=False):
     return True
 
 
+# Per point overlay ("snap", "pin"): the point list its batches were built
+# from, the clip matrix they were culled with, and the batches. A redraw that
+# changes neither (a panel or timer redraw, a second 3D view) reuses them
+# instead of re-projecting every point and re-uploading the batches. The point
+# lists are replaced, never edited in place, whenever a builder runs, so the
+# list's identity names its contents.
+_point_batch_cache: dict[str, tuple] = {}
+
+
+def _draw_point_overlay(name, points, clip_matrix):
+    """Draw one point overlay's ``(vertex, size, color)`` tuples as dots.
+
+    POINT_UNIFORM_COLOR (not UNIFORM_COLOR + point_size_set): Metal has no
+    fixed-function point size, so on Blender 5.x macOS the state setter is a
+    no-op and points render at 1 px. The point shader writes gl_PointSize from
+    its `size` uniform on both backends.
+
+    Only points behind the camera (clip.w <= 0 in OpenGL convention) are
+    dropped; without this they render as oversized degenerate dots under
+    program_point_size. The GPU handles frustum clipping for points that are
+    in front but outside the XY viewport, so we intentionally do NOT reject on
+    |ndc.xy| > 1 or on ndc.z: Blender's window_matrix is OpenGL-style with
+    ndc.z in [-1, 1], and a [0, 1] range would silently drop any point in the
+    front half of the frustum.
+    """
+    shader = gpu.shader.from_builtin("POINT_UNIFORM_COLOR")
+    gpu.state.blend_set("ALPHA")
+    gpu.state.depth_test_set("LESS_EQUAL")
+    gpu.state.depth_mask_set(False)
+    gpu.state.program_point_size_set(True)
+
+    key = tuple(tuple(row) for row in clip_matrix)
+    cached = _point_batch_cache.get(name)
+    if cached is not None and cached[0] is points and cached[1] == key:
+        batches = cached[2]
+    else:
+        grouped: dict[tuple, list] = {}
+        for vertex, size, color in points:
+            clip = clip_matrix @ Vector((vertex[0], vertex[1], vertex[2], 1.0))
+            if clip.w <= 0:
+                continue
+            grouped.setdefault((float(size), tuple(color)), []).append(vertex)
+        batches = [
+            (batch_for_shader(shader, "POINTS", {"pos": verts}), size, color)
+            for (size, color), verts in grouped.items()
+        ]
+        _point_batch_cache[name] = (points, key, batches)
+
+    for batch, size, color in batches:
+        shader.bind()
+        shader.uniform_float("color", color)
+        shader.uniform_float("size", size)
+        batch.draw(shader)
+
+    gpu.state.program_point_size_set(False)
+    gpu.state.depth_mask_set(True)
+    gpu.state.blend_set("NONE")
+
+
+def _draw_depth_tested_batches(batches):
+    """Draw ``(batch, color)`` pairs blended and depth-tested against the
+    scene, writing depth."""
+    shader = gpu.shader.from_builtin("UNIFORM_COLOR")
+    gpu.state.blend_set("ALPHA")
+    gpu.state.depth_test_set("LESS_EQUAL")
+    for batch, color in batches:
+        shader.bind()
+        shader.uniform_float("color", color)
+        batch.draw(shader)
+    gpu.state.blend_set("NONE")
+
+
+def _draw_batches_without_depth_write(batches, depth_test):
+    """Draw ``(batch, color)`` pairs blended under *depth_test* without
+    writing depth, then restore depth testing and writing."""
+    shader = gpu.shader.from_builtin("UNIFORM_COLOR")
+    gpu.state.blend_set("ALPHA")
+    gpu.state.depth_test_set(depth_test)
+    gpu.state.depth_mask_set(False)
+    for batch, color in batches:
+        shader.bind()
+        shader.uniform_float("color", color)
+        batch.draw(shader)
+    gpu.state.depth_test_set("LESS_EQUAL")
+    gpu.state.depth_mask_set(True)
+    gpu.state.blend_set("NONE")
+
+
+def _draw_mixed_batches(batches, point_size):
+    """Draw ``(batch, primitive, color)`` triples on top of the scene: TRIS
+    with UNIFORM_COLOR, POINTS with POINT_UNIFORM_COLOR at *point_size*
+    (Metal point size, see ``_draw_point_overlay``)."""
+    tri_shader = gpu.shader.from_builtin("UNIFORM_COLOR")
+    point_shader = gpu.shader.from_builtin("POINT_UNIFORM_COLOR")
+    gpu.state.blend_set("ALPHA")
+    gpu.state.depth_test_set("NONE")
+    gpu.state.depth_mask_set(False)
+    gpu.state.program_point_size_set(True)
+
+    for batch, prim_type, color in batches:
+        if prim_type == "POINTS":
+            point_shader.bind()
+            point_shader.uniform_float("color", color)
+            point_shader.uniform_float("size", point_size)
+            batch.draw(point_shader)
+        else:
+            tri_shader.bind()
+            tri_shader.uniform_float("color", color)
+            batch.draw(tri_shader)
+
+    gpu.state.program_point_size_set(False)
+    gpu.state.depth_test_set("LESS_EQUAL")
+    gpu.state.depth_mask_set(True)
+    gpu.state.blend_set("NONE")
+
+
 def draw_overlay_callback():
     """Draw overlay for ROD objects and pin vertices"""
     context = bpy.context
@@ -177,7 +293,6 @@ def draw_overlay_callback():
         vis_state = None
     hide_pins = bool(getattr(vis_state, "hide_pins", False))
     hide_arrows = bool(getattr(vis_state, "hide_arrows", False))
-    hide_overlay_colors = bool(getattr(vis_state, "hide_overlay_colors", False))
     hide_snaps = bool(getattr(vis_state, "hide_snaps", False))
     hide_pin_operations = bool(getattr(vis_state, "hide_pin_operations", False))
 
@@ -199,10 +314,18 @@ def draw_overlay_callback():
     projection_matrix = region.window_matrix
 
     # --- Cache invalidation ---
+    # The scene is part of the key: every scene keeps its own
+    # overlay_version, so two scenes can hold the same version on the same
+    # frame, and switching the window between them must not draw the other
+    # scene's batches.
     try:
-        version = get_addon_data(scene).state.overlay_version
+        version = (
+            scene.session_uid,
+            get_addon_data(scene).state.overlay_version,
+            _object_update_epoch[0],
+        )
     except Exception:
-        version = 0
+        version = (scene.session_uid, 0, _object_update_epoch[0])
     frame = scene.frame_current
     view_distance = region.view_distance
     cached_view_distance = _overlay_cache["view_distance"]
@@ -297,104 +420,22 @@ def draw_overlay_callback():
     snap_points = _overlay_cache["snap_points"]
 
     if rod_batches:
-        shader = gpu.shader.from_builtin("UNIFORM_COLOR")
-        gpu.state.blend_set("ALPHA")
-        gpu.state.depth_test_set("LESS_EQUAL")
-
-        for batch, color in rod_batches:
-            shader.bind()
-            shader.uniform_float("color", color)
-            batch.draw(shader)
-
-        gpu.state.blend_set("NONE")
+        _draw_depth_tested_batches(rod_batches)
 
     if snap_batches and not hide_snaps:
-        shader = gpu.shader.from_builtin("UNIFORM_COLOR")
-        gpu.state.blend_set("ALPHA")
-        gpu.state.depth_test_set("LESS_EQUAL")
+        _draw_depth_tested_batches(snap_batches)
 
-        for batch, color in snap_batches:
-            shader.bind()
-            shader.uniform_float("color", color)
-            batch.draw(shader)
-
-        gpu.state.blend_set("NONE")
+    # The two point overlays share one projection, so it is formed once per
+    # draw rather than once per point.
+    clip_matrix = projection_matrix @ view_matrix
 
     if snap_points and not hide_snaps:
-        # POINT_UNIFORM_COLOR (not UNIFORM_COLOR + point_size_set): Metal
-        # has no fixed-function point size, so on Blender 5.x macOS the
-        # state setter is a no-op and points render at 1 px. The point
-        # shader writes gl_PointSize from its `size` uniform on both
-        # backends.
-        shader = gpu.shader.from_builtin("POINT_UNIFORM_COLOR")
-        gpu.state.blend_set("ALPHA")
-        gpu.state.depth_test_set("LESS_EQUAL")
-        gpu.state.depth_mask_set(False)
-        gpu.state.program_point_size_set(True)
-
-        grouped: dict[tuple, list] = {}
-        for vertex, size, color in snap_points:
-            # Clip only points behind the camera (ndc.w <= 0), matching the
-            # pin_data block. Without this, snap markers behind the camera
-            # render as oversized degenerate dots under program_point_size.
-            clip = (
-                projection_matrix
-                @ view_matrix
-                @ Vector((vertex[0], vertex[1], vertex[2], 1.0))
-            )
-            if clip.w <= 0:
-                continue
-            grouped.setdefault((float(size), tuple(color)), []).append(vertex)
-        for (size, color), verts in grouped.items():
-            batch = batch_for_shader(shader, "POINTS", {"pos": verts})
-            shader.bind()
-            shader.uniform_float("color", color)
-            shader.uniform_float("size", size)
-            batch.draw(shader)
-
-        gpu.state.program_point_size_set(False)
-        gpu.state.depth_mask_set(True)
-        gpu.state.blend_set("NONE")
+        _draw_point_overlay("snap", snap_points, clip_matrix)
 
     pin_data = _overlay_cache["pin_data"]
 
     if pin_data and not hide_pins:
-        # POINT_UNIFORM_COLOR (see snap_points block): Metal needs the
-        # shader to write gl_PointSize, since fixed-function point size
-        # is unsupported.
-        shader = gpu.shader.from_builtin("POINT_UNIFORM_COLOR")
-        gpu.state.blend_set("ALPHA")
-        gpu.state.depth_test_set("LESS_EQUAL")
-        gpu.state.depth_mask_set(False)
-        gpu.state.program_point_size_set(True)
-
-        grouped: dict[tuple, list] = {}
-        for vertex, size, color in pin_data:
-            # Clip only points behind the camera (ndc.w <= 0 in OpenGL convention).
-            # The GPU handles frustum clipping for points that are in front but
-            # outside the XY viewport, so we intentionally do NOT reject on
-            # |ndc.xy| > 1 or on ndc.z, Blender's window_matrix is OpenGL-style
-            # with ndc.z in [-1, 1], and a [0, 1] range would silently drop any
-            # pin in the front half of the frustum.
-            clip = (
-                projection_matrix
-                @ view_matrix
-                @ Vector((vertex[0], vertex[1], vertex[2], 1.0))
-            )
-            if clip.w <= 0:
-                continue
-            grouped.setdefault((float(size), tuple(color)), []).append(vertex)
-
-        for (size, color), verts in grouped.items():
-            batch = batch_for_shader(shader, "POINTS", {"pos": verts})
-            shader.bind()
-            shader.uniform_float("color", color)
-            shader.uniform_float("size", size)
-            batch.draw(shader)
-
-        gpu.state.program_point_size_set(False)
-        gpu.state.depth_mask_set(True)
-        gpu.state.blend_set("NONE")
+        _draw_point_overlay("pin", pin_data, clip_matrix)
 
     # --- Direction previews (gravity, wind, etc.) ---
     try:
@@ -498,30 +539,7 @@ def draw_overlay_callback():
 
     op_batches = _overlay_cache["op_batches"]
     if op_batches:
-        # Two shaders: TRIS use UNIFORM_COLOR, POINTS use
-        # POINT_UNIFORM_COLOR (Metal point-size, see snap_points block).
-        tri_shader = gpu.shader.from_builtin("UNIFORM_COLOR")
-        point_shader = gpu.shader.from_builtin("POINT_UNIFORM_COLOR")
-        gpu.state.blend_set("ALPHA")
-        gpu.state.depth_test_set("NONE")
-        gpu.state.depth_mask_set(False)
-        gpu.state.program_point_size_set(True)
-
-        for batch, prim_type, color in op_batches:
-            if prim_type == "POINTS":
-                point_shader.bind()
-                point_shader.uniform_float("color", color)
-                point_shader.uniform_float("size", _OP_POINT_SIZE)
-                batch.draw(point_shader)
-            else:
-                tri_shader.bind()
-                tri_shader.uniform_float("color", color)
-                batch.draw(tri_shader)
-
-        gpu.state.program_point_size_set(False)
-        gpu.state.depth_test_set("LESS_EQUAL")
-        gpu.state.depth_mask_set(True)
-        gpu.state.blend_set("NONE")
+        _draw_mixed_batches(op_batches, _OP_POINT_SIZE)
 
     # --- Invisible collider previews ---
     if view_needs_rebuild:
@@ -532,36 +550,33 @@ def draw_overlay_callback():
 
     collider_batches = _overlay_cache["collider_batches"]
     if collider_batches:
-        shader = gpu.shader.from_builtin("UNIFORM_COLOR")
-        gpu.state.blend_set("ALPHA")
-        gpu.state.depth_test_set("LESS_EQUAL")
-        gpu.state.depth_mask_set(False)
-
-        for batch, color in collider_batches:
-            shader.bind()
-            shader.uniform_float("color", color)
-            batch.draw(shader)
-
-        gpu.state.depth_test_set("LESS_EQUAL")
-        gpu.state.depth_mask_set(True)
-        gpu.state.blend_set("NONE")
+        _draw_batches_without_depth_write(collider_batches, "LESS_EQUAL")
 
     # --- Violation highlights ---
+    #
+    # Keyed on the state's own violations list, held here so its identity
+    # cannot pass to another list, and on its contents, so a poll repeating
+    # the same violations rebuilds nothing. The batches are a function of the
+    # records alone. ``communicator.info`` copies the list on every call, so
+    # an id of the copy names nothing: it changes on every redraw, which
+    # rebuilds every frame, and one reused by a later copy would keep batches
+    # built for violations that had since changed.
     try:
-        from ...core.facade import communicator as _com
-        v_list = _com.info.violations
-        v_ver = id(v_list) if v_list else -1
-        if v_ver != _overlay_cache["violation_version"]:
-            _overlay_cache["violation_version"] = v_ver
-            if v_list:
-                if depsgraph is None:
-                    depsgraph = context.evaluated_depsgraph_get()
-                vb, vl = _build_violation_batches(scene, depsgraph, v_list)
-                _overlay_cache["violation_batches"] = vb
-                _overlay_cache["violation_labels"] = vl
-            else:
-                _overlay_cache["violation_batches"] = []
-                _overlay_cache["violation_labels"] = []
+        from ...core.facade import engine as _engine
+        v_list = _engine.state.violations
+        source = _overlay_cache["violation_source"]
+        if v_list is not source:
+            _overlay_cache["violation_source"] = v_list
+            if v_list != source:
+                if v_list:
+                    if depsgraph is None:
+                        depsgraph = context.evaluated_depsgraph_get()
+                    vb, vl = _build_violation_batches(scene, depsgraph, v_list)
+                    _overlay_cache["violation_batches"] = vb
+                    _overlay_cache["violation_labels"] = vl
+                else:
+                    _overlay_cache["violation_batches"] = []
+                    _overlay_cache["violation_labels"] = []
     except Exception:
         pass
 
@@ -570,53 +585,34 @@ def draw_overlay_callback():
     # The pairs are START-POSE geometry, so they are drawn only while the
     # timeline sits on the frame the simulation starts from; on any other
     # frame the cloth has moved and the highlight would float where it used
-    # to be. Keyed on the list's first record and on that frame test, so a
-    # poll returning the same exemptions rebuilds nothing.
+    # to be. Keyed, like the violations above, on the list drawn, held here
+    # so its records cannot be freed and their ids reused, and on its
+    # contents, so a poll returning the same exemptions rebuilds nothing. An
+    # id of the first record, held by nothing, let records of a later build
+    # land at a freed record's address and keep the old highlight.
     try:
-        from ...core.facade import communicator as _com
-        e_list = exemptions_to_draw(scene, _com.info.exemptions)
-        e_ver = (id(e_list[0]) if e_list else None, len(e_list))
-        if e_ver != _overlay_cache["exemption_version"]:
-            _overlay_cache["exemption_version"] = e_ver
-            if e_list:
-                if depsgraph is None:
-                    depsgraph = context.evaluated_depsgraph_get()
-                eb, el = _build_violation_batches(scene, depsgraph, e_list)
-                _overlay_cache["exemption_batches"] = eb
-                _overlay_cache["exemption_labels"] = el
-            else:
-                _overlay_cache["exemption_batches"] = []
-                _overlay_cache["exemption_labels"] = []
+        from ...core.facade import engine as _engine
+        e_list = exemptions_to_draw(scene, _engine.state.exemptions)
+        e_source = _overlay_cache["exemption_source"]
+        if e_list is not e_source:
+            _overlay_cache["exemption_source"] = e_list
+            if e_list != e_source:
+                if e_list:
+                    if depsgraph is None:
+                        depsgraph = context.evaluated_depsgraph_get()
+                    eb, el = _build_violation_batches(scene, depsgraph, e_list)
+                    _overlay_cache["exemption_batches"] = eb
+                    _overlay_cache["exemption_labels"] = el
+                else:
+                    _overlay_cache["exemption_batches"] = []
+                    _overlay_cache["exemption_labels"] = []
     except Exception:
         pass
 
     violation_batches = (_overlay_cache["violation_batches"]
                          + _overlay_cache["exemption_batches"])
     if violation_batches:
-        # Two shaders: TRIS use UNIFORM_COLOR, POINTS use
-        # POINT_UNIFORM_COLOR (Metal point-size, see snap_points block).
-        tri_shader = gpu.shader.from_builtin("UNIFORM_COLOR")
-        point_shader = gpu.shader.from_builtin("POINT_UNIFORM_COLOR")
-        gpu.state.blend_set("ALPHA")
-        gpu.state.depth_test_set("NONE")
-        gpu.state.depth_mask_set(False)
-        gpu.state.program_point_size_set(True)
-
-        for batch, prim_type, color in violation_batches:
-            if prim_type == "POINTS":
-                point_shader.bind()
-                point_shader.uniform_float("color", color)
-                point_shader.uniform_float("size", _VIOLATION_POINT_SIZE)
-                batch.draw(point_shader)
-            else:
-                tri_shader.bind()
-                tri_shader.uniform_float("color", color)
-                batch.draw(tri_shader)
-
-        gpu.state.program_point_size_set(False)
-        gpu.state.depth_test_set("LESS_EQUAL")
-        gpu.state.depth_mask_set(True)
-        gpu.state.blend_set("NONE")
+        _draw_mixed_batches(violation_batches, _VIOLATION_POINT_SIZE)
 
     # --- Per-object initial velocity arrows ---
     if view_needs_rebuild:
@@ -669,14 +665,7 @@ def draw_overlay_callback():
             )
         ff_batches = _overlay_cache["force_field_batches"]
         if ff_batches and not hide_arrows:
-            shader = gpu.shader.from_builtin("UNIFORM_COLOR")
-            gpu.state.blend_set("ALPHA")
-            gpu.state.depth_test_set("LESS_EQUAL")
-            for batch, color in ff_batches:
-                shader.bind()
-                shader.uniform_float("color", color)
-                batch.draw(shader)
-            gpu.state.blend_set("NONE")
+            _draw_depth_tested_batches(ff_batches)
     except Exception as exc:
         signature = repr(exc)
         if _overlay_cache["failures"].get("force_field") != signature:
@@ -687,49 +676,19 @@ def draw_overlay_callback():
     try:
         vel_batches = _overlay_cache["velocity_batches"]
         if vel_batches:
-            shader = gpu.shader.from_builtin("UNIFORM_COLOR")
-            gpu.state.blend_set("ALPHA")
-            gpu.state.depth_test_set("NONE")
-            gpu.state.depth_mask_set(False)
-            for batch, color in vel_batches:
-                shader.bind()
-                shader.uniform_float("color", color)
-                batch.draw(shader)
-            gpu.state.depth_test_set("LESS_EQUAL")
-            gpu.state.depth_mask_set(True)
-            gpu.state.blend_set("NONE")
+            _draw_batches_without_depth_write(vel_batches, "NONE")
     except Exception:
         _overlay_cache["velocity_labels"] = []
     try:
         lock_batches = _overlay_cache["translation_lock_batches"]
         if lock_batches:
-            shader = gpu.shader.from_builtin("UNIFORM_COLOR")
-            gpu.state.blend_set("ALPHA")
-            gpu.state.depth_test_set("NONE")
-            gpu.state.depth_mask_set(False)
-            for batch, color in lock_batches:
-                shader.bind()
-                shader.uniform_float("color", color)
-                batch.draw(shader)
-            gpu.state.depth_test_set("LESS_EQUAL")
-            gpu.state.depth_mask_set(True)
-            gpu.state.blend_set("NONE")
+            _draw_batches_without_depth_write(lock_batches, "NONE")
     except Exception:
         _overlay_cache["translation_lock_batches"] = []
     try:
         rot_lock_batches = _overlay_cache["rotation_lock_batches"]
         if rot_lock_batches:
-            shader = gpu.shader.from_builtin("UNIFORM_COLOR")
-            gpu.state.blend_set("ALPHA")
-            gpu.state.depth_test_set("NONE")
-            gpu.state.depth_mask_set(False)
-            for batch, color in rot_lock_batches:
-                shader.bind()
-                shader.uniform_float("color", color)
-                batch.draw(shader)
-            gpu.state.depth_test_set("LESS_EQUAL")
-            gpu.state.depth_mask_set(True)
-            gpu.state.blend_set("NONE")
+            _draw_batches_without_depth_write(rot_lock_batches, "NONE")
     except Exception:
         _overlay_cache["rotation_lock_batches"] = []
 
@@ -851,8 +810,27 @@ def apply_object_overlays():
     invalidate_overlays()
 
 
+@bpy.app.handlers.persistent
 def _on_undo_redo(scene):
     apply_object_overlays()
+
+
+# Counts depsgraph updates that moved or reshaped an object. It is part of the
+# overlay's cache key: moving a pinned, stitched or rod object changes where
+# its dots and lines belong without touching any add-on state.
+# ``_on_undo_redo`` and ``_on_object_update`` are persistent: opening a file
+# drops every handler that is not, and the add-on registers them only once.
+_object_update_epoch = [0]
+
+
+@bpy.app.handlers.persistent
+def _on_object_update(scene, depsgraph):
+    for update in depsgraph.updates:
+        if isinstance(update.id, bpy.types.Object) and (
+            update.is_updated_transform or update.is_updated_geometry
+        ):
+            _object_update_epoch[0] += 1
+            return
 
 
 def register():
@@ -865,9 +843,16 @@ def register():
                 lst.remove(h)
     bpy.app.handlers.undo_post.append(_on_undo_redo)
     bpy.app.handlers.redo_post.append(_on_undo_redo)
+    for h in list(bpy.app.handlers.depsgraph_update_post):
+        if getattr(h, "__name__", "") == "_on_object_update":
+            bpy.app.handlers.depsgraph_update_post.remove(h)
+    bpy.app.handlers.depsgraph_update_post.append(_on_object_update)
 
 
 def unregister():
+    for h in list(bpy.app.handlers.depsgraph_update_post):
+        if getattr(h, "__name__", "") == "_on_object_update":
+            bpy.app.handlers.depsgraph_update_post.remove(h)
     for h in list(bpy.app.handlers.redo_post):
         if getattr(h, "__name__", "") == "_on_undo_redo":
             bpy.app.handlers.redo_post.remove(h)

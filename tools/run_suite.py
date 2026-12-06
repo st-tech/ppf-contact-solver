@@ -43,6 +43,7 @@ import statistics
 import signal
 import subprocess
 import sys
+import threading
 import time
 from collections import Counter
 from pathlib import Path
@@ -1478,9 +1479,20 @@ def shape_from_dir(directory: Path, scene: str, reference: dict,
     return 0 if verdict["verdict"] == "pass" else 1
 
 
+# Guards `claimed` while scenes run side by side (--jobs): resolving a session
+# and claiming it is one step, so two scenes cannot both take one directory.
+_CLAIM_LOCK = threading.Lock()
+
+
 def run_one(nb: Path, backend: str, data_root: Path, timeout: int, claimed: dict,
-            fast: bool = False, frame_cap: int = 0):
-    """Convert, run, then judge by output rather than by exit code."""
+            fast: bool = False, frame_cap: int = 0, scoped: bool = False):
+    """Convert, run, then judge by output rather than by exit code.
+
+    `scoped` is set when other scenes run beside this one (--jobs). The
+    solver's "already running" check and its kill are host-wide by default,
+    so a second notebook would refuse to start, or end the first's solver;
+    PPF_SOLVER_SCAN_DESCENDANTS narrows both to this notebook's own tree.
+    """
     work = Path(os.environ.get("PPF_SUITE_WORK", "/tmp/ppf-suite"))
     work.mkdir(parents=True, exist_ok=True)
     script = work / f"{nb.stem}.py"
@@ -1509,6 +1521,8 @@ def run_one(nb: Path, backend: str, data_root: Path, timeout: int, claimed: dict
     env = dict(os.environ)
     env["PYTHONPATH"] = str(ROOT)
     env.setdefault("PPF_CTS_HEADLESS", "1")
+    if scoped:
+        env["PPF_SOLVER_SCAN_DESCENDANTS"] = "1"
 
     started = time.time()
     # THE NOTEBOOK IS SPAWNED AS ITS OWN PROCESS GROUP, AND A TIMEOUT KILLS THE
@@ -1539,10 +1553,11 @@ def run_one(nb: Path, backend: str, data_root: Path, timeout: int, claimed: dict
     tail = (out or "")[-1500:] + (errs or "")[-1500:]
     wall = time.time() - started
 
-    session = find_session(data_root, started - 5.0, app_name(script), claimed,
-                           nb.stem)
-    if session is not None:
-        claimed[session] = nb.stem
+    with _CLAIM_LOCK:
+        session = find_session(data_root, started - 5.0, app_name(script),
+                               claimed, nb.stem)
+        if session is not None:
+            claimed[session] = nb.stem
     frames = read_frames(session) if session else []
     stats = motion(frames)
     want = declared_frames(script)
@@ -1646,6 +1661,79 @@ def run_one(nb: Path, backend: str, data_root: Path, timeout: int, claimed: dict
     }
 
 
+def run_side_by_side(todo, args, ref_scenes, claimed, results):
+    """Run the scenes up to --jobs at a time; None, or 1 when --fail-fast hit.
+
+    A fast check spends most of its time before the solver: one tetrahedral
+    mesh in `codim` was 839 of a 1862 s CUDA suite on a T4, and fTetWild
+    keeps about three of eight cores busy, so scenes overlap well. Each line
+    is printed whole when its scene ends, in completion order, and `results`
+    is kept in suite order so the report reads as a sequential one does.
+    """
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+
+    stop = threading.Event()
+    done: dict = {}
+
+    def one(i, nb):
+        if stop.is_set():
+            return None
+        try:
+            return run_one(nb, args.backend, Path(args.data_root), args.timeout,
+                           claimed, fast=args.fast_check, frame_cap=args.frames,
+                           scoped=True)
+        except Exception as exc:  # a harness fault must not be read as a scene failure
+            return {"name": nb.stem, "backend": args.backend, "stage": "harness",
+                    "ok": False, "error": repr(exc)}
+
+    print(f"running up to {args.jobs} scenes at once; wall times are under contention")
+    failed = None
+    with ThreadPoolExecutor(max_workers=args.jobs) as pool:
+        futures = {pool.submit(one, i, nb): (i, nb) for i, nb in enumerate(todo, 1)}
+        for fut in as_completed(futures):
+            i, nb = futures[fut]
+            r = fut.result()
+            if r is None:
+                continue
+            profile = r.get("shape_profile")
+            if r.get("stage") == "run" and profile is not None:
+                r["shape"] = compare_shape(profile, ref_scenes.get(nb.stem),
+                                           args.shape_band)
+            done[i] = r
+            print(f"[{i}/{len(todo)}] {nb.stem} ... {result_line(r)}", flush=True)
+            results[:] = [done[k] for k in sorted(done)]
+            Path(args.out).write_text(json.dumps(results, indent=2))
+            if (args.fail_fast and failed is None
+                    and r.get("stage") != "refused" and not r.get("ok")):
+                failed = (nb, r)
+                stop.set()
+    if failed is not None:
+        nb, r = failed
+        print(f"\n--fail-fast: stopped at {nb.stem}, which did not pass; scenes "
+              f"already running were let finish.")
+        print(f"  stage={r.get('stage')} error={str(r.get('error',''))[:200]}")
+        for line in str(r.get("tail") or "").splitlines()[-12:]:
+            print(f"    {line}")
+        return 1
+    return None
+
+
+def result_line(r) -> str:
+    """The verdict half of a scene's report line, for every stage."""
+    if r.get("stage") == "run":
+        return (f"{'ok ' if r['ok'] else 'FAIL'} frames={r['frames']}/{r['frames_wanted']} "
+                f"disp_mean={r['disp_mean']:.3e} moving={r['moving_frames']}/{r['steps']} "
+                f"{r['wall_s']}s"
+                + (f"  {format_shape(r['shape'])}" if "shape" in r else "")
+                + (f"  aborted: {r['abort_reason']}" if r.get("aborted") else ""))
+    if r.get("stage") == "refused":
+        return f"refused (by design, not a failure) {r.get('reason','')[:90]}"
+    if r.get("stage") == "run-nosim":
+        return (f"{'ok ' if r['ok'] else 'FAIL'} (no session; not a simulation) "
+                f"rc={r['rc']} {r['wall_s']}s")
+    return f"FAIL ({r.get('stage')}) {r.get('error', '')[:120]}"
+
+
 def main():
     # --python rebinds the interpreter for this run; run_one and the check below
     # read the module-level name, so it is replaced once, right after parsing.
@@ -1658,6 +1746,12 @@ def main():
                     help="stop at the first scene that does not pass, instead of "
                          "running the whole suite. A refusal by name is not a "
                          "failure and does not stop the run")
+    ap.add_argument("--jobs", type=int, default=1, metavar="N",
+                    help="run up to N scenes at once. Each scene is its own "
+                         "process tree, and the solver's busy check and kill are "
+                         "scoped to it. For a pass/fail sweep: the wall times in "
+                         "the report are then times under contention, so it "
+                         "cannot be combined with --repeat or --record-reference")
     ap.add_argument("--fast-check", action="store_true",
                     help="one frame per notebook, as warmup.py fast_check does: establishes that every example RUNS, not that it is right")
     ap.add_argument("--frames", type=int, default=0, metavar="N",
@@ -1717,6 +1811,12 @@ def main():
         sys.exit("--backend is required (it labels the report and keys a recorded reference)")
     if args.repeat < 1:
         sys.exit("--repeat must be at least 1")
+    if args.jobs < 1:
+        sys.exit("--jobs must be at least 1")
+    if args.jobs > 1 and (args.repeat > 1 or args.record_reference):
+        sys.exit("--jobs runs scenes under each other's contention, so it cannot "
+                 "measure a run-to-run envelope (--repeat) or record a reference "
+                 "(--record-reference); run those one scene at a time")
     VENV_PY = Path(args.python)
     if not VENV_PY.exists():
         sys.exit(f"no interpreter at {VENV_PY}")
@@ -1781,6 +1881,11 @@ def main():
     # the stem rather than merely holding the path.
     claimed: dict = {}
     results = []
+    if args.jobs > 1:
+        rc = run_side_by_side(todo, args, ref_scenes, claimed, results)
+        if rc is not None:
+            return rc
+        todo = []
     for i, nb in enumerate(todo, 1):
         runs = []
         for k in range(1, args.repeat + 1):
@@ -1808,19 +1913,7 @@ def main():
             runs.append(r)
             results.append(r)
 
-            if r.get("stage") == "run":
-                print(f"{'ok ' if r['ok'] else 'FAIL'} frames={r['frames']}/{r['frames_wanted']} "
-                      f"disp_mean={r['disp_mean']:.3e} moving={r['moving_frames']}/{r['steps']} "
-                      f"{r['wall_s']}s"
-                      + (f"  {format_shape(r['shape'])}" if "shape" in r else "")
-                      + (f"  aborted: {r['abort_reason']}" if r.get("aborted") else ""))
-            elif r.get("stage") == "refused":
-                print(f"refused (by design, not a failure) {r.get('reason','')[:90]}")
-            elif r.get("stage") == "run-nosim":
-                print(f"{'ok ' if r['ok'] else 'FAIL'} (no session; not a simulation) "
-                      f"rc={r['rc']} {r['wall_s']}s")
-            else:
-                print(f"FAIL ({r.get('stage')}) {r.get('error', '')[:120]}")
+            print(result_line(r))
             Path(args.out).write_text(json.dumps(results, indent=2))
 
             # --fail-fast stops at the first scene that did not pass, so a run

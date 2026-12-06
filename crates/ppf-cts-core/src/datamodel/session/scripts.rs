@@ -226,17 +226,17 @@ pub fn write_shell_command_script(
 
     let dest = session_path.join(platform.script_filename());
     if let Some(parent) = dest.parent() {
-        std::fs::create_dir_all(parent)?;
+        ppf_cts_disk::create_dir_all(parent)?;
     }
-    std::fs::write(&dest, body.as_bytes())?;
+    ppf_cts_disk::write(&dest, body.as_bytes())?;
 
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         if matches!(platform, Platform::Unix) {
-            let mut perm = std::fs::metadata(&dest)?.permissions();
+            let mut perm = ppf_cts_disk::metadata(&dest)?.permissions();
             perm.set_mode(0o755);
-            std::fs::set_permissions(&dest, perm)?;
+            ppf_cts_disk::set_permissions(&dest, perm)?;
         }
     }
     Ok(dest)

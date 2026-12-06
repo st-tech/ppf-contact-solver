@@ -51,7 +51,8 @@ result.setdefault("errors", [])
 result.setdefault("checks", {})
 LOCAL_PATH = "<<LOCAL_PATH>>"
 SERVER_PORT = <<SERVER_PORT>>
-FRAME_COUNT = 6
+# Frame Count's minimum is 10 (ui/state.py); a smaller value is raised to it.
+FRAME_COUNT = 10
 MISMATCH = "statistics frame object count does not match manifest"
 
 
@@ -84,13 +85,20 @@ try:
     def mismatches():
         return [line for line in captured if MISMATCH in line]
 
+    def last_frame_landed():
+        # The run has ended, so the frame the server reports is its last.
+        frames = dh.groups.get_addon_data(bpy.context.scene).state.convert_fetched_frames_to_list()
+        return dh.facade.engine.state.frame in frames
+
     def pump(seconds, applied_so_far=0):
         # Poll and apply the way the running addon does: the status poll
         # queues the newest frame and the FramePump modal applies it. The
-        # driver owns the main thread, so it stands in for the modal.
+        # driver owns the main thread, so it stands in for the modal. It
+        # stops once the run's last frame is applied, which a run whose
+        # frames are all rejected never reaches.
         deadline = time.time() + seconds
         applied = applied_so_far
-        while time.time() < deadline:
+        while time.time() < deadline and not last_frame_landed():
             dh.facade.engine.dispatch(dh.events.PollTick())
             dh.facade.tick()
             before = runner._anim_applied
@@ -120,7 +128,7 @@ try:
                 break
             time.sleep(0.05)
         # The last frame is fetched on the poll after the run ends, so keep
-        # pumping past completion.
+        # pumping until it is applied.
         return pump(tail, applied)
 
     def wait_for_cached_manifest(seconds=20.0):

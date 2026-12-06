@@ -152,7 +152,7 @@ value. Options:
 | Option           | Effect                                                          |
 | ---------------- | --------------------------------------------------------------- |
 | `--list`         | Print the scenario names the run would select, and exit.        |
-| `--shard I/N`    | Run every N-th scenario of the selection, starting at the I-th (0-based). |
+| `--shard I/N`    | Run the I-th (0-based) of N shares of the selection, split by recorded duration (`shard_weights.json`) so the shares take about equal time. |
 | `--parallel N`   | Worker pool size (default 1, sequential).                       |
 | `--repeat N`     | Run the scenario list N times (default 1).                      |
 | `--report PATH`  | Write the aggregated report to this path.                       |

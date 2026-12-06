@@ -259,14 +259,14 @@ Each bake button ends with a line in Blender's status bar:
 | **Bake Animation** (one object or all) | *Baked N frame(s) for M object(s)*. *Bake aborted* after **Abort**. |
 | **Bake Single Frame** (one object) | *Baked frame F as Frame 1 for 'Cloth'*. F is the **Starting Frame**, where the playhead ends up; the report says *Frame 1* whatever the **Starting Frame** is. *No animation data on 'Cloth'* when the object has no fetched animation, and *No object selected* or *Object 'Cloth' not found* when the group's list has no usable selection. |
 | **Bake Single Frame** (all) | *Baked single frame for N object(s)*. *UUID resolve failed for:* followed by the object names when an object cannot be matched to the add-on's record of it. |
-| Either **Bake Animation** | *No bakeable objects* when the bake finds no mesh or curve to queue: the selected object is gone or is neither a mesh nor a curve, or no active group holds one. *Another bake job is in progress* when a bake is already running. |
+| Either **Bake Animation** | *No bakeable objects* when the bake finds no mesh or curve to queue: the selected object is gone or is neither a mesh nor a curve, or no active group holds one. *Another bake job is in progress* when a bake is already running, and *Static-collider capture is in progress; wait for it to finish* (or the pin-capture counterpart) while a Capture Deformation job runs: the capture drives the frame and the collider's modifiers, which a bake would strip under it. |
 
 The per-group buttons are grayed out unless the selected object holds fetched
-animation, and every bake button is grayed out while a bake runs. So
-*No bakeable objects*, *No animation data on 'Cloth'*, *No object selected*
-and *Object 'Cloth' not found* come only from a script that calls a per-group
-operator directly, and *Another bake job is in progress* is a safeguard behind
-the grayed-out buttons.
+animation, and every bake button is grayed out while a bake or a Capture
+Deformation job runs. So *No bakeable objects*, *No animation data on
+'Cloth'*, *No object selected* and *Object 'Cloth' not found* come only from a
+script that calls a per-group operator directly, and the in-progress messages
+are a safeguard behind the grayed-out buttons.
 
 ## Bake Order and Static Groups
 
@@ -285,7 +285,9 @@ timelines.
 
 A Hair Curves object is left out of every bake. A bake of everything bakes
 the other objects and then warns *N Hair Curves object(s) were not baked and
-keep their solver cache:* followed by their names. **Bake Animation** or
+keep their solver cache:* followed by their names. When hair is all there
+is to bake, either bake of everything stops with *No bakeable objects*;
+**Bake Single Frame** then leaves the playhead where it was. **Bake Animation** or
 **Bake Single Frame** asked of one hair object stops with *'Fur' is a Hair
 Curves object and cannot be baked: Blender keeps no keyframes for hair
 points. Its animation stays on the solver cache.* See

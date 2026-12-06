@@ -16,20 +16,26 @@
 #   * Reconcile on reconnect: compare ``last_session_id`` with what
 #     the remote still has running.
 #
-# The manifest is advisory — the addon still works if it's missing
-# (lazily created on first save).  Its presence enables features that
-# would otherwise require speculative scanning.
+# A missing manifest is the modelled "none" (lazily created on first
+# save).  One that exists and cannot be read, parsed or written, or a
+# cache file whose header cannot be read, is a ManifestError naming the
+# file and the cause.
 
 from __future__ import annotations
 
 import hashlib
 import json
 import os
+import struct
 from dataclasses import asdict, dataclass, field
 from typing import Optional
 
 MANIFEST_FILENAME = ".manifest.json"
 MANIFEST_SCHEMA_VERSION = 1
+
+
+class ManifestError(RuntimeError):
+    """A manifest, or a file it inventories, that cannot be read or written."""
 
 
 @dataclass
@@ -61,17 +67,25 @@ class ProjectManifest:
 
     @classmethod
     def from_dict(cls, data: dict) -> "ProjectManifest":
-        entries = [
-            PC2Entry(**e) if isinstance(e, dict) else e
-            for e in data.get("pc2_entries", [])
-        ]
-        return cls(
-            schema_version=int(data.get("schema_version", 0)),
-            addon_version=str(data.get("addon_version", "")),
-            last_session_id=str(data.get("last_session_id", "")),
-            last_write_utc=float(data.get("last_write_utc", 0.0)),
-            pc2_entries=entries,
-        )
+        """Every field is required: a record that lacks one or holds the
+        wrong type raises ManifestError."""
+        if not isinstance(data, dict):
+            raise ManifestError(
+                f"a manifest is a JSON object, not {type(data).__name__}"
+            )
+        try:
+            entries = [PC2Entry(**e) for e in data["pc2_entries"]]
+            return cls(
+                schema_version=int(data["schema_version"]),
+                addon_version=str(data["addon_version"]),
+                last_session_id=str(data["last_session_id"]),
+                last_write_utc=float(data["last_write_utc"]),
+                pc2_entries=entries,
+            )
+        except (KeyError, TypeError, ValueError) as e:
+            raise ManifestError(
+                f"a manifest field is missing or malformed: {e!r}"
+            ) from e
 
 
 def manifest_path_for(blend_path: str) -> Optional[str]:
@@ -85,22 +99,28 @@ def manifest_path_for(blend_path: str) -> Optional[str]:
 
 
 def load_manifest(blend_path: str) -> Optional[ProjectManifest]:
-    """Read the manifest next to *blend_path*.  Returns None when
-    absent or corrupt (silent fallback — manifest is advisory)."""
+    """Read the manifest next to *blend_path*.  Returns None when there is
+    none (an unsaved scene, or no manifest written yet); a manifest that
+    exists and cannot be read or parsed raises ManifestError."""
     path = manifest_path_for(blend_path)
-    if not path or not os.path.exists(path):
+    if not path:
         return None
     try:
         with open(path, "r", encoding="utf-8") as f:
             data = json.load(f)
-        return ProjectManifest.from_dict(data)
-    except (OSError, ValueError, TypeError):
+    except FileNotFoundError:
         return None
+    except (OSError, ValueError) as e:
+        raise ManifestError(f"cannot read the manifest {path}: {e}") from e
+    try:
+        return ProjectManifest.from_dict(data)
+    except ManifestError as e:
+        raise ManifestError(f"the manifest {path}: {e}") from e
 
 
 def save_manifest(blend_path: str, manifest: ProjectManifest) -> None:
-    """Atomically write the manifest next to *blend_path*.  Silent
-    no-op when the scene isn't saved yet."""
+    """Atomically write the manifest next to *blend_path*.  No-op when the
+    scene isn't saved yet; a failed write raises ManifestError."""
     import tempfile
     import time
 
@@ -109,25 +129,26 @@ def save_manifest(blend_path: str, manifest: ProjectManifest) -> None:
         return
     manifest.last_write_utc = time.time()
     payload = json.dumps(manifest.to_dict(), indent=2, sort_keys=True)
-    # Temp-file + rename for atomicity — a partial write would leave
-    # the old manifest intact and be ignored.
+    # Temp-file + rename for atomicity — a partial write leaves the old
+    # manifest intact.
     dir_ = os.path.dirname(path) or "."
-    fd, tmp = tempfile.mkstemp(dir=dir_, prefix=".manifest.", suffix=".tmp")
+    try:
+        fd, tmp = tempfile.mkstemp(dir=dir_, prefix=".manifest.", suffix=".tmp")
+    except OSError as e:
+        raise ManifestError(f"cannot write the manifest {path}: {e}") from e
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(payload)
         os.replace(tmp, path)
-    except OSError:
+    except OSError as e:
         if os.path.exists(tmp):
-            try:
-                os.unlink(tmp)
-            except OSError:
-                pass
+            os.unlink(tmp)
+        raise ManifestError(f"cannot write the manifest {path}: {e}") from e
 
 
 def sha256_file(path: str, chunk_size: int = 65536) -> str:
-    """Compute the sha256 of a file.  Returns empty string on error
-    (file missing, permission denied)."""
+    """Compute the sha256 of a file.  A file that cannot be read raises
+    ManifestError."""
     try:
         h = hashlib.sha256()
         with open(path, "rb") as f:
@@ -137,8 +158,8 @@ def sha256_file(path: str, chunk_size: int = 65536) -> str:
                     break
                 h.update(buf)
         return h.hexdigest()
-    except OSError:
-        return ""
+    except OSError as e:
+        raise ManifestError(f"cannot read {path}: {e}") from e
 
 
 def build_pc2_inventory(pc2_dir: str, active_uuids: set[str]) -> list[PC2Entry]:
@@ -171,12 +192,9 @@ def build_pc2_inventory(pc2_dir: str, active_uuids: set[str]) -> list[PC2Entry]:
         uuid_match = owner if owner in active_uuids else ""
         try:
             frame_count = int(read_pc2_frame_count(full))
-        except (OSError, ValueError, TypeError):
-            frame_count = 0
-        try:
             size_bytes = os.path.getsize(full)
-        except OSError:
-            size_bytes = 0
+        except (OSError, ValueError, TypeError, struct.error) as e:
+            raise ManifestError(f"cannot read the PC2 header of {full}: {e}") from e
         entries.append(PC2Entry(
             object_uuid=uuid_match,
             filename=name,
@@ -201,13 +219,10 @@ def find_orphan_pc2(manifest: Optional[ProjectManifest], active_uuids: set[str])
 def _collect_active_uuids() -> set[str]:
     """Union of every UUID referenced by an active group's assigned_objects."""
     import bpy  # pyright: ignore
-    try:
-        from ..models.groups import (
-            has_addon_data,
-            iterate_active_object_groups,
-        )
-    except Exception:
-        return set()
+    from ..models.groups import (
+        has_addon_data,
+        iterate_active_object_groups,
+    )
     uuids: set[str] = set()
     for scene in bpy.data.scenes:
         if not has_addon_data(scene):
@@ -220,19 +235,22 @@ def _collect_active_uuids() -> set[str]:
 
 
 def _current_addon_version() -> str:
-    """Addon version as a dotted string (e.g. '1.0.0'), or '' on failure.
+    """Addon version as a dotted string (e.g. '1.0.0').
 
     Reads the manifest TOML at the addon root, which is the source of
-    truth for the addon version under Blender 5+.
+    truth for the addon version under Blender 5+.  A file that cannot be
+    read, or that holds no version, raises ManifestError.
     """
+    import tomllib  # Python 3.11+, ships with Blender 5
+    from pathlib import Path
+    manifest_path = Path(__file__).resolve().parent.parent / "blender_manifest.toml"
     try:
-        import tomllib  # Python 3.11+, ships with Blender 5
-        from pathlib import Path
-        manifest_path = Path(__file__).resolve().parent.parent / "blender_manifest.toml"
         with manifest_path.open("rb") as f:
-            return str(tomllib.load(f).get("version", ""))
-    except Exception:
-        return ""
+            return str(tomllib.load(f)["version"])
+    except (OSError, tomllib.TOMLDecodeError, KeyError) as e:
+        raise ManifestError(
+            f"cannot read the addon version from {manifest_path}: {e!r}"
+        ) from e
 
 
 def write_manifest_now() -> Optional[ProjectManifest]:
@@ -252,12 +270,8 @@ def write_manifest_now() -> Optional[ProjectManifest]:
     active_uuids = _collect_active_uuids()
     entries = build_pc2_inventory(pc2_dir, active_uuids)
 
-    sid = ""
-    try:
-        from .facade import communicator
-        sid = communicator.session_id or communicator.last_saved_session_id() or ""
-    except Exception:
-        pass
+    from .facade import communicator
+    sid = communicator.session_id or communicator.last_saved_session_id() or ""
 
     manifest = ProjectManifest(
         schema_version=MANIFEST_SCHEMA_VERSION,
@@ -272,13 +286,10 @@ def write_manifest_now() -> Optional[ProjectManifest]:
 def reconcile_on_load() -> None:
     """Called from load_post.  Logs orphan-PC2 and version drift info.
 
-    Never raises — manifest is advisory, not load-blocking.
+    A manifest that cannot be read raises ManifestError.
     """
     import bpy  # pyright: ignore
-    try:
-        from ..models.console import console
-    except Exception:
-        return
+    from ..models.console import console
 
     blend_path = bpy.data.filepath
     if not blend_path:

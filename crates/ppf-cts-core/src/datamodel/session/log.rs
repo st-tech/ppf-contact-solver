@@ -20,6 +20,7 @@
 //     `solver_failed_short_message`, `solver_failed_to_start_message`:
 //     the residual readers / formatters from `FixedSession.start`.
 
+use ppf_cts_disk::PathExt as _;
 use std::path::{Path, PathBuf};
 
 /// Read the file at `path`, return all lines (without trailing
@@ -28,7 +29,7 @@ use std::path::{Path, PathBuf};
 /// file (Python's `lines[-0:]` is `lines[0:]`, which we mirror).
 /// Missing file → empty Vec.
 pub fn read_log_tail(path: &Path, n_lines: Option<usize>) -> Vec<String> {
-    let raw = match std::fs::read_to_string(path) {
+    let raw = match ppf_cts_disk::read_to_string(path) {
         Ok(s) => s,
         Err(_) => return Vec::new(),
     };
@@ -45,7 +46,7 @@ pub fn read_log_tail(path: &Path, n_lines: Option<usize>) -> Vec<String> {
 /// line is `"X Y"` separated by a single space; lines that don't
 /// parse are skipped (looser than raising, easier on partial writes).
 pub fn read_log_numbers(path: &Path) -> Vec<(f64, f64)> {
-    let raw = match std::fs::read_to_string(path) {
+    let raw = match ppf_cts_disk::read_to_string(path) {
         Ok(s) => s,
         Err(_) => return Vec::new(),
     };
@@ -331,7 +332,7 @@ pub fn average_summary_from_disk(
     data_dir: &Path,
     log_filenames: &[(&str, &str)],
 ) -> Vec<(String, String)> {
-    if !data_dir.is_dir() {
+    if !data_dir.disk_is_dir() {
         return Vec::new();
     }
     let (tpf, tps, nc, ns, pi, ms, ma, pl, ta, dc, ls, toi) =
@@ -392,7 +393,7 @@ pub(super) fn read_log_numbers_squashed(path: &Path) -> Vec<(f64, f64, bool, boo
 /// trailing newlines (Python's `f.readlines()` semantics). Missing
 /// file returns an empty Vec.
 pub fn read_lines_with_newlines(path: &Path) -> Vec<String> {
-    let raw = match std::fs::read_to_string(path) {
+    let raw = match ppf_cts_disk::read_to_string(path) {
         Ok(s) => s,
         Err(_) => return Vec::new(),
     };

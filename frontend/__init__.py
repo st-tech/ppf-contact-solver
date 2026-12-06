@@ -32,7 +32,11 @@ import os as _os
 import subprocess as _subprocess
 import sys as _sys
 
-from . import _backends_
+from . import _backends_, _disk_
+
+# A packaged distribution writes only inside its own folder; the guard holds
+# that for everything this interpreter does from here on (frontend/_disk_.py).
+_disk_.install_guard()
 
 _FRONTEND_TREE_ROOT = _os.path.abspath(_os.path.join(_os.path.dirname(__file__), ".."))
 
@@ -103,7 +107,7 @@ def _find_cdylib():
     for target in _load_dirs():
         for profile in ("release", "debug"):
             cand = _os.path.join(target, profile, name)
-            if _os.path.isfile(cand):
+            if _disk_.isfile(cand):
                 return cand
     return None
 
@@ -118,7 +122,7 @@ def backend_of(target_dir=None, profile="release"):
     for target in [target_dir] if target_dir else _target_dirs():
         marker = _os.path.join(target, profile, ".ppf-backend")
         try:
-            with open(marker) as handle:
+            with _disk_.open(marker) as handle:
                 found = handle.read().strip()
             if found:
                 return found
@@ -301,10 +305,10 @@ def _probe_directory(directory):
     """Ask the solver in *directory* ``--probe``, remembering its answer."""
     solver = _solver_path(directory)
     try:
-        status = _os.stat(solver)
+        status = _disk_.stat(solver)
     except OSError as error:
         raise RuntimeError(f"there is no solver at {solver}: {error}") from error
-    key = (_os.path.realpath(solver), status.st_size, status.st_mtime_ns)
+    key = (_disk_.realpath(solver), status.st_size, status.st_mtime_ns)
     if key in _PROBES:
         return _PROBES[key]
     env = dict(_os.environ)
@@ -586,7 +590,7 @@ def _register_windows_dll_directories():
     if _sys.platform != "win32" or _DLL_DIRECTORY_HANDLES:
         return
     runtime = _os.path.join(_FRONTEND_TREE_ROOT, "bin")
-    if _os.path.isdir(runtime):
+    if _disk_.isdir(runtime):
         _DLL_DIRECTORY_HANDLES.append(_os.add_dll_directory(runtime))
 
 
@@ -640,6 +644,12 @@ def _load_rust():
 # tree root would also wrongly reject a distribution bundle, where bundle.bat
 # copies a dll built in the source tree into ``dist/target/release/``.
 _rust = _load_rust()  # noqa: N816
+
+# A packaged distribution writes only inside its own folder. This runs before
+# any module below imports a library that picks a location of its own.
+from ._utils_ import apply_tree_env as _apply_tree_env  # noqa: E402
+
+_apply_tree_env()
 
 __all__ = [
     "App",

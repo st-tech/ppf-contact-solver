@@ -16,15 +16,18 @@
 /// A crash reconstructed from disk when the server has no in-memory record
 /// of it, which is every reconnect after a restart.
 ///
-/// It carries the same two values a live crash carries, produced by the same
-/// renderer, so a reconnected report reads identically to the one the user
-/// saw when the run failed.
+/// It carries the values a live crash carries, produced by the same renderer
+/// and read from the same records, so a reconnected report reads identically
+/// to the one the user saw when the run failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReconciledCrash {
     /// Stable snake_case cause name (`CrashKind::tag`).
     pub kind_tag: String,
     /// The full rendered report, including the log tails.
     pub rendered: String,
+    /// The intersection records the run left beside its crash
+    /// (`intersection_records.json`), opaque like `SolverCrashed`'s.
+    pub violations: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -51,6 +54,15 @@ pub enum Event {
         /// the status still reads "Failed (Resumable)" and the panel still
         /// names the cause.
         crash: Option<ReconciledCrash>,
+        /// The launch id of the record `crash` is rebuilt from; empty when
+        /// there is no crash.
+        run_id: String,
+        /// That record's start frame; `None` when there is no crash or the
+        /// record does not say.
+        run_start_frame: Option<i32>,
+        /// The run that record's run resumed from
+        /// (`RunStatus::parent_launch_id`); empty when there is no crash.
+        run_parent_id: String,
         upload_id: String,
         data_hash: String,
         param_hash: String,
@@ -83,8 +95,14 @@ pub enum Event {
 
     /// Client requested simulation resume. `from_frame` is `None` to
     /// resume from the latest checkpoint (the historical behavior), or
-    /// `Some(n)` to resume from frame `n`.
-    ResumeRequested { from_frame: Option<i32> },
+    /// `Some(n)` to resume from frame `n`. `latest_saved` is the latest
+    /// checkpoint's frame on disk when the request was read (-1: none; a
+    /// checkpoint at frame 0 is one), the frame a resume without
+    /// `from_frame` resumes from.
+    ResumeRequested {
+        from_frame: Option<i32>,
+        latest_saved: i32,
+    },
 
     /// Client requested solver termination.
     TerminateRequested,
@@ -95,9 +113,15 @@ pub enum Event {
     /// Client requested project data deletion.
     DeleteRequested,
 
+    /// Client asked to end the solvers that are not the selected project's:
+    /// a run left behind by an earlier session, or one started outside the
+    /// server. The selected project's own run is not touched.
+    KillOtherSolversRequested,
+
     /// A `data.pickle` / `param.pickle` write completed. Fresh
-    /// `upload_id` is stamped onto the state so any in-flight builds
-    /// from other clients know their target was replaced.
+    /// `upload_id` is stamped onto the state, and any build state is reset:
+    /// the server refuses an upload while a build runs, so a landed upload
+    /// always replaces what the next build will read.
     UploadLanded {
         upload_id: String,
         data_hash: String,
@@ -108,7 +132,10 @@ pub enum Event {
 
     // ---- Build task events ----
     /// Build thread reports a progress update.
-    BuildProgress { progress: f64, info: String },
+    BuildProgress {
+        progress: f64,
+        info: String,
+    },
 
     /// Build worker forwards the per-build static metadata it learned
     /// from `param.pickle` (currently `frames`). Dispatched once per
@@ -122,9 +149,13 @@ pub enum Event {
     BuildCompleted { exemptions: Vec<String> },
 
     /// Build task encountered an error. `violations` is opaque.
+    /// `exiting_run`: the build was refused because the solver of a run that
+    /// has ended still holds the project's output while it exits
+    /// (`ppf_cts_formats::status::EXITING_RUN_REFUSAL`).
     BuildFailed {
         error: String,
         violations: Vec<String>,
+        exiting_run: bool,
     },
 
     /// Build task was cancelled cooperatively (via the
@@ -136,7 +167,16 @@ pub enum Event {
 
     // ---- Solver monitor events ----
     /// Monitor detected a new frame in the output directory.
-    SolverFrameUpdated { frame: i32 },
+    SolverFrameUpdated {
+        frame: i32,
+        /// The launch id of the record the frame was read from.
+        run_id: String,
+        /// That record's start frame (`RunStatus::start_frame`).
+        run_start_frame: Option<i32>,
+        /// The run that record's run resumed from
+        /// (`RunStatus::parent_launch_id`).
+        run_parent_id: String,
+    },
 
     /// Monitor observed `<output>/initialize_finish.txt`, the file the
     /// solver writes immediately after its in-process `initialize()`
@@ -144,6 +184,17 @@ pub enum Event {
     /// status text leaves "Initializing" before the first frame's
     /// advance completes.
     SolverInitialized,
+
+    /// The executor finished `DoLaunchSolver`: the previous run's files are
+    /// scrubbed and the solver is spawned. Before it the session's status
+    /// record is still the previous run's, so the monitor reads nothing
+    /// from it.
+    SolverLaunched,
+
+    /// Monitor read the first status record of this launch: the solver
+    /// program has loaded and is setting the scene up (its `initialize()`).
+    /// Before it, a launch is still loading the program.
+    SolverLoaded,
 
     /// Monitor detected the solver subprocess exited cleanly.
     SolverFinished { resumable: bool },
@@ -167,12 +218,17 @@ pub enum Event {
     /// the same project root). Promotes `solver` to `Running` so the
     /// rest of the monitor loop drives frame / finish / crash
     /// transitions normally; without this the addon's status panel
-    /// would stay frozen at "Ready to Run" for the duration of an
-    /// externally-launched simulation. `has_data_on_disk` reflects
+    /// would stay frozen at "Ready to Run", or at the crash before it, for
+    /// the duration of an externally-launched simulation. `has_data_on_disk` reflects
     /// whether `data.pickle` + `param.pickle` exist under the project
-    /// root: when true, `data` and `build` are advanced to mirror what
-    /// the running solver implies.
-    ExternalSolverAdopted { has_data_on_disk: bool },
+    /// root: when true, `data` is advanced to mirror what the running
+    /// solver implies. `has_app_on_disk` reflects whether the build marker
+    /// (`app_state.pickle`) is there, which says the session on disk was
+    /// built from that payload: only then is `build` advanced too.
+    ExternalSolverAdopted {
+        has_data_on_disk: bool,
+        has_app_on_disk: bool,
+    },
 
     // ---- Generic error ----
     /// A generic error from any subsystem.

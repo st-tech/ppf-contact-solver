@@ -3,6 +3,7 @@
 // Review: Ryoichi Ando (ryoichi.ando@zozo.com)
 // License: Apache v2.0
 
+use ppf_cts_disk::PathExt as _;
 use super::builder::{convert_prop, dedup_param, make_collision_mesh, SandParams};
 use super::data::*;
 use super::{CVec, MeshSet, ParamSet, ProgramArgs, Props, SimArgs, SimMesh};
@@ -14,7 +15,6 @@ use na::{
 };
 use serde::Deserialize;
 use std::collections::HashMap;
-use std::fs::{self, File};
 use std::io::{self, BufRead, Read, Write};
 use toml::Value;
 
@@ -553,6 +553,155 @@ impl DynParamValue {
 
 type DynParamTable = Vec<(String, Vec<(f64, DynParamValue)>)>;
 
+/// The settings the host loop's clock and frame counter are built from.
+///
+/// `Backend::run` steps until `floor(time * fps)` reaches `frames`, and each
+/// step moves `time` by `(dt * playback) / playback` (`driver::step`, STEP
+/// C3, and the empty-scene path beside it), cut short only by the step's own
+/// time of impact. A setting under which that can never happen does not fail:
+/// the loop runs forever, writing nothing, or stalls on every step. So each
+/// one is refused at load by `check_clock_settings`, naming the value.
+#[derive(Clone, Copy, Debug)]
+struct ClockSettings {
+    /// The step size the first step takes: `param.toml`'s `dt`, already
+    /// narrowed under one frame by `builder::clamp_substep_dt`.
+    dt: f32,
+    playback: f32,
+    fps: f64,
+    frames: i32,
+    target_toi: f32,
+    min_newton_steps: u32,
+    max_newton_steps: u32,
+}
+
+impl ClockSettings {
+    fn of(args: &SimArgs) -> Self {
+        Self {
+            dt: crate::builder::clamp_substep_dt(args.dt, args.fps),
+            playback: args.playback,
+            fps: args.fps,
+            frames: args.frames,
+            target_toi: args.target_toi,
+            min_newton_steps: args.min_newton_steps,
+            max_newton_steps: args.max_newton_steps,
+        }
+    }
+}
+
+/// Refuse a setting under which the host loop can never end, or every step
+/// stalls, before anything is built.
+///
+/// * `fps` must be positive and finite: the frame index is
+///   `floor(time * fps)`, which stays 0 for a rate of 0 or NaN whatever the
+///   time.
+/// * `frames` must not be negative.
+/// * `playback`, set and at every keyframe, must be positive and finite as the
+///   `f32` the step reads: a step at playback 0 moves the clock by `0 / 0`,
+///   which is NaN, and an infinite one the same.
+/// * An animated `dt` must survive the narrowing to `f32`; its range is
+///   `check_step_size`'s, at load already.
+/// * The smallest full step the clock can take, the smallest step size at the
+///   smallest playback computed as the step computes it, must be at least one
+///   unit in the last place of the time the last frame needs. Below that the
+///   addition rounds back to the time it started from and the clock stops
+///   short of the last frame; a step size so small that it rounds to zero, or
+///   a frame rate so large that `1 / fps` does, is the extreme of the same
+///   case. Interpolation keeps every animated value between its keyframes, so
+///   the keyframes and the set value bound what a step can see.
+/// * `target-toi` must be at most 1: a step ends its Newton loop only once its
+///   accumulated time of impact, which never exceeds 1, reaches it, so a larger
+///   or NaN target never ends one (an unbounded loop hangs, a bounded one
+///   stalls on every step).
+/// * With `max-newton-steps` bounding the loop, iteration `k` runs only while
+///   `k < max-newton-steps` and may end the step only once
+///   `k >= min-newton-steps`, counting from 1, so a bound of 1, or a lower
+///   bound that is not below it, stalls every step.
+///
+fn check_clock_settings(clock: &ClockSettings, dyn_args: &DynParamTable) -> Result<(), String> {
+    let fps = clock.fps;
+    if !(fps.is_finite() && fps > 0.0) {
+        return Err(format!(
+            "fps = {fps} cannot advance the frame counter: the frame rate must be a positive, \
+             finite number of frames per second"
+        ));
+    }
+    if clock.frames < 0 {
+        return Err(format!(
+            "frames = {} is negative: the frame count must be 0 or more",
+            clock.frames
+        ));
+    }
+    let scalars = |key: &str| -> Vec<(f64, f64)> {
+        dyn_args
+            .iter()
+            .filter(|(title, _)| title == key)
+            .flat_map(|(_, entries)| entries.iter())
+            .filter_map(|(time, value)| match value {
+                DynParamValue::Scalar(v) => Some((*time, *v)),
+                DynParamValue::Vec3(_) => None,
+            })
+            .collect()
+    };
+    let playable = |playback: f32| playback.is_finite() && playback > 0.0;
+    if !playable(clock.playback) {
+        return Err(format!(
+            "playback = {} cannot advance the clock: the playback speed must be a positive, \
+             finite number",
+            clock.playback
+        ));
+    }
+    let mut playbacks = vec![clock.playback];
+    for (time, value) in scalars("playback") {
+        let playback = value as f32;
+        if !playable(playback) {
+            return Err(format!(
+                "dynamic parameter 'playback' at t = {time}: {value} cannot advance the clock: \
+                 the playback speed must be a positive, finite number"
+            ));
+        }
+        playbacks.push(playback);
+    }
+    let mut steps = vec![clock.dt];
+    for (time, value) in scalars("dt") {
+        let dt = value as f32;
+        if dt.is_nan() || dt <= 0.0 {
+            return Err(format!(
+                "dynamic parameter 'dt' at t = {time}: {value:e} is below the smallest step \
+                 size the solver can represent"
+            ));
+        }
+        steps.push(dt);
+    }
+    let dt = steps.iter().copied().fold(f32::INFINITY, f32::min);
+    let playback = playbacks.iter().copied().fold(f32::INFINITY, f32::min);
+    let advance = f64::from((dt * playback) / playback);
+    let end = (f64::from(clock.frames) + 1.0) / fps;
+    let ulp = f64::from_bits(end.to_bits() + 1) - end;
+    if advance.is_nan() || ulp.is_nan() || advance < ulp {
+        return Err(format!(
+            "a step of {dt:e} s at playback {playback:e} and {fps:e} fps cannot advance the \
+             clock to frame {}: the step is below what the time {end:e} s can resolve",
+            clock.frames
+        ));
+    }
+    if clock.target_toi.is_nan() || clock.target_toi > 1.0 {
+        return Err(format!(
+            "target-toi = {} can never be reached: a step's accumulated time of impact is at \
+             most 1, so the target must be 1 or less",
+            clock.target_toi
+        ));
+    }
+    let (min, max) = (clock.min_newton_steps, clock.max_newton_steps);
+    if max > 0 && (max < 2 || min >= max) {
+        return Err(format!(
+            "max-newton-steps = {max} with min-newton-steps = {min} stalls every step: a step \
+             may end only at an iteration counted from 1 that is at least min-newton-steps and \
+             below max-newton-steps (0 removes the bound)"
+        ));
+    }
+    Ok(())
+}
+
 /// Reject a world-space coordinate that cannot be represented as a position.
 ///
 /// Every externally supplied position reaches the solver through `scale_mat` or
@@ -599,7 +748,7 @@ fn read_mat_from_file<T, const C: usize>(path: &str) -> MatReadResult<T, C>
 where
     T: Pod + std::cmp::PartialEq + std::fmt::Debug,
 {
-    let mut file = File::open(path)?;
+    let mut file = ppf_cts_disk::File::open(path)?;
     let mut buff = Vec::new();
     file.read_to_end(&mut buff)?;
     let width = std::mem::size_of::<T>();
@@ -663,7 +812,7 @@ where
     let width = std::mem::size_of::<T>();
     assert!(width > 0, "read_vec on a zero-sized element type");
     let mut buff = Vec::new();
-    let mut file = File::open(path)?;
+    let mut file = ppf_cts_disk::File::open(path)?;
     file.read_to_end(&mut buff)?;
     if buff.len() % width != 0 {
         return Err(io::Error::new(
@@ -780,7 +929,7 @@ fn read_param_anim(
     Vec<(String, Vec<Vec<f32>>)>,
 ) {
     let dir = format!("{session_path}/bin/param_anim");
-    if !std::path::Path::new(&dir).exists() {
+    if !std::path::Path::new(&dir).disk_exists() {
         return (Vec::new(), Vec::new(), Vec::new());
     }
     let times_path = format!("{dir}/times.bin");
@@ -797,7 +946,7 @@ fn read_param_anim(
 
     let mut tri_keys = Vec::new();
     let mut tet_keys = Vec::new();
-    for entry in fs::read_dir(&dir).expect("Failed to read param_anim directory") {
+    for entry in ppf_cts_disk::read_dir(&dir).expect("Failed to read param_anim directory") {
         let path = entry.expect("Failed to read entry").path();
         let Some(file_name) = path.file_name().and_then(|n| n.to_str()) else {
             continue;
@@ -886,7 +1035,7 @@ fn read_pdrd_restitution_anim(
     n_bodies: usize,
 ) -> Vec<Vec<f32>> {
     let path = format!("{session_path}/bin/param_anim/{PDRD_RESTITUTION_ANIM_FILE}");
-    if !std::path::Path::new(&path).exists() {
+    if !std::path::Path::new(&path).disk_exists() {
         return Vec::new();
     }
     assert!(
@@ -947,7 +1096,7 @@ fn read_dyn_param(path: &str) -> io::Result<DynParamTable> {
     let mut result = Vec::new();
     let mut curr_entry_name = String::new();
     let mut curr_entry = Vec::new();
-    let file = File::open(path)?;
+    let file = ppf_cts_disk::File::open(path)?;
     let reader = io::BufReader::new(file);
     for line in reader.lines() {
         let line = line?;
@@ -994,10 +1143,10 @@ fn read_dyn_param(path: &str) -> io::Result<DynParamTable> {
 
 impl Scene {
     pub fn new(args: &ProgramArgs) -> Self {
-        assert!(std::path::Path::new(&args.path).exists());
+        assert!(std::path::Path::new(&args.path).disk_exists());
 
         let toml_path = format!("{}/info.toml", args.path);
-        let content = fs::read_to_string(toml_path).expect("Failed to read the TOML file");
+        let content = ppf_cts_disk::read_to_string(toml_path).expect("Failed to read the TOML file");
         let parsed: Value = content.parse::<Value>().expect("Failed to parse TOML");
         let read_usize = |count: &Value, key: &str| {
             count
@@ -1090,7 +1239,7 @@ impl Scene {
         let ws = {
             let p = format!("{}/param.toml", args.path);
             let c: Config =
-                toml::from_str(&fs::read_to_string(&p).expect("Failed to read param.toml"))
+                toml::from_str(&ppf_cts_disk::read_to_string(&p).expect("Failed to read param.toml"))
                     .expect("Failed to parse param.toml");
             c.param.world_scaling as f64
         };
@@ -1123,7 +1272,7 @@ impl Scene {
         // device projector stays idempotent within float32 roundoff.
         let translation_lock_path = format!("{}/bin/translation_lock.bin", args.path);
         let translation_lock = decode_optional_lock_axes(
-            if std::path::Path::new(&translation_lock_path).exists() {
+            if std::path::Path::new(&translation_lock_path).disk_exists() {
                 Some(
                     read_vec::<f32>(&translation_lock_path)
                         .expect("Failed to read translation_lock.bin"),
@@ -1139,7 +1288,7 @@ impl Scene {
         // before the feature retain an all-disabled table.
         let rotation_lock_path = format!("{}/bin/rotation_lock.bin", args.path);
         let rotation_lock = decode_optional_lock_axes(
-            if std::path::Path::new(&rotation_lock_path).exists() {
+            if std::path::Path::new(&rotation_lock_path).disk_exists() {
                 Some(
                     read_vec::<f32>(&rotation_lock_path).expect("Failed to read rotation_lock.bin"),
                 )
@@ -1153,7 +1302,7 @@ impl Scene {
         // preserves allow-only behavior whenever a rotation axis is enabled.
         let rotation_lock_mode_path = format!("{}/bin/rotation_lock_mode.bin", args.path);
         let rotation_lock_mode = decode_optional_rotation_lock_modes(
-            if std::path::Path::new(&rotation_lock_mode_path).exists() {
+            if std::path::Path::new(&rotation_lock_mode_path).disk_exists() {
                 Some(
                     read_vec::<u32>(&rotation_lock_mode_path)
                         .expect("Failed to read rotation_lock_mode.bin"),
@@ -1167,7 +1316,7 @@ impl Scene {
         // The lock-group map, optional: without it every displacement group locks alone.
         let lock_group_path = format!("{}/bin/lock_group.bin", args.path);
         let lock_group = decode_optional_lock_group(
-            if std::path::Path::new(&lock_group_path).exists() {
+            if std::path::Path::new(&lock_group_path).disk_exists() {
                 Some(read_vec::<u32>(&lock_group_path).expect("Failed to read lock_group.bin"))
             } else {
                 None
@@ -1181,7 +1330,7 @@ impl Scene {
         // whose translation locks are all single-axis.
         let translation_lock_mode_path = format!("{}/bin/translation_lock_mode.bin", args.path);
         let translation_lock_mode = decode_optional_translation_lock_modes(
-            if std::path::Path::new(&translation_lock_mode_path).exists() {
+            if std::path::Path::new(&translation_lock_mode_path).disk_exists() {
                 Some(
                     read_vec::<u32>(&translation_lock_mode_path)
                         .expect("Failed to read translation_lock_mode.bin"),
@@ -1220,8 +1369,9 @@ impl Scene {
             .get("has_rest_vert")
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
-        // Time-varying rest shape (the captured pull-pin deformation). Optional
-        // and absent on legacy payloads, so the flag read must not panic.
+        // Time-varying rest shape (a pin tracking its captured deformation, or
+        // an animated rest shape). Optional and absent on legacy payloads, so
+        // the flag read must not panic.
         let has_rest_vert_anim = count
             .get("has_rest_vert_anim")
             .and_then(|v| v.as_bool())
@@ -1344,7 +1494,7 @@ impl Scene {
         // namespace, and intentionally optional for older sessions. An empty
         // mask reads as "no colliders".
         let collider_vert_path = format!("{}/bin/collider_vert.bin", args.path);
-        let collider_vert_mask = if std::path::Path::new(&collider_vert_path).exists() {
+        let collider_vert_mask = if std::path::Path::new(&collider_vert_path).disk_exists() {
             let m = read_vec::<u8>(&collider_vert_path).expect("Failed to read collider_vert");
             assert_eq!(m.len(), n_vert, "collider_vert size mismatch");
             m
@@ -1359,7 +1509,7 @@ impl Scene {
         // runs; a scene that actually asks for an allowance is caught in
         // `builder::build`, which refuses an allowance it cannot evaluate.
         let object_vert_path = format!("{}/bin/object_vert.bin", args.path);
-        let object_vert_index = if std::path::Path::new(&object_vert_path).exists() {
+        let object_vert_index = if std::path::Path::new(&object_vert_path).disk_exists() {
             let m = read_vec::<u32>(&object_vert_path).expect("Failed to read object_vert");
             assert_eq!(m.len(), n_vert, "object_vert size mismatch");
             m
@@ -1369,7 +1519,7 @@ impl Scene {
         // Written only when some object asks for the inter-group allowance,
         // the one thing that reads it. Absent, every vertex is in one group.
         let group_vert_path = format!("{}/bin/group_vert.bin", args.path);
-        let group_vert_index = if std::path::Path::new(&group_vert_path).exists() {
+        let group_vert_index = if std::path::Path::new(&group_vert_path).disk_exists() {
             let m = read_vec::<u32>(&group_vert_path).expect("Failed to read group_vert");
             assert_eq!(m.len(), n_vert, "group_vert size mismatch");
             m
@@ -1380,7 +1530,7 @@ impl Scene {
         // something. Every index is checked against the two pools here, where
         // the file can still be named, rather than trusted into a device table.
         let start_link_path = format!("{}/bin/start_link.bin", args.path);
-        let start_link = if std::path::Path::new(&start_link_path).exists() {
+        let start_link = if std::path::Path::new(&start_link_path).disk_exists() {
             let m = read_vec::<u32>(&start_link_path).expect("Failed to read start_link");
             assert!(
                 m.len() % 2 == 0,
@@ -1401,7 +1551,7 @@ impl Scene {
         // Written only when some object actually asks for an allowance, so
         // absent is the common case and reads as "nothing is allowed".
         let intersect_policy_path = format!("{}/bin/intersect_policy.bin", args.path);
-        let intersect_policy = if std::path::Path::new(&intersect_policy_path).exists() {
+        let intersect_policy = if std::path::Path::new(&intersect_policy_path).disk_exists() {
             let m =
                 read_vec::<u8>(&intersect_policy_path).expect("Failed to read intersect_policy");
             assert_eq!(m.len(), n_vert, "intersect_policy size mismatch");
@@ -1409,7 +1559,7 @@ impl Scene {
         } else {
             Vec::new()
         };
-        let uv_mat = if std::path::Path::new(&uv_path).exists() {
+        let uv_mat = if std::path::Path::new(&uv_path).disk_exists() {
             let data = read_vec::<f32>(&uv_path).expect("Failed to read uv");
             assert_eq!(data.len(), shell_count * 6, "UV data length mismatch");
             let mat = (0..shell_count)
@@ -1462,9 +1612,10 @@ impl Scene {
                 read_mat_from_file::<usize, 6>(&stitch_ind_path)
                     .expect("Failed to read stitch_ind"),
                 read_mat_from_file::<f32, 6>(&stitch_w_path).expect("Failed to read stitch_w"),
-                // Per-stitch stiffness (M,). Legacy scenes built before
-                // per-object stitch stiffness lack this file; default to 1.0.
-                read_vec::<f32>(&stitch_stiffness_path).unwrap_or_else(|_| vec![1.0f32; n_stitch]),
+                // Per-stitch stiffness (M,), written with every stitch by the
+                // frontend; a scene without it is refused, not given 1.0.
+                read_vec::<f32>(&stitch_stiffness_path)
+                    .unwrap_or_else(|e| panic!("Failed to read stitch_stiffness: {e}")),
             )
         } else {
             (
@@ -1577,7 +1728,7 @@ impl Scene {
             // only for partially-pinned pull holders; probed by file
             // existence so older payloads (scalar `pull` only) keep working.
             let pullw_path = format!("{}/bin/{section}-pullw-{i}.bin", args.path);
-            let pull_weights = std::path::Path::new(&pullw_path).exists().then(|| {
+            let pull_weights = std::path::Path::new(&pullw_path).disk_exists().then(|| {
                 let v = read_vec::<f32>(&pullw_path).expect("Failed to read pin pull weights");
                 assert_eq!(
                     v.len(),
@@ -2006,7 +2157,7 @@ impl Scene {
         };
 
         let args_path = format!("{}/param.toml", args.path);
-        let file_content = fs::read_to_string(args_path).unwrap();
+        let file_content = ppf_cts_disk::read_to_string(args_path).unwrap();
         let config: Config = toml::from_str(&file_content).unwrap();
         // THE STEP-SIZE LIMIT, refused here rather than stepped past
         // (`ppf_cts_core::datamodel::params::MAX_STEP_SIZE` says why).
@@ -2017,6 +2168,11 @@ impl Scene {
         }
 
         let dyn_args = Self::load_dyn_param(&args.path);
+        // THE CLOCK AND THE FRAME COUNTER MUST BE ABLE TO MOVE, refused here
+        // rather than looped on (`check_clock_settings` says which and why).
+        if let Err(refusal) = check_clock_settings(&ClockSettings::of(&config.param), &dyn_args) {
+            panic!("{refusal}");
+        }
 
         let param_dir = format!("{}/bin/param", args.path);
         // Animated material schedules live beside the static params, one file
@@ -2037,10 +2193,10 @@ impl Scene {
         let mut static_param = Vec::new();
         let mut sand_param = Vec::new();
 
-        for entry in fs::read_dir(&param_dir).expect("Failed to read param directory") {
+        for entry in ppf_cts_disk::read_dir(&param_dir).expect("Failed to read param directory") {
             let entry = entry.expect("Failed to read entry");
             let path = entry.path();
-            if path.is_file() {
+            if path.disk_is_file() {
                 let file_name = path.file_name().unwrap().to_str().unwrap();
 
                 // SAND params are scalar (len 1), not per-element, so they are
@@ -2094,7 +2250,7 @@ impl Scene {
         // Optional PDRD inputs. Absent files are equivalent to "no
         // PDRD bodies in this scene" and the solver falls through.
         let pdrd_body_path = format!("{}/bin/pdrd_body.bin", args.path);
-        let pdrd_body_rows = if std::path::Path::new(&pdrd_body_path).exists() {
+        let pdrd_body_rows = if std::path::Path::new(&pdrd_body_path).disk_exists() {
             let mut raw = read_vec::<f32>(&pdrd_body_path).expect("Failed to read pdrd_body.bin");
             // Row layout: PDRD_BODY_ROW_LEN floats per body (vertex_start,
             // vertex_count, volume, centroid[3], rest_gram_inv[9],
@@ -2158,7 +2314,7 @@ impl Scene {
             Vec::new()
         };
         let pdrd_vert_index_path = format!("{}/bin/pdrd_vert_index.bin", args.path);
-        let pdrd_vert_index = if std::path::Path::new(&pdrd_vert_index_path).exists() {
+        let pdrd_vert_index = if std::path::Path::new(&pdrd_vert_index_path).disk_exists() {
             let v =
                 read_vec::<u32>(&pdrd_vert_index_path).expect("Failed to read pdrd_vert_index.bin");
             assert_eq!(v.len(), n_vert, "pdrd_vert_index size mismatch");
@@ -2167,13 +2323,13 @@ impl Scene {
             vec![0u32; n_vert]
         };
         let pdrd_vert_list_path = format!("{}/bin/pdrd_vert_list.bin", args.path);
-        let pdrd_vert_list = if std::path::Path::new(&pdrd_vert_list_path).exists() {
+        let pdrd_vert_list = if std::path::Path::new(&pdrd_vert_list_path).disk_exists() {
             read_vec::<u32>(&pdrd_vert_list_path).expect("Failed to read pdrd_vert_list.bin")
         } else {
             Vec::new()
         };
         let pdrd_rest_centered_path = format!("{}/bin/pdrd_rest_centered.bin", args.path);
-        let pdrd_rest_centered = if std::path::Path::new(&pdrd_rest_centered_path).exists() {
+        let pdrd_rest_centered = if std::path::Path::new(&pdrd_rest_centered_path).disk_exists() {
             let mut v = read_vec::<f32>(&pdrd_rest_centered_path)
                 .expect("Failed to read pdrd_rest_centered.bin");
             assert_eq!(
@@ -2199,7 +2355,7 @@ impl Scene {
         };
 
         let cosserat_edge_path = format!("{}/bin/cosserat_edge.bin", args.path);
-        let cosserat_edge = if std::path::Path::new(&cosserat_edge_path).exists() {
+        let cosserat_edge = if std::path::Path::new(&cosserat_edge_path).disk_exists() {
             let v = read_vec::<u8>(&cosserat_edge_path).expect("Failed to read cosserat_edge.bin");
             assert_eq!(
                 v.len(),
@@ -2213,7 +2369,7 @@ impl Scene {
             vec![0; n_rod]
         };
         let cosserat_tilt_path = format!("{}/bin/cosserat_tilt.bin", args.path);
-        let cosserat_tilt = if std::path::Path::new(&cosserat_tilt_path).exists() {
+        let cosserat_tilt = if std::path::Path::new(&cosserat_tilt_path).disk_exists() {
             let v = read_vec::<f32>(&cosserat_tilt_path).expect("Failed to read cosserat_tilt.bin");
             assert_eq!(
                 v.len(),
@@ -2303,7 +2459,7 @@ impl Scene {
     ) {
         // Write the summary next to param.toml in the session directory
         let summary_path = format!("{}/param_summary.txt", args.path);
-        let mut file = match File::create(&summary_path) {
+        let mut file = match ppf_cts_disk::File::create(&summary_path) {
             Ok(f) => f,
             Err(e) => {
                 eprintln!("Failed to create parameter summary file: {e}");
@@ -2849,6 +3005,8 @@ impl Scene {
                 let mut bend_damping = None;
                 let mut bend_warp = None;
                 let mut bend_weft = None;
+                let mut skin_young_mod = None;
+                let mut skin_poiss_rat = None;
                 for (name, value) in tri_param {
                     if name == "contact-gap" {
                         ghat = Some(as_value(value, i, name));
@@ -2892,6 +3050,10 @@ impl Scene {
                         bend_warp = Some(as_value(value, i, name));
                     } else if name == "bend-weft" {
                         bend_weft = Some(as_value(value, i, name));
+                    } else if name == "skin-young-mod" {
+                        skin_young_mod = Some(as_value(value, i, name));
+                    } else if name == "skin-poiss-rat" {
+                        skin_poiss_rat = Some(as_value(value, i, name));
                     } else {
                         panic!("Unknown face parameter: {name}");
                     }
@@ -2958,15 +3120,42 @@ impl Scene {
                 // The rod loop already refuses one; the face loop is where a
                 // spatial map can deliver it per element.
                 assert_ge!(strainlimit, 0.0, "Strain limit must be non-negative");
+                // A SOLID's surface triangle follows the shell prefix. Its
+                // own membrane is its SKIN: none unless `skin-young-mod` is
+                // positive, and then the membrane energy a Shell of that
+                // (unnormalized) Young's modulus would carry, `area *
+                // psi(skin-young-mod)`. The membrane body scales its energy by
+                // the face's `mass`, which on a solid face is the solid's
+                // volumetric density times the area, so the skin's moduli are
+                // divided by that density to leave the area alone. The solid's
+                // own `young-mod` is the interior's, which its tetrahedra
+                // carry; a surface face never took it, and no pressure either.
+                let solid_face = i >= mesh.mesh.mesh.shell_face_count;
+                let skin_young_mod = skin_young_mod.unwrap_or(0.0);
+                let skin_poiss_rat = skin_poiss_rat.unwrap_or(0.35);
+                assert_ge!(skin_young_mod, 0.0, "Skin Young's modulus must be non-negative");
                 let (mu, lambda) = if model == Model::Pdrd {
                     // PDRD faces contribute no elastic energy; the
                     // face elastic body (`energy/face_force.kernel.cpp`)
                     // gates on `mu > 0.0f`, so zero here is the natural
                     // skip-everything path.
                     (0.0f32, 0.0f32)
+                } else if solid_face {
+                    if skin_young_mod > 0.0 {
+                        assert_gt!(skin_poiss_rat, 0.0, "Skin Poisson's ratio must be positive");
+                        assert_lt!(
+                            skin_poiss_rat,
+                            0.5,
+                            "Skin Poisson's ratio must be less than 0.5"
+                        );
+                        convert_prop(skin_young_mod / density, skin_poiss_rat)
+                    } else {
+                        (0.0f32, 0.0f32)
+                    }
                 } else {
                     convert_prop(young_mod, poiss_rat)
                 };
+                let pressure = if solid_face { 0.0 } else { pressure };
                 // PDRD bodies use VOLUMETRIC mass (ρ·V) distributed
                 // over per-body vertices in the PDRD builder pass.
                 // Zero out the per-face contribution here so the
@@ -3726,7 +3915,7 @@ impl Scene {
     /// the session has none.
     fn load_dyn_param(session: &str) -> DynParamTable {
         let dyn_args_path = format!("{session}/dyn_param.txt");
-        let dyn_args = if std::path::Path::new(&dyn_args_path).exists() {
+        let dyn_args = if std::path::Path::new(&dyn_args_path).disk_exists() {
             read_dyn_param(&dyn_args_path).unwrap()
         } else {
             Vec::new()
@@ -3788,6 +3977,9 @@ impl Scene {
              collision windows are installed once at initialize and cannot be \
              changed mid-run"
         );
+        if let Err(refusal) = check_clock_settings(&ClockSettings::of(&self.args), &fresh) {
+            panic!("a held run's updated dyn_param.txt: {refusal}");
+        }
         self.dyn_args = fresh;
     }
 
@@ -4492,5 +4684,146 @@ mod lock_axis_tests {
         );
         // one entry per displacement group
         assert!(std::panic::catch_unwind(|| decode_optional_lock_group(Some(vec![0]), 2, "lock_group.bin")).is_err());
+    }
+}
+
+#[cfg(test)]
+mod clock_settings_tests {
+    use super::*;
+
+    /// `param.toml`'s defaults, which run.
+    fn defaults() -> ClockSettings {
+        ClockSettings {
+            dt: 1e-3,
+            playback: 1.0,
+            fps: 60.0,
+            frames: 300,
+            target_toi: 0.25,
+            min_newton_steps: 0,
+            max_newton_steps: 2048,
+        }
+    }
+
+    fn schedule(key: &str, values: &[f64]) -> DynParamTable {
+        let entries = values
+            .iter()
+            .enumerate()
+            .map(|(i, &v)| (i as f64 * 0.1, DynParamValue::Scalar(v)))
+            .collect();
+        vec![(key.to_string(), entries)]
+    }
+
+    fn refusal(clock: ClockSettings, dyn_args: &DynParamTable) -> String {
+        check_clock_settings(&clock, dyn_args).expect_err("the settings were accepted")
+    }
+
+    #[test]
+    fn settings_that_advance_are_accepted() {
+        check_clock_settings(&defaults(), &Vec::new()).unwrap();
+        for clock in [
+            ClockSettings { frames: 0, ..defaults() },
+            ClockSettings { playback: 0.5, ..defaults() },
+            ClockSettings { target_toi: 1.0, ..defaults() },
+            ClockSettings { min_newton_steps: 0, max_newton_steps: 2, ..defaults() },
+            ClockSettings { min_newton_steps: 7, max_newton_steps: 8, ..defaults() },
+            ClockSettings { min_newton_steps: 4096, max_newton_steps: 0, ..defaults() },
+        ] {
+            check_clock_settings(&clock, &Vec::new()).unwrap();
+        }
+        check_clock_settings(&defaults(), &schedule("playback", &[1.0, 0.25, 4.0])).unwrap();
+        check_clock_settings(&defaults(), &schedule("dt", &[1e-3, 1e-4])).unwrap();
+    }
+
+    #[test]
+    fn a_frame_rate_that_cannot_advance_the_frame_is_refused() {
+        for fps in [0.0, -60.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let message = refusal(ClockSettings { fps, ..defaults() }, &Vec::new());
+            assert!(message.starts_with(&format!("fps = {fps} ")), "{message}");
+        }
+    }
+
+    #[test]
+    fn a_negative_frame_count_is_refused() {
+        let message = refusal(ClockSettings { frames: -1, ..defaults() }, &Vec::new());
+        assert!(message.starts_with("frames = -1 "), "{message}");
+    }
+
+    #[test]
+    fn a_playback_that_cannot_advance_the_clock_is_refused() {
+        for playback in [0.0f32, -1.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let message = refusal(ClockSettings { playback, ..defaults() }, &Vec::new());
+            assert!(message.starts_with(&format!("playback = {playback} ")), "{message}");
+        }
+    }
+
+    #[test]
+    fn an_animated_playback_that_cannot_advance_the_clock_is_refused() {
+        // 1e300 is finite as a keyframe and infinite as the f32 the step reads.
+        for value in [0.0, -1.0, f64::NAN, f64::INFINITY, 1e300] {
+            let message = refusal(defaults(), &schedule("playback", &[1.0, value]));
+            assert!(
+                message.starts_with("dynamic parameter 'playback' at t = 0.1: "),
+                "{message}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_animated_step_size_that_narrows_to_zero_is_refused() {
+        let message = refusal(defaults(), &schedule("dt", &[1e-3, 1e-50]));
+        assert!(message.starts_with("dynamic parameter 'dt' at t = 0.1: "), "{message}");
+    }
+
+    #[test]
+    fn a_step_the_clock_cannot_resolve_is_refused() {
+        // A subnormal playback: the step's `dt * playback` rounds to zero.
+        let message = refusal(ClockSettings { playback: 1e-44, ..defaults() }, &Vec::new());
+        assert!(message.starts_with("a step of "), "{message}");
+        // A frame rate past f32's range: `1 / fps` narrows the step to zero.
+        let message = refusal(ClockSettings { dt: 0.0, fps: 1e300, ..defaults() }, &Vec::new());
+        assert!(message.starts_with("a step of "), "{message}");
+        // A step size the time of the last frame absorbs: 5 s resolves to
+        // 8.9e-16 s, so a step of 4e-16 s leaves it where it was.
+        let clock = ClockSettings { dt: 4e-16, fps: 1.0, frames: 4, ..defaults() };
+        assert_eq!(5.0 + f64::from(4e-16f32), 5.0);
+        let message = refusal(clock, &Vec::new());
+        assert!(message.starts_with("a step of "), "{message}");
+        let clock = ClockSettings { dt: 1e-15, fps: 1.0, frames: 4, ..defaults() };
+        check_clock_settings(&clock, &Vec::new()).unwrap();
+        // A frame rate so small the last frame's time is not finite.
+        let message = refusal(ClockSettings { fps: 1e-320, ..defaults() }, &Vec::new());
+        assert!(message.starts_with("a step of "), "{message}");
+        // The smallest keyframe at the smallest playback decides.
+        let message = refusal(
+            ClockSettings { fps: 1.0, frames: 4, ..defaults() },
+            &schedule("dt", &[1e-3, 4e-16]),
+        );
+        assert!(message.starts_with("a step of "), "{message}");
+    }
+
+    #[test]
+    fn a_target_toi_no_step_reaches_is_refused() {
+        for target_toi in [1.5f32, f32::NAN, f32::INFINITY] {
+            let message = refusal(ClockSettings { target_toi, ..defaults() }, &Vec::new());
+            assert!(message.starts_with(&format!("target-toi = {target_toi} ")), "{message}");
+        }
+    }
+
+    #[test]
+    fn a_newton_bound_that_stalls_every_step_is_refused() {
+        for (min, max) in [(0, 1), (8, 8), (9, 8), (4096, 2048)] {
+            let clock =
+                ClockSettings { min_newton_steps: min, max_newton_steps: max, ..defaults() };
+            let message = refusal(clock, &Vec::new());
+            assert!(message.starts_with(&format!("max-newton-steps = {max} ")), "{message}");
+        }
+    }
+
+    /// The clamp `ClockSettings::of` reads the step size through is the one
+    /// `builder::make_param` hands the first step.
+    #[test]
+    fn the_checked_step_is_the_first_steps() {
+        assert_eq!(crate::builder::clamp_substep_dt(1e-3, 60.0), 1e-3);
+        assert_eq!(crate::builder::clamp_substep_dt(0.02, 1e300), 0.0);
     }
 }

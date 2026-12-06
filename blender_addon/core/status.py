@@ -96,7 +96,9 @@ class RemoteStatus(Enum):
     SAVING_IN_PROGRESS = "Saving In Progress..."
     READY = "Ready to Run"
     RESUMABLE = "Resumable"
+    LOADING_SOLVER = "Loading Solver..."
     STARTING_SOLVER = "Initializing..."
+    SERVER_BUSY_ELSEWHERE = "Server Busy with Another Project"
     SIMULATION_FAILED = "Simulation Failed"
     ERROR = "Error"
     ABORTING = "Aborting..."
@@ -111,6 +113,7 @@ class RemoteStatus(Enum):
             RemoteStatus.DATA_RECEIVING,
             RemoteStatus.FETCHING,
             RemoteStatus.APPLYING_DOWNLOADED_ANIM,
+            RemoteStatus.LOADING_SOLVER,
             RemoteStatus.STARTING_SOLVER,
         }
 
@@ -138,6 +141,7 @@ class RemoteStatus(Enum):
             RemoteStatus.WAITING_FOR_DATA: "LINKED",
             RemoteStatus.BUILDING: "SETTINGS",
             RemoteStatus.SIMULATION_IN_PROGRESS: "PLAY",
+            RemoteStatus.SERVER_BUSY_ELSEWHERE: "TIME",
             RemoteStatus.DATA_SENDING: "EXPORT",
             RemoteStatus.DATA_RECEIVING: "IMPORT",
             RemoteStatus.SIMULATION_FAILED: "ERROR",
@@ -183,9 +187,6 @@ class CommunicatorInfo:
     response: dict = field(default_factory=dict)
     progress: float = 0.0
     traffic: str = ""
-    def clear_traffic(self):
-        self.traffic = ""
-        self.progress = 0.0
 
 
 @dataclass

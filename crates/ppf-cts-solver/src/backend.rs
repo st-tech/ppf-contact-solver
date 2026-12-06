@@ -3,6 +3,7 @@
 // Review: Ryoichi Ando (ryoichi.ando@zozo.com)
 // License: Apache v2.0
 
+use ppf_cts_disk::PathExt as _;
 use super::cvec::CVec;
 use super::data::{
     Constraint, EdgeParam, FaceParam, HingeParam, IntersectionRecord, Mat2x2f, Mat3x3f,
@@ -17,7 +18,6 @@ use na::{Matrix2x3, Matrix3xX};
 use ppf_cts_formats::status::{crash_kind_from_step, Outcome, Phase};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::Path;
 use std::time::Instant;
@@ -79,20 +79,23 @@ type RestShapeKeyframe = (f64, Vec<Mat2x2f>, Vec<Mat3x3f>, Vec<u8>, Vec<u8>);
 /// (OR of the masks), so a element collapsing between two samples is dropped
 /// for the whole interval (its interpolated inv_rest is unused while excluded).
 /// Object index -> the user's name for it, from the session's statistics input.
-/// Empty when the session carries none, and the report then says "object N".
+/// Empty when the session carries none, and the report then says "object N". A
+/// record that is there but cannot be read or decoded stops the run with the
+/// cause.
 fn object_names(input_dir: &str) -> std::collections::HashMap<u32, String> {
     let path = std::path::Path::new(input_dir).join(ppf_cts_formats::files::STATISTICS_INPUT);
-    std::fs::read(path)
-        .ok()
-        .and_then(|bytes| ppf_cts_formats::statistics::decode_statistics_input(&bytes).ok())
-        .map(|input| {
-            input
-                .objects
-                .into_iter()
-                .map(|object| (object.object_index, object.object_name))
-                .collect()
-        })
-        .unwrap_or_default()
+    if !path.disk_exists() {
+        return std::collections::HashMap::new();
+    }
+    let bytes = ppf_cts_disk::read(&path)
+        .unwrap_or_else(|err| panic!("cannot read {}: {err}", path.display()));
+    let input = ppf_cts_formats::statistics::decode_statistics_input(&bytes)
+        .unwrap_or_else(|err| panic!("cannot decode {}: {err}", path.display()));
+    input
+        .objects
+        .into_iter()
+        .map(|object| (object.object_index, object.object_name))
+        .collect()
 }
 
 fn interp_rest_shape(keyframes: &[RestShapeKeyframe], time: f64) -> RestShapeUpdate {
@@ -211,21 +214,25 @@ fn interp_bend_rest(schedule: &BendRestSchedule, time: f64) -> Vec<f32> {
 enum RestShapeWriter {
     /// A keyframed shrink (`builder::ShrinkRest`).
     Shrink,
-    /// A pin tracking its captured deformation (`rest_vert_schedule`).
-    TrackedCapture,
+    /// The streamed rest shape (`rest_vert_schedule`): a pin tracking its
+    /// captured deformation, or an object whose rest shape is animated.
+    Streamed,
 }
 
 impl RestShapeWriter {
     fn describe(self) -> &'static str {
         match self {
             Self::Shrink => "keyframes a shrink",
-            Self::TrackedCapture => "streams a pin's tracked rest shape",
+            Self::Streamed => {
+                "streams a rest shape (a pin tracking its capture, or an object \
+                 whose rest shape is animated)"
+            }
         }
     }
     fn undo(self) -> &'static str {
         match self {
             Self::Shrink => "stop keyframing the shrink",
-            Self::TrackedCapture => "stop tracking the rest shape",
+            Self::Streamed => "stop streaming the rest shape",
         }
     }
 }
@@ -641,7 +648,7 @@ impl Backend {
         // time, this aggregates however many solver steps were needed
         // to cross the frame boundary.
         /*== push "time_per_frame" ==*/
-        let mut time_per_frame = OpenOptions::new()
+        let mut time_per_frame = ppf_cts_disk::OpenOptions::new()
             .create(true)
             .append(true)
             .open(format!("{}/data/time_per_frame.out", program_args.output).as_str())
@@ -654,7 +661,7 @@ impl Backend {
         // simulation time each output frame corresponds to, which is
         // useful when the playback rate varies over time.
         /*== push "frame_to_time" ==*/
-        let mut frame_to_time = OpenOptions::new()
+        let mut frame_to_time = ppf_cts_disk::OpenOptions::new()
             .create(true)
             .append(true)
             .open(format!("{}/data/frame_to_time.out", program_args.output).as_str())
@@ -677,7 +684,7 @@ impl Backend {
             program_args.output,
             ppf_cts_formats::files::vert_filename(frame)
         );
-        let file = OpenOptions::new()
+        let file = ppf_cts_disk::OpenOptions::new()
             .write(true)
             .create(true)
             .truncate(true)
@@ -918,7 +925,7 @@ impl Backend {
             program_args.output,
             ppf_cts_formats::files::vert_filename(frame)
         );
-        std::fs::rename(&path, &final_path).unwrap();
+        ppf_cts_disk::rename(&path, &final_path).unwrap();
         super::remove_old_files(
             &program_args.output,
             ppf_cts_formats::files::VERT_PREFIX,
@@ -948,8 +955,8 @@ impl Backend {
                 ppf_cts_formats::files::display_pin_filename(frame)
             );
             let tmp_path = format!("{final_path}.tmp");
-            std::fs::write(&tmp_path, &bytes).unwrap();
-            std::fs::rename(&tmp_path, &final_path).unwrap();
+            ppf_cts_disk::write(&tmp_path, &bytes).unwrap();
+            ppf_cts_disk::rename(&tmp_path, &final_path).unwrap();
             super::remove_old_files(
                 &program_args.output,
                 ppf_cts_formats::files::DISPLAY_PIN_PREFIX,
@@ -994,11 +1001,11 @@ impl Backend {
         // like everything else here, but plasticity creeps them on the device
         // as the run proceeds. That is why they are ALSO written per frame,
         // and only for the kernels the scene enables. See `plastic_state`.
-        if !std::path::Path::new(&path_dataset).exists() {
+        if !std::path::Path::new(&path_dataset).disk_exists() {
             info!("saving dataset to {path_dataset}");
             super::save(dataset, path_dataset.as_str());
         }
-        if !std::path::Path::new(&path_mesh).exists() {
+        if !std::path::Path::new(&path_mesh).disk_exists() {
             info!("saving meshset to {path_mesh}");
             super::save(&self.mesh, path_mesh.as_str());
         }
@@ -1009,8 +1016,8 @@ impl Backend {
         // the per-frame files themselves: they are pruned, so their absence
         // cannot distinguish "never written" from "deleted".
         let path_layout = format!("{}/{}", program_args.output, files::CHECKPOINT_LAYOUT);
-        if !std::path::Path::new(&path_layout).exists() {
-            std::fs::write(&path_layout, files::CHECKPOINT_LAYOUT_NOTE)
+        if !std::path::Path::new(&path_layout).disk_exists() {
+            ppf_cts_disk::write(&path_layout, files::CHECKPOINT_LAYOUT_NOTE)
                 .unwrap_or_else(|err| panic!("failed to write {path_layout}: {err}"));
         }
         // Before the state, deliberately. A checkpoint is resumable once its
@@ -1166,14 +1173,14 @@ impl Backend {
         let frame = self.state.curr_frame;
         let held_path = output.join(files::HELD);
         let save_path = output.join(files::SAVE_AND_QUIT);
-        std::fs::write(&held_path, format!("{frame}\n")).unwrap_or_else(|err| {
+        ppf_cts_disk::write(&held_path, format!("{frame}\n")).unwrap_or_else(|err| {
             panic!("cannot write {}: {err}", held_path.display())
         });
         info!("held at frame {frame}");
         let started = std::time::Instant::now();
         loop {
             std::thread::sleep(std::time::Duration::from_millis(20));
-            if save_path.exists() {
+            if save_path.disk_exists() {
                 break;
             }
             match read_hold(&program_args.output) {
@@ -1188,14 +1195,14 @@ impl Backend {
                              quitting so the hold does not keep the device",
                             started.elapsed().as_secs_f64()
                         );
-                        std::fs::write(&save_path, b"").unwrap();
+                        ppf_cts_disk::write(&save_path, b"").unwrap();
                         break;
                     }
                 }
             }
         }
         let updated = output.join(files::INPUTS_UPDATED);
-        if updated.exists() && !save_path.exists() {
+        if updated.disk_exists() && !save_path.disk_exists() {
             scene.reload_dyn_param(&program_args.path);
             match crate::force_field::load(&program_args.path, dataset.vertex.curr.size as usize) {
                 Ok(Some(field)) => {
@@ -1211,11 +1218,17 @@ impl Backend {
                 }
                 Err(message) => panic!("force field: {message}"),
             }
-            std::fs::remove_file(&updated).unwrap_or_else(|err| {
+            ppf_cts_disk::remove_file(&updated).unwrap_or_else(|err| {
                 panic!("cannot remove {}: {err}", updated.display())
             });
         }
-        let _ = std::fs::remove_file(&held_path);
+        // Gone already is the state asked for; a file that stays would read as
+        // a hold still in force.
+        match ppf_cts_disk::remove_file(&held_path) {
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => panic!("cannot remove {}: {err}", held_path.display()),
+        }
         info!("released from frame {frame}");
     }
 
@@ -1231,11 +1244,11 @@ impl Backend {
             .join(ppf_cts_formats::files::INITIALIZE_FINISH);
         let finished_path = std::path::Path::new(program_args.output.as_str())
             .join(ppf_cts_formats::files::FINISHED);
-        if finished_path.exists() {
-            std::fs::remove_file(finished_path.clone()).unwrap();
+        if finished_path.disk_exists() {
+            ppf_cts_disk::remove_file(finished_path.clone()).unwrap();
         }
-        if initialize_finish_path.exists() {
-            std::fs::remove_file(initialize_finish_path.clone()).unwrap();
+        if initialize_finish_path.disk_exists() {
+            ppf_cts_disk::remove_file(initialize_finish_path.clone()).unwrap();
         }
         let mut timeline_statistics = crate::statistics::TimelineStatistics::load(
             &program_args.path,
@@ -1397,14 +1410,14 @@ impl Backend {
         let mut material_keyframes: Option<Vec<MaterialKeyframe>> = None;
         let rest_shape_keyframes: Vec<RestShapeKeyframe> = match scene.rest_shape_schedule() {
             Some((times, frames)) => {
-                // The streamed capture replaces EVERY element's inverse rest
-                // matrix, not only the tracked object's, so plasticity on any
+                // The streamed rest shape replaces EVERY element's inverse rest
+                // matrix, not only the driven object's, so plasticity on any
                 // tetrahedron would be erased; the faces are checked once the
                 // material keyframes exist (`check_rest_writer_face_conflicts`).
                 check_tet_plasticity(
                     dataset.prop.tet.as_slice(),
                     dataset.param_arrays.tet.as_slice(),
-                    RestShapeWriter::TrackedCapture,
+                    RestShapeWriter::Streamed,
                 );
                 let face_props = dataset.prop.face.as_slice();
                 let tet_props = dataset.prop.tet.as_slice();
@@ -1438,17 +1451,18 @@ impl Backend {
         // A keyframed shrink rebuilds the inverse rest matrices every step from
         // that step's factors (see `builder::ShrinkRest`). It replaces every
         // element's inverse rest matrix, which is why the two other writers of
-        // those matrices are refused beside it: a pin tracking its captured
-        // deformation streams them too, and plasticity commits its creep into
-        // them, so either would be overwritten every step.
+        // those matrices are refused beside it: the streamed rest shape (a pin
+        // tracking its captured deformation, or an animated rest shape) writes
+        // them too, and plasticity commits its creep into them, so either
+        // would be overwritten every step.
         let shrink_rest: Option<super::builder::ShrinkRest> =
             scene.has_shrink_animation().then(|| {
                 assert!(
                     !scene.has_rest_shape_schedule(),
-                    "a keyframed shrink cannot be combined with a pin that tracks \
-                     its captured deformation as the rest shape: both rewrite the \
-                     rest shape every step. Stop keyframing the shrink or stop \
-                     tracking the rest shape."
+                    "a keyframed shrink cannot be combined with a streamed rest \
+                     shape (a pin tracking its captured deformation, or an \
+                     animated rest shape): both rewrite the rest shape every step. \
+                     Stop keyframing the shrink or stop streaming the rest shape."
                 );
                 check_tet_plasticity(
                     dataset.prop.tet.as_slice(),
@@ -1456,7 +1470,12 @@ impl Backend {
                     RestShapeWriter::Shrink,
                 );
                 let rest_v = self.mesh.rest_vertex.as_ref().unwrap_or(&self.mesh.vertex);
-                super::builder::ShrinkRest::new(rest_v, &self.mesh)
+                let n_membrane = super::builder::membrane_face_count(
+                    &self.mesh,
+                    dataset.prop.face.as_slice(),
+                    dataset.param_arrays.face.as_slice(),
+                );
+                super::builder::ShrinkRest::new(rest_v, &self.mesh, n_membrane)
             });
         // An animated bending rest shape (a shape-key mix that changes over
         // time): each keyframe's hinge rest angles, measured with the exact
@@ -1526,7 +1545,7 @@ impl Backend {
             // to gate the *upcoming* step instead.
             let save_and_quit_path =
                 std::path::Path::new(program_args.output.as_str()).join("save_and_quit");
-            if save_and_quit_path.exists() {
+            if save_and_quit_path.disk_exists() {
                 info!("save_and_quit file found, saving state...");
                 crate::status_writer::progress(
                     Phase::Saving,
@@ -1534,7 +1553,7 @@ impl Backend {
                     self.state.time,
                 );
                 self.save_state(program_args, sim_args, &dataset);
-                std::fs::remove_file(save_and_quit_path).unwrap_or_else(|err| {
+                ppf_cts_disk::remove_file(save_and_quit_path).unwrap_or_else(|err| {
                     println!("Failed to delete 'save_and_quit' file: {err}");
                 });
                 crate::status_writer::terminal(Outcome::SavedAndQuit);
@@ -1599,7 +1618,7 @@ impl Backend {
                 // invalidate, on the face tables the solve will stream.
                 for (active, writer) in [
                     (shrink_rest.is_some(), RestShapeWriter::Shrink),
-                    (!rest_shape_keyframes.is_empty(), RestShapeWriter::TrackedCapture),
+                    (!rest_shape_keyframes.is_empty(), RestShapeWriter::Streamed),
                 ] {
                     if active {
                         check_rest_writer_face_conflicts(
@@ -1833,18 +1852,15 @@ impl Backend {
                     detail.push_str(". ");
                     detail.push_str(&crate::driver::pinch::describe(&pinch, &name));
                 }
-                // The terminal record is the crash report proper, and it is
-                // stamped FIRST so nothing written afterward can cost it. It is
-                // durable (tmp + fsync + rename) and first-writer-wins, so once
-                // it lands the panic hook sees a terminal outcome present and
-                // skips its Crashed{Panic}: a later failure while writing the
-                // diagnostics can no longer downgrade a precise sub-kind to a
-                // generic panic.
-                crate::status_writer::terminal_crash(kind, detail.clone());
-
-                // The diagnostics are written after the terminal record, so a
-                // failure while writing them cannot cost the crash report
-                // itself.
+                // THE INTERSECTION RECORDS GO FIRST, the terminal record after
+                // them. The server reads the records once, as it reads the
+                // Crashed outcome, so a crash stamped first is reported in
+                // the moment before the records land without them, and the
+                // markers never reach the panel. Writing them cannot cost the
+                // crash report: the records are a copy of a host buffer, and a
+                // failure to write them is logged rather than panicked on, so
+                // the panic hook has nothing to stamp ahead of the sub-kind.
+                //
                 let records = fetch_records();
                 write_intersection_records(
                     &program_args.output,
@@ -1855,6 +1871,11 @@ impl Backend {
                         1.0
                     },
                 );
+                // The terminal record is the crash report proper. It is
+                // durable (tmp + fsync + rename) and first-writer-wins, so once
+                // it lands the panic below sees a terminal outcome present and
+                // skips its Crashed{Panic}.
+                crate::status_writer::terminal_crash(kind, detail.clone());
                 panic!("failed to advance");
             }
             // Step start/end times bracket this advance. `t_prev` is the time
@@ -1956,7 +1977,7 @@ impl GpuClockProbe {
                         // correlating slow steps with thermal or power-related
                         // clock throttling on the device.
                         /*== push "clock" ==*/
-                        let mut clock_log = OpenOptions::new()
+                        let mut clock_log = ppf_cts_disk::OpenOptions::new()
                             .create(true)
                             .append(true)
                             .open(format!("{output}/data/clock.out").as_str())
@@ -1998,7 +2019,11 @@ impl Drop for GpuClockProbe {
 /// and got a run that ignored it would lose exactly the frames it wanted.
 fn read_hold(output: &str) -> Option<(i32, std::time::Duration)> {
     let path = std::path::Path::new(output).join(ppf_cts_formats::files::HOLD_AT_FRAME);
-    let text = std::fs::read_to_string(&path).ok()?;
+    let text = match ppf_cts_disk::read_to_string(&path) {
+        Ok(text) => text,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(err) => panic!("cannot read {}: {err}", path.display()),
+    };
     let mut words = text.split_whitespace();
     let frame = words.next().and_then(|w| w.parse::<i32>().ok());
     let timeout = match words.next() {
@@ -2227,7 +2252,7 @@ fn write_current_time_to_file(file_path: &str) -> std::io::Result<()> {
     let now = Local::now();
     let time_str = now.to_rfc3339();
     let path = Path::new(file_path);
-    let mut file = OpenOptions::new().create(true).append(true).open(path)?;
+    let mut file = ppf_cts_disk::OpenOptions::new().create(true).append(true).open(path)?;
     writeln!(file, "{time_str}")?;
     Ok(())
 }
@@ -2312,17 +2337,17 @@ fn write_intersection_records(output_dir: &str, records: &[IntersectionRecord], 
         ppf_cts_formats::files::INTERSECTION_RECORDS_JSON
     );
     let tmp = format!("{path}.tmp");
-    let write_result = std::fs::File::create(&tmp)
+    let write_result = ppf_cts_disk::File::create(&tmp)
         .map_err(|e| format!("create {tmp}: {e}"))
         .and_then(|file| {
             serde_json::to_writer_pretty(file, &json).map_err(|e| format!("write {tmp}: {e}"))
         })
-        .and_then(|()| std::fs::rename(&tmp, &path).map_err(|e| format!("rename to {path}: {e}")));
+        .and_then(|()| ppf_cts_disk::rename(&tmp, &path).map_err(|e| format!("rename to {path}: {e}")));
     match write_result {
         Ok(()) => info!("wrote {count} intersection records to {path}"),
         Err(msg) => {
             error!("failed to write intersection records: {msg}");
-            let _ = std::fs::remove_file(&tmp);
+            let _ = ppf_cts_disk::remove_file(&tmp);
         }
     }
 }
@@ -2474,5 +2499,53 @@ mod frame_interp_tests {
     fn alpha_clamps_out_of_range() {
         assert_eq!(frame_interp_alpha(0.05, 0.03, 0.04), 1.0);
         assert_eq!(frame_interp_alpha(0.02, 0.03, 0.04), 0.0);
+    }
+}
+
+#[cfg(test)]
+mod no_fallback_tests {
+    use super::{object_names, read_hold};
+
+    fn scratch(tag: &str) -> std::path::PathBuf {
+        let dir = ppf_cts_disk::temp_dir().join(format!(
+            "ppf_cts_{tag}_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        ppf_cts_disk::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_session_without_a_statistics_input_names_no_object() {
+        let dir = scratch("names_none");
+        assert!(object_names(dir.to_str().unwrap()).is_empty());
+    }
+
+    #[test]
+    #[should_panic(expected = "cannot decode")]
+    fn a_statistics_input_that_does_not_decode_stops_the_run() {
+        let dir = scratch("names_bad");
+        let path = dir.join(ppf_cts_formats::files::STATISTICS_INPUT);
+        ppf_cts_disk::write(&path, b"not cbor").unwrap();
+        object_names(dir.to_str().unwrap());
+    }
+
+    #[test]
+    fn no_hold_file_is_no_hold() {
+        let dir = scratch("hold_none");
+        assert!(read_hold(dir.to_str().unwrap()).is_none());
+    }
+
+    #[test]
+    #[should_panic(expected = "cannot read")]
+    fn an_unreadable_hold_file_stops_the_run() {
+        let dir = scratch("hold_unreadable");
+        // A directory where the hold file should be: the read fails.
+        ppf_cts_disk::create_dir_all(dir.join(ppf_cts_formats::files::HOLD_AT_FRAME)).unwrap();
+        read_hold(dir.to_str().unwrap());
     }
 }

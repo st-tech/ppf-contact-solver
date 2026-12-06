@@ -31,30 +31,17 @@
 
 from __future__ import annotations
 
-import importlib.util
 import os
 
 import pytest
 
 
-def _load(relative, name):
-    """Load one add-on module by path.
+from conftest import ADDON_ROOT, _ensure_package, load_addon_module
 
-    Importing it as part of the package would execute the add-on's
-    ``__init__``, which imports ``bpy``; these modules import only the standard
-    library, so loading each file on its own is the whole of what they need.
-    """
-    path = os.path.join(
-        os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-        "blender_addon", relative,
-    )
-    spec = importlib.util.spec_from_file_location(name, path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-remote_builds = _load(os.path.join("core", "remote_builds.py"), "ppf_remote_builds")
+# remote_builds imports its sibling remote_shell, so it is loaded as part of
+# its package; the package stubs keep the add-on's __init__ (and bpy) out.
+_ensure_package("blender_addon.core", ADDON_ROOT / "core")
+remote_builds = load_addon_module("core.remote_builds")
 
 
 def command_lines(text):

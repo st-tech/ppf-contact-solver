@@ -492,6 +492,8 @@ def _encode_group_params(context, groups, state, fps, start_frame):
                 "contact-gap-limit",
                 "plasticity",
                 "plasticity-threshold",
+                "skin-young-mod",
+                "skin-poiss-rat",
                 "model",
                 "velocity",
                 "velocity-schedule",
@@ -834,6 +836,13 @@ def _encode_group_params(context, groups, state, fps, start_frame):
             # #151 and #114): 1.0 applies it as authored, 0.0 opts out.
             "force-field-weight": np.float32(group.force_field_weight),
             "shrink": np.float32(group.shrink),
+            # A solid's skin (issue #169): the surface's own stretch stiffness
+            # in pascals, NOT divided by density (the solver divides by the
+            # face's density itself). Off ships 0.0, which is no skin; the
+            # strip loop keeps both keys for SOLID groups only.
+            "skin-young-mod": np.float32(
+                group.skin_young_modulus if group.enable_skin else 0.0),
+            "skin-poiss-rat": np.float32(group.skin_poisson_ratio),
             "shrink-x": np.float32(group.shrink_x),
             "shrink-y": np.float32(group.shrink_y),
             "strain-limit": strain_limit,

@@ -15,6 +15,9 @@
 // `wire_integration.rs`, so the byte-level protocol contract is
 // covered end-to-end.
 
+// An integration test writes its own scratch directories (clippy.toml).
+#![allow(clippy::disallowed_methods)]
+
 use std::time::Duration;
 
 use serde_json::Value;
@@ -383,5 +386,57 @@ async fn notebook_send_missing_fields_returns_error() {
         "got: {body}"
     );
 
+    let _ = cancel.send(());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn data_receive_body_matches_its_size_while_the_file_is_replaced() {
+    // A file replaced by a rename while it is being sent (a run writing its
+    // status record, a build its outputs): the size the answer names and the
+    // body it streams are of one file. Read separately, the size of the old
+    // file went out over the body of the new one.
+    let dir = tempfile::tempdir().unwrap();
+    let (addr, cancel) =
+        spawn_server_with_data_root(Some(dir.path().to_path_buf())).await;
+    let root = dir.path().join("swap");
+    std::fs::create_dir_all(&root).unwrap();
+    let target = root.join("f.bin");
+    let small = root.join("small.tmp");
+    let large = root.join("large.tmp");
+    std::fs::write(&target, b"s").unwrap();
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let swapper = {
+        let (stop, target, small, large) = (stop.clone(), target.clone(), small.clone(), large.clone());
+        std::thread::spawn(move || {
+            let mut flip = false;
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                let (src, body) = if flip { (&small, vec![1u8; 1]) } else { (&large, vec![2u8; 64 * 1024]) };
+                std::fs::write(src, &body).unwrap();
+                std::fs::rename(src, &target).unwrap();
+                flip = !flip;
+            }
+        })
+    };
+    let mut torn = 0;
+    for _ in 0..400 {
+        let header = serde_json::json!({
+            "request": "data_receive",
+            "name": "swap",
+            "path": target.to_string_lossy().to_string(),
+        });
+        let mut s = TcpStream::connect(addr).await.unwrap();
+        s.write_all(b"JSON").await.unwrap();
+        s.write_all(format!("{header}\n").as_bytes()).await.unwrap();
+        s.shutdown().await.unwrap();
+        let bytes = read_to_eof(&mut s).await;
+        let nl = bytes.iter().position(|&b| b == b'\n').expect("missing newline");
+        let meta: Value = serde_json::from_slice(&bytes[..nl]).expect("meta JSON");
+        if meta["size"].as_u64() != Some((bytes.len() - nl - 1) as u64) {
+            torn += 1;
+        }
+    }
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    swapper.join().unwrap();
+    assert_eq!(torn, 0, "answers whose body is not of the size they name");
     let _ = cancel.send(());
 }

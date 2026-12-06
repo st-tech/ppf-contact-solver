@@ -27,6 +27,17 @@
 #      what distinguishes a live endpoint from an absent one.
 #   H. ``cursor_is_refused`` -- this server mints no cursor, so it rejects one
 #      rather than silently re-serving page one.
+#   I. ``foreign_host_is_refused`` -- a request whose Host names anything but
+#      loopback is 403 with a JSON-RPC error carrying no id: a DNS-rebinding
+#      page names its own domain there, even on a same-origin request.
+#   J. ``listen_acknowledges_on_a_stream`` -- subscriptions/listen answers
+#      text/event-stream whose first event is the acknowledgment, carrying the
+#      request id as the subscription id and an empty honored filter (nothing
+#      here changes); a client that will not read a stream is answered 406.
+#   K. ``ping_is_unknown_here`` -- 2026-07-28 removed ping, so a stateless ping
+#      is 404 with -32601.
+#   L. ``notification_needs_no_request_meta`` -- a notification, whose _meta
+#      carries no protocol version, is accepted with 202 and no body.
 
 from __future__ import annotations
 
@@ -189,6 +200,66 @@ try:
         result, "H_cursor_is_refused",
         all(v == [400, -32602] for v in cursor_codes.values()),
         cursor_codes,
+    )
+
+    # ----- I. a Host that is not this machine's loopback -----------
+    host_body, host_headers = mcp_build("server/discover", request_id=10)
+    host_headers["Host"] = "rebind.example:%d" % actual_port
+    host_resp = mcp_post(url, host_body, host_headers)
+    host_env = mcp_parse(host_resp)
+    mcp_check(
+        result, "I_foreign_host_is_refused",
+        host_resp["status"] == 403
+        and (host_env.get("error") or {}).get("code") == -32600
+        and "id" not in host_env,
+        {"status": host_resp["status"], "envelope": host_env},
+    )
+
+    # ----- J. subscriptions/listen ----------------------------------
+    listen = mcp_listen_first_event(
+        "127.0.0.1", actual_port, "listen-1", {"toolsListChanged": True}
+    )
+    ack = listen["event"]
+    ack_params = ack.get("params") or {}
+    refused = mcp_listen_first_event(
+        "127.0.0.1", actual_port, "listen-2", {}, accept="application/json"
+    )
+    mcp_check(
+        result, "J_listen_acknowledges_on_a_stream",
+        listen["status"] == 200
+        and listen["headers"].get("content-type", "").startswith("text/event-stream")
+        and ack.get("method") == "notifications/subscriptions/acknowledged"
+        and (ack_params.get("_meta") or {}).get(
+            "io.modelcontextprotocol/subscriptionId") == "listen-1"
+        and ack_params.get("notifications") == {}
+        and refused["status"] == 406,
+        {
+            "status": listen["status"],
+            "content_type": listen["headers"].get("content-type"),
+            "first_event": ack,
+            "refused_status": refused["status"],
+            "read_error": listen["error"],
+        },
+    )
+
+    # ----- K. ping does not exist in this revision ------------------
+    env, resp = mcp_call(pkg, url, "ping", request_id=11)
+    mcp_check(
+        result, "K_ping_is_unknown_here",
+        resp["status"] == 404 and (env.get("error") or {}).get("code") == -32601,
+        {"status": resp["status"], "error": env.get("error")},
+    )
+
+    # ----- L. a notification carries no request metadata ------------
+    note_body, note_headers = mcp_build(
+        "notifications/cancelled", {"requestId": "123"}, request_id=None,
+        meta=False,
+    )
+    note = mcp_post(url, note_body, note_headers)
+    mcp_check(
+        result, "L_notification_needs_no_request_meta",
+        note["status"] == 202 and not note.get("body"),
+        {"status": note["status"], "body": note.get("body")},
     )
 
     mcp_mod.stop_mcp_server()

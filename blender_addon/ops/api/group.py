@@ -28,6 +28,7 @@ _PARAM_PROPS = {
     "allow_rest_proximity", "rest_proximity_distance",
     "enable_strain_limit", "strain_limit_percent",
     "enable_inflate", "inflate_pressure",
+    "enable_skin", "skin_young_modulus", "skin_poisson_ratio",
     "force_field_weight",
     "enable_plasticity", "plasticity", "plasticity_threshold",
     "enable_bend_plasticity", "bend_plasticity", "bend_plasticity_threshold",
@@ -42,6 +43,48 @@ _PARAM_PROPS = {
 }
 
 
+def _refuse_unwritable(group, group_uuid: str, key: str, value) -> None:
+    """Raise ``ValueError`` for a write the group would not keep as asked.
+
+    These are the refusals MCP's set_group_material_properties applies,
+    through the same predicates: an enum identifier the property still
+    stores but no longer offers (a withdrawn model), a parameter whose
+    padlock is closed, and a parameter carrying keyframes. A number past a
+    limit is not refused here: Blender stores the nearest limit, as it
+    always has for a script. An identifier the property does not carry at
+    all is left to the assignment, which raises ``TypeError`` for it.
+    """
+    from ...mcp.handlers.group import _material_fcurve
+    from ...mcp.rna_bindings import offered_enum_identifiers
+    from ...models.material_locks import is_locked
+
+    prop = group.bl_rna.properties[key]
+    if (
+        prop.type == "ENUM"
+        and isinstance(value, str)
+        and any(item.identifier == value for item in prop.enum_items)
+    ):
+        options = offered_enum_identifiers(prop)
+        if value not in options:
+            raise ValueError(
+                f"Property '{key}' on a {group.object_type} group accepts "
+                f"{', '.join(options)}, and '{value}' is not one of them. The "
+                "property still stores that identifier, so a `.blend` holding "
+                "it keeps loading, but the transfer refuses a group holding it."
+            )
+    if is_locked(group, key):
+        raise ValueError(
+            f"Locked on group {group_uuid}: {key}. The padlock guards the "
+            "value, as the panel's disabled field does; unlock it first."
+        )
+    if _material_fcurve(group, key) is not None:
+        raise ValueError(
+            f"Keyframed on group {group_uuid}: {key}. The solve follows the "
+            "keyframes, which replace a static value at the next frame; "
+            "change the keyframes instead."
+        )
+
+
 @blender_api
 class _ParamProxy:
     """Proxy for material and simulation parameters on a group.
@@ -49,6 +92,13 @@ class _ParamProxy:
     Accessed via :attr:`Group.param`.  Attribute access is whitelisted:
     reading or writing a name outside the whitelist raises
     :class:`AttributeError`.
+
+    A write is refused with :class:`ValueError`, and changes nothing, when
+    the parameter's padlock is closed, when the parameter carries keyframes
+    (the solve follows those), or when it names an identifier the property
+    keeps only so old files load (``shell_model = "STABLE_NEOHOOKEAN"``).
+    A number past the parameter's limits is not refused: Blender stores the
+    nearest limit.
 
     Whitelisted attributes:
 
@@ -76,6 +126,9 @@ class _ParamProxy:
       own neighbors apart.
     - **Strain limit**: ``enable_strain_limit``, ``strain_limit_percent``
     - **Inflation**: ``enable_inflate``, ``inflate_pressure``
+    - **Skin** (Solid): ``enable_skin``, ``skin_young_modulus`` (Pa, not
+      density-normalized), ``skin_poisson_ratio``: the surface's own stretch
+      stiffness, separate from the interior
     - **Force fields**: ``force_field_weight`` (every type but Static): the
       scene's force fields and force field script scale by this on the
       group's objects, 1.0 as authored, 0.0 not at all
@@ -171,6 +224,7 @@ class _ParamProxy:
             raise AttributeError(f"Unknown material parameter '{key}'")
         gp = object.__getattribute__(self, "_group_proxy")
         group = gp._get_group()
+        _refuse_unwritable(group, gp.uuid, key, value)
         setattr(group, key, value)
         from ...core.utils import redraw_all_windows
         redraw_all_windows()
@@ -315,12 +369,13 @@ class _Group:
 
             group.set_overlay_color(0.9, 0.2, 0.1)  # red overlay
         """
-        from ...ui.dynamics.overlay import apply_object_overlays
+        from ...mcp.handlers import group as group_tools
+        from .solver import _handler_result
 
-        group = self._get_group()
-        group.color = (r, g, b, a)
-        group.show_overlay_color = True
-        apply_object_overlays()
+        _handler_result(
+            group_tools.set_group_overlay_color,
+            group_uuid=self._uuid, r=r, g=g, b=b, a=a,
+        )
         return self
 
     # -- Object assignment ---------------------------------------------------
@@ -421,8 +476,10 @@ class _Group:
             ``self`` for chaining.
 
         Raises:
-            ValueError: If the object is not assigned to this group, or
-                a keyframe already exists at the requested frame.
+            ValueError: If the object is not assigned to this group, a
+                keyframe already exists at the requested frame, ``frame`` is
+                below 1, ``speed`` is negative (``direction`` carries the
+                sign), or ``angular_axis`` names no axis.
 
         Example::
 
@@ -430,54 +487,23 @@ class _Group:
             ball.add("Sphere")
             ball.set_velocity("Sphere", direction=(1, 0, 0), speed=2.3)
         """
-        if isinstance(angular_axis, int):
-            angular_axis = {0: "PC1", 1: "PC2", 2: "PC3"}.get(angular_axis, "PC3")
-        angular_axis = str(angular_axis).upper()
-        valid_axes = {"PC1", "PC2", "PC3", "X", "Y", "Z", "CUSTOM"}
-        if angular_axis not in valid_axes:
-            raise ValueError(
-                f"angular_axis must be one of {sorted(valid_axes)} or 0/1/2"
-            )
-        if enable_angular is None:
-            enable_angular = angular_speed != 0.0
-        from ...core.uuid_registry import get_or_create_object_uuid
-        from ...models.collection_utils import sort_keyframes_by_frame
+        # The MCP tool add_velocity_keyframe's body, so the two accept and
+        # refuse the same keyframes.
+        from ...mcp.handlers import object_ops
+        from .solver import _handler_result
 
-        group = self._get_group()
-        obj = bpy.data.objects.get(object_name)
-        obj_uuid = get_or_create_object_uuid(obj) if obj else ""
-
-        target = None
-        for assigned in group.assigned_objects:
-            if obj_uuid and assigned.uuid == obj_uuid:
-                target = assigned
-                break
-            if not obj_uuid and assigned.name == object_name:
-                target = assigned
-                break
-        if target is None:
-            raise ValueError(
-                f"Object '{object_name}' is not assigned to this group"
-            )
-
-        for kf in target.velocity_keyframes:
-            if kf.frame == frame:
-                raise ValueError(
-                    f"Velocity keyframe at frame {frame} already exists "
-                    f"on '{object_name}'"
-                )
-
-        kf = target.velocity_keyframes.add()
-        kf.frame = frame
-        kf.direction = direction
-        kf.speed = speed
-        kf.angular_axis = angular_axis
-        kf.angular_speed = float(angular_speed)
-        kf.angular_axis_custom = tuple(float(c) for c in angular_axis_custom)
-        kf.enable_translational = bool(enable_translational)
-        kf.enable_angular = bool(enable_angular)
-        target.velocity_keyframes_index = sort_keyframes_by_frame(
-            target.velocity_keyframes
+        _handler_result(
+            object_ops.add_velocity_keyframe,
+            group_uuid=self._uuid,
+            object_name=object_name,
+            frame=frame,
+            direction=list(direction),
+            speed=speed,
+            angular_axis=angular_axis,
+            angular_speed=angular_speed,
+            angular_axis_custom=list(angular_axis_custom),
+            enable_translational=enable_translational,
+            enable_angular=enable_angular,
         )
         return self
 
@@ -513,31 +539,17 @@ class _Group:
             gears.add("GearA")
             gears.set_hinge("GearA", pca_axis=2)
         """
-        from ...core.uuid_registry import get_or_create_object_uuid
+        # The MCP tool set_pdrd_hinge's body, so the two refuse alike.
+        from ...mcp.handlers import object_ops
+        from .solver import _handler_result
 
-        group = self._get_group()
-        if group.object_type != "PDRD":
-            raise ValueError("set_hinge requires a PDRD group")
-        if pca_axis not in (0, 1, 2):
-            raise ValueError(f"pca_axis must be 0, 1 or 2; got {pca_axis!r}")
-
-        obj = bpy.data.objects.get(object_name)
-        obj_uuid = get_or_create_object_uuid(obj) if obj else ""
-        target = None
-        for assigned in group.assigned_objects:
-            if obj_uuid and assigned.uuid == obj_uuid:
-                target = assigned
-                break
-            if not obj_uuid and assigned.name == object_name:
-                target = assigned
-                break
-        if target is None:
-            raise ValueError(
-                f"Object '{object_name}' is not assigned to this group"
-            )
-
-        target.pdrd_hinge_enable = bool(enable)
-        target.pdrd_hinge_axis = str(int(pca_axis))
+        _handler_result(
+            object_ops.set_pdrd_hinge,
+            group_uuid=self._uuid,
+            object_name=object_name,
+            enable=enable,
+            pca_axis=pca_axis,
+        )
         return self
 
     # -- Pin management ------------------------------------------------------
@@ -659,7 +671,9 @@ class _Group:
         for pin in group.pin_vertex_groups:
             obj_name, vg_name = decode_vertex_group_identifier(pin.name)
             if obj_name and vg_name:
-                result.append(_Pin(self._uuid, obj_name, vg_name))
+                result.append(
+                    _Pin(self._uuid, obj_name, vg_name, pin.object_uuid)
+                )
         return result
 
     # -- Lifecycle -----------------------------------------------------------

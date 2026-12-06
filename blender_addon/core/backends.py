@@ -307,10 +307,24 @@ class ConnectionBackend(Protocol):
 # than a suppressed duplicate.
 _last_query_failure = ""
 
+# Whether the last failed query could not open a connection at all, as against
+# one that connected and then got no answer. The two mean different things:
+# nothing accepts a connection once the server process is gone (it crashed,
+# stopped on its idle timeout, or was killed, or the host is down), while a
+# live server can accept and then stall past the channel timeout (see
+# _QUERY_CHANNEL_TIMEOUT_S). Only the first is evidence the server is gone.
+_last_query_unreachable = False
+
 
 def _clear_query_failure() -> None:
-    global _last_query_failure
+    global _last_query_failure, _last_query_unreachable
     _last_query_failure = ""
+    _last_query_unreachable = False
+
+
+def last_query_unreachable() -> bool:
+    """True if the last failed status query could not connect to the server."""
+    return _last_query_unreachable
 
 
 def _query_via_channel(
@@ -339,9 +353,15 @@ def _query_via_channel(
     for key, value in args.items():
         flattened += f"--{key} {value} "
 
+    global _last_query_unreachable
     channel = None
     try:
-        channel = channel_opener()
+        try:
+            channel = channel_opener()
+        except Exception:
+            _last_query_unreachable = True
+            raise
+        _last_query_unreachable = False
         # Bound every send/recv so a wedged server can't block the I/O worker
         # forever; on timeout the except below returns (alive=False) and the
         # caller retries on the next poll. See _QUERY_CHANNEL_TIMEOUT_S.
@@ -904,10 +924,166 @@ class DockerBackend:
         # Cheap pre-gate: disconnect() nulls the handle.
         if self._instance is None:
             return False
-        # Probe the port so a stopped or crashed container is detected
-        # rather than reported alive just because the handle was set.
-        from .connection import _probe_ppf_cts_server
-        return _probe_ppf_cts_server(self._port)
+        # The connection is the container: ask the daemon whether it still
+        # runs, so a stopped or crashed container is detected rather than
+        # reported alive just because the handle was set. Not the server's
+        # port, which is closed whenever the server is (before Start Server,
+        # after Stop Server, after a crash): read as the connection, a launch
+        # that failed or an upload into a stopped server tore down a working
+        # connection, where over SSH the same failure is an error the panel
+        # shows on the connection it keeps.
+        try:
+            self._instance.reload()
+            return self._instance.status == "running"
+        except Exception:
+            return False
+
+
+# ---------------------------------------------------------------------------
+# What the three native backends share
+#
+# Windows, macOS and Linux each run the solver on this machine and talk to it
+# over localhost, so they do the same thing for every member below. Each
+# backend class takes these as its methods.
+# ---------------------------------------------------------------------------
+
+def _native_open_channel(self) -> socket.socket:
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    s.connect(("localhost", self._port))
+    return s
+
+
+def _native_exec_command(
+    self, command: str, *, shell: bool = False, cwd: str | None = None,
+    timeout: float | None = None,
+) -> dict:
+    cwd = cwd or self._directory
+    try:
+        process = subprocess.Popen(
+            command, shell=shell, cwd=cwd,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        )
+        try:
+            stdout, stderr = process.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            stdout, stderr = process.communicate()
+            return {
+                "exit_code": 124,
+                "stdout": command_lines(stdout.decode()),
+                "stderr": ["command timed out"],
+            }
+        return {
+            "exit_code": process.returncode,
+            "stdout": command_lines(stdout.decode()),
+            "stderr": command_lines(stderr.decode()),
+        }
+    except Exception as e:
+        return {"exit_code": 1, "stdout": [], "stderr": [str(e)]}
+
+
+def _native_send_data(self, remote_path, data, project_name, *,
+                      chunk_size=DEFAULT_CHUNK_SIZE,
+                      progress_cb=None, interrupt_cb=None, bps_window=3.0):
+    # Co-located: write straight to the shared filesystem. See
+    # SSHBackend.send_data for the PPF_FORCE_TCP_TRANSFER override.
+    if _force_tcp():
+        _send_via_channel(self.open_channel, remote_path, data, project_name,
+                          chunk_size, progress_cb, interrupt_cb, bps_window)
+    else:
+        _send_via_disk(remote_path, data, project_name, progress_cb, interrupt_cb)
+
+
+def _native_upload_atomic(self, project_root, data, param, project_name, *,
+                          data_hash="", param_hash="",
+                          chunk_size=DEFAULT_CHUNK_SIZE,
+                          progress_cb=None, interrupt_cb=None, bps_window=3.0):
+    if _force_tcp():
+        _upload_atomic_via_channel(
+            self.open_channel, project_root, data, param, project_name,
+            chunk_size, progress_cb, interrupt_cb, bps_window,
+            data_hash=data_hash, param_hash=param_hash,
+        )
+    else:
+        _upload_atomic_via_disk(
+            self.open_channel, project_root, data, param, project_name,
+            progress_cb, interrupt_cb, data_hash, param_hash,
+        )
+
+
+def _native_receive_data(self, remote_path, project_name, *,
+                         chunk_size=DEFAULT_CHUNK_SIZE,
+                         progress_cb=None, interrupt_cb=None, bps_window=3.0):
+    if _force_tcp():
+        return _receive_via_channel(self.open_channel, remote_path, project_name,
+                                    chunk_size, progress_cb, interrupt_cb, bps_window)
+    return _receive_via_disk(remote_path, progress_cb, interrupt_cb)
+
+
+def _native_stop_server(self) -> KillReport:
+    """Terminate the local server subprocess but keep the backend alive.
+
+    Two paths:
+
+    - **Owned** (we spawned it): terminate the Popen handle.
+    - **Attach mode** (``_process is None``): the addon adopted a
+      pre-existing ``ppf-cts-server`` (Blender restart, addon reload,
+      etc). ``kill_local_server`` ends the listener on ``self._port``,
+      which gives the user a working Stop button regardless of how the
+      server was started. On Windows it ends that listener with its
+      process tree. On macOS and Linux it finds the process listening on
+      the port and kills that one: SIGTERM first, because the server
+      passes a cancel to an in-flight build worker on its own shutdown
+      path, then SIGKILL for a survivor.
+
+    THE ATTACH KILL IS SCOPED TO THIS BACKEND'S PORT, and a name match
+    would be wrong here. The binary name is unique to this project but not
+    unique on the host: the rig runs one ``ppf-cts-server`` per worker slot,
+    each on its own port, and every worker sets
+    ``PPF_{WIN,MAC,LINUX}_NATIVE_NO_SPAWN``, so this branch is the only
+    stop path a native connection takes. A name-wide kill would reach into
+    another worker's run and end its solve mid-flight, which
+    ``bl_server_stop_is_real`` states as the invariant both POSIX kill
+    patterns must carry the port. On Windows the listener's pid is read
+    from ``netstat``, scoped the same way.
+    """
+    if self._process and self._process.poll() is None:
+        pid = self._process.pid
+        self._process.terminate()
+        try:
+            self._process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            self._process.kill()
+        report = KillReport("this machine", self._port, killed=(pid,))
+    elif self._process is None:
+        report = kill_local_server(self._port)
+    else:
+        report = KillReport("this machine", self._port)
+    self._process = None
+    return report
+
+
+def _native_server_alive(self) -> bool:
+    """Whether the server runs: what ``start_server`` asks before it spawns."""
+    # Owned process: cheap poll on the Popen handle.
+    if self._process is not None:
+        return self._process.poll() is None
+    # Attach mode (and test mode): we don't own the process, so
+    # poll the port instead. A successful TCMD probe is the
+    # liveness signal the rest of the backend cares about.
+    from .connection import _probe_ppf_cts_server
+    return _probe_ppf_cts_server(self._port)
+
+
+def _native_is_alive(self) -> bool:
+    # The connection is this machine, which a stopped server does not take
+    # away: there is no transport to lose, so it is always usable. Read as
+    # the server's process or port, as the Docker backend once read its port,
+    # a failure while the server was down (an upload into a server that had
+    # stopped or crashed, or before Start Server) tore down the connection,
+    # where over SSH the same failure is an error shown on the connection it
+    # keeps.
+    return True
 
 
 # ---------------------------------------------------------------------------
@@ -949,105 +1125,16 @@ class WinNativeBackend:
     def server_port(self) -> int:
         return self._port
 
-    def open_channel(self) -> socket.socket:
-        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        s.connect(("localhost", self._port))
-        return s
-
-    def exec_command(
-        self, command: str, *, shell: bool = False, cwd: str | None = None,
-        timeout: float | None = None,
-    ) -> dict:
-        cwd = cwd or self._directory
-        try:
-            process = subprocess.Popen(
-                command, shell=shell, cwd=cwd,
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            )
-            try:
-                stdout, stderr = process.communicate(timeout=timeout)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                stdout, stderr = process.communicate()
-                return {
-                    "exit_code": 124,
-                    "stdout": command_lines(stdout.decode()),
-                    "stderr": ["command timed out"],
-                }
-            return {
-                "exit_code": process.returncode,
-                "stdout": command_lines(stdout.decode()),
-                "stderr": command_lines(stderr.decode()),
-            }
-        except Exception as e:
-            return {"exit_code": 1, "stdout": [], "stderr": [str(e)]}
+    open_channel = _native_open_channel
+    exec_command = _native_exec_command
 
     def query(self, args: dict, project_name: str, chunk_size: int = DEFAULT_CHUNK_SIZE) -> tuple[dict, bool]:
         return _query_via_channel(self.open_channel, args, project_name, chunk_size)
 
-    def send_data(self, remote_path, data, project_name, *, chunk_size=DEFAULT_CHUNK_SIZE,
-                  progress_cb=None, interrupt_cb=None, bps_window=3.0):
-        # Co-located: write straight to the shared filesystem. See
-        # SSHBackend.send_data for the PPF_FORCE_TCP_TRANSFER override.
-        if _force_tcp():
-            _send_via_channel(self.open_channel, remote_path, data, project_name,
-                              chunk_size, progress_cb, interrupt_cb, bps_window)
-        else:
-            _send_via_disk(remote_path, data, project_name, progress_cb, interrupt_cb)
-
-    def upload_atomic(self, project_root, data, param, project_name, *,
-                      data_hash="", param_hash="",
-                      chunk_size=DEFAULT_CHUNK_SIZE,
-                      progress_cb=None, interrupt_cb=None, bps_window=3.0):
-        if _force_tcp():
-            _upload_atomic_via_channel(
-                self.open_channel, project_root, data, param, project_name,
-                chunk_size, progress_cb, interrupt_cb, bps_window,
-                data_hash=data_hash, param_hash=param_hash,
-            )
-        else:
-            _upload_atomic_via_disk(
-                self.open_channel, project_root, data, param, project_name,
-                progress_cb, interrupt_cb, data_hash, param_hash,
-            )
-
-    def receive_data(self, remote_path, project_name, *, chunk_size=DEFAULT_CHUNK_SIZE,
-                     progress_cb=None, interrupt_cb=None, bps_window=3.0):
-        if _force_tcp():
-            return _receive_via_channel(self.open_channel, remote_path, project_name,
-                                        chunk_size, progress_cb, interrupt_cb, bps_window)
-        return _receive_via_disk(remote_path, progress_cb, interrupt_cb)
-
-    def stop_server(self) -> KillReport:
-        """Terminate the local server subprocess but keep the backend alive.
-
-        Two paths:
-
-        - **Owned** (we spawned it): terminate the Popen handle.
-        - **Attach mode** (``_process is None``): the addon adopted a
-          pre-existing ``ppf-cts-server.exe`` (Blender restart, addon
-          reload, etc). ``kill_local_server`` then ends the listener on
-          ``self._port`` with its process tree, which gives the user a
-          working Stop button regardless of how the server was started.
-
-        THE ATTACH KILL IS SCOPED TO THIS BACKEND'S PORT, as on macOS: the
-        rig runs its Windows workers in parallel, one ``ppf-cts-server.exe``
-        each on its own port, and an image-name kill would end them all.
-        """
-        if self._process and self._process.poll() is None:
-            pid = self._process.pid
-            self._process.terminate()
-            try:
-                self._process.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                self._process.kill()
-            report = KillReport("this machine", self._port, killed=(pid,))
-        elif self._process is None:
-            report = kill_local_server(self._port)
-        else:
-            report = KillReport("this machine", self._port)
-        self._process = None
-        return report
+    send_data = _native_send_data
+    upload_atomic = _native_upload_atomic
+    receive_data = _native_receive_data
+    stop_server = _native_stop_server
 
     def start_server(
         self, cuda_device: int = AUTOMATIC, cuda_device_uuid: str = "",
@@ -1063,7 +1150,7 @@ class WinNativeBackend:
 
         Returns True when a server was actually spawned, so the caller can say
         whether the device selection reached anything."""
-        if self.is_alive():
+        if self._server_alive():
             return False
         from .connection import spawn_win_native_server
         self._process = spawn_win_native_server(
@@ -1103,15 +1190,8 @@ class WinNativeBackend:
         """
         return
 
-    def is_alive(self) -> bool:
-        # Owned process: cheap poll on the Popen handle.
-        if self._process is not None:
-            return self._process.poll() is None
-        # Attach mode (and test mode): we don't own the process, so
-        # poll the port instead. A successful TCMD probe is the
-        # liveness signal the rest of the backend cares about.
-        from .connection import _probe_ppf_cts_server
-        return _probe_ppf_cts_server(self._port)
+    is_alive = _native_is_alive
+    _server_alive = _native_server_alive
 
 
 # ---------------------------------------------------------------------------
@@ -1148,112 +1228,16 @@ class MacNativeBackend:
     def server_port(self) -> int:
         return self._port
 
-    def open_channel(self) -> socket.socket:
-        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        s.connect(("localhost", self._port))
-        return s
-
-    def exec_command(
-        self, command: str, *, shell: bool = False, cwd: str | None = None,
-        timeout: float | None = None,
-    ) -> dict:
-        cwd = cwd or self._directory
-        try:
-            process = subprocess.Popen(
-                command, shell=shell, cwd=cwd,
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            )
-            try:
-                stdout, stderr = process.communicate(timeout=timeout)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                stdout, stderr = process.communicate()
-                return {
-                    "exit_code": 124,
-                    "stdout": command_lines(stdout.decode()),
-                    "stderr": ["command timed out"],
-                }
-            return {
-                "exit_code": process.returncode,
-                "stdout": command_lines(stdout.decode()),
-                "stderr": command_lines(stderr.decode()),
-            }
-        except Exception as e:
-            return {"exit_code": 1, "stdout": [], "stderr": [str(e)]}
+    open_channel = _native_open_channel
+    exec_command = _native_exec_command
 
     def query(self, args: dict, project_name: str, chunk_size: int = DEFAULT_CHUNK_SIZE) -> tuple[dict, bool]:
         return _query_via_channel(self.open_channel, args, project_name, chunk_size)
 
-    def send_data(self, remote_path, data, project_name, *, chunk_size=DEFAULT_CHUNK_SIZE,
-                  progress_cb=None, interrupt_cb=None, bps_window=3.0):
-        # Co-located: write straight to the shared filesystem. See
-        # SSHBackend.send_data for the PPF_FORCE_TCP_TRANSFER override.
-        if _force_tcp():
-            _send_via_channel(self.open_channel, remote_path, data, project_name,
-                              chunk_size, progress_cb, interrupt_cb, bps_window)
-        else:
-            _send_via_disk(remote_path, data, project_name, progress_cb, interrupt_cb)
-
-    def upload_atomic(self, project_root, data, param, project_name, *,
-                      data_hash="", param_hash="",
-                      chunk_size=DEFAULT_CHUNK_SIZE,
-                      progress_cb=None, interrupt_cb=None, bps_window=3.0):
-        if _force_tcp():
-            _upload_atomic_via_channel(
-                self.open_channel, project_root, data, param, project_name,
-                chunk_size, progress_cb, interrupt_cb, bps_window,
-                data_hash=data_hash, param_hash=param_hash,
-            )
-        else:
-            _upload_atomic_via_disk(
-                self.open_channel, project_root, data, param, project_name,
-                progress_cb, interrupt_cb, data_hash, param_hash,
-            )
-
-    def receive_data(self, remote_path, project_name, *, chunk_size=DEFAULT_CHUNK_SIZE,
-                     progress_cb=None, interrupt_cb=None, bps_window=3.0):
-        if _force_tcp():
-            return _receive_via_channel(self.open_channel, remote_path, project_name,
-                                        chunk_size, progress_cb, interrupt_cb, bps_window)
-        return _receive_via_disk(remote_path, progress_cb, interrupt_cb)
-
-    def stop_server(self) -> KillReport:
-        """Terminate the local server subprocess but keep the backend alive.
-
-        Two paths:
-
-        - **Owned** (we spawned it): terminate the Popen handle.
-        - **Attach mode** (``_process is None``): the addon adopted a
-          pre-existing ``ppf-cts-server`` (Blender restart, addon reload,
-          etc). ``kill_local_server`` finds the process listening on
-          ``self._port`` and kills that one. SIGTERM first, because the
-          server passes a cancel to an in-flight build worker on its own
-          shutdown path, then SIGKILL for a survivor.
-
-        THE ATTACH KILL IS SCOPED TO THIS BACKEND'S PORT, and a name match
-        would be wrong here. The binary name is unique to this project but not
-        unique on the host: the rig runs one ``ppf-cts-server`` per worker slot,
-        each on its own port, and every worker sets ``PPF_MAC_NATIVE_NO_SPAWN``,
-        so this branch is the only stop path a mac_native connection takes. A
-        name-wide kill would reach into another worker's run and end its solve
-        mid-flight, which ``bl_server_stop_is_real`` states as the invariant
-        both POSIX kill patterns must carry the port. The Windows twin reads
-        the listener's pid from ``netstat`` and is scoped the same way.
-        """
-        if self._process and self._process.poll() is None:
-            pid = self._process.pid
-            self._process.terminate()
-            try:
-                self._process.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                self._process.kill()
-            report = KillReport("this machine", self._port, killed=(pid,))
-        elif self._process is None:
-            report = kill_local_server(self._port)
-        else:
-            report = KillReport("this machine", self._port)
-        self._process = None
-        return report
+    send_data = _native_send_data
+    upload_atomic = _native_upload_atomic
+    receive_data = _native_receive_data
+    stop_server = _native_stop_server
 
     def start_server(self, idle_timeout: int | None = None) -> bool:
         """Launch ``ppf-cts-server`` from the solver root.
@@ -1271,7 +1255,7 @@ class MacNativeBackend:
         Returns True when a server was actually spawned, so the caller can say
         whether it started one or attached to one already running.
         """
-        if self.is_alive():
+        if self._server_alive():
             return False
         from .connection import spawn_mac_native_server
         self._process = spawn_mac_native_server(
@@ -1294,15 +1278,8 @@ class MacNativeBackend:
         """
         return
 
-    def is_alive(self) -> bool:
-        # Owned process: cheap poll on the Popen handle.
-        if self._process is not None:
-            return self._process.poll() is None
-        # Attach mode (and test mode): we don't own the process, so poll the
-        # port instead. A successful TCMD probe is the liveness signal the
-        # rest of the backend cares about.
-        from .connection import _probe_ppf_cts_server
-        return _probe_ppf_cts_server(self._port)
+    is_alive = _native_is_alive
+    _server_alive = _native_server_alive
 
 
 # ---------------------------------------------------------------------------
@@ -1344,112 +1321,16 @@ class LinuxNativeBackend:
     def server_port(self) -> int:
         return self._port
 
-    def open_channel(self) -> socket.socket:
-        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        s.connect(("localhost", self._port))
-        return s
-
-    def exec_command(
-        self, command: str, *, shell: bool = False, cwd: str | None = None,
-        timeout: float | None = None,
-    ) -> dict:
-        cwd = cwd or self._directory
-        try:
-            process = subprocess.Popen(
-                command, shell=shell, cwd=cwd,
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            )
-            try:
-                stdout, stderr = process.communicate(timeout=timeout)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                stdout, stderr = process.communicate()
-                return {
-                    "exit_code": 124,
-                    "stdout": command_lines(stdout.decode()),
-                    "stderr": ["command timed out"],
-                }
-            return {
-                "exit_code": process.returncode,
-                "stdout": command_lines(stdout.decode()),
-                "stderr": command_lines(stderr.decode()),
-            }
-        except Exception as e:
-            return {"exit_code": 1, "stdout": [], "stderr": [str(e)]}
+    open_channel = _native_open_channel
+    exec_command = _native_exec_command
 
     def query(self, args: dict, project_name: str, chunk_size: int = DEFAULT_CHUNK_SIZE) -> tuple[dict, bool]:
         return _query_via_channel(self.open_channel, args, project_name, chunk_size)
 
-    def send_data(self, remote_path, data, project_name, *, chunk_size=DEFAULT_CHUNK_SIZE,
-                  progress_cb=None, interrupt_cb=None, bps_window=3.0):
-        # Co-located: write straight to the shared filesystem. See
-        # SSHBackend.send_data for the PPF_FORCE_TCP_TRANSFER override.
-        if _force_tcp():
-            _send_via_channel(self.open_channel, remote_path, data, project_name,
-                              chunk_size, progress_cb, interrupt_cb, bps_window)
-        else:
-            _send_via_disk(remote_path, data, project_name, progress_cb, interrupt_cb)
-
-    def upload_atomic(self, project_root, data, param, project_name, *,
-                      data_hash="", param_hash="",
-                      chunk_size=DEFAULT_CHUNK_SIZE,
-                      progress_cb=None, interrupt_cb=None, bps_window=3.0):
-        if _force_tcp():
-            _upload_atomic_via_channel(
-                self.open_channel, project_root, data, param, project_name,
-                chunk_size, progress_cb, interrupt_cb, bps_window,
-                data_hash=data_hash, param_hash=param_hash,
-            )
-        else:
-            _upload_atomic_via_disk(
-                self.open_channel, project_root, data, param, project_name,
-                progress_cb, interrupt_cb, data_hash, param_hash,
-            )
-
-    def receive_data(self, remote_path, project_name, *, chunk_size=DEFAULT_CHUNK_SIZE,
-                     progress_cb=None, interrupt_cb=None, bps_window=3.0):
-        if _force_tcp():
-            return _receive_via_channel(self.open_channel, remote_path, project_name,
-                                        chunk_size, progress_cb, interrupt_cb, bps_window)
-        return _receive_via_disk(remote_path, progress_cb, interrupt_cb)
-
-    def stop_server(self) -> KillReport:
-        """Terminate the local server subprocess but keep the backend alive.
-
-        Two paths:
-
-        - **Owned** (we spawned it): terminate the Popen handle.
-        - **Attach mode** (``_process is None``): the addon adopted a
-          pre-existing ``ppf-cts-server`` (Blender restart, addon reload,
-          etc). ``kill_local_server`` finds the process listening on
-          ``self._port`` and kills that one. SIGTERM first, because the
-          server passes a cancel to an in-flight build worker on its own
-          shutdown path, then SIGKILL for a survivor.
-
-        THE ATTACH KILL IS SCOPED TO THIS BACKEND'S PORT, and a name match
-        would be wrong here. The binary name is unique to this project but not
-        unique on the host: the rig runs one ``ppf-cts-server`` per worker slot,
-        each on its own port, and every worker sets ``PPF_LINUX_NATIVE_NO_SPAWN``,
-        so this branch is the only stop path a linux_native connection takes. A
-        name-wide kill would reach into another worker's run and end its solve
-        mid-flight, which ``bl_server_stop_is_real`` states as the invariant
-        both POSIX kill patterns must carry the port. The Windows twin reads
-        the listener's pid from ``netstat`` and is scoped the same way.
-        """
-        if self._process and self._process.poll() is None:
-            pid = self._process.pid
-            self._process.terminate()
-            try:
-                self._process.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                self._process.kill()
-            report = KillReport("this machine", self._port, killed=(pid,))
-        elif self._process is None:
-            report = kill_local_server(self._port)
-        else:
-            report = KillReport("this machine", self._port)
-        self._process = None
-        return report
+    send_data = _native_send_data
+    upload_atomic = _native_upload_atomic
+    receive_data = _native_receive_data
+    stop_server = _native_stop_server
 
     def start_server(
         self, cuda_device: int = AUTOMATIC, cuda_device_uuid: str = "",
@@ -1471,7 +1352,7 @@ class LinuxNativeBackend:
         Returns True when a server was actually spawned, so the caller can say
         whether the device selection reached anything.
         """
-        if self.is_alive():
+        if self._server_alive():
             return False
         from .connection import spawn_linux_native_server
         self._process = spawn_linux_native_server(
@@ -1500,15 +1381,8 @@ class LinuxNativeBackend:
         """
         return
 
-    def is_alive(self) -> bool:
-        # Owned process: cheap poll on the Popen handle.
-        if self._process is not None:
-            return self._process.poll() is None
-        # Attach mode (and test mode): we don't own the process, so poll the
-        # port instead. A successful TCMD probe is the liveness signal the
-        # rest of the backend cares about.
-        from .connection import _probe_ppf_cts_server
-        return _probe_ppf_cts_server(self._port)
+    is_alive = _native_is_alive
+    _server_alive = _native_server_alive
 
 
 # ---------------------------------------------------------------------------

@@ -865,11 +865,17 @@ Options:
     print(help_text)
 
 
-def fast_check(limit=None):
+def fast_check(limit=None, jobs=1):
     """Run fast check on all example notebooks.
 
     Args:
         limit: Optional maximum number of notebooks to test
+        jobs: How many notebooks run at once. One by default, since a user's
+            GPU may not hold several scenes. A fast check spends most of its
+            time on CPU-side mesh setup before the first frame, which overlaps
+            well, so CI passes 3. Each notebook is its own process tree, and
+            PPF_SOLVER_SCAN_DESCENDANTS narrows the solver's host-wide
+            "already running" check and kill to it.
     """
     import re
     import tempfile
@@ -1008,25 +1014,37 @@ def fast_check(limit=None):
     print(f"Working directory: {fast_check_dir}")
     print()
 
-    passed = 0
-    failed = 0
-    passed_list = []
-    current = 0
-
     print("Converting notebooks to Python and running tests...")
     print()
 
-    for notebook in notebooks:
-        current += 1
-        notebook_path = os.path.join(examples_dir, f"{notebook}.ipynb")
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
 
-        if not os.path.exists(notebook_path):
-            print(f"[SKIP] {notebook} - notebook not found", flush=True)
-            continue
+    env = os.environ.copy()
+    env["PYTHONPATH"] = script_dir + ":" + env.get("PYTHONPATH", "")
+    if jobs > 1:
+        env["PPF_SOLVER_SCAN_DESCENDANTS"] = "1"
+        print(f"Running up to {jobs} notebooks at once.", flush=True)
+        print()
+    lock = threading.Lock()
+    stop = threading.Event()
+    outcome = {}
 
-        print(f"[TEST {current}/{total}] {notebook}", flush=True)
+    def log_line(line):
         with open(log_file, "a") as f:
-            f.write(f"[TEST {current}/{total}] {notebook}\n")
+            f.write(line + "\n")
+
+    def run_example(current, notebook):
+        if stop.is_set():
+            return
+        notebook_path = os.path.join(examples_dir, f"{notebook}.ipynb")
+        if not os.path.exists(notebook_path):
+            with lock:
+                print(f"[SKIP] {notebook} - notebook not found", flush=True)
+            return
+        with lock:
+            print(f"[TEST {current}/{total}] {notebook}", flush=True)
+            log_line(f"[TEST {current}/{total}] {notebook}")
 
         # Convert notebook to Python (use nbconvert directly to avoid shebang path issues)
         result = subprocess.run(
@@ -1035,56 +1053,75 @@ def fast_check(limit=None):
             capture_output=True,
             text=True
         )
-
         py_file = os.path.join(fast_check_dir, f"{notebook}.py")
         if result.returncode != 0 or not os.path.exists(py_file):
-            print(flush=True)
-            print(f"=== FAILED: {notebook} [nbconvert error code: {result.returncode}] ===", flush=True)
-            if result.stderr:
-                print(f"stderr: {result.stderr}", flush=True)
-            if result.stdout:
-                print(f"stdout: {result.stdout}", flush=True)
-            # Clean up temp directory and caches
-            shutil.rmtree(fast_check_dir, ignore_errors=True)
-            _clear_cache_for_fast_check()
-            return 1
+            with lock:
+                print(flush=True)
+                print(f"=== FAILED: {notebook} [nbconvert error code: {result.returncode}] ===", flush=True)
+                if result.stderr:
+                    print(f"stderr: {result.stderr}", flush=True)
+                if result.stdout:
+                    print(f"stdout: {result.stdout}", flush=True)
+            outcome[notebook] = False
+            stop.set()
+            return
 
         # Inject App.set_fast_check() after App.create/load calls
         with open(py_file) as f:
             content = f.read()
-
         pattern = r'(app = App\.(create|load)\([^)]+\))'
         replacement = r'\1; App.set_fast_check()'
         content = re.sub(pattern, replacement, content)
-
         with open(py_file, 'w') as f:
             f.write(content)
 
-        # Run the Python script
-        env = os.environ.copy()
-        env["PYTHONPATH"] = script_dir + ":" + env.get("PYTHONPATH", "")
-
-        result = subprocess.run(
-            [venv_python, py_file],
-            cwd=examples_dir,
-            env=env
-        )
-
-        if result.returncode == 0:
-            print("       PASSED", flush=True)
-            with open(log_file, "a") as f:
-                f.write("       PASSED\n")
-            passed += 1
-            passed_list.append(notebook)
+        # Run the Python script. Side by side, its output is held and printed
+        # whole when it ends, so the log stays readable.
+        if jobs == 1:
+            result = subprocess.run([venv_python, py_file], cwd=examples_dir, env=env)
+            text = ""
         else:
-            print(flush=True)
-            print(f"=== FAILED: {notebook} ===", flush=True)
-            with open(log_file, "a") as f:
-                f.write("       FAILED\n")
-            # Clean up temp directory and caches
-            shutil.rmtree(fast_check_dir, ignore_errors=True)
-            _clear_cache_for_fast_check()
-            return 1
+            result = subprocess.run(
+                [venv_python, py_file], cwd=examples_dir, env=env,
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                text=True, errors="replace",
+            )
+            text = result.stdout or ""
+        with lock:
+            if text:
+                print(f"----- {notebook} output -----\n{text.rstrip()}\n"
+                      f"----- end of {notebook} -----", flush=True)
+            if result.returncode == 0:
+                line = f"       {notebook} PASSED" if jobs > 1 else "       PASSED"
+                print(line, flush=True)
+                log_line(line)
+                outcome[notebook] = True
+            else:
+                print(flush=True)
+                print(f"=== FAILED: {notebook} ===", flush=True)
+                log_line(f"       {notebook} FAILED" if jobs > 1 else "       FAILED")
+                outcome[notebook] = False
+                stop.set()
+
+    # A failure stops new notebooks from starting; those already running are
+    # let finish. A fault in this harness is re-raised by .result() rather
+    # than left in a future nobody reads, which would pass without the example.
+    with ThreadPoolExecutor(max_workers=jobs) as pool:
+        futures = [pool.submit(run_example, n, nb) for n, nb in enumerate(notebooks, 1)]
+        for fut in futures:
+            try:
+                fut.result()
+            except Exception as exc:
+                with lock:
+                    print(f"=== HARNESS ERROR: {exc!r} ===", flush=True)
+                stop.set()
+    if stop.is_set():
+        # Clean up temp directory and caches
+        shutil.rmtree(fast_check_dir, ignore_errors=True)
+        _clear_cache_for_fast_check()
+        return 1
+    passed_list = [nb for nb in notebooks if outcome.get(nb)]
+    passed = len(passed_list)
 
     # Clean up temp directory and caches
     shutil.rmtree(fast_check_dir, ignore_errors=True)
@@ -1327,8 +1364,18 @@ if __name__ == "__main__":
             sys.exit(0 if success else 1)
         elif mode == "fast_check":
             # Parse optional limit argument (e.g., fast_check 3)
-            limit = int(args[1]) if len(args) > 1 else None
-            sys.exit(fast_check(limit))
+            # and `--jobs N` (e.g., fast_check --jobs 3) to run N at once.
+            rest = list(args[1:])
+            jobs = 1
+            if "--jobs" in rest:
+                k = rest.index("--jobs")
+                jobs = int(rest[k + 1])
+                del rest[k:k + 2]
+                if jobs < 1:
+                    print("--jobs must be at least 1")
+                    sys.exit(2)
+            limit = int(rest[0]) if rest else None
+            sys.exit(fast_check(limit, jobs))
         elif mode == "all":
             create_clang_config()
             install_nvim()

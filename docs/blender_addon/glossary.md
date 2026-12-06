@@ -427,9 +427,9 @@ explains the term in full.
 
 **Padlock**
 : The lock icon at the right end of most numeric rows in **Material Params**.
-  A closed padlock keeps the row's value when you apply a **Preset** or use
-  **Paste Material Params**. It does not stop keyframes, and a material
-  profile ignores it. See
+  A closed padlock keeps the row's value when you apply a **Preset** or a
+  material profile, use **Paste Material Params**, or switch the group's
+  **Type** to **Rod**. It does not stop keyframes. See
   [Padlocks](workflow/params/material.md#padlocks).
 
 **PC2**

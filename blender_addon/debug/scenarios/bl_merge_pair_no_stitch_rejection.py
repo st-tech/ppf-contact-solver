@@ -56,6 +56,9 @@
 #         Delete Group ends its members' membership, so the merge pairs
 #         naming them are removed with it, and a pair between two other
 #         objects is kept.
+#   K. excluded_endpoint_rejected
+#         A pair naming an object excluded from its group (which the encoder
+#         does not ship) is refused with that object's name.
 
 from __future__ import annotations
 
@@ -225,6 +228,27 @@ try:
     )
     set_json(pair, valid_payload(len(mesh_a.data.vertices)))
 
+    # ----- L: an unreadable stored stitch is an error, not zero rows --
+    migrate_mod = __import__(pkg + ".core.migrate", fromlist=["needs_migration"])
+    pair.cross_stitch_json = "{not json"
+    errors = {}
+    for name, call in (
+        ("count", lambda: merge_ops.pair_stitch_row_count(pair)),
+        ("migration", lambda: migrate_mod.needs_migration()),
+    ):
+        try:
+            errors[name] = "returned %r" % (call(),)
+        except ValueError as exc:
+            errors[name] = str(exc)
+    dh.record(
+        "L_unreadable_stitch_is_an_error",
+        "Re-snap" in errors["count"]
+        and "MeshA <-> MeshB" in errors["count"]
+        and "Re-snap" in errors["migration"],
+        errors,
+    )
+    set_json(pair, valid_payload(len(mesh_a.data.vertices)))
+
     # ----- F: a SOLID side without its placement points ---------------
     bpy.ops.mesh.primitive_cube_add(size=0.5, location=(0.0, 3.0, 0.0))
     block = bpy.context.active_object
@@ -332,6 +356,46 @@ try:
         and ("MeshA", "Loose") not in after_j
         and after_j == [("OtherA", "OtherB")],
         {"before": before_j, "after": after_j},
+    )
+
+    # ----- K: an endpoint excluded from its group ---------------------
+    # An excluded object is not shipped, so the solver build would find the
+    # stitch naming an object it does not have. The pair is refused here,
+    # by name, like an endpoint in no active group.
+    state.merge_pairs.clear()
+    ex_a = make_strip("ExA", inner_x=6.0, outer_x=5.0)
+    ex_b = make_strip("ExB", inner_x=6.5, outer_x=7.5)
+    ex_group = dh.api.solver.create_group("Excl", "SHELL")
+    ex_group.add(ex_a.name)
+    ex_group.add(ex_b.name)
+    uuid_ea = uuid_mod.get_or_create_object_uuid(ex_a)
+    uuid_eb = uuid_mod.get_or_create_object_uuid(ex_b)
+    ex_pair = state.merge_pairs.add()
+    ex_pair.object_a, ex_pair.object_a_uuid = ex_a.name, uuid_ea
+    ex_pair.object_b, ex_pair.object_b_uuid = ex_b.name, uuid_eb
+    set_json(ex_pair, {
+        "source_uuid": uuid_ea, "target_uuid": uuid_eb,
+        "ind": [[0, 0, 0, 0, 2, 3]], "w": [[1.0, 0.0, 0.0, 1.0, 0.0, 0.0]],
+        "a_vert_count": 4, "b_vert_count": 4,
+    })
+    ex_pg = dh.groups.get_active_group_by_uuid(bpy.context.scene, ex_group.uuid)
+    included_before = problem_of(ex_pair)
+    for assigned in ex_pg.assigned_objects:
+        if assigned.uuid == uuid_eb:
+            assigned.included = False
+    excluded_problem = problem_of(ex_pair) or ""
+    err_k = solver_mod._check_merge_pairs_stitch(bpy.context)
+    shipped_uuids = params_mod._encode_group_params(
+        bpy.context, [ex_pg], state, 24.0, 1)[0][2]
+    dh.record(
+        "K_excluded_endpoint_rejected",
+        included_before is None
+        and uuid_eb not in shipped_uuids
+        and "'ExB' is excluded from its group" in excluded_problem
+        and "ExA <-> ExB: 'ExB' is excluded from its group" in err_k,
+        {"included_before": included_before, "problem": excluded_problem,
+         "check": err_k[:240], "shipped_uuids": list(shipped_uuids),
+         "excluded_uuid": uuid_eb},
     )
 
 except Exception as exc:

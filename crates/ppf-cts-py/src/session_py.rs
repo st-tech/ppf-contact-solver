@@ -14,6 +14,7 @@
 // `crates/ppf-cts-server/src/executor.rs`, not here. This file only
 // holds frontend-side filesystem + parsing primitives.
 
+use ppf_cts_disk::PathExt as _;
 use numpy::{PyArray2, PyArrayMethods};
 use pyo3::exceptions::{PyOSError, PyValueError};
 use pyo3::prelude::*;
@@ -229,7 +230,7 @@ pub fn read_log_numbers_squashed<'py>(
     path: &str,
 ) -> PyResult<Option<Bound<'py, pyo3::types::PyList>>> {
     let p = std::path::Path::new(path);
-    if !p.exists() {
+    if !p.disk_exists() {
         return Ok(None);
     }
     let pairs = core::read_log_numbers(p);
@@ -731,7 +732,7 @@ pub fn solver_failed_to_start_message(rc: Option<i32>) -> String {
 /// suffix, and is told apart by not naming a frame number.
 #[pyfunction]
 pub fn statistics_frames(output_dir: &str) -> PyResult<Vec<i32>> {
-    let entries = match std::fs::read_dir(output_dir) {
+    let entries = match ppf_cts_disk::read_dir(output_dir) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             return Ok(Vec::new());
@@ -761,7 +762,7 @@ pub fn statistics_frames(output_dir: &str) -> PyResult<Vec<i32>> {
 }
 
 fn read_statistics_file(path: &std::path::Path) -> PyResult<Vec<u8>> {
-    std::fs::read(path)
+    ppf_cts_disk::read(path)
         .map_err(|error| PyOSError::new_err(format!("cannot read {}: {error}", path.display())))
 }
 

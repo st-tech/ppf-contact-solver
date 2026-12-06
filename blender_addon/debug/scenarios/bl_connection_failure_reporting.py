@@ -91,8 +91,12 @@ try:
     module_mod = __import__(pkg + ".core.module", fromlist=["install_module"])
 
     # ---- a protocol mismatch reaches the panel, and names the real fix ----
-    # See bl_rust_binary_protocol for the handshake itself.
-    state = facade.engine.state
+    # See bl_rust_binary_protocol for the handshake itself. A server's answer
+    # is taken only while connected (one queued behind a disconnect is
+    # dropped), so the answer is put to a connected state.
+    from dataclasses import replace as _replace
+    _phase = __import__(pkg + ".core.state", fromlist=["Phase"]).Phase
+    state = _replace(facade.engine.state, phase=_phase.ONLINE)
     mismatched = {
         "protocol_version": "0.0.0-not-the-addons",
         "upload_id": "",

@@ -11,6 +11,10 @@
 // can never drift in shape — only in freshness, which the runtime
 // harvest wins by virtue of running later.
 
+// A build script runs on the build machine and is never part of a distribution,
+// so it reads and writes the source tree and OUT_DIR directly (clippy.toml).
+#![allow(clippy::disallowed_methods)]
+
 use std::collections::BTreeMap;
 use std::env;
 use std::fs;

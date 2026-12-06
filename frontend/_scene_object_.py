@@ -645,6 +645,10 @@ class Object:
         # ``set_bend_rest_vert_anim``.
         self._bend_rest_vert_times: Optional[np.ndarray] = None
         self._bend_rest_vert_anim: Optional[np.ndarray] = None
+        # Optional time-varying rest shape: keyframe times (seconds) and
+        # per-keyframe world-space vertices, set by ``set_rest_vert_anim``.
+        self._rest_vert_times: Optional[np.ndarray] = None
+        self._rest_vert_anim: Optional[np.ndarray] = None
         self._normalize = False
         self._stitch = None
         self._stitch_rest_length = None
@@ -2209,6 +2213,69 @@ class Object:
             raise ValueError("bending rest keyframe vertices must be finite")
         self._bend_rest_vert_times = times
         self._bend_rest_vert_anim = verts
+        return self
+
+    def set_rest_vert_anim(self, times, verts) -> "Object":
+        """Animate this object's rest shape.
+
+        The object stays fully dynamic and needs no pin: its elastic energy is
+        measured against a rest shape that follows ``verts`` over time, so the
+        body settles toward each keyframe's shape while contact and gravity
+        still act on it. A shell takes its stretch rest lengths from the
+        keyframes (a garment can get shorter or longer), and a solid its whole
+        volume, interior included. The solver interpolates the rest shape
+        linearly between keyframes, holding the first keyframe before it and
+        the last one after it. Topology stays fixed.
+
+        The bending rest angle of a shell is not part of this rest shape: it
+        stays what the object's bending settings make it
+        (:meth:`set_bend_rest_vert_anim` animates it separately).
+
+        Mass is conserved: a rest shape that grows keeps the mass the object
+        was built with, and its elastic energy keeps the build-time element
+        sizes as weights, as a keyframed shrink does.
+
+        Refused when the scene is built, beside it: a strain limit on the
+        same shell (the limit would be crossed the moment the rest shape
+        shrinks), plasticity on any object (the streamed rest shape replaces
+        every element's rest shape each step, erasing the creep), a pin
+        tracking its rest shape on the same object, and a keyframed shrink
+        anywhere in the scene. Rods do not take an animated rest shape.
+
+        Args:
+            times: Keyframe times in seconds, strictly increasing, the first
+                at or after 0.
+            verts: ``(len(times), N, 3)`` world-space vertices in the same
+                vertex order and space as :meth:`vertex` ``(True)``. For a
+                solid that is every tetrahedral-mesh vertex, interior
+                included.
+
+        Example:
+            Shrink a cloth tube to 60% of its length over two seconds::
+
+                tube.set_rest_vert_anim([0.0, 2.0], [long_tube, short_tube])
+        """
+        times = np.ascontiguousarray(times, dtype=np.float64).reshape(-1)
+        verts = np.ascontiguousarray(verts, dtype=np.float64)
+        if self.obj_type not in ("tri", "tet"):
+            raise ValueError(
+                "an animated rest shape applies to a shell or a solid; this "
+                f"object is a {self.obj_type}"
+            )
+        if times.size == 0:
+            raise ValueError("an animated rest shape needs a keyframe")
+        if not np.all(np.isfinite(times)) or times[0] < 0.0:
+            raise ValueError("rest-shape keyframe times must be finite and >= 0")
+        if np.any(np.diff(times) <= 0.0):
+            raise ValueError("rest-shape keyframe times must strictly increase")
+        if verts.ndim != 3 or verts.shape[0] != times.size or verts.shape[2] != 3:
+            raise ValueError(
+                f"verts must have shape ({times.size}, N, 3), got {verts.shape}"
+            )
+        if not np.all(np.isfinite(verts)):
+            raise ValueError("rest-shape keyframe vertices must be finite")
+        self._rest_vert_times = times
+        self._rest_vert_anim = verts
         return self
 
     def direction(self, _ex: list[float], _ey: list[float]) -> "Object":

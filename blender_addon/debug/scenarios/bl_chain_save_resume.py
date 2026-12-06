@@ -14,8 +14,10 @@ NEEDS_BLENDER = True
 # `saw_running: false`, or a mid-run step finding the state already
 # READY, which reads like a broken transition and is a race lost. The
 # delay is per STEP, so the run lasts substeps times this; what has to be
-# long is the RUN, not any budget.
-KNOBS = {"PPF_STEP_DELAY_MS": "1000"}
+# long is the RUN, not any budget. The chain scene is 10 frames of one step
+# each and `save_and_quit` is dispatched right after Run, so 300 ms gives a
+# 3 s run, several polls wide, for both the save and the resume.
+KNOBS = {"PPF_STEP_DELAY_MS": "300"}
 
 # RUNS ON THE REAL BACKEND, established by RUNNING it. The sweep that had
 # failed it loaded a DIFFERENT tree's addon through the shared extension

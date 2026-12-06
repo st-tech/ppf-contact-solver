@@ -28,6 +28,7 @@ name = "ppf-contact-solver"
 path = "src/main.rs"
 
 [dependencies]
+ppf-cts-disk = { path = "../ppf-cts-disk" }
 # Shared with the rest of the workspace via [workspace.dependencies].
 bincode.workspace = true
 serde.workspace = true

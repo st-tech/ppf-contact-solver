@@ -15,7 +15,7 @@
 import os
 import tomllib
 
-from bpy.app.translations import pgettext_iface as iface_, pgettext_tip as tip_
+from bpy.app.translations import pgettext_iface as iface_
 
 from .param_introspect import MATERIAL_CLIPBOARD_EXCLUDE
 from ..models.material_locks import locked_props
@@ -45,9 +45,9 @@ _SKIP_KEYS = MATERIAL_CLIPBOARD_EXCLUDE | {"description"}
 def load_material_presets() -> dict:
     """Parse and cache ``presets/materials.toml``.
 
-    Returns a dict mapping preset display name -> preset table. Returns an
-    empty dict on any error (missing/unparsable file) so the UI degrades to
-    "no presets" rather than raising during a panel draw.
+    Returns a dict mapping preset display name -> preset table. The file ships
+    with the add-on, so one that cannot be read or parsed is a broken install
+    and raises ``RuntimeError`` naming the file, never "no presets".
     """
     global _cache
     if _cache is None:
@@ -57,11 +57,12 @@ def load_material_presets() -> dict:
             # Keep only table entries (one [Table] per preset). A stray
             # top-level scalar (e.g. a future ``version = 1`` line) would
             # otherwise be iterated as a preset and make ``.get()`` raise on a
-            # non-dict during a panel draw, breaking the graceful-degrade
-            # contract this function promises.
+            # non-dict during a panel draw.
             _cache = {k: v for k, v in data.items() if isinstance(v, dict)}
-        except Exception:
-            _cache = {}
+        except (OSError, tomllib.TOMLDecodeError) as exc:
+            raise RuntimeError(
+                f"the bundled material presets {_PRESETS_PATH} cannot be read: {exc}"
+            ) from exc
     return _cache
 
 
@@ -102,7 +103,8 @@ def apply_material_preset(name: str, group) -> bool:
     ``setattr`` so a typo'd TOML key is dropped rather than raising. Vector
     fields are coerced to tuples like ``profile.apply_material_profile``.
 
-    Returns True if the preset exists, False otherwise.
+    Returns True if the preset exists, False otherwise. A value the group
+    refuses raises, naming the preset and the field.
     """
     preset = load_material_presets().get(name)
     if not preset:
@@ -124,8 +126,8 @@ def apply_material_preset(name: str, group) -> bool:
             value = tuple(value)
         try:
             setattr(group, key, value)
-        except Exception:
-            # Range/enum guard, mirroring copy_scalar_props: skip a single
-            # field rather than abort the whole apply.
-            continue
+        except Exception as exc:
+            raise RuntimeError(
+                f"material preset {name!r}: cannot set {key} to {value!r}: {exc}"
+            ) from exc
     return True

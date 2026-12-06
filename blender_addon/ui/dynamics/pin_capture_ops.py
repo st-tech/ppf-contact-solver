@@ -24,7 +24,7 @@ import bpy  # pyright: ignore
 import numpy as np
 
 from bpy.types import Operator  # pyright: ignore
-from bpy.app.translations import pgettext_iface as iface_, pgettext_tip as tip_
+from bpy.app.translations import pgettext_iface as iface_
 
 from ...core.pc2 import (
     display_only_modifier_names,
@@ -41,18 +41,12 @@ from ...core.utils import (
     has_deforming_modifier_stack,
     redraw_all_areas,
 )
-from .utils import get_group_from_index
+from .utils import get_group_from_index, unregister_classes
+from ...core.availability import refuse_when_unavailable
 
 # Object types whose pins can carry a captured deformation: a mesh's
 # vertices, and a Hair Curves object's points, which are its rod vertices.
 _CAPTURABLE_TYPES = ("MESH", "CURVES")
-
-
-def _point_count(obj) -> int:
-    """Number of positions *obj*'s pose evaluates to."""
-    if obj.type == "CURVES":
-        return len(obj.data.points)
-    return len(obj.data.vertices)
 
 
 # ---------------------------------------------------------------------------
@@ -63,7 +57,7 @@ _capture_job: dict = {
     "active": False,
     "aborted": False,
     # One entry per pin captured in this run. Each carries:
-    # obj_uuid, obj_name, vg_name, group_index, pin_index,
+    # obj_uuid, obj_name, vg_name, group_uuid,
     # pin_indices (snapshot at job start), frame_start, frame_end,
     # range_source, frames (ndarray), frames_done.
     "entries": [],
@@ -217,8 +211,7 @@ def _build_entry(scene, group_index, pin_index, error_collector: list):
         "obj_uuid": uid,
         "obj_name": obj.name,
         "vg_name": vg_name,
-        "group_index": group_index,
-        "pin_index": pin_index,
+        "group_uuid": group.uuid,
         "pin_indices": np.asarray(pin_indices, dtype=np.int64),
         "object_type": group.object_type,
         "frame_start": frame_start,
@@ -231,12 +224,13 @@ def _build_entry(scene, group_index, pin_index, error_collector: list):
 
 def _process_one_frame(scene, depsgraph, entry, frame: int) -> tuple[bool, str]:
     """Capture one frame of one pin's deformed positions into ``entry``."""
+    from ...core.client import _simulated_point_count
     from ...core.uuid_registry import get_object_by_uuid
 
     obj = get_object_by_uuid(entry["obj_uuid"])
     if obj is None:
         return False, iface_("'{name}' disappeared during capture").format(name=entry['obj_name'])
-    n_verts_total = _point_count(obj)
+    n_verts_total = _simulated_point_count(obj)
     pin_idx = entry["pin_indices"]
     if int(pin_idx.max(initial=-1)) >= n_verts_total:
         return False, (
@@ -293,14 +287,10 @@ def _process_one_frame(scene, depsgraph, entry, frame: int) -> tuple[bool, str]:
 
 
 def _start_job(context, entries: list) -> tuple[bool, str]:
-    if _capture_job["active"]:
-        return False, iface_("Another Capture Deformation job is in progress")
-    # Refuse to start if a STATIC capture is in flight: the two share
-    # the depsgraph + frame_set side effects and would corrupt each
-    # other's running frame cursor.
-    from .static_deform_ops import is_capture_running as _static_running
-    if _static_running():
-        return False, iface_("Static-collider capture is in progress; wait for it to finish")
+    from .static_deform_ops import capture_refusal
+    refusal = capture_refusal("PIN")
+    if refusal:
+        return False, refusal
     if not entries:
         return False, iface_("No eligible pins to capture")
     scene = context.scene
@@ -373,6 +363,10 @@ def _tick_job(context, *, budget_ms: int = 40) -> bool:
 def _finalize_job(context) -> tuple[int, int]:
     """Write completed entries to PC2 and restore the saved frame."""
     from ...core.uuid_registry import get_object_by_uuid
+    from ...models.groups import (
+        decode_vertex_group_identifier,
+        get_active_group_by_uuid,
+    )
     from .pin_ops import _ensure_embedded_move_op
 
     pins_written = 0
@@ -383,16 +377,19 @@ def _finalize_job(context) -> tuple[int, int]:
         obj = get_object_by_uuid(entry["obj_uuid"])
         if obj is None:
             continue
+        # Re-resolve the live pin item by identity, not by its row: the
+        # panel stays live while the job runs, so a pin moved or removed in
+        # the meantime leaves another pin in the row the job started from.
+        group = get_active_group_by_uuid(context.scene, entry["group_uuid"])
+        pin_item = None if group is None else next(
+            (item for item in group.pin_vertex_groups
+             if item.object_uuid == entry["obj_uuid"]
+             and decode_vertex_group_identifier(item.name)[1] == entry["vg_name"]),
+            None,
+        )
+        if pin_item is None:
+            continue
         write_pin_anim_pc2(obj, entry["vg_name"], entry["frames"])
-        # Re-resolve the live pin item by group + index so we mutate
-        # the actual PropertyGroup, not a stale reference.
-        group = get_group_from_index(context.scene, entry["group_index"])
-        if group is None:
-            continue
-        pin_index = entry["pin_index"]
-        if not (0 <= pin_index < len(group.pin_vertex_groups)):
-            continue
-        pin_item = group.pin_vertex_groups[pin_index]
         pin_item.has_captured_anim = True
         _ensure_embedded_move_op(pin_item)
         pins_written += 1
@@ -423,6 +420,7 @@ def _cleanup_after_job(context) -> None:
 # ---------------------------------------------------------------------------
 
 
+@refuse_when_unavailable
 class OBJECT_OT_CapturePinDeformation(Operator):
     """Sample the pin's vertices from the depsgraph each frame and
     store them as a captured-animation cache the solver consumes in
@@ -437,7 +435,12 @@ class OBJECT_OT_CapturePinDeformation(Operator):
 
     @classmethod
     def poll(cls, context):
-        return not _capture_job["active"]
+        from .static_deform_ops import capture_refusal
+        refusal = capture_refusal("PIN")
+        if refusal:
+            cls.poll_message_set(refusal)
+            return False
+        return True
 
     def execute(self, context):
         # Refuse if the pin already carries manual vertex-co fcurves.
@@ -577,6 +580,7 @@ def _pin_has_vertex_co_fcurves(pin_item) -> bool:
     return bool(frames)
 
 
+@refuse_when_unavailable
 class OBJECT_OT_ClearPinDeformation(Operator):
     """Delete this pin's captured-deformation cache. If the pin has no
     manual keyframes, also remove the embedded-move sentinel."""
@@ -642,6 +646,7 @@ class OBJECT_OT_ClearPinDeformation(Operator):
 # ---------------------------------------------------------------------------
 
 
+@refuse_when_unavailable
 class SOLVER_OT_PinCaptureAbort(Operator):
     """Abort the running Capture Pin Deformation job"""
 
@@ -922,6 +927,72 @@ def clear_captured_pin(context, group_index: int, pin_index: int) -> bool:
 # ---------------------------------------------------------------------------
 
 
+def write_pin_animation(group, pin_item, obj, vg_name: str, positions,
+                        *, object_name: str) -> int:
+    """Drive a pin through a per-frame sequence of mesh vertex positions.
+
+    The cache Capture Deformation writes for a mesh that a deformer moves
+    through ``positions``, written directly: no deformer is needed, and
+    nothing waits on the event loop a capture advances on. Row ``k`` of
+    ``positions`` is the pose ``k`` frames after the solve's starting frame,
+    each holding EVERY vertex of the mesh in its own coordinates; the
+    object's transform is applied as a capture applies it. The Python API's
+    ``Pin.set_animation`` and the MCP tool ``set_pin_animation`` both write
+    through here. Returns the number of frames written, and raises
+    ``ValueError`` naming what refuses it.
+    """
+    from ...core.encoder.pin import _get_pin_indices
+    from ...core.pc2 import write_pin_anim_pc2
+    from .pin_ops import _ensure_embedded_move_op
+
+    if obj is None or obj.type != "MESH":
+        raise ValueError(
+            f"Pin '{vg_name}': a captured animation drives a mesh, and "
+            f"'{object_name}' is not one"
+        )
+    if group.object_type == "STATIC":
+        raise ValueError(
+            f"'{obj.name}' is in a STATIC group, whose motion is its own "
+            "transform or a Capture Deformation of the whole object"
+        )
+    if any(op.op_type == "TORQUE" for op in pin_item.operations):
+        raise ValueError(
+            f"Pin '{vg_name}' on '{obj.name}': torque cannot be combined "
+            "with captured embedded animation"
+        )
+    if _pin_has_vertex_co_fcurves(pin_item):
+        raise ValueError(
+            f"Pin '{vg_name}' on '{obj.name}' has manual vertex keyframes; "
+            "delete them first so one animation source drives the pin"
+        )
+    try:
+        frames = np.asarray(positions, dtype=np.float64)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"positions is not an array of numbers: {exc}") from None
+    n_verts = len(obj.data.vertices)
+    if frames.ndim != 3 or frames.shape[1:] != (n_verts, 3):
+        raise ValueError(
+            f"positions must be (n_frames, {n_verts}, 3) for '{obj.name}', "
+            f"got {frames.shape}"
+        )
+    if frames.shape[0] < 2:
+        raise ValueError("positions needs at least two frames to animate")
+    if not np.all(np.isfinite(frames)):
+        raise ValueError("positions contains a non-finite value")
+    pinned = np.asarray(_get_pin_indices(obj, vg_name), dtype=np.int64)
+    if pinned.size == 0:
+        raise ValueError(f"Pin '{vg_name}' on '{obj.name}' holds no vertex")
+    # The capture's own sampling (_sample_pin_frame_world): solver world
+    # space, zup_to_yup @ matrix_world @ co.
+    m = (np.array(zup_to_yup(), dtype=np.float64).reshape(4, 4)
+         @ np.array(obj.matrix_world, dtype=np.float64).reshape(4, 4))
+    world = frames[:, pinned, :] @ m[:3, :3].T + m[:3, 3]
+    write_pin_anim_pc2(obj, vg_name, world.astype(np.float32))
+    pin_item.has_captured_anim = True
+    _ensure_embedded_move_op(pin_item)
+    return int(frames.shape[0])
+
+
 classes = (
     OBJECT_OT_CapturePinDeformation,
     OBJECT_OT_ClearPinDeformation,
@@ -936,5 +1007,4 @@ def register():
 
 
 def unregister():
-    for cls in reversed(classes):
-        bpy.utils.unregister_class(cls)
+    unregister_classes(classes)

@@ -38,6 +38,9 @@ pub mod executor;
 pub mod hardware;
 pub mod monitor;
 pub(crate) mod protocol;
+#[cfg(feature = "replay")]
+#[doc(hidden)]
+pub mod replay;
 pub(crate) mod response;
 pub mod serve;
 pub(crate) mod upload;

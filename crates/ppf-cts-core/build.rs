@@ -23,6 +23,10 @@
 // intentionally separate from crates/ppf-cts-compute/metal/: check_gpu is a
 // pre-flight capability query, not part of the real backend.
 
+// A build script runs on the build machine and is never part of a distribution,
+// so it reads and writes the source tree and OUT_DIR directly (clippy.toml).
+#![allow(clippy::disallowed_methods)]
+
 use std::path::Path;
 
 /// Architectures the solver ships a cubin for, read from the manifest the

@@ -28,6 +28,20 @@ _OP_COLORS = {
 }
 
 
+def _scale_arrow_tris(vertices, center, factor):
+    """Triangles for one arrow per vertex from *vertices* to where scaling by
+    *factor* about *center* takes it, skipping a vertex that does not move."""
+    all_tris = []
+    for v in vertices:
+        target = center + (v - center) * factor
+        diff = target - v
+        if diff.length < 1e-6:
+            continue
+        t = max(0.001, diff.length * 0.015)
+        all_tris.extend(_generate_vertex_arrow(v, target, thickness=t))
+    return all_tris
+
+
 def _build_static_op_batches(group, depsgraph, shader, batches, labels):
     """Append overlay batches/labels for UI-assigned static ops on *group*.
 
@@ -52,7 +66,6 @@ def _build_static_op_batches(group, depsgraph, shader, batches, labels):
         vertices = [world_matrix @ v.co for v in mesh.vertices]
         if not vertices:
             continue
-        centroid = sum(vertices, Vector((0, 0, 0))) / len(vertices)
 
         for op in assigned.static_ops:
             if not op.show_overlay:
@@ -121,14 +134,7 @@ def _build_static_op_batches(group, depsgraph, shader, batches, labels):
                 # Static scale pivots around the object origin.
                 center = world_matrix.translation.copy()
                 factor = op.scale_factor
-                all_tris = []
-                for v in vertices:
-                    target = center + (v - center) * factor
-                    diff = target - v
-                    if diff.length < 1e-6:
-                        continue
-                    t = max(0.001, diff.length * 0.015)
-                    all_tris.extend(_generate_vertex_arrow(v, target, thickness=t))
+                all_tris = _scale_arrow_tris(vertices, center, factor)
                 if all_tris:
                     batches.append((
                         batch_for_shader(shader, "TRIS", {"pos": all_tris}),
@@ -289,14 +295,7 @@ def _build_operation_batches(scene, depsgraph, view_distance=10.0):
                         center = centroid
                     factor = op.scale_factor
 
-                    all_tris = []
-                    for v in vertices:
-                        target = center + (v - center) * factor
-                        diff = target - v
-                        if diff.length < 1e-6:
-                            continue
-                        t = max(0.001, diff.length * 0.015)
-                        all_tris.extend(_generate_vertex_arrow(v, target, thickness=t))
+                    all_tris = _scale_arrow_tris(vertices, center, factor)
 
                     if all_tris:
                         batch = batch_for_shader(shader, "TRIS", {"pos": all_tris})

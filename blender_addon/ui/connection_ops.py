@@ -9,7 +9,7 @@ import sys
 import time
 
 import bpy  # pyright: ignore
-from bpy.app.translations import pgettext_iface as iface_, pgettext_tip as tip_  # pyright: ignore
+from bpy.app.translations import pgettext_iface as iface_  # pyright: ignore
 from bpy.props import StringProperty  # pyright: ignore
 from bpy.types import Operator  # pyright: ignore
 
@@ -26,6 +26,7 @@ from ..core.utils import (
     resolve_local_path,
 )
 from ..models.groups import get_addon_data
+from ..core.availability import refuse_when_unavailable
 
 # WHAT EACH REMOTE CONNECTION TYPE NEEDS BEFORE CONNECT CAN START IT, in the
 # order a refusal names them: a field that must not be empty, a path that must
@@ -196,6 +197,7 @@ def _refresh_ssh_panel_bridge():
     refresh_ssh_panel()
 
 
+@refuse_when_unavailable
 class REMOTE_OT_Connect(Operator):
     """Establish an SSH connection and execute a command asynchronously.
 
@@ -355,6 +357,9 @@ class REMOTE_OT_Connect(Operator):
             context.window_manager.event_timer_remove(self._timer)
             self._timer = None
 
+    def cancel(self, context):
+        self._detach_timer(context)
+
     def modal(self, context, event):
         if event.type != "TIMER":
             return {"PASS_THROUGH"}
@@ -390,6 +395,7 @@ class REMOTE_OT_Connect(Operator):
         return {"PASS_THROUGH"}
 
 
+@refuse_when_unavailable
 class REMOTE_OT_CancelConnect(Operator):
     """Cancel a pending connection attempt."""
 
@@ -406,6 +412,7 @@ class REMOTE_OT_CancelConnect(Operator):
         return {"FINISHED"}
 
 
+@refuse_when_unavailable
 class REMOTE_OT_Disconnect(Operator):
     """Disconnect the SSH connection."""
 
@@ -422,11 +429,17 @@ class REMOTE_OT_Disconnect(Operator):
         return {"FINISHED"}
 
 
+@refuse_when_unavailable
 class REMOTE_OT_Abort(Operator):
     """Abort the current in-progress operation."""
 
     bl_idname = "ssh.abort"
     bl_label = "Abort"
+
+    @classmethod
+    def poll(cls, _):
+        # The add-on accepts an abort only of something in flight.
+        return com.busy()
 
     def execute(self, context):
         com.abort()
@@ -434,6 +447,7 @@ class REMOTE_OT_Abort(Operator):
         return {"FINISHED"}
 
 
+@refuse_when_unavailable
 class REMOTE_OT_StartServer(AsyncOperator):
     """Start the remote server process."""
 
@@ -497,6 +511,7 @@ class REMOTE_OT_StartServer(AsyncOperator):
         redraw_all_areas(context)
 
 
+@refuse_when_unavailable
 class REMOTE_OT_CancelStartServer(Operator):
     """Cancel a pending server start."""
 
@@ -513,6 +528,7 @@ class REMOTE_OT_CancelStartServer(Operator):
         return {"FINISHED"}
 
 
+@refuse_when_unavailable
 class REMOTE_OT_StopServer(AsyncOperator):
     """Stop the remote server process."""
 
@@ -626,6 +642,51 @@ def force_terminate_status(props) -> tuple[str, str]:
     )
 
 
+def force_terminate_refusal(context) -> str | None:
+    """Why Force Terminate Process cannot run now, or ``None`` when it can.
+
+    The button's poll and the MCP tool's refusal, so the two refuse exactly
+    the same states. Work in flight is left alone: a kill under a transfer,
+    a launch or a stop would race the transition that work is waiting on. A
+    remote server type with no connection has no transport to act through.
+    """
+    props = get_addon_data(context.scene).ssh_state
+    if com.busy():
+        return "an operation is in progress"
+    if com.is_connecting():
+        return "a connection attempt is still in progress"
+    if com.is_server_launching():
+        return "the server is still starting"
+    if com.is_server_stopping():
+        return "the server is already stopping"
+    if com.info.status.abortable():
+        return "an abortable operation is in progress"
+    if not com.is_connected() and not is_local_server_type(props.server_type):
+        return (
+            "this server type is reached through a connection, and there is "
+            "none; connect first"
+        )
+    return None
+
+
+def terminate_local_server(context):
+    """End the server on the configured loopback port, with no connection.
+
+    The path a native Connect refused because a server from an earlier
+    session still holds its port, where Stop Server is unreachable. The
+    refusal is in the connection error, and a fresh Connect must start from a
+    clean state, so the connection state is then reset the way Disconnect
+    resets it. Returns the ``KillReport``.
+    """
+    from ..core.server_kill import kill_local_server
+
+    props = get_addon_data(context.scene).ssh_state
+    report = kill_local_server(props.docker_port)
+    com.disconnect()
+    return report
+
+
+@refuse_when_unavailable
 class SOLVER_OT_ForceTerminatePort(AsyncOperator):
     """End the ppf-cts-server process, whether or not this add-on started it.
 
@@ -658,21 +719,9 @@ class SOLVER_OT_ForceTerminatePort(AsyncOperator):
 
     @classmethod
     def poll(cls, context):
-        props = get_addon_data(context.scene).ssh_state
-        idle = (
-            not com.busy()
-            and not com.is_connecting()
-            and not com.is_server_launching()
-            and not com.is_server_stopping()
-            and not com.info.status.abortable()
-        )
-        if com.is_connected():
-            return idle
-        return idle and is_local_server_type(props.server_type)
+        return force_terminate_refusal(context) is None
 
     def execute(self, context):
-        from ..core.server_kill import kill_local_server
-
         props = get_addon_data(context.scene).ssh_state
         if com.is_connected():
             com.kill_server()
@@ -689,10 +738,7 @@ class SOLVER_OT_ForceTerminatePort(AsyncOperator):
                 iface_("Force Terminate Process needs a connection for this server type"),
             )
             return {"CANCELLED"}
-        report = kill_local_server(props.docker_port)
-        # The refusal is in the connection error, and a fresh Connect must
-        # start from a clean state: this is what Disconnect does.
-        com.disconnect()
+        report = terminate_local_server(context)
         self._report(report, next_step=iface_("Press Connect to start a new one."))
         redraw_all_areas(context)
         return {"FINISHED"}
@@ -744,6 +790,23 @@ class SOLVER_OT_ForceTerminatePort(AsyncOperator):
         self.report({level}, text + " " + next_step)
 
 
+def connection_settings_open(cls=None) -> bool:
+    """Whether the connection settings may change now: not while a connection
+    is up or being made, the lock the MCP tools and the scripting API apply.
+
+    The panel's connection fields and profile row, and the profile operators
+    that apply an entry, all follow it. With *cls* (an operator's poll) the
+    reason becomes the greyed button's tooltip.
+    """
+    from ..mcp.handlers.connection import _connection_setting_lock
+
+    reason = _connection_setting_lock("server_type")
+    if reason is not None and cls is not None:
+        cls.poll_message_set(reason)
+    return reason is None
+
+
+@refuse_when_unavailable
 class REMOTE_OT_OpenProfile(Operator):
     """Open a TOML connection profile file."""
 
@@ -753,6 +816,10 @@ class REMOTE_OT_OpenProfile(Operator):
     filepath: StringProperty(subtype="FILE_PATH")  # pyright: ignore
     filter_glob: StringProperty(default="*.toml", options={"HIDDEN"})  # pyright: ignore
 
+    @classmethod
+    def poll(cls, context):
+        return connection_settings_open(cls)
+
     def invoke(self, context, event):
         if not self.filepath:
             self.filepath = "connection_profile.toml"
@@ -761,7 +828,20 @@ class REMOTE_OT_OpenProfile(Operator):
 
     def execute(self, context):
         from ..core.profile import get_profile_names
+        from ..mcp.handlers.connection import _connection_setting_lock
 
+        # Blender asks the poll before it opens the file browser, not when
+        # the browser's Accept runs this, and a connection can come up in
+        # between; applying the entry then would rewrite the settings the
+        # live connection was made with.
+        reason = _connection_setting_lock("server_type")
+        if reason is not None:
+            self.report(
+                {"ERROR"},
+                iface_("Connection settings cannot change now: {reason}").format(
+                    reason=reason),
+            )
+            return {"CANCELLED"}
         root = get_addon_data(context.scene)
         props = root.ssh_state
         props.profile_path = self.filepath
@@ -786,11 +866,16 @@ class REMOTE_OT_ClearProfile(Operator):
         return {"FINISHED"}
 
 
+@refuse_when_unavailable
 class REMOTE_OT_ReloadProfile(Operator):
     """Re-apply the currently selected connection profile."""
 
     bl_idname = "ssh.reload_profile"
     bl_label = "Reload Profile"
+
+    @classmethod
+    def poll(cls, context):
+        return connection_settings_open(cls)
 
     def execute(self, context):
         from ..core.profile import apply_profile, load_profiles

@@ -327,6 +327,9 @@ are:
 - **An object is in no active dynamics group**: one of the pair's objects
   is not assigned to any group. Add it to a group again or remove the
   pair.
+- **An object is excluded from its group**: one of the pair's objects is
+  assigned to a group but excluded from the simulation there, so it is not
+  sent to the solver. Include it again or remove the pair.
 
 ## Blender Python API and MCP
 

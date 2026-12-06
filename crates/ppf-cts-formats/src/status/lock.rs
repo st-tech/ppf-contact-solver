@@ -25,7 +25,7 @@
 //!
 //! The verdict gates on BOTH agreeing.
 
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::path::Path;
 
 use crate::files;
@@ -52,7 +52,7 @@ mod sys {
     /// Fails if another live process already holds it.
     pub fn acquire(output_dir: &Path) -> std::io::Result<Lock> {
         let path = output_dir.join(files::STATUS_LOCK);
-        let file = OpenOptions::new()
+        let file = ppf_cts_disk::OpenOptions::new()
             .create(true)
             .read(true)
             .write(true)
@@ -75,13 +75,17 @@ mod sys {
         Ok(Lock { _file: file })
     }
 
-    /// True iff the lock is currently held by some (live) process. A
-    /// missing lock file means nobody holds it.
-    pub fn is_held_by_other(output_dir: &Path) -> bool {
+    /// Whether the lock is currently held by some (live) process. A missing
+    /// lock file means nobody holds it (no solver of the session has reached
+    /// init). A lock file that cannot be opened, or a lock attempt that fails
+    /// for another reason than the lock being held, is an error: the answer
+    /// is not known, and a caller must not read it as "free".
+    pub fn is_held_by_other(output_dir: &Path) -> std::io::Result<bool> {
         let path = output_dir.join(files::STATUS_LOCK);
-        let file = match OpenOptions::new().read(true).write(true).open(&path) {
+        let file = match ppf_cts_disk::OpenOptions::new().read(true).write(true).open(&path) {
             Ok(f) => f,
-            Err(_) => return false,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(e) => return Err(e),
         };
         let fd = file.as_raw_fd();
         // Safety: fd is owned by `file` for the duration of these calls.
@@ -90,14 +94,14 @@ mod sys {
                 // We acquired it, so nobody held it. Release immediately;
                 // closing `file` would release it anyway.
                 libc::flock(fd, libc::LOCK_UN);
-                false
+                Ok(false)
             } else {
                 // EWOULDBLOCK (== EAGAIN) means a live process holds it.
-                // Any other errno is treated as "not provably held".
-                matches!(
-                    std::io::Error::last_os_error().raw_os_error(),
-                    Some(libc::EWOULDBLOCK)
-                )
+                let e = std::io::Error::last_os_error();
+                match e.raw_os_error() {
+                    Some(libc::EWOULDBLOCK) => Ok(true),
+                    _ => Err(e),
+                }
             }
         }
     }
@@ -169,7 +173,7 @@ mod sys {
 
     pub fn acquire(output_dir: &Path) -> std::io::Result<Lock> {
         let path = output_dir.join(files::STATUS_LOCK);
-        let file = OpenOptions::new()
+        let file = ppf_cts_disk::OpenOptions::new()
             .create(true)
             .read(true)
             .write(true)
@@ -182,18 +186,24 @@ mod sys {
         Ok(Lock { _file: file })
     }
 
-    pub fn is_held_by_other(output_dir: &Path) -> bool {
+    pub fn is_held_by_other(output_dir: &Path) -> std::io::Result<bool> {
         let path = output_dir.join(files::STATUS_LOCK);
-        let file = match OpenOptions::new().read(true).write(true).open(&path) {
+        let file = match ppf_cts_disk::OpenOptions::new().read(true).write(true).open(&path) {
             Ok(f) => f,
-            Err(_) => return false,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(e) => return Err(e),
         };
         let handle = file.as_raw_handle() as HANDLE;
         if try_lock(handle) {
             release(handle);
-            false
+            Ok(false)
         } else {
-            unsafe { GetLastError() == ERROR_LOCK_VIOLATION }
+            let code = unsafe { GetLastError() };
+            if code == ERROR_LOCK_VIOLATION {
+                Ok(true)
+            } else {
+                Err(std::io::Error::from_raw_os_error(code as i32))
+            }
         }
     }
 
@@ -225,7 +235,7 @@ mod tests {
     #[test]
     fn no_lock_file_means_not_held() {
         let dir = tempfile::tempdir().unwrap();
-        assert!(!is_held_by_other(dir.path()), "no lock file -> not held");
+        assert!(!is_held_by_other(dir.path()).unwrap(), "no lock file -> not held");
     }
 
     #[test]
@@ -233,7 +243,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let lock = acquire(dir.path()).unwrap();
         assert!(
-            is_held_by_other(dir.path()),
+            is_held_by_other(dir.path()).unwrap(),
             "a held lock is visible to a separate open"
         );
         assert!(
@@ -258,6 +268,14 @@ mod tests {
             })
             .expect("lock is released on drop");
         drop(lock2);
+    }
+
+    /// A lock file that cannot be opened is an error, not "free".
+    #[test]
+    fn an_unopenable_lock_file_is_an_error_not_free() {
+        let dir = tempfile::tempdir().unwrap();
+        ppf_cts_disk::create_dir_all(dir.path().join(files::STATUS_LOCK)).unwrap();
+        assert!(is_held_by_other(dir.path()).is_err());
     }
 
     #[test]

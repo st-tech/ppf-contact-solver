@@ -7,7 +7,7 @@
 # second Run / Update Params) stays clickable. Two gates cover the two
 # windows:
 #   1. ``not com.info.status.in_progress()`` on Transfer's poll rejects
-#      every active server operation (BUILDING, FETCHING, STARTING_SOLVER,
+#      every active server operation (BUILDING, FETCHING, LOADING_SOLVER,
 #      ...) even while the cached ``is_running(response)`` still lags at the
 #      stale READY response.
 #   2. ``not _staged_encode_active()`` on every action poll covers the
@@ -26,7 +26,7 @@
 #      is staged), yet all three action polls are already False because the
 #      encode-progress gate fired.
 #   B2. transfer_disabled_after_solver_start: draining the staged ticks
-#      dispatches the run, flipping the engine to STARTING_SOLVER; the
+#      dispatches the run, flipping the engine to LOADING_SOLVER; the
 #      buttons stay off with no clickable gap as the gate handoff goes from
 #      encode-progress to ``com.busy()`` / ``status.in_progress()``.
 #   C. transfer_disabled_during_simulation_in_progress: after the engine
@@ -143,7 +143,7 @@ try:
 
     # ----- B: immediately after Run.execute, the sibling buttons are off
     # execute() returns RUNNING_MODAL and hands the encode + solver start
-    # to staged modal ticks. The engine has NOT flipped to STARTING_SOLVER
+    # to staged modal ticks. The engine has NOT flipped to LOADING_SOLVER
     # yet (that dispatch is on the final stage), so the cached response and
     # local state both still read READY. During this encode window the
     # protection comes from the encode-progress gate (``com.busy()`` is
@@ -180,7 +180,7 @@ try:
 
     # ----- B2: draining the stages starts the solver; buttons stay off
     # The final stage dispatches the run, so the engine flips to
-    # STARTING_SOLVER and the encode-progress gate clears -- now the
+    # LOADING_SOLVER and the encode-progress gate clears -- now the
     # ``com.busy()`` / ``status.in_progress()`` gates keep Transfer off
     # with no clickable window in between.
     drain_result = stub.drain_stages(bpy.context)
@@ -191,7 +191,7 @@ try:
         drain_result is None
         and not encode_progress.is_active()
         and s.solver.name == "STARTING"
-        and com.info.status.name == "STARTING_SOLVER"
+        and com.info.status.name == "LOADING_SOLVER"
         and not transfer_b2,
         {
             "drain_result": list(drain_result) if drain_result else None,

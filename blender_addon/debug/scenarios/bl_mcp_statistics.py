@@ -231,6 +231,12 @@ try:
             "speed": speed,
             "contact_count": contact_count,
         }
+        # The solver writes every field of a record; the channels outside the
+        # valid mask carry zero.
+        for name in ("volume", "surface_area", "area_stretch", "rod_length",
+                     "length_stretch", "acceleration_magnitude", "angular_speed",
+                     "volume_stretch"):
+            entry[name] = 0.0
         return cbor2.dumps({
             "version": stats.STATISTICS_VERSION,
             "kind": stats.FRAME_KIND,

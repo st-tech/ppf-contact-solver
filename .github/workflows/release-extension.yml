@@ -12,7 +12,28 @@ on:
         description: 'Dry run (build only, no release)'
         required: true
         type: boolean
-        default: true
+        default: &dry_run true
+  # Full Deploy (full-deploy.yml) calls this workflow as one of its stages,
+  # with these inputs; each default is the dispatch input's (`*name`).
+  workflow_call:
+    inputs:
+      dry_run:
+        type: boolean
+        required: false
+        default: *dry_run
+    outputs:
+      TAG:
+        description: 'The dated release tag this build names (addon-...)'
+        value: ${{ jobs.release-extension.outputs.TAG }}
+      VERSION:
+        description: 'The manifest version'
+        value: ${{ jobs.release-extension.outputs.VERSION }}
+      ZIP:
+        description: 'The extension zip file name'
+        value: ${{ jobs.release-extension.outputs.ZIP }}
+      ARTIFACT:
+        description: 'The artifact a dry run keeps the zip and index.json in'
+        value: ${{ jobs.release-extension.outputs.ARTIFACT }}
 
 permissions:
   contents: write
@@ -21,6 +42,11 @@ jobs:
   release-extension:
     name: Build and Release Blender Extension
     runs-on: ubuntu-latest
+    outputs:
+      TAG: ${{ steps.vt.outputs.TAG }}
+      VERSION: ${{ steps.vt.outputs.VERSION }}
+      ZIP: ${{ steps.vt.outputs.ZIP }}
+      ARTIFACT: ${{ steps.vt.outputs.ARTIFACT }}
 
     env:
       # Blender 5.x headless build used only for `--command extension`.
@@ -29,6 +55,8 @@ jobs:
       # exercises. Bump in lockstep with blender.yml when needed.
       BLENDER_SERIES: "5.2"
       BLENDER_VERSION: "5.2.0"
+      # Where the zip and index.json are built, and kept or published from.
+      PACKAGES: packages
 
     steps:
       - name: Checkout repository
@@ -39,19 +67,30 @@ jobs:
       - name: Resolve manifest version and release tag
         id: vt
         run: |
-          VERSION=$(grep -E '^version[[:space:]]*=' blender_addon/blender_manifest.toml \
-            | head -n1 \
-            | sed -E 's/version[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/')
-          if [ -z "$VERSION" ]; then
-            echo "ERROR: failed to read version from blender_addon/blender_manifest.toml"
-            exit 1
-          fi
+          MANIFEST=blender_addon/blender_manifest.toml
+          field() {
+            local value
+            value=$(grep -E "^$1[[:space:]]*=" "$MANIFEST" | head -n1 \
+              | sed -E "s/$1[[:space:]]*=[[:space:]]*\"([^\"]+)\".*/\\1/")
+            [ -n "$value" ] || { echo "ERROR: failed to read $1 from $MANIFEST" >&2; exit 1; }
+            echo "$value"
+          }
+          ID=$(field id)
+          VERSION=$(field version)
           STAMP=$(TZ='Asia/Tokyo' date '+%Y_%m_%d_%H%M')
           TAG="addon-$(echo "$STAMP" | tr '_' '-')"
+          ZIP="${ID}_${STAMP}.zip"
           echo "VERSION=$VERSION" >> $GITHUB_OUTPUT
-          echo "STAMP=$STAMP" >> $GITHUB_OUTPUT
           echo "TAG=$TAG" >> $GITHUB_OUTPUT
+          echo "ZIP=$ZIP" >> $GITHUB_OUTPUT
+          echo "ARTIFACT=extension-$TAG" >> $GITHUB_OUTPUT
+          {
+            echo "EXT_ID=$ID"
+            echo "ZIP_PATH=$PACKAGES/$ZIP"
+            echo "INDEX_PATH=$PACKAGES/index.json"
+          } >> "$GITHUB_ENV"
           echo "Repository       : ${{ github.repository }}"
+          echo "Extension id     : $ID"
           echo "Manifest version : $VERSION"
           echo "Release tag      : $TAG"
           echo "Zip stamp        : $STAMP"
@@ -113,104 +152,64 @@ jobs:
 
       - name: Build extension zip
         run: |
-          mkdir -p packages
-          ZIP="packages/ppf_contact_solver_${{ steps.vt.outputs.STAMP }}.zip"
+          mkdir -p "$PACKAGES"
           ./blender/blender --command extension build \
             --source-dir staged-addon \
-            --output-filepath "$ZIP"
-          ls -lh "$ZIP"
+            --output-filepath "$ZIP_PATH"
+          ls -lh "$ZIP_PATH"
 
       - name: Validate extension zip
-        run: |
-          ZIP="packages/ppf_contact_solver_${{ steps.vt.outputs.STAMP }}.zip"
-          ./blender/blender --command extension validate "$ZIP"
+        run: ./blender/blender --command extension validate "$ZIP_PATH"
 
       - name: Generate index.json
         run: |
           ./blender/blender --command extension server-generate \
-            --repo-dir packages --html
-          test -f packages/index.json
+            --repo-dir "$PACKAGES" --html
+          test -f "$INDEX_PATH"
           echo "--- generated index.json ---"
-          cat packages/index.json
+          cat "$INDEX_PATH"
 
       - name: Rewrite archive_url to release asset URL
         run: |
           TAG="${{ steps.vt.outputs.TAG }}"
-          STAMP="${{ steps.vt.outputs.STAMP }}"
-          ZIP_NAME="ppf_contact_solver_${STAMP}.zip"
+          ZIP_NAME="${{ steps.vt.outputs.ZIP }}"
           DOWNLOAD_URL="https://github.com/${{ github.repository }}/releases/download/${TAG}/${ZIP_NAME}"
-          python3 - "$DOWNLOAD_URL" <<'PY'
+          python3 - "$DOWNLOAD_URL" "$INDEX_PATH" "$EXT_ID" <<'PY'
           import json, sys
-          url = sys.argv[1]
-          with open("packages/index.json") as f:
+          url, index, ext_id = sys.argv[1:4]
+          with open(index) as f:
               data = json.load(f)
           rewritten = 0
           for entry in data.get("data", []):
-              if entry.get("id") == "ppf_contact_solver":
+              if entry.get("id") == ext_id:
                   entry["archive_url"] = url
                   rewritten += 1
           if rewritten == 0:
-              print("ERROR: no ppf_contact_solver entry found in index.json", file=sys.stderr)
+              print(f"ERROR: no {ext_id} entry found in {index}", file=sys.stderr)
               sys.exit(1)
-          with open("packages/index.json", "w") as f:
+          with open(index, "w") as f:
               json.dump(data, f, indent=2)
           print(f"Rewrote archive_url for {rewritten} entry(ies) -> {url}")
           PY
           echo "--- final index.json ---"
-          cat packages/index.json
+          cat "$INDEX_PATH"
 
       - name: Upload dry-run artifact
         if: ${{ inputs.dry_run }}
         uses: actions/upload-artifact@v6
         with:
-          name: extension-${{ steps.vt.outputs.TAG }}
-          path: packages/
+          name: ${{ steps.vt.outputs.ARTIFACT }}
+          path: ${{ env.PACKAGES }}/
           retention-days: 7
 
-      - name: Create dated release (immutable history)
+      - name: Publish the dated release and addon-latest
         if: ${{ ! inputs.dry_run }}
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          TAG="${{ steps.vt.outputs.TAG }}"
-          VERSION="${{ steps.vt.outputs.VERSION }}"
-          STAMP="${{ steps.vt.outputs.STAMP }}"
-          ZIP="packages/ppf_contact_solver_${STAMP}.zip"
-          gh release create "$TAG" \
-            --title "Blender Add-on $VERSION ($TAG)" \
-            --notes "manifest version: $VERSION" \
-            "$ZIP#Blender Extension Zip"
-          echo "Created dated release $TAG"
-
-      - name: Update addon-latest release with index.json
-        if: ${{ ! inputs.dry_run }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          # `addon-latest` is a fixed mutable tag whose release holds only
-          # `index.json`. Its asset is replaced in-place each run, giving
-          # users a permanent URL:
-          #   https://github.com/${{ github.repository }}/releases/download/addon-latest/index.json
-          # The `archive_url` inside that index.json points at the immutable
-          # dated release, so historical snapshots stay installable.
-          if gh release view addon-latest >/dev/null 2>&1; then
-            echo "addon-latest exists; replacing index.json asset in place."
-            gh release upload addon-latest packages/index.json --clobber
-            gh release edit addon-latest \
-              --notes "Latest addon distribution. Tracks the most recent addon-* dated release. Updated $(TZ='Asia/Tokyo' date '+%Y-%m-%d %H:%M %Z')."
-          else
-            echo "addon-latest does not exist; creating."
-            # Drop any dangling tag from a previously deleted release so the
-            # new release attaches to the current commit, not whatever the
-            # tag was pointing at before.
-            gh api -X DELETE "repos/${{ github.repository }}/git/refs/tags/addon-latest" 2>/dev/null || true
-            gh release create addon-latest \
-              --target "${{ github.sha }}" \
-              --title "Blender Add-on" \
-              --notes "Latest add-on distribution. Tracks the most recent addon-* dated release. Created $(TZ='Asia/Tokyo' date '+%Y-%m-%d %H:%M %Z')." \
-              "packages/index.json#Blender Extensions index"
-          fi
-          echo "Stable repo URL: https://github.com/${{ github.repository }}/releases/download/addon-latest/index.json"
+        run: >-
+          bash .github/workflows/scripts/release/addon.sh publish "$PACKAGES"
+          "${{ steps.vt.outputs.TAG }}" "${{ steps.vt.outputs.VERSION }}"
+          "${{ steps.vt.outputs.ZIP }}"
 
       - name: Summary
         if: always()

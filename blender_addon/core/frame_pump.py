@@ -98,6 +98,10 @@ def work_pending() -> bool:
         from .facade import _engine_is_idle, communicator
         if not _engine_is_idle():
             return True
+        # A frame taken from the queue and not fully written yet is work
+        # too: the pump writes it over several ticks.
+        if communicator.applying:
+            return True
         return communicator.has_pending_animation_frames()
     except Exception as e:
         # Half-built facade during register or teardown. Report it and
@@ -136,6 +140,13 @@ class PPF_OT_FramePump(Operator):
         return {"RUNNING_MODAL"}
 
     def _detach_timer(self, context):
+        # The pump is stopping, so no frame is coming: let the cache
+        # files it kept open go.
+        try:
+            from . import cache_files
+            cache_files.release_all()
+        except Exception as e:
+            _log_pump_error(f"releasing cache files failed: {e}")
         if self._timer:
             try:
                 context.window_manager.event_timer_remove(self._timer)
@@ -144,10 +155,10 @@ class PPF_OT_FramePump(Operator):
             self._timer = None
 
     def cancel(self, context):
-        """Called by Blender when the operator is being torn down, e.g.
-        when its class is unregistered during addon reload. Must clean
-        up the event timer so Blender doesn't keep dispatching TIMER
-        events into a handler whose class is gone."""
+        """Called by Blender when it tears the running operator down, on a
+        file load or when its window closes. Not when the class is
+        unregistered: Blender then frees the operator without it, which is
+        why :func:`unregister` detaches the timer itself."""
         self._detach_timer(context)
 
     def modal(self, context, event):
@@ -164,7 +175,9 @@ class PPF_OT_FramePump(Operator):
         if event.type != "TIMER":
             return {"PASS_THROUGH"}
         try:
-            from .client import apply_animation, heal_mesh_caches_if_stale
+            from .client import (
+                PUMP_BUDGET_S, apply_animation, heal_mesh_caches_if_stale,
+            )
             # apply_animation is the latency-sensitive path: it applies
             # simulation frames as they stream in from the solver (frame
             # arrival is async with no Blender event, hence the poll). It
@@ -179,7 +192,13 @@ class PPF_OT_FramePump(Operator):
             # post-load/reload teardown. On a fully idle scene it is
             # skipped entirely, so an at-rest scene costs ~0 here.
             global _heal_tick_counter, _heal_requested
-            run_heal = _heal_tick_counter == 0
+            # An owed heal runs on the next tick, whenever it was asked
+            # for. Keyed only to the modal's first tick, a request_heal()
+            # that arrived while the pump was already resident on an idle
+            # engine was never served: _heal_requested stayed set, so
+            # work_pending() stayed true, the pump never finished, and
+            # Blender's auto-save was deferred for as long as it lived.
+            run_heal = _heal_tick_counter == 0 or _heal_requested
             if not run_heal and _heal_tick_counter % _HEAL_EVERY_N_TICKS == 0:
                 from .facade import _engine_is_idle
                 run_heal = not _engine_is_idle()
@@ -190,7 +209,7 @@ class PPF_OT_FramePump(Operator):
                 # between the request and the work it asks for.
                 _heal_requested = False
             _heal_tick_counter += 1
-            apply_animation()
+            apply_animation(budget_s=PUMP_BUDGET_S)
         except Exception as e:
             _log_pump_error(str(e))
         if self._idle_expired():
@@ -222,9 +241,16 @@ def ensure_modal_running() -> str:
     solve, a queued frame or a requested heal needs a modal-operator
     context, and is absent the rest of the time so Blender can auto-save.
 
-    The work_pending() gate sits before the heap walk below on purpose:
-    at rest that walk would otherwise scan every Python object four
-    times a second for a pump that has nothing to do.
+    The live pump is found through the windows' modal handlers, which is
+    where a running pump is attached. An instance holds its event timer
+    exactly while its handler is attached: execute() sets both, and every
+    way out (its own finish, Blender's cancel on file load or window
+    close) drops both, while unregistering the class frees the instance
+    together with its handler. Blender leaves a None in the list for a
+    handler whose operator was freed that way, so it is skipped. Asking
+    the handlers costs microseconds; walking every Python object on the
+    heap for an instance with a timer, which is what this used to do four
+    times a second during a whole run, cost a millisecond or more.
 
     Returns the decision it reached, one of ``stopped``, ``unregistered``,
     ``no-work``, ``already-running``, ``started`` or ``error``. Callers
@@ -232,16 +258,16 @@ def ensure_modal_running() -> str:
     whether a spawn happened is otherwise only visible through the event
     loop, which no synchronous caller can advance.
     """
-    import gc
     if _pump_stop_requested:
         return "stopped"
     if getattr(bpy.types, "PPF_OT_frame_pump", None) is None:
         return "unregistered"
     if not work_pending():
         return "no-work"
-    for obj in gc.get_objects():
-        if type(obj).__name__ == "PPF_OT_FramePump" and getattr(obj, "_timer", None) is not None:
-            return "already-running"
+    for window in bpy.context.window_manager.windows:
+        for op in window.modal_operators:
+            if op is not None and op.bl_idname == "PPF_OT_frame_pump":
+                return "already-running"
     try:
         bpy.ops.ppf.frame_pump("INVOKE_DEFAULT")
     except Exception as e:
@@ -279,14 +305,21 @@ def register() -> None:
 
 
 def unregister() -> None:
-    # Ask the running modal to stop on its next tick. Blender also
-    # invokes our cancel() method when the class is unregistered, which
-    # detaches the event timer. The modal additionally self-cancels if
-    # it detects its class object is no longer the registered one, so
-    # any stale instance left over from an earlier reload will bail out
-    # cleanly on its next modal invocation instead of reading a freed
-    # operator type.
+    # Ask the running modal to stop on its next tick. Unregistering the
+    # class below frees a running instance and its handler at once,
+    # without calling cancel(): Blender leaves the cleanup to whoever
+    # unregisters. Its event timer would then keep sending TIMER events
+    # into the window for the rest of the session, so it is detached here
+    # first. The modal additionally self-cancels if it detects its class
+    # object is no longer the registered one, so any stale instance left
+    # over from an earlier reload will bail out cleanly on its next modal
+    # invocation instead of reading a freed operator type.
     _request_stop()
+    context = bpy.context
+    for window in context.window_manager.windows:
+        for op in window.modal_operators:
+            if op is not None and op.bl_idname == "PPF_OT_frame_pump":
+                op._detach_timer(context)
     # Remove the deferred kickoff timer if it hasn't fired yet so it
     # can't re-invoke the modal after the class has been unregistered.
     if bpy.app.timers.is_registered(_kickoff_modal):

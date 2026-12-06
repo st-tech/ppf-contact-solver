@@ -329,7 +329,7 @@ mod tests {
         use std::os::unix::process::ExitStatusExt as _;
         assert_eq!(out.status.signal(), Some(libc::SIGABRT));
         assert_eq!(
-            ppf_cts_formats::status::signal_sidecar::read(dir.path(), "a1b2c3d4e5f6"),
+            ppf_cts_formats::status::signal_sidecar::read(dir.path(), "a1b2c3d4e5f6").signal(),
             Some("SIGABRT")
         );
     }
@@ -345,13 +345,13 @@ mod tests {
         assert_eq!(out.status.signal(), Some(libc::SIGKILL));
         assert_eq!(
             ppf_cts_formats::status::signal_sidecar::read(dir.path(), "a1b2c3d4e5f6"),
-            None
+            ppf_cts_formats::status::signal_sidecar::Read::Absent
         );
         // `install` creates the file so the handler can write without
         // allocating a path, so what proves nothing was recorded is that the
         // file is EMPTY, not that it is missing.
         assert_eq!(
-            std::fs::read(dir.path().join(files::CRASH_SIGNAL)).unwrap(),
+            ppf_cts_disk::read(dir.path().join(files::CRASH_SIGNAL)).unwrap(),
             Vec::<u8>::new()
         );
     }
@@ -389,7 +389,7 @@ mod tests {
         // Which signal a guard-page hit raises is the platform's choice:
         // SIGBUS on Darwin, SIGSEGV on Linux. Either is recorded.
         let recorded =
-            ppf_cts_formats::status::signal_sidecar::read(dir.path(), "a1b2c3d4e5f6");
+            ppf_cts_formats::status::signal_sidecar::read(dir.path(), "a1b2c3d4e5f6").signal();
         assert!(
             matches!(recorded, Some("SIGSEGV") | Some("SIGBUS")),
             "expected the guard-page signal to be recorded, got {recorded:?}"

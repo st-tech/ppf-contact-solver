@@ -159,9 +159,10 @@ collider for the cloth to drape over.
    parameters...*, *Uploading scene...*, and *Building Scene...* in turn,
    and the status line ends at `Status: Ready to Run`.
 
-10. **Run.** Click **Run**. The status reads *Initializing...* while the
-    solver starts, then *Simulation Running...* once it reports that it has
-    finished initializing. **Realtime Statistics** appear, and the **Save and
+10. **Run.** Click **Run**. The status reads *Loading Solver...* while the
+    solver program loads, *Initializing...* while it sets the scene up, then
+    *Simulation Running...* once it reports that it has finished
+    initializing. **Realtime Statistics** appear, and the **Save and
     Quit** and **Terminate** buttons end the run early. The newest frame
     appears in the viewport as the run proceeds, and the frames in between
     stay on the solver host until you fetch them in step 11. See

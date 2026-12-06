@@ -717,17 +717,16 @@ def swap_operator_icon(panel_idname: str, op_idname: str, new_icon: str = "ERROR
 
 
 @contextmanager
-def swap_draw_text(panel_idname: str, draw_string: str, marker: str = ""):
+def swap_draw_text(panel_idname: str, draw_string: str):
     """Source-patch a panel's draw to replace one ``text="..."`` literal.
     Works for ``row.label(text=...)``, ``row.operator(..., text=...)``,
     ``row.prop(..., text=...)``, or any call with a ``text="..."`` kwarg.
 
-    The marker defaults to an all-``X`` string of the SAME length as
+    The marker is an all-``X`` string of the SAME length as
     ``draw_string`` — preserves layout width so the diff isolates the
     widget without row reflow.
     """
-    if not marker:
-        marker = "X" * max(len(draw_string), 1)
+    marker = "X" * max(len(draw_string), 1)
     escaped = draw_string.replace('"', '\\"')
     old_text = f'text="{escaped}"'
     new_text = f'text="{marker}"'

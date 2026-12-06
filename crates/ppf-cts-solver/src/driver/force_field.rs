@@ -718,6 +718,11 @@ impl ForceField {
         Ok(())
     }
 
+    /// Whether a field is installed, so that it can do work on the scene.
+    pub fn is_installed(&self) -> bool {
+        self.installed
+    }
+
     /// The per-vertex acceleration the target adds beside gravity.
     pub fn acceleration(&self) -> Handle {
         self.acceleration.handle()
@@ -913,8 +918,8 @@ mod tests {
         assert_eq!(field.fluids[0].disk_reads, 3);
         let volume = field.fluids[0].volume.clone();
         for k in [1, 3] {
-            std::fs::remove_file(&volume.tables[k]).unwrap();
-            std::fs::remove_file(&volume.bricks[k]).unwrap();
+            ppf_cts_disk::remove_file(&volume.tables[k]).unwrap();
+            ppf_cts_disk::remove_file(&volume.bricks[k]).unwrap();
         }
         for time in [0.18f32, 0.28, 0.19, 0.29, 0.195] {
             prepare(&mut device, &mut field, time);

@@ -8,6 +8,7 @@
 // with a path-traversal guard (`resolve_sandbox`) that mirrors the
 // Python `os.path.commonpath` check.
 
+use ppf_cts_disk::PathExt as _;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -18,7 +19,7 @@ use super::{json_u64, write_response, MAX_PAYLOAD_BYTES};
 use crate::error::ServerError;
 use crate::protocol::read_exact_n_chunked;
 
-fn examples_root() -> PathBuf {
+fn examples_root() -> Result<PathBuf, String> {
     // Resolve relative to the repo root: <repo_root>/examples. The
     // server binary lives at <repo_root>/target/release/ppf-cts-server,
     // so walk three parents up (file -> release -> target -> root) to
@@ -33,13 +34,13 @@ fn examples_root() -> PathBuf {
     // dir).
     if let Ok(over) = std::env::var("PPF_CTS_EXAMPLES_DIR") {
         if !over.is_empty() {
-            return PathBuf::from(over);
+            return Ok(PathBuf::from(over));
         }
     }
-    if let Some(root) = crate::upload::repo_root_from_exe_opt() {
-        return root.join("examples");
+    if let Some(root) = crate::upload::repo_root_from_exe_opt()? {
+        return Ok(root.join("examples"));
     }
-    PathBuf::from(".").join("examples")
+    Ok(PathBuf::from(".").join("examples"))
 }
 
 pub(super) async fn handle_notebook_send<R, W>(
@@ -53,7 +54,10 @@ where
 {
     let name = req.get("name").and_then(Value::as_str).unwrap_or("");
     let rel = req.get("relative_path").and_then(Value::as_str).unwrap_or("");
-    let size = json_u64(req.get("size"));
+    let size = match json_u64(req, "size") {
+        Ok(n) => n,
+        Err(e) => return write_response(writer, &e.into_response()).await,
+    };
     if name.is_empty() || rel.is_empty() {
         let resp =
             ServerError::BadRequest("Missing name or relative_path".into()).into_response();
@@ -73,7 +77,14 @@ where
         .into_response();
         return write_response(writer, &resp).await;
     }
-    let target = match resolve_sandbox(&examples_root(), rel) {
+    let examples = match examples_root() {
+        Ok(root) => root,
+        Err(e) => {
+            let resp = ServerError::Internal(e).into_response();
+            return write_response(writer, &resp).await;
+        }
+    };
+    let target = match resolve_sandbox(&examples, rel) {
         Some(p) => p,
         None => {
             let resp = ServerError::SandboxEscape(rel.to_string()).into_response();
@@ -81,10 +92,10 @@ where
         }
     };
     if let Some(parent) = target.parent() {
-        tokio::fs::create_dir_all(parent).await?;
+        ppf_cts_disk::tokio::create_dir_all(parent).await?;
     }
     let payload = read_exact_n_chunked(reader, size as usize).await?;
-    tokio::fs::write(&target, &payload).await?;
+    ppf_cts_disk::tokio::write(&target, &payload).await?;
     writer.write_all(b"OK\n").await?;
     Ok(())
 }
@@ -103,15 +114,22 @@ where
             ServerError::BadRequest("Missing name or relative_path".into()).into_response();
         return write_response(writer, &resp).await;
     }
-    let target = match resolve_sandbox(&examples_root(), rel) {
+    let examples = match examples_root() {
+        Ok(root) => root,
+        Err(e) => {
+            let resp = ServerError::Internal(e).into_response();
+            return write_response(writer, &resp).await;
+        }
+    };
+    let target = match resolve_sandbox(&examples, rel) {
         Some(p) => p,
         None => {
             let resp = ServerError::SandboxEscape(rel.to_string()).into_response();
             return write_response(writer, &resp).await;
         }
     };
-    if target.exists() {
-        if let Err(e) = tokio::fs::remove_file(&target).await {
+    if target.disk_exists() {
+        if let Err(e) = ppf_cts_disk::tokio::remove_file(&target).await {
             let resp = ServerError::Internal(format!("Delete failed: {e}")).into_response();
             return write_response(writer, &resp).await;
         }

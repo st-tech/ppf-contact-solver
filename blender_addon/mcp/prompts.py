@@ -33,7 +33,10 @@ _PROMPTS: dict[str, dict[str, Any]] = {
         "arguments": [
             {
                 "name": "backend",
-                "description": "Where the solver runs: local, ssh, docker, or windows_native.",
+                "description": (
+                    "Where the solver runs: ssh, docker, linux_native, "
+                    "win_native or mac_native."
+                ),
                 "required": False,
             },
             {
@@ -106,27 +109,33 @@ def _text(role: str, body: str) -> dict[str, Any]:
 
 
 def _run_simulation(args: dict[str, str]) -> list[dict[str, Any]]:
-    backend = args.get("backend", "local")
+    backend = (
+        f"the {args['backend']} backend"
+        if "backend" in args
+        else "this machine's native backend"
+    )
     frames = args.get("frames", "the scene's configured frame range")
     return [
         _text(
             "user",
-            f"Set up and run a simulation in this Blender scene on the "
-            f"{backend} backend, solving {frames}.\n\n"
+            f"Set up and run a simulation in this Blender scene on "
+            f"{backend}, solving {frames}.\n\n"
             "Follow the add-on's required order and stop at the first step "
             "that reports an error rather than continuing:\n"
             "1. Establish a connection for the chosen backend and confirm it "
             "reports connected.\n"
-            "2. Create an object group and assign the participating objects "
-            "to it, setting each object's type.\n"
+            "2. Create an object group for each kind of material, set the "
+            "group's type, and assign the participating objects to it.\n"
             "3. Apply constraints: pins, invisible colliders, merge pairs.\n"
             "4. Set scene parameters, then per-group material parameters.\n"
             "5. Build the scene, start the solve, and poll its status.\n"
             "6. Fetch the results back into Blender.\n\n"
             "Read each tool's description and input schema before calling "
-            "it: they state its preconditions, units and refusals. Check the "
-            "mesh resolution with the edge-length and bounding-box tools "
-            "before building.",
+            "it: they state its preconditions, units and refusals. Before "
+            "building, check the mesh resolution with the edge-length and "
+            "bounding-box tools, scan the meshes for geometry the solver "
+            "rejects and repair it, and open surfaces that start out "
+            "intersecting: the build refuses both.",
         )
     ]
 
@@ -142,10 +151,14 @@ def _pin_and_constrain(args: dict[str, str]) -> list[dict[str, Any]]:
             "spring and is the only compliant hold; a fix pin is an exact "
             "boundary condition whose degree of freedom is eliminated. There "
             "is no stiffness scalar to tune between them.\n\n"
+            "A pin is driven by its operations (move, spin, scale, torque), "
+            "by keyframes, or by a captured or written deformation, and not "
+            "every pair of these combines on one pin.\n\n"
             "Read the descriptions of the pin, invisible-collider and "
             "merge-pair tools before choosing one: they state which intent "
-            "each serves. Confirm the vertex group a pin names already "
-            "exists on the mesh before adding the pin.",
+            "each serves. A mesh pin names a vertex group of the mesh, so "
+            "list the mesh's vertex groups, or create one from vertex "
+            "indices, before adding the pin.",
         )
     ]
 

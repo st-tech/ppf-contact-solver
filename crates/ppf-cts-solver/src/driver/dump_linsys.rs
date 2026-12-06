@@ -80,14 +80,14 @@ pub fn dump_on_breakdown<D: Device>(
     p.download(device)?;
     let dir = std::env::var("PPF_DUMP_DIR").unwrap_or_else(|_| ".".to_string());
     let mut pw = std::io::BufWriter::new(
-        std::fs::File::create(format!("{dir}/direction_breakdown.bin")).expect("create direction"),
+        ppf_cts_disk::File::create(format!("{dir}/direction_breakdown.bin")).expect("create direction"),
     );
     for v in &p.host()[..3 * n] {
         pw.write_all(&v.to_le_bytes()).expect("write");
     }
     pw.flush().expect("flush");
     let mut vw = std::io::BufWriter::new(
-        std::fs::File::create(format!("{dir}/vertex_breakdown.csv")).expect("create vertex"),
+        ppf_cts_disk::File::create(format!("{dir}/vertex_breakdown.csv")).expect("create vertex"),
     );
     writeln!(vw, "vertex,object,fix,pull,collider").expect("write");
     for (i, q) in props.iter().enumerate().take(n) {
@@ -238,7 +238,7 @@ fn write_system<D: Device>(
 
     let dir = std::env::var("PPF_DUMP_DIR").unwrap_or_else(|_| ".".to_string());
     let path = format!("{dir}/linsys_{solve}.bin");
-    let file = std::fs::File::create(&path)
+    let file = ppf_cts_disk::File::create(&path)
         .unwrap_or_else(|e| panic!("dump_linsys: cannot open {path}: {e}"));
     let mut w = std::io::BufWriter::new(file);
     let put_u32 = |w: &mut std::io::BufWriter<std::fs::File>, v: u32| w.write_all(&v.to_le_bytes()).expect("write");
@@ -260,7 +260,7 @@ fn write_system<D: Device>(
     put_f32s(&mut w, &rhs.host()[..3 * n]);
     w.flush().expect("flush");
     let xpath = format!("{dir}/evalx_{solve}.bin");
-    let mut xw = std::io::BufWriter::new(std::fs::File::create(&xpath).expect("create evalx"));
+    let mut xw = std::io::BufWriter::new(ppf_cts_disk::File::create(&xpath).expect("create evalx"));
     for v in &iterate.host()[..3 * n] {
         xw.write_all(&v.to_le_bytes()).expect("write");
     }
@@ -268,7 +268,7 @@ fn write_system<D: Device>(
     // The split: how many leading records are the contact matrix's, the block
     // diagonal `C` alone, and `C` plus the contact matrix's diagonal blocks.
     let spath = format!("{dir}/split_{solve}.bin");
-    let mut sw = std::io::BufWriter::new(std::fs::File::create(&spath).expect("create split"));
+    let mut sw = std::io::BufWriter::new(ppf_cts_disk::File::create(&spath).expect("create split"));
     put_u32(&mut sw, dynamic_records as u32);
     put_f32s(&mut sw, &block_diagonal);
     put_f32s(&mut sw, &contact_diagonal);

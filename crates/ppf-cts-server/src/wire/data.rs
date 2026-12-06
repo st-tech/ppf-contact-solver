@@ -40,7 +40,10 @@ where
 {
     let path = req.get("path").and_then(Value::as_str).unwrap_or("");
     let name = req.get("name").and_then(Value::as_str).unwrap_or("");
-    let size = json_u64(req.get("size"));
+    let size = match json_u64(req, "size") {
+        Ok(n) => n,
+        Err(e) => return write_response(writer, &e.into_response()).await,
+    };
     if path.is_empty() || name.is_empty() {
         let resp = ServerError::BadRequest("Missing path or name".into()).into_response();
         return write_response(writer, &resp).await;
@@ -70,7 +73,10 @@ where
         .into_response();
         return write_response(writer, &resp).await;
     }
-    let project_root = crate::upload::make_root(name, engine.config());
+    let project_root = match crate::upload::make_root(name, engine.config()) {
+        Ok(root) => root,
+        Err(e) => return write_response(writer, &ServerError::BadRequest(e).into_response()).await,
+    };
     let target = match resolve_under_root(&project_root, path) {
         Some(p) => p,
         None => {
@@ -79,7 +85,7 @@ where
         }
     };
     if let Some(parent) = target.parent() {
-        tokio::fs::create_dir_all(parent).await?;
+        ppf_cts_disk::tokio::create_dir_all(parent).await?;
     }
     let payload = read_exact_n_chunked(reader, size as usize).await?;
     let tmp = PathBuf::from(format!("{}.tmp.{}", target.display(), crate::upload::temp_suffix()));
@@ -102,7 +108,10 @@ where
         let resp = ServerError::BadRequest("Missing path or name".into()).into_response();
         return write_response(writer, &resp).await;
     }
-    let project_root = crate::upload::make_root(name, engine.config());
+    let project_root = match crate::upload::make_root(name, engine.config()) {
+        Ok(root) => root,
+        Err(e) => return write_response(writer, &ServerError::BadRequest(e).into_response()).await,
+    };
     let path = match resolve_under_root(&project_root, path) {
         Some(p) => p,
         None => {
@@ -111,17 +120,21 @@ where
         }
     };
     let path = path.as_path();
-    // `tokio::fs::metadata` returns NotFound rather than panicking,
-    // and getting size first lets us emit the metadata header (a
-    // single `{"size": N}` JSON line) before touching the file body.
-    let meta = match tokio::fs::metadata(path).await {
-        Ok(m) => m,
+    // The size goes out first, as the metadata header (a single
+    // `{"size": N}` JSON line), then the body. Both are of the file as it
+    // was opened: one replaced by a rename after it was opened stays the
+    // file read, and exactly the size named is sent. Read by path, the size
+    // was the old file's and the body the new one's.
+    let (file, size) = match ppf_cts_disk::tokio::File::open(path).await {
+        Ok(f) => {
+            let size = f.metadata().await?.len();
+            (f, size)
+        }
         Err(_) => {
             let resp = ServerError::NotFound("File not found".into()).into_response();
             return write_response(writer, &resp).await;
         }
     };
-    let size = meta.len();
     let header = serde_json::json!({"size": size});
     write_response(writer, &header).await?;
 
@@ -129,7 +142,7 @@ where
     // `Vec<u8>` before writing OOM-trips the server on large
     // `app_state.pickle` / session artifacts (hundreds of MB).
     use tokio::io::AsyncReadExt as _;
-    let mut file = tokio::fs::File::open(path).await?;
+    let mut file = file.take(size);
     let mut buf = vec![0u8; 32 * 1024];
     loop {
         let n = file.read(&mut buf).await?;

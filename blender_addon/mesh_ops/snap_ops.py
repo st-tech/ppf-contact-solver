@@ -10,8 +10,10 @@ from bpy.types import Operator  # pyright: ignore
 from bpy.app.translations import pgettext_iface as iface_, pgettext_tip as tip_  # pyright: ignore
 from mathutils import Vector, kdtree  # pyright: ignore
 
+from ..models.collection_utils import find_merge_pair_index
 from ..models.groups import get_addon_data, iterate_active_object_groups, pair_supports_cross_stitch
 from ..ui.state import get_snap_objects
+from ..core.availability import refuse_when_unavailable
 
 
 def _get_group_type_by_obj(scene, obj):
@@ -28,23 +30,7 @@ def _get_group_type_by_obj(scene, obj):
 
 def _get_snap_points(scene, obj):
     if obj.type == "MESH":
-        # Evaluated (post-modifier) vertices in world space, so the snap uses the
-        # DEFORMED surface the artist sees and the solver runs on. The encoder
-        # likewise reads evaluated geometry at the start frame
-        # (evaluate_at_start_frame); reading obj.data here would snap against the
-        # undeformed bind pose, which for an armature-posed character sits far
-        # from the target (a cape rest-posed metres off the body). A deform
-        # modifier preserves vertex count and order, so these indices still match
-        # the buffer the solver ships (a topology-changing modifier is rejected
-        # upstream for dynamics objects).
-        depsgraph = bpy.context.evaluated_depsgraph_get()
-        obj_eval = obj.evaluated_get(depsgraph)
-        mesh_eval = obj_eval.to_mesh()
-        try:
-            mat = obj_eval.matrix_world
-            return [mat @ vert.co for vert in mesh_eval.vertices]
-        finally:
-            obj_eval.to_mesh_clear()
+        return _shipped_world_points(scene, obj)
     if obj.type == "CURVE" and _get_group_type_by_obj(scene, obj) == "ROD":
         from ..core.curve_rod import sample_curve
 
@@ -54,6 +40,35 @@ def _get_snap_points(scene, obj):
         f"Object '{obj.name}' is not supported for snapping. "
         "Only meshes and curve rods are supported."
     )
+
+
+def _shipped_world_points(scene, obj):
+    """World-space positions of a mesh's vertices in the pose the encoder
+    ships, one per vertex of ``obj.data`` in its order.
+
+    The snap places the objects and writes stitch indices against the
+    deformed surface the artist sees and the solver runs on, so it reads the
+    pose the encoder reads: the modifier stack evaluated with the add-on's
+    display-only modifiers hidden (a ROD's Wireframe turns an edge-only mesh
+    into no vertices at all, and a faced one into different vertices) and cut
+    in front of the first topology-changing modifier, or the rest positions
+    where no evaluation keeps the vertex count. The indices therefore match
+    the vertex buffer the solver receives and the base mesh's edges and
+    triangles.
+    """
+    from ..core.pc2 import display_only_modifier_names
+    from ..core.utils import eval_deform_local_positions
+
+    local = eval_deform_local_positions(
+        obj, bpy.context,
+        exclude_modifier_names=display_only_modifier_names(
+            obj, _get_group_type_by_obj(scene, obj),
+        ),
+    )
+    mat = obj.matrix_world
+    if local is None:
+        return [mat @ vert.co for vert in obj.data.vertices]
+    return [mat @ Vector(co) for co in local]
 
 
 def _get_pair_contact_gaps(scene, obj_a, obj_b):
@@ -116,9 +131,10 @@ def _closest_point_on_segment(point, a, b):
 
 
 def _iter_rod_segments(scene, obj):
-    """Yield world-space (p0, p1) endpoint pairs for each rod edge of a
-    ROD-typed curve target, so the closest point on a target edge can be
-    computed."""
+    """Yield world-space (p0, p1) endpoint pairs for each rod edge of a ROD
+    target, so the closest point on a target edge can be computed: the
+    sampled segments of a curve, the edges of a mesh (the segments the
+    encoder ships for it)."""
     if obj.type == "CURVE" and _get_group_type_by_obj(scene, obj) == "ROD":
         from ..core.curve_rod import sample_curve
 
@@ -126,19 +142,18 @@ def _iter_rod_segments(scene, obj):
         for e in edges:
             yield Vector(vert[int(e[0])]), Vector(vert[int(e[1])])
         return
-    # Fallback: treat consecutive snap points as a polyline.
     pts = _get_snap_points(scene, obj)
-    for i in range(len(pts) - 1):
-        yield pts[i], pts[i + 1]
+    for edge in obj.data.edges:
+        yield pts[edge.vertices[0]], pts[edge.vertices[1]]
 
 
-def _closest_source_target_pair(scene, source_obj, target_obj, target_type):
+def _closest_source_target_pair(scene, source_points, target_obj, target_type):
     """Return (source_point, target_point, dist): the globally-closest pair
-    between a SOURCE object's vertices and the closest point on the TARGET
+    between the SOURCE object's points *source_points* (as
+    ``_get_snap_points`` returns them) and the closest point on the TARGET
     object's nearest feature (edge for ROD targets, triangle for MESH/SOLID
     targets). This is feature-based (closest point on edge/triangle), NOT
     nearest vertex-to-vertex. Returns (None, None, inf) if no pair is found."""
-    source_points = _get_snap_points(scene, source_obj)
     if not source_points:
         return None, None, float("inf")
 
@@ -163,7 +178,7 @@ def _closest_source_target_pair(scene, source_obj, target_obj, target_type):
     # a world-space BVH over the target's loop-triangles (O(N log M)). The
     # nearest triangle by surface distance is exactly the minimum the old
     # per-triangle scan picked.
-    bvh, _tris, _verts_world = _build_target_triangle_bvh(target_obj)
+    bvh, _tris, _verts_world = _build_target_triangle_bvh(scene, target_obj)
     if bvh is None:
         return None, None, float("inf")
     for src in source_points:
@@ -219,20 +234,18 @@ def _resolve_stitch_source_target(scene, obj_a, obj_b):
     return obj_a, obj_b, "ROD"
 
 
-def _build_target_triangle_bvh(obj):
+def _build_target_triangle_bvh(scene, obj):
     """World-space BVH over a target mesh's loop-triangles, with parallel
     ``(tris, verts_world)`` tables.
 
     Returns ``(bvh, tris, verts_world)``, or ``(None, None, None)`` when the
-    target is not a mesh or has no triangles. Geometry is the EVALUATED
-    (post-modifier) mesh in world space, matching ``_get_snap_points`` and the
-    encoder: anchors land on the deformed target the solver runs on, not the
-    bind pose. ``tris`` is the ``(M, 3)`` list of mesh-vertex indices from
-    Blender's loop-triangle tessellation (via
-    ``numpy_mesh_utils.loop_triangle_indices``, the same split the encoder
-    ships), so a ``bvh.find_nearest`` hit indexes the exact triangle the solver
-    has. A deform modifier preserves vertex count/order, so these indices stay
-    aligned with the solver's buffer.
+    target is not a mesh or has no triangles. The positions are
+    ``_shipped_world_points``: anchors land on the deformed target the solver
+    runs on, not the bind pose. ``tris`` is the ``(M, 3)`` list of
+    mesh-vertex indices from Blender's loop-triangle tessellation of the base
+    mesh (via ``numpy_mesh_utils.loop_triangle_indices``, the split the
+    encoder ships), so a ``bvh.find_nearest`` hit indexes the exact triangle
+    the solver has.
 
     Building the tree once and querying it is O(N log M). The previous path
     compared every source point against every target triangle (O(N*M)) and
@@ -242,15 +255,8 @@ def _build_target_triangle_bvh(obj):
     from ..core.numpy_mesh_utils import loop_triangle_indices
     if obj.type != "MESH":
         return None, None, None
-    depsgraph = bpy.context.evaluated_depsgraph_get()
-    obj_eval = obj.evaluated_get(depsgraph)
-    mesh_eval = obj_eval.to_mesh()
-    try:
-        mat = obj_eval.matrix_world
-        verts_world = [mat @ v.co for v in mesh_eval.vertices]
-        tris = [[int(r[0]), int(r[1]), int(r[2])] for r in loop_triangle_indices(mesh_eval)]
-    finally:
-        obj_eval.to_mesh_clear()
+    verts_world = _shipped_world_points(scene, obj)
+    tris = [[int(r[0]), int(r[1]), int(r[2])] for r in loop_triangle_indices(obj.data)]
     if not tris:
         return None, None, None
     bvh = BVHTree.FromPolygons(verts_world, tris, all_triangles=True)
@@ -285,42 +291,11 @@ def _closest_point_on_triangle(point, p0, p1, p2):
 
 
 def _build_explicit_cross_stitch(scene, obj_a, obj_b, threshold):
-    type_a = _get_group_type_by_obj(scene, obj_a)
-    type_b = _get_group_type_by_obj(scene, obj_b)
-    if not pair_supports_cross_stitch(type_a, type_b):
+    source_obj, target_obj, target_type = _resolve_stitch_source_target(
+        scene, obj_a, obj_b,
+    )
+    if source_obj is None:
         return None
-
-    if {type_a, type_b} == {"SHELL", "SOLID"}:
-        source_obj = obj_a if type_a == "SHELL" else obj_b
-        target_obj = obj_b if type_a == "SHELL" else obj_a
-        target_type = "SOLID"
-    elif {type_a, type_b} == {"SHELL"}:
-        source_obj = obj_a
-        target_obj = obj_b
-        target_type = "SHELL"
-    elif {type_a, type_b} == {"ROD", "SHELL"}:
-        source_obj = obj_a if type_a == "ROD" else obj_b
-        target_obj = obj_b if type_a == "ROD" else obj_a
-        target_type = "SHELL"
-    elif {type_a, type_b} == {"ROD", "SOLID"}:
-        source_obj = obj_a if type_a == "ROD" else obj_b
-        target_obj = obj_b if type_a == "ROD" else obj_a
-        target_type = "SOLID"
-    elif {type_a, type_b} == {"SOLID"}:
-        source_obj = obj_a
-        target_obj = obj_b
-        target_type = "SOLID"
-    elif "STATIC" in {type_a, type_b}:
-        # Dynamic-to-static: STATIC is the target, treated like a SHELL
-        # target (triangle path, 1:1 indices, no re-projection). Mirror of
-        # the STATIC branch in _resolve_stitch_source_target.
-        source_obj = obj_b if type_a == "STATIC" else obj_a
-        target_obj = obj_a if type_a == "STATIC" else obj_b
-        target_type = "SHELL"
-    else:
-        source_obj = obj_a
-        target_obj = obj_b
-        target_type = "ROD"
 
     source_points = _get_snap_points(scene, source_obj)
     if target_type == "ROD":
@@ -374,7 +349,7 @@ def _build_explicit_cross_stitch(scene, obj_a, obj_b, threshold):
     # triangle by surface distance is the same minimum the brute force picked;
     # _closest_point_on_triangle then yields the barycentric anchor and the
     # projected target point exactly as before.
-    bvh, tris, verts_world = _build_target_triangle_bvh(target_obj)
+    bvh, tris, verts_world = _build_target_triangle_bvh(scene, target_obj)
     if bvh is None:
         return None
 
@@ -462,8 +437,13 @@ def _snap_pair(operator, context, obj_a, obj_b):
         )
         return {"CANCELLED"}
 
+    # Nothing has moved since points_a / points_b were read, so the source's
+    # points are one of them rather than a second evaluation of its mesh.
     source_point, target_point, min_distance = _closest_source_target_pair(
-        context.scene, source_obj, target_obj, target_type,
+        context.scene,
+        points_a if source_obj is obj_a else points_b,
+        target_obj,
+        target_type,
     )
     if source_point is None or target_point is None:
         operator.report({"ERROR"}, iface_("Could not find a closest source/target feature"))
@@ -526,15 +506,10 @@ def _snap_pair(operator, context, obj_a, obj_b):
             iface_("Cannot snap: one or both objects are library-linked (unwritable)"),
         )
         return {"CANCELLED"}
-    pair_item = None
-    for pair in state.merge_pairs:
-        if (
-            (pair.object_a_uuid == uuid_a and pair.object_b_uuid == uuid_b)
-            or (pair.object_a_uuid == uuid_b and pair.object_b_uuid == uuid_a)
-        ):
-            pair_item = pair
-            break
-    if pair_item is None:
+    pair_index = find_merge_pair_index(state.merge_pairs, uuid_a, uuid_b)
+    if pair_index >= 0:
+        pair_item = state.merge_pairs[pair_index]
+    else:
         pair_item = state.merge_pairs.add()
         pair_item.object_a = obj_a.name
         pair_item.object_b = obj_b.name
@@ -568,6 +543,7 @@ def _snap_pair(operator, context, obj_a, obj_b):
     return {"FINISHED"}
 
 
+@refuse_when_unavailable
 class OBJECT_OT_SnapToVertices(Operator):
     """Snap object A to object B based on nearest vertices"""
 
@@ -594,6 +570,7 @@ class OBJECT_OT_SnapToVertices(Operator):
         return _snap_pair(self, context, obj_a, obj_b)
 
 
+@refuse_when_unavailable
 class OBJECT_OT_ResnapMergePair(Operator):
     """Re-run snap on the active merge pair to rebuild its stitch
     indices (useful after the addon's curve sampling rule changes or
@@ -626,6 +603,7 @@ class OBJECT_OT_ResnapMergePair(Operator):
         return _snap_pair(self, context, obj_a, obj_b)
 
 
+@refuse_when_unavailable
 class OBJECT_OT_PickSnapObject(Operator):
     """Set snap object from the active selection"""
 

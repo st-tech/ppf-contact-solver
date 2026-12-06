@@ -172,6 +172,8 @@ def _statistics_object_items(_self, context):
 
 
 class SCENE_OT_SelectStatisticsObject(Operator):
+    """Choose the object whose simulation statistics the panel shows"""
+
     bl_idname = "scene.select_statistics_object"
     bl_label = "Select Statistics Object"
     bl_options = {"INTERNAL"}
@@ -226,6 +228,8 @@ def _selected_statistics_uuid(context):
 
 
 class SOLVER_OT_ExportStatisticsCSV(Operator, ExportHelper):
+    """Save one statistics value of the chosen object, frame by frame, to a CSV file"""
+
     bl_idname = "solver.export_statistics_csv"
     bl_label = "Export Statistics CSV"
     bl_options = {"REGISTER"}
@@ -253,13 +257,32 @@ class SOLVER_OT_ExportStatisticsCSV(Operator, ExportHelper):
         if manifest_object(self.object_uuid) is None:
             self.report({"ERROR"}, iface_("Statistics are unavailable for this object"))
             return {"CANCELLED"}
+        # A call that names no value gets the property's first identifier,
+        # which an object whose statistics lack that value does not offer, and
+        # an object with none offers only NONE. Refused before the file is
+        # opened, so nothing is written.
+        channels = _EXPORT_CHANNELS.get(self.channel)
+        if channels is None:
+            offered = [
+                item[0] for item in _statistics_channel_items(self, context)
+                if item[0] in _EXPORT_CHANNELS
+            ]
+            if offered:
+                self.report(
+                    {"ERROR"},
+                    iface_("Name the statistics value to export: {values}").format(
+                        values=", ".join(offered)
+                    ),
+                )
+            else:
+                self.report({"ERROR"}, iface_("No statistics channel is available"))
+            return {"CANCELLED"}
         start_frame = resolve_start_frame(get_addon_data(context.scene).state)
         path = bpy.path.abspath(self.filepath)
         try:
             with open(path, "w", newline="", encoding="utf-8") as file:
                 writer = csv.writer(file, lineterminator="\n")
                 writer.writerow(("frame", "time_s", "value"))
-                channels = _EXPORT_CHANNELS[self.channel]
                 rows = [
                     list(iter_scalar_records(self.object_uuid, channel))
                     for channel in channels

@@ -41,6 +41,13 @@
 #   H. scan_never_mutates
 #         Scanning leaves vertex / polygon counts and every coordinate
 #         byte-identical.
+#   Q. solid_pin_does_not_exempt_hanging_vertex
+#         A pinned face-less seam vertex on a SOLID is reported, as the
+#         Transfer refuses it; on a SHELL the pin still exempts it.
+#   R. repeated_vertex_polygon_is_not_winding
+#         A polygon that repeats a vertex lists itself twice on an edge; that
+#         edge is non-manifold, not inconsistently wound, so Recalculate
+#         Outside is not offered for it.
 
 from __future__ import annotations
 
@@ -716,6 +723,108 @@ try:
         and hash_after == expected,     # and the stored hash now matches
         {"err": stamp_err, "before": hash_before, "after": hash_after,
          "expected": expected},
+    )
+
+    # ----- Q: a SOLID's pin does not exempt a hanging vertex ------------
+    # A SOLID is rebuilt as tetrahedra from its faces alone, so the Transfer
+    # refuses a face-less seam vertex on it even when a pin holds it. The scan
+    # must report the same vertex, or it certifies a mesh the Transfer then
+    # refuses. A SHELL keeps the exemption.
+    solid_err = ""
+    try:
+        def seam_mesh(name):
+            o = new_mesh(
+                name,
+                [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0), (2, 1, 0)],
+                [(0, 1, 2, 3)],
+                edges=[(2, 4)],
+            )
+            g = o.vertex_groups.new(name="Hook")
+            g.add([4], 1.0, "REPLACE")
+            return o
+
+        def pinned_group(name, kind, o):
+            dh.api.solver.create_group(name, kind)
+            root4 = dh.groups.get_addon_data(bpy.context.scene)
+            grp = None
+            for gi in range(32):
+                cand = getattr(root4, f"object_group_{gi}", None)
+                if cand is not None and cand.name == name:
+                    grp = cand
+                    break
+            it = grp.assigned_objects.add()
+            it.name = o.name
+            it.uuid = uuid_mod.get_or_create_object_uuid(o)
+            pi = grp.pin_vertex_groups.add()
+            pi.name = dh.groups.encode_vertex_group_identifier(o.name, "Hook")
+            pi.object_uuid = it.uuid
+            return grp
+
+        solid_obj = seam_mesh("SolidSeam")
+        solid_grp = pinned_group("SolidPinned", "SOLID", solid_obj)
+        shell_obj = seam_mesh("ShellSeam")
+        pinned_group("ShellPinned", "SHELL", shell_obj)
+
+        solid_hanging = clean.scan_object(
+            solid_obj, merge_threshold=TH, area_eps=0.0
+        )["defects"]["hanging_verts"]["verts"]
+        shell_hanging = clean.scan_object(
+            shell_obj, merge_threshold=TH, area_eps=0.0
+        )["defects"]["hanging_verts"]["verts"]
+
+        # The Transfer's own verdict on the SOLID alone.
+        enc = __import__(pkg + ".core.encoder.mesh",
+                         fromlist=["_build_obj_data"])
+        root5 = dh.groups.get_addon_data(bpy.context.scene)
+        was_active = {}
+        for gi in range(32):
+            cand = getattr(root5, f"object_group_{gi}", None)
+            if cand is not None and cand.active and cand != solid_grp:
+                was_active[gi] = cand
+                cand.active = False
+        try:
+            enc._build_obj_data(bpy.context, persist_topology_hash=False)
+            transfer_msg = ""
+        except ValueError as e:
+            transfer_msg = str(e)
+        finally:
+            for cand in was_active.values():
+                cand.active = True
+    except Exception as e:
+        solid_err = f"{type(e).__name__}: {e}"
+        solid_hanging = shell_hanging = None
+        transfer_msg = ""
+
+    dh.record(
+        "Q_solid_pin_does_not_exempt_hanging_vertex",
+        solid_err == ""
+        and "SolidSeam" in transfer_msg
+        and "sewing (loose) edge" in transfer_msg
+        and solid_hanging == [4]
+        and shell_hanging == [],
+        {"err": solid_err, "solid_scan_hanging": solid_hanging,
+         "shell_scan_hanging": shell_hanging,
+         "transfer_refusal": transfer_msg[:160]},
+    )
+
+    # ----- R: a polygon that repeats a vertex is not a winding defect ---
+    # (0, 1, 0, 2) runs along edges 0-1 and 0-2 twice each. Those edges have
+    # one polygon folded onto itself, which Recalculate Outside cannot
+    # change, so they are non-manifold; the mesh stays flagged through the
+    # polygon's zero area.
+    folded = new_mesh("SelfFolded", [(0, 0, 0), (1, 0, 0), (0, 1, 0)],
+                      [(0, 1, 0, 2)])
+    surf_folded = clean.find_surface_defects(folded.data)
+    folded_scan = clean.scan_object(folded, merge_threshold=TH, area_eps=0.0)
+    dh.record(
+        "R_repeated_vertex_polygon_is_not_winding",
+        surf_folded["bad_winding"] == 0
+        and surf_folded["non_manifold"] == 2
+        and folded_scan["defects"]["degenerate_faces"]["count"] == 1
+        and folded_scan["n_errors"] > 0,
+        {"surface": surf_folded,
+         "degenerate_faces": folded_scan["defects"]["degenerate_faces"],
+         "n_errors": folded_scan["n_errors"]},
     )
 
 except Exception as exc:

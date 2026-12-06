@@ -10,7 +10,6 @@ from gpu_extras.batch import batch_for_shader  # pyright: ignore
 from mathutils import Vector  # pyright: ignore
 
 from ...state import decode_vertex_group_identifier, iterate_active_object_groups
-from ....core.utils import get_moving_vertex_indices
 from ....models.groups import get_addon_data
 
 from .primitives import _line_to_tris, _orthonormal_basis
@@ -177,11 +176,28 @@ def _edit_mode_pin_positions(obj, vg_index):
         return {}
     world_matrix = obj.matrix_world
     out = {}
+    # Membership alone, whatever the weight, as the encoder pins and the
+    # object-mode overlay draws: a member with weight 0 is still pinned.
     for bv in bm.verts:
-        weights = bv[dl]
-        if vg_index in weights and weights[vg_index] > 0.0:
+        if vg_index in bv[dl]:
             out[bv.index] = world_matrix @ bv.co
     return out
+
+
+def _vertex_group_members(mesh):
+    """``{group index: [vertex index, ...]}`` over *mesh*'s vertices, each
+    list ascending and holding a vertex once, as testing every vertex for
+    membership of one group at a time would list them."""
+    members: dict[int, list[int]] = {}
+    for vert in mesh.vertices:
+        vi = vert.index
+        for g in vert.groups:
+            listed = members.get(g.group)
+            if listed is None:
+                members[g.group] = [vi]
+            elif listed[-1] != vi:
+                listed.append(vi)
+    return members
 
 
 def _build_pin_data(scene, depsgraph):
@@ -245,7 +261,10 @@ def _build_pin_data(scene, depsgraph):
                     base_mesh = obj.data
                     world_matrix = obj.matrix_world
                     animated_positions = _pc2_frame_positions(obj, scene)
-                    animated_indices = set(get_moving_vertex_indices(obj))
+                    # A mesh cache animates every vertex of the base mesh, so
+                    # vertex ``vi`` moves exactly when ``vi < n_animated``.
+                    from ....core.pc2 import has_mesh_cache
+                    n_animated = len(base_mesh.vertices) if has_mesh_cache(obj) else 0
                     # When the cloth has a deforming modifier (Armature,
                     # Lattice, Mesh Deform, shape keys, ...) and the
                     # simulation hasn't produced a PC2 cache for it yet,
@@ -260,6 +279,11 @@ def _build_pin_data(scene, depsgraph):
                         animated_positions is None
                         and has_deforming_modifier_stack(obj)
                     )
+                    # Members of every vertex group of the base cage, in
+                    # vertex order, read in one walk the first time a pin
+                    # of this object needs them and shared by the rest, so
+                    # several pins on one object cost one walk, not one each.
+                    members_by_group = None
 
                     for pin_ref in group.pin_vertex_groups:
                         if not pin_ref.show_overlay:
@@ -295,7 +319,7 @@ def _build_pin_data(scene, depsgraph):
                                 )
                                 if edit_positions is not None:
                                     for vi, world_co in edit_positions.items():
-                                        if has_ops or vi in animated_indices:
+                                        if has_ops or 0 <= vi < n_animated:
                                             color = (0.5, 0.5, 1.0, 0.8)
                                         else:
                                             color = (1.0, 1.0, 1.0, 0.8)
@@ -308,11 +332,9 @@ def _build_pin_data(scene, depsgraph):
                                 # First pass: collect pinned indices off
                                 # the base cage (vertex-group membership
                                 # lives on obj.data, not the eval mesh).
-                                pinned_idx = [
-                                    vert.index
-                                    for vert in base_mesh.vertices
-                                    if any(g.group == vg_index for g in vert.groups)
-                                ]
+                                if members_by_group is None:
+                                    members_by_group = _vertex_group_members(base_mesh)
+                                pinned_idx = members_by_group.get(vg_index, [])
                                 # If the cloth deforms via modifiers and
                                 # has no PC2 yet, sample those indices
                                 # from the depsgraph; otherwise this is
@@ -330,7 +352,7 @@ def _build_pin_data(scene, depsgraph):
                                         world_co = eval_positions[vi]
                                     else:
                                         world_co = world_matrix @ base_mesh.vertices[vi].co
-                                    if has_ops or vi in animated_indices:
+                                    if has_ops or 0 <= vi < n_animated:
                                         color = (0.5, 0.5, 1.0, 0.8)
                                     else:
                                         color = (1.0, 1.0, 1.0, 0.8)
@@ -480,8 +502,11 @@ def _build_snap_batches(scene, depsgraph):
             continue
         try:
             stitch = json.loads(pair.cross_stitch_json)
-        except json.JSONDecodeError:
-            continue
+        except json.JSONDecodeError as e:
+            raise ValueError(
+                f"merge pair {pair.object_a} <-> {pair.object_b}: its stored "
+                f"stitch cannot be read ({e}); click Re-snap"
+            ) from e
 
         source_uuid = stitch.get("source_uuid", "")
         target_uuid = stitch.get("target_uuid", "")

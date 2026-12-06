@@ -41,7 +41,8 @@ profile row. Both stay visible while the box is collapsed.
 Changing a group's **Type** changes the rows at once. Switching a group to
 **Rod** also turns off **Use Object Bounding Box Diagonal**, sets **Contact
 Gap** to `0.001` and **Contact Offset** to `0.005`, and sets **Bend
-Stiffness** to `1.0`.
+Stiffness** to `1.0`. Of those three, a row with a closed padlock keeps its
+value.
 
 Switching a group away from **Rod** does not restore those values: **Use
 Object Bounding Box Diagonal** stays off, **Contact Offset** stays at `0.005`
@@ -118,15 +119,15 @@ turns on **Density-Normalized (Pa/ρ)** and never changes the group's
 
 Most numeric rows (**Friction**, the densities, the stiffnesses, the contact
 distances, the damping values and so on) carry a padlock at their right end.
-A closed padlock keeps that row's value when you apply a **Preset** or use
-**Paste Material Params**. The value field is grayed out while the padlock is
+A closed padlock keeps that row's value when you apply a **Preset** or a
+material profile, use **Paste Material Params**, or switch the group's
+**Type** to **Rod**. The value field is grayed out while the padlock is
 closed, and the padlock and the keyframe control stay usable.
 
-A padlock guards the value only against those two actions. It does not mute
+A padlock guards the value only against those actions. It does not mute
 animation: a locked row that has keyframes still follows its curve during the
 solve.
 
-A material profile ignores padlocks and overwrites every row it stores.
 Toggles and dropdowns (**Model**, **Enable Strain Limit** and so on) have no
 padlock. Neither do **Local Gap Limit**, **Force Field Weight**, the
 soft-constraint **Stiffness**, or the fields inside the map, lock, velocity
@@ -212,7 +213,7 @@ right are the buttons in the table below, left to right.
 
 | Icon            | Button                      | Effect |
 | --------------- | --------------------------- | ------ |
-| Folder          | **Open Material Profile**   | Pick a `.toml` file. The **Profile** dropdown lists the file's entries, sorted by name, and the first entry is applied to the group at once, replacing its current values. Choosing another entry in the dropdown applies that entry. |
+| Folder          | **Open Material Profile**   | Pick a `.toml` file. The **Profile** dropdown lists the file's entries, sorted by name, and the first entry is applied to the group at once, replacing its current values except those of rows with a closed padlock. Choosing another entry in the dropdown applies that entry. |
 | X               | **Clear Material Profile**  | Forget the loaded file and return the row to **Open Profile**. The group keeps its current values. |
 | Circular arrows | **Reload Material Profile** | Read the file again from disk and apply the entry selected in the **Profile** dropdown. Use it after editing the file. |
 | Floppy disk     | **Save Material Profile**   | Write the group's current values to the file. With a profile loaded, it overwrites the entry selected in the **Profile** dropdown and asks for nothing. With no profile loaded, it opens a file picker with an **Entry Name** field (default `Default`), creates the file or adds the entry to an existing file, and loads the file in the dropdown. The file's other entries stay, and an entry of the same name is replaced. |
@@ -280,7 +281,8 @@ same Blender session, and its result lists the rows a closed padlock kept under
 
 Several boxes edit one object at a time through a pulldown: **Velocity
 Overwrite**, **Collision Active Duration Windows**, **Lock Translation**,
-**Hinge**, **Reference (per object)** and **Tetrahedralizer**. A pulldown lists
+**Hinge**, **Reference (per object)**, **Rest Shape (per object)** and
+**Tetrahedralizer**. A pulldown lists
 only the objects whose **Include** checkbox is on, the checkbox at the left of
 the object's row in the group's object list (see
 [Object Groups](../scene/object_groups.md)). It reads **None** while no object
@@ -872,6 +874,48 @@ always accepted; any other call on a group whose **Rest Angle** is not
 object's reference under `bend_reference`, with `source` set to `OBJECT`,
 `SHAPE_KEY` or `SHAPE_KEY_MIX`.
 
+### Rest Shape (per object)
+
+Drawn on **Shell** and **Solid** groups, below **Plasticity**. It sets the
+shape each object's elastic energy is measured against: the object stretches,
+squashes and springs back toward its rest shape.
+
+| UI label   | Property key        | Default   | Description                                                                                                                         |
+| ---------- | ------------------- | --------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| **Source** | `rest_shape_source` | `INITIAL` | **Starting Pose** (`INITIAL`) rests in the pose the object starts in. **Shape Key Mix (Animated)** (`SHAPE_KEY_MIX`) rests in its shape-key mix. |
+
+**Shape Key Mix (Animated)** takes the rest shape from the object's whole
+shape-key mix as Blender plays it, before modifiers. When the keys' values
+are animated, by keyframes, drivers or the NLA, the rest shape follows the
+mix through the simulation, so the object changes its own shape while it
+stays fully dynamic: nothing is pinned, and gravity, contact and momentum
+still act on it. A sleeve whose shape key shortens it gets shorter; a body
+whose shape key swells it grows. The row reads *Mix is animated: the rest
+shape follows it* or *Mix is not animated: the rest shape is the current
+mix*.
+
+On a **Solid**, the mix moves the object's surface, and **Transfer** carries
+it onto the tetrahedra, interior included: the part of the motion that is a
+uniform stretch, squash, shear or rotation reaches the interior exactly, and
+the rest is spread smoothly inward. The object's mass stays what it was
+built with.
+
+**Transfer** refuses the mix, naming the object, when:
+
+- the object has no shape keys, or its keys are absolute (**Relative** off);
+- a modifier changes the object's vertex count;
+- the group has **Strain Limit** on (**Shell**): a rest shape that shrinks
+  would leave the cloth stretched past the limit before it could follow;
+- the group has **Plasticity** on, which also rewrites the rest shape;
+- any object of the scene has **Plasticity** or a keyframed **Shrink**;
+- a pin tracks the object's rest shape (**Track Rest-Pose Deformation**);
+- a frame of the mix collapses a triangle or tetrahedron, or turns a
+  tetrahedron inside out.
+
+Over MCP, `set_rest_shape_source(group_uuid, object_name, source)` sets it,
+with `source` `INITIAL` or `SHAPE_KEY_MIX`, and `get_group_objects` reports
+each object's `rest_shape_source`.
+
 ### Velocity Overwrite
 
 **Velocity Overwrite** sets an object's velocity at frames you choose instead
@@ -1087,6 +1131,9 @@ listed with their types in [Rows by Group Type](#rows-by-group-type).
 | **Poisson's Ratio**        | `solid_poisson_ratio` | 0.35    | The slider covers 0 – 0.4999. The solver needs a value above 0 and below 0.5, and at `0` it stops with *Poisson's ratio must be positive*.                                             |
 | **Shrink**                 | `shrink`              | 1.0     | Uniform rest-shape scale. Range 0.1 and up (the slider stops at 2). Below `1` shrinks, above `1` extends.                 |
 | **Stitch Stiffness**       | `stitch_stiffness`    | 1.0     | Stiffness of the loose-edge stitches in the mesh. Range 0 and up (the slider stops at 10000).                             |
+| **Skin**                   | `enable_skin`         | `False` | Gives the surface a stretch stiffness of its own. See [Skin](#skin).                                                      |
+| **Skin Young's Modulus (Pa)** | `skin_young_modulus` | 1000.0 | The surface's stretch stiffness, in pascals, not density-normalized. Range 0 and up (the slider stops at 1e6). Shown only while **Skin** is on. |
+| **Skin Poisson's Ratio**   | `skin_poisson_ratio`  | 0.35    | Range 0.0001 – 0.4999. Shown only while **Skin** is on.                                                                   |
 
 Every key in this table works in the panel, with `group.param`, in a material
 profile and with the MCP tool `set_group_material_properties`.
@@ -1115,6 +1162,33 @@ deformation; see [Shrink X / Shrink Y](#shrink-x--shrink-y).
 **Solid** groups have one **Shrink** row. **Shell** groups have **Shrink X** and
 **Shrink Y** instead; see [Shrink X / Shrink Y](#shrink-x--shrink-y).
 ```
+
+### Skin
+
+**Skin** gives a solid's surface a stretch stiffness of its own, separate from
+the interior. The surface then acts as a membrane wrapped around the body, so
+a soft, nearly incompressible interior can sit inside a taut surface, like a
+water skin or a gel pack: squeezing one side makes another side bulge, while
+the surface keeps it from sagging or spreading.
+
+The box sits below **Plasticity**. **Skin Young's Modulus (Pa)** and **Skin
+Poisson's Ratio** appear while **Skin** is on. The surface resists stretching
+as a **Shell** with that Young's modulus would with **Density-Normalized**
+off, whatever the solid's own density: the skin adds stiffness, not mass, and
+the interior keeps the **Young's Modulus** and **Poisson's Ratio** above. A
+skin has no bending stiffness.
+
+For a soft body in a taut surface, set the interior soft and close to
+incompressible (**Stable NeoHookean**, **Poisson's Ratio** around 0.45) and
+raise **Skin Young's Modulus** until the surface holds the shape you want.
+
+The skin's rest shape is the surface of the solid's rest shape: it follows
+**Shrink** and a [shape-key rest shape](#rest-shape-per-object). A keyframed
+**Shrink**, or a **Shrink** painted with a spatial map, has no single factor
+to give the skin, so **Transfer** refuses either beside **Skin**.
+
+Over MCP, `set_group_material_properties` takes `enable_skin`,
+`skin_young_modulus` and `skin_poisson_ratio` on a **Solid** group.
 
 ### Tetrahedralizer (per object)
 
@@ -1339,8 +1413,11 @@ stiffness or **Velocity Overwrite** rows.
 shared **Friction** row, which the box does not draw for this type.
 
 The keys in this table work in the panel, with `group.param` and with the MCP
-tool `set_group_material_properties`. A material profile stores `contact_gap`
-and not the three `sand_` keys.
+tool `set_group_material_properties`. `sand_grain_radius` is read-only in the
+panel, and over MCP `get_group_material_properties` reports it with
+`"fixed": true` at the radius the group is solved at while
+`set_group_material_properties` refuses it. A material profile stores
+`contact_gap` and not the three `sand_` keys.
 
 The **Grain Radius (m)** field is always grayed out, with a *Grain radius is
 locked at convert* note under it. Before a mesh is converted it shows `0.02`,
@@ -1463,12 +1540,24 @@ invisible wall comes back to about **Restitution²** of its drop.
 :::{warning}
 Restitution is approximate. The bounce follows the value closely for an
 impact off an invisible wall, but a long or grinding contact bounces somewhat
-less, a bounce off another body may differ from one off a wall, and a value
-near **1** can occasionally gain a little energy. Check the result when the
-exact bounce height matters. Any value above **0** can now and then add
-energy at a large **Step Size**, most visibly when a body slides off an edge
-of another; a body whose value is keyframed down to **0** is free of this from
-that frame on.
+less, and a bounce off another body may differ from one off a wall. Check the
+result when the exact bounce height matters.
+
+A bounce never comes back with more energy than the body brought into it.
+Whenever a body with a Restitution touches nothing, the solver measures its
+energy (its motion plus its height) and holds it to what it had before its
+last impact, slowing it if it would have more. Bodies that touched each other
+during an impact are held together, to the energy they brought in between
+them, once all of them are free again. The promise does not cover:
+
+- a body that has not left contact yet: resting, sliding, rocking or stacked.
+  It is checked the first step it touches nothing. A body that struck one
+  which is itself still resting on something is checked only once both are
+  free;
+- an impact with something that can push: a moving invisible wall, a
+  collision mesh, an object without a Restitution, a pin, a stitch, a torque
+  or a force field. Such an impact may add energy, and the body is held to
+  what it leaves with from then on.
 
 Start a body with a restitution clear of what it rests on, by more than the
 contact gap. One placed closer starts with the contact already compressed, and
@@ -1507,6 +1596,18 @@ it converges, which costs a few extra solves on those steps only. The
 approximations: a body touching several things at once takes one coefficient
 for all of them, a body that never leaves contact (resting, or stacked) keeps
 the elastic step, and two bodies with different values each apply their own.
+
+The elastic step keeps the energy only when it converges exactly, which a
+spinning body against a flat wall, or a step stopped at the solver's
+tolerance, does not quite do. The energy is therefore checked by measurement
+rather than trusted: a body touching nothing holds no contact energy, so its
+energy there is exactly its motion plus its height, and its velocity alone is
+scaled down when that exceeds its budget. The position is never moved, so the
+check cannot push a body into anything. The release is capped as well, so
+applying the coefficient can only remove energy, spin included. This follows
+You, Zheng and Li, *Energy-Controllable Time Integration for Elastodynamic
+Contact* (ACM TOG, 2027), which corrects velocities, never positions, against
+a measured energy target.
 :::
 
 ### Hinge Joints

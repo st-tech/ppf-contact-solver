@@ -8,6 +8,7 @@ import bpy  # pyright: ignore
 from ...core import services
 from ...core.animation import sync_scene_timeline_to_sim
 from ...core.client import communicator as com
+from ...core.utils import find_invalid_name_char
 from ...core.encoder import (
     resolve_fps, resolve_gravity_3d, resolve_start_frame, resolve_world_scaling,
 )
@@ -15,19 +16,20 @@ from ...models.groups import get_addon_data
 from ..decorators import (
     MCPError,
     ValidationError,
+    integer_argument,
     mcp_handler,
     remote_handler,
 )
 
-# Mirrors the hard range of ui/state.py's world_scaling FloatProperty. The
-# RNA clamps silently on assignment, so the tool refuses out-of-range input
-# rather than reporting a value the solver will never see.
-_WORLD_SCALING_MIN = 0.001
-_WORLD_SCALING_MAX = 1000.0
-
 @remote_handler
 def abort_operation():
-    """Abort the current in-progress operation."""
+    """Abort the current in-progress operation.
+
+    With nothing in flight there is nothing to abort, and the add-on leaves
+    its state as it is; the answer says so rather than claiming an abort.
+    """
+    if not com.busy():
+        return "Nothing in progress to abort"
     services.abort()
     return "Operation abort initiated"
 
@@ -97,6 +99,11 @@ def set_scene_parameters(
     """Set global scene parameters for physics simulation.
 
     Only the parameters passed are written; the rest keep their current value.
+    A number outside its parameter's own limits, which the input schema
+    states as minimum and maximum, is refused by name and nothing from the
+    call is written: the property would otherwise store its nearest limit,
+    and two limits change a parameter's meaning (a world_scaling of 0
+    collapses the scene, a negative fix_xz turns the constraint off).
     Two of them are enums that reject anything else: friction_mode accepts
     "MIN", "MAX" or "MEAN", and precond accepts "BLOCK_JACOBI", "SCHWARZ" or
     "MULTIGRID".
@@ -166,7 +173,9 @@ def set_scene_parameters(
             its stitch target so seams appear joined. Applies to all stitch
             pairs; turn it off to keep the raw simulated gap between
             stitched parts
-        project_name: Project name used for remote session directory
+        project_name: Project name used for remote session directory.
+            Renaming while connected switches the connection to the new
+            project, with no reconnect
     """
     scene = bpy.context.scene
     state = get_addon_data(scene).state
@@ -201,24 +210,6 @@ def set_scene_parameters(
                 f"friction_mode must be one of {', '.join(valid_modes)}, "
                 f"got {friction_mode!r}"
             )
-    # The properties below clamp an out-of-range assignment silently, and both
-    # bounds change the meaning of the parameter rather than only its
-    # magnitude: a world scaling of 0 collapses the scene, and a negative
-    # fix_xz clamps to 0, which turns the constraint off instead of lowering
-    # its threshold. Reject them here so neither reaches the solver.
-    # The property's own hard range. A value outside it is clamped by the RNA
-    # on assignment, so accepting one here would report success for a scaling
-    # the solver never receives.
-    if world_scaling is not None and not (
-        _WORLD_SCALING_MIN <= world_scaling <= _WORLD_SCALING_MAX
-    ):
-        raise MCPError(
-            f"world_scaling must be within [{_WORLD_SCALING_MIN}, "
-            f"{_WORLD_SCALING_MAX}] (1.0 disables scaling), got {world_scaling}"
-        )
-    if fix_xz is not None and fix_xz < 0.0:
-        raise MCPError(f"fix_xz must be 0 or greater (0 disables it), got {fix_xz}")
-
     param_map = {
         "step_size": step_size,
         "min_newton_steps": min_newton_steps,
@@ -272,14 +263,24 @@ def set_scene_parameters(
     ):
         sync_scene_timeline_to_sim(scene, state)
 
-    # Keep the runner's cached project name in lockstep with the UI field.
-    # Without this, transfers after an MCP rename would still target the
-    # name captured at Connect time.
-    if project_name is not None:
-        com.set_project_name(project_name)
+    # A rename follows the connection exactly as the panel's field does:
+    # writing the field already asked for the switch (or, while connecting,
+    # handed the connection the name). Asking again changes nothing once it
+    # is done, and returns why it cannot be done yet while the old project
+    # has work in flight (the next transfer, run or resume then switches). An
+    # invalid name is left for those to refuse by name.
+    message = f"Updated {len(updated_params)} scene parameters"
+    if project_name is not None and com.is_connected():
+        name = project_name.strip()
+        if name and find_invalid_name_char(name) is None:
+            from ...ui.state import switch_scene_project
+
+            waiting = switch_scene_project(state, name)
+            if waiting:
+                message += f". {waiting}"
 
     return {
-        "message": f"Updated {len(updated_params)} scene parameters",
+        "message": message,
         "updated_parameters": updated_params,
     }
 
@@ -360,14 +361,15 @@ def set_save_checkpoint_frames(frames: list[int]):
     """
     state = get_addon_data(bpy.context.scene).state
     start = resolve_start_frame(state)
-    early = sorted(int(f) for f in frames if int(f) <= start)
+    frames = [integer_argument("frames", f) for f in frames]
+    early = sorted(f for f in frames if f <= start)
     if early:
         raise ValidationError(
             f"Checkpoint frame {early[0]} is at or before the starting frame "
             f"{start}, where nothing has been simulated yet; give frames after "
             f"{start}"
         )
-    cleaned = sorted({int(f) for f in frames})
+    cleaned = sorted(set(frames))
     state.save_checkpoint_frames.clear()
     for f in cleaned:
         item = state.save_checkpoint_frames.add()
@@ -392,3 +394,55 @@ def list_save_checkpoint_frames():
     state = get_addon_data(bpy.context.scene).state
     frames = [int(item.frame) for item in state.save_checkpoint_frames]
     return {"frames": frames, "count": len(frames)}
+
+
+@remote_handler
+def install_cbor2():
+    """Install the cbor2 library into the add-on's module directory.
+
+    cbor2 encodes every scene upload, so Transfer refuses without it. It
+    normally arrives as a wheel bundled with the add-on; this is the recovery
+    for an add-on copied in by hand, or carried over by a settings migration
+    without its wheels, and runs pip, which needs network access from the
+    machine Blender runs on. It is the Install cbor2 button. Returns once the
+    install has started; poll get_install_status until `installing` is false.
+    """
+    from ...core.module import get_installing_status
+
+    if get_installing_status() is not False:
+        raise MCPError("Cannot install cbor2: another installation in progress")
+    # Use bpy.ops for the modal timer loop
+    bpy.ops.ssh.install_cbor2()
+    return "cbor2 installation initiated"
+
+
+@mcp_handler
+def get_install_status():
+    """Report the optional Python libraries and the last install of one.
+
+    `available` says, per library, whether the add-on can import it now:
+    cbor2 (every upload needs it), paramiko (an SSH connection needs it) and
+    docker (a local Docker connection needs it), read the way the connection
+    panel reads them. `installing` is true while one of install_cbor2,
+    install_paramiko or install_docker runs; `last_result` is then null, and
+    afterwards true or false with `last_error` saying why one failed.
+    """
+    from ...core.module import (
+        cbor2_available,
+        get_install_error_message,
+        get_install_result,
+        get_installing_status,
+        module_exists,
+    )
+
+    installing = bool(get_installing_status())
+    return {
+        "available": {
+            "cbor2": cbor2_available(),
+            "paramiko": module_exists(["paramiko"]),
+            "docker": module_exists(["docker"]),
+        },
+        "installing": installing,
+        "last_result": None if installing else get_install_result(),
+        "last_error": get_install_error_message() or None,
+    }

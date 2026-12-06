@@ -9,12 +9,13 @@ import webbrowser
 import bpy  # pyright: ignore
 
 from bpy.types import Operator  # pyright: ignore
-from bpy.app.translations import pgettext_iface as iface_, pgettext_tip as tip_
+from bpy.app.translations import pgettext_iface as iface_
 
 from ..core.client import communicator as com
 from ..core.protocol import HEADER_JSON_DATA
 from ..core.utils import redraw_all_areas
 from ..models.groups import get_addon_data
+from ..core.availability import refuse_when_unavailable
 
 
 def _notebook_request(connection, header_dict, payload=b""):
@@ -46,16 +47,25 @@ def _notebook_request(connection, header_dict, payload=b""):
                 err = json.loads(response.decode().strip()).get("error", response.decode().strip())
             except Exception:
                 err = response.decode(errors="replace").strip() or "no response"
-            return False, True, err
-        return True, False, ""
+            return _closed(channel, (False, True, err))
+        return _closed(channel, (True, False, ""))
     except Exception as e:
-        return False, False, str(e)
-    finally:
-        if channel is not None:
-            try:
-                channel.close()
-            except Exception:
-                pass
+        return _closed(channel, (False, False, str(e)))
+
+
+def _closed(channel, result):
+    """*result* of a notebook exchange, once its *channel* is closed: a
+    channel that will not close is a failure of the exchange, named."""
+    if channel is None:
+        return result
+    try:
+        channel.close()
+    except Exception as e:
+        ok, rejected, err = result
+        if ok:
+            return False, False, f"closing the channel failed: {e}"
+        return False, rejected, f"{err}; closing the channel also failed: {e}"
+    return result
 
 
 JUPYTER_NOTEBOOK_TEMPLATE = {
@@ -129,6 +139,126 @@ JUPYTER_NOTEBOOK_TEMPLATE = {
 }
 
 
+class NotebookError(Exception):
+    """A notebook export or delete that did not happen, with the reason."""
+
+
+def default_notebook_path(context) -> str:
+    """Where Export proposes to write: the last export, or one named after the project."""
+    state = get_addon_data(context.scene).state
+    last = state.jupyter_last_export.strip()
+    if last:
+        return last
+    name = state.project_name.strip() or "unnamed"
+    return f"blender-export/{name}.ipynb"
+
+
+def notebook_url(context) -> str:
+    """The JupyterLab URL of the last exported notebook, or ``""``."""
+    state = get_addon_data(context.scene).state
+    path = state.jupyter_last_export.strip()
+    if not path:
+        return ""
+    return f"http://localhost:{state.jupyter_port}/lab/tree/{path}"
+
+
+def export_notebook(context, filepath: str) -> str:
+    """Write the notebook through the solver server; return the path written.
+
+    What the Export button and the MCP tool ``export_jupyter_notebook`` both
+    run. Raises ``NotebookError`` naming why nothing was written.
+    """
+    filepath = filepath.strip()
+    if not filepath:
+        raise NotebookError(iface_("Filepath is empty"))
+    if not filepath.endswith(".ipynb"):
+        raise NotebookError(iface_("Filename must end with .ipynb"))
+
+    state = get_addon_data(context.scene).state
+    # `{project_name}` in the template feeds `BlenderApp.open(...)`,
+    # which keys off the project name on the remote server (the
+    # data path is `<data_dir>/<project_name>`), NOT the notebook
+    # filename. Using the filename stem here meant a user-renamed
+    # notebook ("tree-my.ipynb") generated `BlenderApp.open("tree-my")`
+    # for a project the server actually stores as "tree", and the
+    # notebook failed to load. Fall back to the filename stem only
+    # when the addon's project_name field is empty.
+    project_name = state.project_name.strip() or (
+        filepath.rsplit("/", 1)[-1].removesuffix(".ipynb")
+    )
+
+    notebook = copy.deepcopy(JUPYTER_NOTEBOOK_TEMPLATE)
+    for cell in notebook["cells"]:
+        cell["source"] = [
+            line.replace("{project_name}", project_name)
+            for line in cell["source"]
+        ]
+    payload = json.dumps(notebook).encode("utf-8")
+
+    # Route the write through the solver server instead of JupyterLab's
+    # contents API. Hitting /api/contents was making the exported file
+    # (and its parent `blender-export/` dir) vanish after a while
+    # (suspected interaction with JupyterLab's cloned-workspace state).
+    # The server resolves relative_path against <src>/examples/.
+    connection = com.connection
+    if not connection.instance or not com.is_connected():
+        raise NotebookError(iface_("Not connected to solver server. Connect first."))
+
+    ok, rejected, err = _notebook_request(
+        connection,
+        {
+            "request": "notebook_send",
+            "relative_path": filepath,
+            "size": len(payload),
+            "name": project_name,
+        },
+        payload=payload,
+    )
+    if not ok:
+        if rejected:
+            raise NotebookError(iface_("Server rejected notebook: {error}").format(error=err))
+        raise NotebookError(iface_("Export failed: {error}").format(error=err))
+
+    state.jupyter_last_export = filepath
+    return filepath
+
+
+def delete_notebook(context) -> str:
+    """Delete the last exported notebook through the solver server; return its path.
+
+    What the Delete button and the MCP tool ``delete_jupyter_notebook`` both
+    run. Raises ``NotebookError`` naming why nothing was deleted.
+    """
+    state = get_addon_data(context.scene).state
+    filepath = state.jupyter_last_export.strip()
+    if not filepath:
+        # The button is drawn only once an export exists, so only a script
+        # or an MCP call reaches this.
+        raise NotebookError("No notebook has been exported")
+    project_name = filepath.rsplit("/", 1)[-1].removesuffix(".ipynb")
+
+    connection = com.connection
+    if not connection.instance or not com.is_connected():
+        raise NotebookError(iface_("Not connected to solver server. Connect first."))
+
+    ok, rejected, err = _notebook_request(
+        connection,
+        {
+            "request": "notebook_delete",
+            "relative_path": filepath,
+            "name": project_name,
+        },
+    )
+    if not ok:
+        if rejected:
+            raise NotebookError(iface_("Server rejected delete: {error}").format(error=err))
+        raise NotebookError(iface_("Delete failed: {error}").format(error=err))
+
+    state.jupyter_last_export = ""
+    return filepath
+
+
+@refuse_when_unavailable
 class JUPYTER_OT_Export(Operator):
     """Export a JupyterLab notebook via the solver server."""
 
@@ -146,81 +276,24 @@ class JUPYTER_OT_Export(Operator):
         return com.is_connected()
 
     def invoke(self, context, event):
-        state = get_addon_data(context.scene).state
-        last = state.jupyter_last_export.strip()
-        if last:
-            self.filepath = last
-        else:
-            name = state.project_name.strip() or "unnamed"
-            self.filepath = f"blender-export/{name}.ipynb"
+        self.filepath = default_notebook_path(context)
         return context.window_manager.invoke_props_dialog(self)
 
     def draw(self, context):
         self.layout.prop(self, "filepath")
 
     def execute(self, context):
-        filepath = self.filepath.strip()
-        if not filepath:
-            self.report({"ERROR"}, iface_("Filepath is empty"))
+        try:
+            filepath = export_notebook(context, self.filepath)
+        except NotebookError as exc:
+            self.report({"ERROR"}, str(exc))
             return {"CANCELLED"}
-        if not filepath.endswith(".ipynb"):
-            self.report({"ERROR"}, iface_("Filename must end with .ipynb"))
-            return {"CANCELLED"}
-
-        state = get_addon_data(context.scene).state
-        # `{project_name}` in the template feeds `BlenderApp.open(...)`,
-        # which keys off the project name on the remote server (the
-        # data path is `<data_dir>/<project_name>`), NOT the notebook
-        # filename. Using the filename stem here meant a user-renamed
-        # notebook ("tree-my.ipynb") generated `BlenderApp.open("tree-my")`
-        # for a project the server actually stores as "tree", and the
-        # notebook failed to load. Fall back to the filename stem only
-        # when the addon's project_name field is empty.
-        project_name = state.project_name.strip() or (
-            filepath.rsplit("/", 1)[-1].removesuffix(".ipynb")
-        )
-
-        notebook = copy.deepcopy(JUPYTER_NOTEBOOK_TEMPLATE)
-        for cell in notebook["cells"]:
-            cell["source"] = [
-                line.replace("{project_name}", project_name)
-                for line in cell["source"]
-            ]
-        payload = json.dumps(notebook).encode("utf-8")
-
-        # Route the write through the solver server instead of JupyterLab's
-        # contents API. Hitting /api/contents was making the exported file
-        # (and its parent `blender-export/` dir) vanish after a while
-        # (suspected interaction with JupyterLab's cloned-workspace state).
-        # The server resolves relative_path against <src>/examples/.
-        connection = com.connection
-        if not connection.instance or not com.is_connected():
-            self.report({"ERROR"}, iface_("Not connected to solver server. Connect first."))
-            return {"CANCELLED"}
-
-        ok, rejected, err = _notebook_request(
-            connection,
-            {
-                "request": "notebook_send",
-                "relative_path": filepath,
-                "size": len(payload),
-                "name": project_name,
-            },
-            payload=payload,
-        )
-        if not ok:
-            if rejected:
-                self.report({"ERROR"}, iface_("Server rejected notebook: {error}").format(error=err))
-            else:
-                self.report({"ERROR"}, iface_("Export failed: {error}").format(error=err))
-            return {"CANCELLED"}
-
-        state.jupyter_last_export = filepath
         self.report({"INFO"}, iface_("Exported {path} via solver server").format(path=filepath))
         redraw_all_areas(context)
         return {"FINISHED"}
 
 
+@refuse_when_unavailable
 class JUPYTER_OT_OpenURL(Operator):
     """Open the JupyterLab notebook in a browser."""
 
@@ -232,15 +305,13 @@ class JUPYTER_OT_OpenURL(Operator):
         return bool(get_addon_data(context.scene).state.jupyter_last_export.strip())
 
     def execute(self, context):
-        state = get_addon_data(context.scene).state
-        port = state.jupyter_port
-        path = state.jupyter_last_export.strip()
-        url = f"http://localhost:{port}/lab/tree/{path}"
+        url = notebook_url(context)
         webbrowser.open(url)
         self.report({"INFO"}, iface_("Opened {url}").format(url=url))
         return {"FINISHED"}
 
 
+@refuse_when_unavailable
 class JUPYTER_OT_Delete(Operator):
     """Delete the exported notebook via the solver server."""
 
@@ -253,31 +324,11 @@ class JUPYTER_OT_Delete(Operator):
         return com.is_connected() and bool(state.jupyter_last_export.strip())
 
     def execute(self, context):
-        state = get_addon_data(context.scene).state
-        filepath = state.jupyter_last_export.strip()
-        project_name = filepath.rsplit("/", 1)[-1].removesuffix(".ipynb")
-
-        connection = com.connection
-        if not connection.instance or not com.is_connected():
-            self.report({"ERROR"}, iface_("Not connected to solver server. Connect first."))
+        try:
+            filepath = delete_notebook(context)
+        except NotebookError as exc:
+            self.report({"ERROR"}, str(exc))
             return {"CANCELLED"}
-
-        ok, rejected, err = _notebook_request(
-            connection,
-            {
-                "request": "notebook_delete",
-                "relative_path": filepath,
-                "name": project_name,
-            },
-        )
-        if not ok:
-            if rejected:
-                self.report({"ERROR"}, iface_("Server rejected delete: {error}").format(error=err))
-            else:
-                self.report({"ERROR"}, iface_("Delete failed: {error}").format(error=err))
-            return {"CANCELLED"}
-
-        state.jupyter_last_export = ""
         self.report({"INFO"}, iface_("Deleted {path}").format(path=filepath))
         redraw_all_areas(context)
         return {"FINISHED"}

@@ -77,15 +77,39 @@ try {
     foreach ($bat in @("headless.bat", "fast-check-all.bat")) {
         if (-not (Test-Path -LiteralPath "$Dir\$bat")) { throw "$bat is not in the archive" }
         Log "=== $bat ==="
+        # Three examples at once: most of a fast check is CPU-side mesh setup,
+        # which overlaps (fast_check_all.py says why). headless.bat takes no
+        # such argument.
+        $extra = if ($bat -eq "fast-check-all.bat") { " /jobs:3" } else { "" }
         # `>>` inside the cmd string, so the batch's own stdout and stderr
         # land in the log as they are produced and the poll can read the
         # newest [TEST n/N] line while the run is in flight.
-        & $env:ComSpec /c "cd /d `"$Dir`" && call $bat /nopause >> `"$Log`" 2>&1"
+        & $env:ComSpec /c "cd /d `"$Dir`" && call $bat /nopause$extra >> `"$Log`" 2>&1"
         $rc = $LASTEXITCODE
         Log "=== $bat exit $rc ==="
         if ($rc -ne 0) {
             $code = $rc
             throw "$bat failed with exit $rc"
+        }
+    }
+    # THE DISTRIBUTION WRITES NOTHING OUTSIDE ITS OWN FOLDER. Its own server
+    # takes a scene upload, builds it and runs a few solver frames, on the CPU
+    # build and then on the GPU one (whose driver keeps a compute cache under
+    # %APPDATA% unless told otherwise), and the frontend API a notebook uses
+    # does the same, with every per-user location pointed at a sentinel folder
+    # whose ACL denies writes (run-confined.ps1 says how). The workflow copies
+    # the harness to C:\confine beside this script.
+    $confine = "C:\confine\run-confined.ps1"
+    if (-not (Test-Path -LiteralPath $confine)) { throw "the confinement harness is not at C:\confine" }
+    foreach ($backend in @("cpu", "cuda")) {
+        Log "=== confined run ($backend) ==="
+        $out = & $confine -Dist $Dir -Backend $backend -Fixtures "C:\confine\fixtures" -Work "C:\confine\run-$backend" *>&1
+        $rc = $LASTEXITCODE
+        $out | ForEach-Object { Log "$_" }
+        Log "=== confined run ($backend) exit $rc ==="
+        if ($rc -ne 0) {
+            $code = $rc
+            throw "the confined run on $backend failed with exit $rc"
         }
     }
     $code = 0

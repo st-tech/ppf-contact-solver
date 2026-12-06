@@ -192,7 +192,7 @@ pub fn solid_orig_to_sim<'py>(
 // ---------------------------------------------------------------------
 
 fn home_path_buf() -> Option<PathBuf> {
-    std::env::var_os("HOME").map(PathBuf::from)
+    ppf_cts_core::datamodel::app::home_dir()
 }
 
 /// Resolve `BlenderApp.__init__`'s on-disk layout. Returns a dict with

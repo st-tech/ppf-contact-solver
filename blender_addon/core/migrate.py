@@ -16,6 +16,13 @@ import bpy  # pyright: ignore
 from .uuid_registry import compute_vg_hash, get_or_create_object_uuid
 
 
+def _unreadable_stitch(pair, cause) -> str:
+    return (
+        f"Merge pair {pair.object_a} <-> {pair.object_b}: its stored stitch "
+        f"cannot be read ({cause}); click Re-snap."
+    )
+
+
 def needs_migration() -> str:
     """Check if UUID migration is needed without modifying anything.
 
@@ -51,10 +58,12 @@ def needs_migration() -> str:
             elif pair.cross_stitch_json:
                 try:
                     cs = json.loads(pair.cross_stitch_json)
-                    if "source_name" in cs or "target_name" in cs:
-                        counts["pairs"] += 1
-                except (json.JSONDecodeError, ValueError):
-                    pass
+                except ValueError as e:
+                    return _unreadable_stitch(pair, e)
+                if not isinstance(cs, dict):
+                    return _unreadable_stitch(pair, "not an object")
+                if "source_name" in cs or "target_name" in cs:
+                    counts["pairs"] += 1
 
     total = sum(counts.values())
     if total == 0:
@@ -144,45 +153,47 @@ def migrate_legacy_data() -> str:
                 if pair.cross_stitch_json:
                     try:
                         cs = json.loads(pair.cross_stitch_json)
-                        changed = False
-                        if not cs.get("source_uuid") and pair.object_a_uuid:
-                            sn = cs.get("source_name", "")
-                            if sn == pair.object_a:
-                                cs["source_uuid"] = pair.object_a_uuid
-                                changed = True
-                            elif sn == pair.object_b:
-                                cs["source_uuid"] = pair.object_b_uuid
-                                changed = True
-                            # else: name was changed before migration — we
-                            # cannot reliably guess which object is the
-                            # source.  Leave source_uuid empty so the
-                            # encoder skips this stitch instead of binding
-                            # to the wrong object.
-                        if not cs.get("target_uuid") and pair.object_b_uuid:
-                            tn = cs.get("target_name", "")
-                            if tn == pair.object_a:
-                                cs["target_uuid"] = pair.object_a_uuid
-                                changed = True
-                            elif tn == pair.object_b:
-                                cs["target_uuid"] = pair.object_b_uuid
-                                changed = True
-                            # else: same — cannot determine target after
-                            # rename.  Leave target_uuid empty.
-                        # Strip name keys unconditionally — they're no longer
-                        # used for lookup anywhere.
-                        if "source_name" in cs:
-                            del cs["source_name"]
+                    except ValueError as e:
+                        raise ValueError(_unreadable_stitch(pair, e)) from e
+                    if not isinstance(cs, dict):
+                        raise ValueError(_unreadable_stitch(pair, "not an object"))
+                    changed = False
+                    if not cs.get("source_uuid") and pair.object_a_uuid:
+                        sn = cs.get("source_name", "")
+                        if sn == pair.object_a:
+                            cs["source_uuid"] = pair.object_a_uuid
                             changed = True
-                        if "target_name" in cs:
-                            del cs["target_name"]
+                        elif sn == pair.object_b:
+                            cs["source_uuid"] = pair.object_b_uuid
                             changed = True
-                        if changed:
-                            pair.cross_stitch_json = json.dumps(
-                                cs, separators=(",", ":")
-                            )
-                            migrated_pairs.append("cross_stitch_json")
-                    except (json.JSONDecodeError, ValueError):
-                        pass
+                        # else: name was changed before migration — we
+                        # cannot reliably guess which object is the
+                        # source.  Leave source_uuid empty so the
+                        # encoder skips this stitch instead of binding
+                        # to the wrong object.
+                    if not cs.get("target_uuid") and pair.object_b_uuid:
+                        tn = cs.get("target_name", "")
+                        if tn == pair.object_a:
+                            cs["target_uuid"] = pair.object_a_uuid
+                            changed = True
+                        elif tn == pair.object_b:
+                            cs["target_uuid"] = pair.object_b_uuid
+                            changed = True
+                        # else: same — cannot determine target after
+                        # rename.  Leave target_uuid empty.
+                    # Strip name keys unconditionally — they're no longer
+                    # used for lookup anywhere.
+                    if "source_name" in cs:
+                        del cs["source_name"]
+                        changed = True
+                    if "target_name" in cs:
+                        del cs["target_name"]
+                        changed = True
+                    if changed:
+                        pair.cross_stitch_json = json.dumps(
+                            cs, separators=(",", ":")
+                        )
+                        migrated_pairs.append("cross_stitch_json")
 
         total = (
             len(migrated_groups)

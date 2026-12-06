@@ -47,7 +47,6 @@ from ...core.material_presets import (
 from ...core.param_introspect import (
     MATERIAL_CLIPBOARD_EXCLUDE,
     list_copyable_params,
-    material_param_applies,
 )
 from ...core.profile import (
     _LEGACY_SCENE_PARAM_KEYS,
@@ -55,6 +54,7 @@ from ...core.profile import (
     _SCENE_PARAM_FIELDS,
     _SSH_STATE_FIELDS,
     PROFILE_TYPE_MAP,
+    ProfileFileError,
     apply_material_profile,
     apply_pin_operations,
     apply_scene_profile,
@@ -75,6 +75,7 @@ from ...models.groups import (
     parse_pin_identifier,
 )
 from ...models.material_locks import locked_props
+from ...ui.dynamics.profile_ops import material_clipboard_names
 from ..decorators import MCPError, group_handler, mcp_handler
 from .group import get_active_group_by_uuid_helper, get_group_index_by_uuid
 
@@ -603,12 +604,14 @@ def _read_file(absolute: str) -> tuple[dict, list[str]]:
     """
     if not os.path.isfile(absolute):
         raise MCPError(f"No profile file at {absolute}")
-    raw = load_profiles(absolute)
+    try:
+        raw = load_profiles(absolute)
+    except ProfileFileError as e:
+        raise MCPError(str(e)) from e
     if not raw:
         raise MCPError(
-            f"{absolute} yielded no profile entry. The addon reads a file it "
-            "cannot parse as an empty one, so check that the file is valid "
-            "TOML and holds at least one [entry] table."
+            f"{absolute} holds no profile entry. Check that it holds at "
+            "least one [entry] table."
         )
     entries = {key: value for key, value in raw.items() if isinstance(value, dict)}
     others = [key for key in raw if key not in entries]
@@ -843,7 +846,20 @@ def save_profile(
     # emits a value it has no rule for as a Python repr, which parses as
     # nothing, so a write that raised no exception is not on its own evidence
     # that the file can still be read.
-    verified = load_profiles(absolute)
+    try:
+        verified = load_profiles(absolute)
+    except ProfileFileError as e:
+        also_lost = (
+            f" The {len(existing)} entries the file already held are "
+            "unreadable now as well."
+            if existing
+            else ""
+        )
+        raise MCPError(
+            f"Wrote profile '{entry_name}' to {absolute}, but the file "
+            f"cannot be read back, so what was written does not parse as "
+            f"TOML ({e}).{also_lost}"
+        ) from e
     if entry_name not in verified:
         also_lost = (
             f" The {len(existing)} entries the file already held are "
@@ -889,9 +905,9 @@ def load_profile(
 
     The entry overwrites every setting its kind covers, so a MATERIAL entry
     replaces the group's material parameters, including its Type and, when the
-    entry embeds pins, the operations of the pins it names. A material lock
-    does not hold against a profile load; it guards against the presets and
-    the clipboard.
+    entry embeds pins, the operations of the pins it names. A parameter the
+    group has locked keeps its value, as it does against a preset and a paste;
+    those are reported under 'kept_locked'.
 
     An entry whose keys this kind's apply understands none of is refused
     rather than applied as nothing, which is what loading an entry saved under
@@ -909,6 +925,10 @@ def load_profile(
 
     The file and the entry become the selection the panel shows.
 
+    A CONNECTION entry is refused while a connection is up or being made, as
+    the panel's profile row and set_connection_settings refuse it then:
+    disconnect first.
+
     Args:
         kind: SCENE, MATERIAL, PIN or CONNECTION.
         name: Entry name, as reported by list_profiles.
@@ -922,6 +942,19 @@ def load_profile(
     """
     kind = _check_kind(kind)
     spec = _PROFILE_KINDS[kind]
+    if kind == "CONNECTION":
+        # Every entry the apply accepts writes the server type, which the
+        # panel (its profile row and its connection fields) and
+        # set_connection_settings lock while a connection is up.
+        from .connection import _connection_setting_lock
+
+        reason = _connection_setting_lock("server_type")
+        if reason is not None:
+            raise MCPError(
+                f"A CONNECTION profile cannot be loaded now: {reason}. It "
+                "would rewrite the server type and the settings of the "
+                "connection in use, which the panel locks."
+            )
     owner, group = _resolve_owner(kind, group_uuid)
     pin_item, pin_index = _resolve_pin_argument(kind, group, vertex_group_identifier)
     stored, absolute = _resolve_path(kind, owner, path)
@@ -944,6 +977,7 @@ def load_profile(
             "different kind."
         )
 
+    locked = locked_props(group) if kind == "MATERIAL" else set()
     _apply_entry(kind, entry, owner, group, pin_item)
     if pin_index is not None:
         # The pin dropdown applies to the selected pin, so the pin this call
@@ -959,7 +993,11 @@ def load_profile(
     # which is the last writer.
     target = _apply_target(kind, owner, group, pin_item)
     refused = []
+    kept_locked = []
     for key, prop_name, value in _assigned_values(kind, entry):
+        if prop_name in locked:
+            kept_locked.append(key)
+            continue
         current = getattr(target, prop_name)
         if not _matches(current, value):
             refused.append((key, _plain(value), _plain(current)))
@@ -978,8 +1016,9 @@ def load_profile(
         "name": name,
         "path": stored,
         "absolute_path": absolute,
-        "applied_keys": applied_keys,
+        "applied_keys": [key for key in applied_keys if key not in kept_locked],
         "ignored_keys": ignored_keys,
+        "kept_locked": sorted(kept_locked),
     }
 
 
@@ -1032,22 +1071,6 @@ def _window_manager():
     if wm is None:
         raise MCPError("No window manager, so the clipboards are unreachable")
     return wm
-
-
-def _material_clipboard_names(clipboard, source_type: str) -> list[str]:
-    """The clipboard parameters a group of `source_type` would paste.
-
-    A model specific parameter only applies to the type that reads it, so a
-    SHELL to SOLID paste carries the shared parameters and leaves the target's
-    own shell fields alone.
-    """
-    return [
-        name
-        for name in list_copyable_params(
-            clipboard, exclude=MATERIAL_CLIPBOARD_EXCLUDE
-        )
-        if material_param_applies(name, source_type)
-    ]
 
 
 @group_handler
@@ -1121,7 +1144,7 @@ def paste_material_parameters(group_uuid: str):
         )
     source_type = wm.material_clipboard_src_type or group.object_type
     locked = locked_props(group)
-    candidates = _material_clipboard_names(wm.material_clipboard, source_type)
+    candidates = material_clipboard_names(wm.material_clipboard, source_type)
     pasted = sorted(name for name in candidates if name not in locked)
     kept_locked = sorted(name for name in candidates if name in locked)
 
@@ -1230,4 +1253,99 @@ def paste_pin_operations(group_uuid: str, vertex_group_identifier: str):
         "vertex_group_identifier": vertex_group_identifier,
         "operation_count": len(pin_item.operations),
         "replaced_operation_count": replaced,
+    }
+
+
+def _select_velocity_object(group_uuid: str, object_name: str):
+    """Make *object_name* the Velocity panel's object and return (group, assigned).
+
+    The velocity clipboard operators act on the object that panel shows, so
+    the object named here becomes that one, as a click on its dropdown does.
+    A muted object is not listed there, so it is refused rather than written.
+    """
+    from .group import resolve_assigned_with_index
+
+    group, assigned, _index, obj_uuid = resolve_assigned_with_index(group_uuid, object_name)
+    if not assigned.included:
+        raise MCPError(
+            f"'{object_name}' is excluded from the simulation in this group; "
+            "include it with set_object_included first"
+        )
+    group.velocity_object_selection = obj_uuid
+    return group, assigned
+
+
+@group_handler
+def copy_velocity_keyframes(group_uuid: str, object_name: str):
+    """Copy one object's velocity keyframes into the addon's velocity clipboard.
+
+    The clipboard holds one object's keyframes at a time and lives on the
+    window manager, so it is not saved in the .blend and is empty again after
+    a Blender restart. The object named here also becomes the one the
+    Velocity panel shows, which is how that clipboard addresses an object.
+
+    Args:
+        group_uuid: UUID of the group the object is assigned to.
+        object_name: Name of the object to copy from.
+    """
+    group, assigned = _select_velocity_object(group_uuid, object_name)
+    _run_operator(
+        bpy.ops.object.copy_velocity_keyframes,
+        "object.copy_velocity_keyframes",
+        group_index=get_group_index_by_uuid(group_uuid),
+    )
+    wm = _window_manager()
+    if not getattr(wm, "velocity_keyframes_clipboard_valid", False):
+        raise MCPError(
+            "The copy operator reported success but left the velocity "
+            "clipboard marked empty, so a paste would refuse."
+        )
+    count = len(wm.velocity_keyframes_clipboard.velocity_keyframes)
+    return {
+        "message": f"Copied {count} velocity keyframes from '{object_name}'",
+        "group_uuid": group_uuid,
+        "object_name": object_name,
+        "keyframe_count": count,
+    }
+
+
+@group_handler
+def paste_velocity_keyframes(group_uuid: str, object_name: str):
+    """Paste the velocity clipboard onto an object, replacing its keyframes.
+
+    Every velocity keyframe the object carries is discarded and replaced by
+    the clipboard's, so this is not an append. Call copy_velocity_keyframes
+    first: the clipboard lives on the window manager, so a paste is refused
+    after a restart, and after a session that never copied. The object named
+    here also becomes the one the Velocity panel shows.
+
+    Args:
+        group_uuid: UUID of the group the object is assigned to.
+        object_name: Name of the object to paste onto.
+    """
+    wm = _window_manager()
+    if not getattr(wm, "velocity_keyframes_clipboard_valid", False):
+        raise MCPError(
+            "The velocity clipboard is empty. Call copy_velocity_keyframes on "
+            "the source object first; the clipboard lives on the window "
+            "manager, so it does not survive a Blender restart."
+        )
+    group, assigned = _select_velocity_object(group_uuid, object_name)
+    replaced = len(assigned.velocity_keyframes)
+    _run_operator(
+        bpy.ops.object.paste_velocity_keyframes,
+        "object.paste_velocity_keyframes",
+        group_index=get_group_index_by_uuid(group_uuid),
+    )
+    _refresh_viewport(overlays=True)
+    return {
+        "message": (
+            f"Pasted {len(assigned.velocity_keyframes)} velocity keyframes onto "
+            f"'{object_name}', replacing {replaced}"
+        ),
+        "group_uuid": group_uuid,
+        "object_name": object_name,
+        "keyframe_count": len(assigned.velocity_keyframes),
+        "replaced_keyframe_count": replaced,
+        "frames": [int(kf.frame) for kf in assigned.velocity_keyframes],
     }

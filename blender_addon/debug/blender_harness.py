@@ -649,12 +649,39 @@ def _finish(result, pkg):
 # apply_animation calls), so no modal / event-loop tick is required. This is
 # what lets the real-GPU jobs run the rig headless (no OpenGL/desktop needed,
 # sidestepping the GPU's TCC-mode lack of WGL) via PPF_BLENDER_HEADLESS=1.
-# In UI mode keep the 2s deferral so addon registration + post-load handlers
-# settle before the driver runs.
+# In UI mode the driver waits for the addon's own start-up timers (group-name
+# cleanup, server restart after reload, the frame-pump kickoff, each 1.0 s
+# after register) to have run, which is what the fixed 2 s deferral this
+# replaces stood in for: polled at 0.1 s it starts about 1 s sooner, on every
+# scenario of the Linux rig. The cap keeps the old bound if a timer never
+# fires.
+def _addon_timers_pending():
+    try:
+        pkg_name = next(n.removesuffix(".ui.solver") for n in sys.modules
+                        if n.endswith(".ui.solver"))
+        pkg = sys.modules[pkg_name]
+        pump = sys.modules[pkg_name + ".core.frame_pump"]
+    except (StopIteration, KeyError):
+        return True  # the addon is not loaded yet
+    fns = list(getattr(pkg, "_deferred_timers", ())) + [pump._kickoff_modal]
+    return any(bpy.app.timers.is_registered(fn) for fn in fns)
+
+
+_start_deadline = [__import__("time").monotonic() + 5.0]
+
+
+def _start_when_settled():
+    if _addon_timers_pending() and __import__("time").monotonic() < _start_deadline[0]:
+        return 0.1
+    # One more event-loop turn, so the modal the kickoff started is running.
+    bpy.app.timers.register(_start, first_interval=0.1)
+    return None
+
+
 if bpy.app.background:
     _start()
 else:
-    bpy.app.timers.register(_start, first_interval=2.0)
+    bpy.app.timers.register(_start_when_settled, first_interval=0.1)
 """
 
 
@@ -859,9 +886,15 @@ def _kill_tree(proc: subprocess.Popen, *, timeout: float) -> None:
     we created with start_new_session=True; Windows uses taskkill /T to
     walk the process tree."""
     if os.name == "nt":
+        # STRAIGHT TO /F. A plain `taskkill /T` asks each process to close by
+        # posting WM_CLOSE to its windows, and the solver server is a console
+        # process with none: taskkill answers that it "can only be terminated
+        # forcefully", the wait below ran out its whole timeout, and the /F
+        # that followed did the killing anyway. That was 5 s after every
+        # scenario on the Windows rig, about 7 minutes a shard.
         try:
             subprocess.run(
-                ["taskkill", "/T", "/PID", str(proc.pid)],
+                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
                 capture_output=True, timeout=timeout,
             )
         except (subprocess.TimeoutExpired, OSError):
@@ -869,17 +902,7 @@ def _kill_tree(proc: subprocess.Popen, *, timeout: float) -> None:
         try:
             proc.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
-            try:
-                subprocess.run(
-                    ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
-                    capture_output=True, timeout=2.0,
-                )
-            except (subprocess.TimeoutExpired, OSError):
-                pass
-            try:
-                proc.wait(timeout=2.0)
-            except subprocess.TimeoutExpired:
-                pass
+            pass
         return
     import signal
     # ``killpg`` is the fast path: signal every descendant of the

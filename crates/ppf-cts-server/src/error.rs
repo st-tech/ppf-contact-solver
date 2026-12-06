@@ -12,9 +12,12 @@
 //                     JSON request handlers (data/upload/notebook).
 //   * "TCMD-Full":    `{"error": "...", "protocol_version": ...,
 //                       "upload_id": "", "status": ""}`
-//                     Used for TCMD text-decode failures, where the
-//                     addon recognizes `error != "" && status == ""`
-//                     as "server raised, no status update".
+//                     Used for TCMD text-decode failures, a name that is
+//                     not one folder name, and a request naming another
+//                     project while the server is busy, where the addon
+//                     recognizes
+//                     `error != "" && status == ""` as "server raised, no
+//                     status update".
 //   * "TCMD-Brief":   `{"error": "...", "protocol_version": ...}`
 //                     The NO_ID response (`name` missing on TCMD).
 //                     The addon checks `error == "NO_ID"` literally.
@@ -22,14 +25,12 @@
 // Tests assert on substring matches of `error`, so message text is
 // preserved verbatim where existing assertions require it.
 //
-// Wire handlers can build a response with `err.into_response()` and
-// can use `?` propagation by returning `Result<_, ServerError>` from
-// inner closures (the outer handler keeps its `io::Result<()>` shape
-// so writer errors stay distinct from protocol errors).
+// Wire handlers build a response with `err.into_response()`; the
+// handlers keep their `io::Result<()>` shape so writer errors stay
+// distinct from protocol errors.
 
 use serde_json::{json, Value};
 
-use crate::upload::UploadError;
 use crate::PROTOCOL_VERSION;
 
 /// Wire-protocol error categories. Each variant carries the message
@@ -54,6 +55,12 @@ pub(crate) enum ServerError {
     #[error("{0}")]
     Conflict(String),
 
+    /// A TCMD request named another project while the selected one builds
+    /// or runs. TCMD-Full, so the addon reads it as an error without a
+    /// status update; the wire adds the server's identity fields.
+    #[error("{0}")]
+    ProjectBusy(String),
+
     /// Unknown wire header (the 4-byte prefix isn't TCMD/JSON/BDAT).
     #[error("Unknown header: {0}")]
     UnknownHeader(String),
@@ -68,6 +75,18 @@ pub(crate) enum ServerError {
     #[error("NO_ID")]
     NoId,
 
+    /// TCMD `--name` that is not one folder name (`.`, `..`, a path).
+    /// TCMD-Full, so the addon reads it as an error without a status update.
+    #[error("{0}")]
+    BadName(String),
+
+    /// TCMD for a project whose session cannot be examined (its liveness
+    /// lock or terminate request cannot be read): what its files say of a
+    /// run is not known, so the request is refused rather than answered
+    /// from a guess. TCMD-Full, like `BadName`.
+    #[error("{0}")]
+    SessionUnreadable(String),
+
     /// TCMD body wasn't valid UTF-8.
     #[error("Text decode error: {0}")]
     TextDecode(String),
@@ -79,15 +98,6 @@ pub(crate) enum ServerError {
     /// JSON header line didn't parse as a JSON object.
     #[error("JSON error: {0}")]
     JsonParse(String),
-
-    /// `io::Error` lift for `?` propagation. Re-emitted as
-    /// `Internal` shape on the wire.
-    #[error("io: {0}")]
-    Io(#[from] std::io::Error),
-
-    /// Upload-id helper failure (see `upload::UploadError`).
-    #[error(transparent)]
-    Upload(#[from] UploadError),
 
     /// Catch-all internal failure (filesystem mkdir, scratch-file
     /// rename, etc.). Carries the formatted message verbatim so test
@@ -115,7 +125,12 @@ impl ServerError {
     fn shape(&self) -> Shape {
         match self {
             ServerError::NoId => Shape::TcmdBrief,
-            ServerError::TextDecode(_) => Shape::TcmdFull,
+            ServerError::TextDecode(_)
+            | ServerError::ProjectBusy(_)
+            | ServerError::BadName(_)
+            | ServerError::SessionUnreadable(_) => {
+                Shape::TcmdFull
+            }
             _ => Shape::Bare,
         }
     }

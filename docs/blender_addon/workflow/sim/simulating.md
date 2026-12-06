@@ -82,6 +82,7 @@ or a running solve:
 | Button | What it does | Drawn when |
 | ------ | ------------ | ---------- |
 | **Terminate** | Stops the running solve at once. No state is written. The frames simulated so far stay on the solver host and can be fetched. The status line then reads *Resumable* if a saved state exists, otherwise *Ready to Run*. | A solve is running. |
+| **Stop Other Solvers** | Stops the solvers on the solver host that are not this project's: a run left going when an earlier Blender session quit, or a solver started outside the add-on. The server does not start a run beside such a solver, and does not act for this project while it still tracks another project's run. This project's own run is never stopped by it. Asks for confirmation. | The server reports one or more such solvers; the row *Other solvers running on the server* shows how many, and the row under it names their projects where they can be told. The count follows the solver host within a few seconds. |
 | **Save and Quit** | Asks the running solve to write a state and stop. The status line then reads *Resumable*, and **Resume** lists the new state. | A solve is running. |
 | **Abort** | Interrupts the transfer or fetch in progress. It does not stop a running solve. | Data is being sent, received or fetched, under the progress bar. |
 | **Cancel** | Interrupts the transfer in progress, like **Abort**. | Data is being sent or the scene is building, under the status line. |
@@ -140,10 +141,12 @@ state name while they apply:
   the build advances, for example *Preparing build...*, *Loading scene
   data...* and *Building scene: assembling tetrahedra...*. The progress bar
   carries the same text.
-- While the solver runs or writes a saved state, *Simulation Running, frame
-  N/M*, and the progress bar fills as N approaches M. N and M are the
-  solver's own frame indices, which start at 0, so they read one lower than
-  the `frame` row of **Realtime Statistics** and **Total Frames**.
+- While the solver steps, *Simulation Running, frame N/M* (*Saving, frame
+  N/M* while it writes a saved state), and the progress bar fills as N
+  approaches M. N and M are the
+  solver's own frame indices, which start at 0: N plays on the timeline at
+  the **Starting Frame** plus N, the number the `frame` row of **Realtime
+  Statistics** shows, and M reads one lower than **Total Frames**.
 
 The state names in the table apply when no such text is present.
 
@@ -160,7 +163,9 @@ The state names in the table apply when no such text is present.
 | *Building Scene...* | The solver host is building the scene. The line shows the build's progress text. | Wait, or press **Cancel**. |
 | *Ready to Run* | The scene is built. | Press **Run**. |
 | *Resumable* | The scene is built and the solver host holds saved states. | Press **Resume**, or **Run** to start over. |
-| *Initializing...* | **Run** or **Resume** was pressed and the solver is starting. | Wait. |
+| *Loading Solver...* | **Run** or **Resume** was pressed and the solver program is loading. | Wait. |
+| *Initializing...* | The solver program has loaded and is setting the scene up before the first step. | Wait. |
+| *Server Busy with Another Project* | The server is building or running a different project, named on the line below, and takes nothing for this one until that is done. **Transfer**, **Run** and **Resume** are grayed out. | Wait, or, when it is a run an earlier session left going, press **Stop Other Solvers**. |
 | *Simulation Running...* | The solver is stepping. The line reads *Simulation Running, frame N/M*. | See [Run](#run). |
 | *Saving In Progress...* | **Save and Quit** was pressed and the solver is writing its state before it stops. | Wait. The line then reads *Resumable*. |
 | *Simulation Failed* | The last run failed, or the last build did. The line reads *Simulation Failed (Resumable)* while the solver host holds a saved state. | See [Recovery Scenarios](#recovery-scenarios), or [Transfer](#transfer) for a failed build. |
@@ -332,7 +337,9 @@ value. **Average Statistics** leaves out rows with no logged data, and
 stays available as long as the log files of the run are on the solver
 host.
 
-**Scene Info** lists these rows, in this order:
+**Scene Info** appears once the scene on the solver host is built, and is
+hidden while it is not built or is building, since its numbers describe a
+build. It lists these rows, in this order:
 
 | Row | What it shows |
 | --- | ------------- |
@@ -344,11 +351,12 @@ host.
 | **Simulated Frames** | The number of frames on the solver host. |
 | **Last Saved** | The frame of the latest saved state, or `None`. |
 
-**Last Saved**, the `frame` row of the statistics and the rows of the
-**Resume** picker number frames from 1. The first simulated frame is Frame 1
-whatever the **Starting Frame** is, and Frame N plays on the timeline at the
-**Starting Frame** plus N minus 1: with a **Starting Frame** of 101, Frame 50
-plays at Blender frame 150.
+**Last Saved**, the rows of the **Resume** picker and the `frame` row of
+**Realtime Statistics** are Blender frames, the numbers **Save
+Checkpoints** takes and the timeline shows: a state saved for a checkpoint
+at frame 150 is listed as Frame 150, whatever the **Starting Frame** is,
+and the `frame` row reads the timeline frame the latest simulated frame
+plays at.
 
 ## Update Params vs Transfer
 
@@ -602,8 +610,9 @@ re-uploading geometry or rebuilding.
    with the messages in
    [Mesh Topology Changed Warning](#mesh-topology-changed-warning).
 3. The picker, headed *Resume from saved checkpoint:*, lists one *Frame N*
-   row per saved state, numbered from 1 the way *Last Saved* in **Scene
-   Info** is (see [Realtime and Average Statistics](#realtime-and-average-statistics)).
+   row per saved state, where N is the Blender frame of the state, the way
+   *Last Saved* in **Scene Info** shows it (see
+   [Realtime and Average Statistics](#realtime-and-average-statistics)).
    The latest state is preselected. The list reads *No saved
    checkpoints available.* when there is none, and confirming with no row
    selected reports *Select a checkpoint frame to resume from.*
@@ -657,14 +666,16 @@ solver.resume_simulation_from(frame=40)
 # Stop a running solve.
 solver.save_and_quit_simulation()   # write a state, then stop
 solver.terminate_simulation()       # stop at once, no state written
+solver.kill_other_solvers()         # stop solvers that are not this project's
 
 # Clean up.
 solver.clear_local_animation()
 solver.delete_remote_data()
 ```
 
-MCP clients also have `list_checkpoint_frames`, which returns the saved
-states that `resume_simulation_from` accepts; see
+`resume_simulation_from` takes the Blender frame of a saved state, the
+number the **Resume** picker shows. MCP clients also have
+`list_checkpoint_frames`, which returns those frames; see
 [MCP Server](../../integrations/mcp.md). For the full call list, see
 the [Blender Python API Reference](../../integrations/python_api_reference.rst).
 

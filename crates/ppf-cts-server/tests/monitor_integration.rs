@@ -10,6 +10,9 @@
 // record, intersection_records.json) and asserts the monitor task picks
 // them up and dispatches the corresponding events.
 
+// An integration test writes its own scratch directories (clippy.toml).
+#![allow(clippy::disallowed_methods)]
+
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -43,6 +46,8 @@ fn live_status(frame: i32, phase: Phase) -> RunStatus {
         seq: frame as u64 + 1,
         pid: std::process::id(),
         launch_id: "testlaunch00".into(),
+        start_frame: Some(0),
+        parent_launch_id: String::new(),
     }
 }
 
@@ -109,9 +114,8 @@ fn write_state_checkpoint(root: &Path, n: i32) {
 /// Must mirror the state-machine path:
 /// upload landed → built (bypass) → start.
 fn drive_to_running(engine: &ServerEngine, name: &str, root: &Path) {
-    engine.set_project_context(name, root.to_str().unwrap());
     // UploadLanded gets data into Uploaded.
-    engine.dispatch(Event::upload_landed("uid"));
+    engine.land_upload(name, root.to_str().unwrap(), Event::upload_landed("uid"), || Ok(())).unwrap();
     assert_eq!(engine.state().data, Data::Uploaded);
 
     // Bypass DoSpawnBuild by faking BuildCompleted directly. The
@@ -120,6 +124,8 @@ fn drive_to_running(engine: &ServerEngine, name: &str, root: &Path) {
     assert_eq!(engine.state().build, Build::Built);
 
     engine.dispatch(Event::StartRequested);
+    // As the executor does once it has carried the launch out.
+    engine.dispatch(Event::SolverLaunched);
     assert_eq!(engine.state().solver, Solver::Running);
 }
 
@@ -545,4 +551,28 @@ async fn monitor_torn_record_while_saving_reports_crash() {
     );
     assert_eq!(s.crash_kind, "unknown_abrupt");
     monitor.abort();
+}
+
+/// A Start says Running before the executor has scrubbed the previous run's
+/// files. A tick in that window must not read the previous run's record: a
+/// resume right after a save and quit would end at once on its SavedAndQuit.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn monitor_reads_nothing_before_the_launch_is_carried_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let (engine, executor) = quick_engine();
+    drive_to_running(&engine, "p", dir.path());
+    // The previous run ended saved; its record stays in the session.
+    stage_terminal(dir.path(), 5, Outcome::SavedAndQuit);
+    engine.dispatch(Event::SolverFinished { resumable: true });
+    // The next start, with the launch still to be carried out.
+    engine.dispatch(Event::StartRequested);
+    assert!(!engine.state().launched);
+
+    let _h = spawn_monitor(engine.clone(), executor);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(
+        engine.state().solver,
+        Solver::Running,
+        "the previous run's record ended the new run"
+    );
 }
