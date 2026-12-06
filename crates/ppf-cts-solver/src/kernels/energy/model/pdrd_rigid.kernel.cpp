@@ -174,86 +174,117 @@ pdrd_mat_to_quat(const float *R,
     }
 }
 
-// Best-fit rotation (polar factor) of a near-rotation 3x3 M (column-major), via
-// the quaternion fixed-point iteration of Mueller et al., "A Robust Method to
-// Extract the Rotational Part of Deformations" (2016): omega = (sum_c R_c x M_c)
-// / (|sum_c R_c . M_c| + eps), q <- exp(omega) q. Pure float, no matrix inverse,
-// so it is allocation-free and needs no scratch on either backend.
+// Best-fit rotation of a 3x3 cross-covariance M (column-major), which is the
+// polar factor of M when M has full rank: the rotation R that maximizes
+// tr(R^T M). M is sum_k (x_k - c) ybar_k^T, the body's current positions
+// against its rest shape, so it is NOT near a rotation: it carries the rest
+// shape's own Gram matrix, whose singular values differ by orders of magnitude
+// for a long, thin or flat body.
 //
-// SEED: a Gram-Schmidt orthonormalization of M's columns (not the identity).
-// The identity seed is degenerate at the 180-degree antipodal singularity of
-// SO(3): for a symmetric body (e.g. a cube, whose rest Gram is isotropic so
-// M ~ R*sigma) settled near a half-turn from its rest pose, M is nearly diagonal
-// with negative trace, the cross-product torque at the identity is ~0, and the
-// fixed 20-iteration crawl can return a grossly wrong rotation. That wrong R
-// then drives the rigidify snap to lerp the body across a large angle and
-// collapse it. The Gram-Schmidt seed lands on (or very near) the true rotation
-// for any orientation, including 180 degrees, so the Mueller iteration only
-// polishes. Falls back to the identity seed if M is degenerate (near-zero
-// columns), which is not the antipodal case.
+// THE FIT IS EXACT, not iterated toward the answer. It is Horn's closed form
+// (1987): the optimal rotation's unit quaternion is the eigenvector of the
+// largest eigenvalue of a symmetric 4x4 matrix built linearly from M, and the
+// eigenproblem is solved by cyclic Jacobi sweeps, which converge quadratically
+// and need no seed, no inverse and no scratch. Nothing in it depends on M being
+// close to a rotation, on its conditioning, or on its rank.
+//
+// WHY THIS REPLACED THE MUELLER FIXED-POINT ITERATION. That iteration (a
+// Gram-Schmidt seed, then 20 fixed steps) converges at a rate set by the ratio
+// of M's singular values, so on an anisotropic body it stops short of the
+// answer: a flat body whose singular values differ by a factor of 1000 came
+// back 0.31 rad from the true rotation, and a body of ratio 100 came back 0.18
+// rad. The fit both seeds the anchored running rotation, which is never
+// refitted, and builds every moment arm of the reduced solve, so that error
+// made the reduced step non-rigid and pointed the rigidify commit at a body
+// rotated by that angle, which the commit's collision sweep then let through
+// only a few percent at a time. An accepted state of a body in tight contact
+// kept the shear.
+//
+// The 180-degree antipode that defeated the identity seed is not special here:
+// Horn's matrix has no preferred orientation, so a half-turn is as easy as any.
+// M is scaled by its largest entry first so the sweeps neither overflow nor
+// underflow for any body size; a zero M returns the identity.
 [[seam::host_device_fn]] inline void
 pdrd_polar_quat(const float *M,
                     float *Rout) {
     float q[4] = {0.0f, 0.0f, 0.0f, 1.0f};
-    {
-        // Gram-Schmidt on the columns m0,m1,m2 of M -> orthonormal seed R_s.
-        float m0[3] = {M[0], M[1], M[2]};
-        float m1[3] = {M[3], M[4], M[5]};
-        float n0 = fmath::sqrt(m0[0] * m0[0] + m0[1] * m0[1] + m0[2] * m0[2]);
-        if (n0 > 1e-12f) {
-            float u0[3] = {fmath::div(m0[0], n0), fmath::div(m0[1], n0),
-                           fmath::div(m0[2], n0)};
-            float d = m1[0] * u0[0] + m1[1] * u0[1] + m1[2] * u0[2];
-            float t1[3] = {m1[0] - d * u0[0], m1[1] - d * u0[1],
-                           m1[2] - d * u0[2]};
-            float n1 =
-                fmath::sqrt(t1[0] * t1[0] + t1[1] * t1[1] + t1[2] * t1[2]);
-            if (n1 > 1e-12f) {
-                float u1[3] = {fmath::div(t1[0], n1), fmath::div(t1[1], n1),
-                               fmath::div(t1[2], n1)};
-                // u2 = u0 x u1 (right-handed -> proper rotation, det +1).
-                float u2[3] = {u0[1] * u1[2] - u0[2] * u1[1],
-                               u0[2] * u1[0] - u0[0] * u1[2],
-                               u0[0] * u1[1] - u0[1] * u1[0]};
-                float Rs[9] = {u0[0], u0[1], u0[2], u1[0], u1[1],
-                               u1[2], u2[0], u2[1], u2[2]};
-                pdrd_mat_to_quat(Rs, q);
+    float largest = 0.0f;
+    for (unsigned e = 0; e < 9u; ++e) {
+        const float a = fmath::abs(M[e]);
+        largest = a > largest ? a : largest;
+    }
+    if (largest > 1e-30f) {
+        const float inverse = fmath::div(1.0f, largest);
+        // S_ab = sum_k ybar_a x_b is M read as a row-major matrix, because M is
+        // column-major with M[r + 3c] = sum_k x_r ybar_c.
+        const float sxx = M[0] * inverse, sxy = M[1] * inverse, sxz = M[2] * inverse;
+        const float syx = M[3] * inverse, syy = M[4] * inverse, syz = M[5] * inverse;
+        const float szx = M[6] * inverse, szy = M[7] * inverse, szz = M[8] * inverse;
+        // Horn's symmetric matrix over the quaternion (w, x, y, z), row-major.
+        float A[16] = {sxx + syy + szz, syz - szy,       szx - sxz,       sxy - syx,
+                       syz - szy,       sxx - syy - szz, sxy + syx,       szx + sxz,
+                       szx - sxz,       sxy + syx,       -sxx + syy - szz, syz + szy,
+                       sxy - syx,       szx + sxz,       syz + szy,       -sxx - syy + szz};
+        float V[16] = {1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f,
+                       0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f};
+        for (unsigned sweep = 0; sweep < 12u; ++sweep) {
+            float off = 0.0f, diag = 0.0f;
+            for (unsigned i = 0; i < 4u; ++i) {
+                diag += A[5u * i] * A[5u * i];
+                for (unsigned j = i + 1u; j < 4u; ++j) {
+                    off += A[4u * i + j] * A[4u * i + j];
+                }
+            }
+            if (off <= 1e-20f * diag) {
+                break;
+            }
+            for (unsigned p = 0; p < 3u; ++p) {
+                for (unsigned r = p + 1u; r < 4u; ++r) {
+                    const float apq = A[4u * p + r];
+                    const float app = A[5u * p];
+                    const float aqq = A[5u * r];
+                    if (fmath::abs(apq) > 1e-30f * (fmath::abs(app) + fmath::abs(aqq)) + 1e-37f) {
+                        const float theta = fmath::div(aqq - app, 2.0f * apq);
+                        const float sign = theta < 0.0f ? -1.0f : 1.0f;
+                        const float t = fmath::abs(theta) > 1e18f
+                                            ? fmath::div(0.5f, theta)
+                                            : fmath::div(sign, fmath::abs(theta) +
+                                                                   fmath::sqrt(theta * theta + 1.0f));
+                        const float c = fmath::div(1.0f, fmath::sqrt(t * t + 1.0f));
+                        const float s = t * c;
+                        for (unsigned k = 0; k < 4u; ++k) {
+                            const float akp = A[4u * k + p], akq = A[4u * k + r];
+                            A[4u * k + p] = c * akp - s * akq;
+                            A[4u * k + r] = s * akp + c * akq;
+                        }
+                        for (unsigned k = 0; k < 4u; ++k) {
+                            const float apk = A[4u * p + k], aqk = A[4u * r + k];
+                            A[4u * p + k] = c * apk - s * aqk;
+                            A[4u * r + k] = s * apk + c * aqk;
+                        }
+                        for (unsigned k = 0; k < 4u; ++k) {
+                            const float vkp = V[4u * k + p], vkq = V[4u * k + r];
+                            V[4u * k + p] = c * vkp - s * vkq;
+                            V[4u * k + r] = s * vkp + c * vkq;
+                        }
+                    }
+                }
             }
         }
-    }
-    for (unsigned iter = 0; iter < 20u; ++iter) {
-        float R[9];
-        pdrd_quat_to_mat(q, R);
-        float on0 = 0.0f, on1 = 0.0f, on2 = 0.0f, od = 0.0f;
-        for (unsigned c = 0; c < 3u; ++c) {
-            float r0 = R[3 * c], r1 = R[3 * c + 1], r2 = R[3 * c + 2];
-            float a0 = M[3 * c], a1 = M[3 * c + 1], a2 = M[3 * c + 2];
-            on0 += r1 * a2 - r2 * a1;
-            on1 += r2 * a0 - r0 * a2;
-            on2 += r0 * a1 - r1 * a0;
-            od += r0 * a0 + r1 * a1 + r2 * a2;
+        unsigned top = 0u;
+        for (unsigned i = 1u; i < 4u; ++i) {
+            top = A[5u * i] > A[5u * top] ? i : top;
         }
-        float denom = fmath::abs(od) + 1e-9f;
-        float w0 = fmath::div(on0, denom), w1 = fmath::div(on1, denom),
-              w2 = fmath::div(on2, denom);
-        float ang = fmath::sqrt(w0 * w0 + w1 * w1 + w2 * w2);
-        if (ang < 1e-9f) {
-            break;
+        // The eigenvector is (w, x, y, z); the quaternion helpers take (x, y, z, w).
+        const float w = V[top], x = V[4u + top], y = V[8u + top], z = V[12u + top];
+        const float norm = fmath::sqrt(w * w + x * x + y * y + z * z);
+        if (norm > 0.0f) {
+            const float inverse_norm = fmath::div(1.0f, norm);
+            q[0] = x * inverse_norm;
+            q[1] = y * inverse_norm;
+            q[2] = z * inverse_norm;
+            q[3] = w * inverse_norm;
         }
-        // A polar-decomposition increment, so `ang` is small and bounded.
-        float s = fmath::div(fmath::sin_bounded(0.5f * ang), ang);
-        float dq[4] = {s * w0, s * w1, s * w2, fmath::cos_bounded(0.5f * ang)};
-        // q <- dq * q  (quaternion product), then renormalize.
-        float nx = dq[3] * q[0] + dq[0] * q[3] + dq[1] * q[2] - dq[2] * q[1];
-        float ny = dq[3] * q[1] - dq[0] * q[2] + dq[1] * q[3] + dq[2] * q[0];
-        float nz = dq[3] * q[2] + dq[0] * q[1] - dq[1] * q[0] + dq[2] * q[3];
-        float nw = dq[3] * q[3] - dq[0] * q[0] - dq[1] * q[1] - dq[2] * q[2];
-        float inv = fmath::div(1.0f, fmath::sqrt(nx * nx + ny * ny + nz * nz +
-                                         nw * nw));
-        q[0] = nx * inv;
-        q[1] = ny * inv;
-        q[2] = nz * inv;
-        q[3] = nw * inv;
     }
     pdrd_quat_to_mat(q, Rout);
 }

@@ -4,7 +4,7 @@
 // License: Apache v2.0
 //
 // Pure-float rotation math for the PDRD exact-rigid fit: quaternion <-> matrix
-// conversion and the best-fit (polar) rotation of a near-rotation 3x3 matrix.
+// conversion and the best-fit (polar) rotation of a 3x3 cross-covariance.
 //
 // The arithmetic itself is the neutral kernel pdrd_rigid.kernel.cpp; the three
 // names below are wrappers that add none of their own, so every backend runs
@@ -44,9 +44,10 @@ PDRD_POLAR_HD inline void rigid_mat_to_quat(const float R[9], float q[4]) {
     pdrd_mat_to_quat(R, q);
 }
 
-// Best-fit rotation (polar factor) of a near-rotation 3x3 M (column-major), via
-// the Mueller quaternion fixed-point iteration off a Gram-Schmidt seed. The
-// derivation, and why the seed is not the identity, are stated with the body.
+// Best-fit rotation of a 3x3 cross-covariance M (column-major), exact for any
+// conditioning: Horn's quaternion eigenproblem solved by Jacobi sweeps. The
+// derivation, and why it replaced a fixed-point iteration, are stated with the
+// body.
 PDRD_POLAR_HD inline void rigid_polar_quat(const float M[9], float Rout[9]) {
     pdrd_polar_quat(M, Rout);
 }

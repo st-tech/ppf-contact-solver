@@ -12,6 +12,12 @@
 // and the rigidify partial-snap then lerped the body linearly across that wrong
 // rotation. The fix seeds the fit from a Gram-Schmidt orthonormalization of M.
 //
+// A second regression lives in test [5]: the Mueller fixed-point iteration that
+// replaced it stopped short on an anisotropic body (a flat or long body whose
+// cross-covariance has singular values 100 to 1000 times apart) and returned a
+// rotation up to 0.3 rad wrong, which the anchored rigidify then pulled the
+// body toward. The fit is now exact (Horn's quaternion eigenproblem).
+//
 // What is asserted:
 //   1. rigid_polar_quat recovers the true rotation for the exact wreck M and for
 //      exact 180-degree rotations about X/Y/Z and a tilted axis (the bug case).
@@ -158,6 +164,50 @@ void cube_M(const float R[9], float M[9]) {
 // so the test can show the regression it guards against.
 void rigid_polar_quat_idseed(const float M[9], float Rout[9]) {
     float q[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+    for (int it = 0; it < 20; ++it) {
+        float R[9];
+        rigid_quat_to_mat(q, R);
+        float on0 = 0, on1 = 0, on2 = 0, od = 0;
+        for (int c = 0; c < 3; ++c) {
+            float r0 = R[3 * c], r1 = R[3 * c + 1], r2 = R[3 * c + 2];
+            float a0 = M[3 * c], a1 = M[3 * c + 1], a2 = M[3 * c + 2];
+            on0 += r1 * a2 - r2 * a1; on1 += r2 * a0 - r0 * a2;
+            on2 += r0 * a1 - r1 * a0; od += r0 * a0 + r1 * a1 + r2 * a2;
+        }
+        float denom = std::fabs(od) + 1e-9f;
+        float w0 = on0 / denom, w1 = on1 / denom, w2 = on2 / denom;
+        float ang = std::sqrt(w0 * w0 + w1 * w1 + w2 * w2);
+        if (ang < 1e-9f) break;
+        float s = std::sin(0.5f * ang) / ang;
+        float dq[4] = {s * w0, s * w1, s * w2, std::cos(0.5f * ang)};
+        float nx = dq[3] * q[0] + dq[0] * q[3] + dq[1] * q[2] - dq[2] * q[1];
+        float ny = dq[3] * q[1] - dq[0] * q[2] + dq[1] * q[3] + dq[2] * q[0];
+        float nz = dq[3] * q[2] + dq[0] * q[1] - dq[1] * q[0] + dq[2] * q[3];
+        float nw = dq[3] * q[3] - dq[0] * q[0] - dq[1] * q[1] - dq[2] * q[2];
+        float inv = 1.0f / std::sqrt(nx * nx + ny * ny + nz * nz + nw * nw);
+        q[0] = nx * inv; q[1] = ny * inv; q[2] = nz * inv; q[3] = nw * inv;
+    }
+    rigid_quat_to_mat(q, Rout);
+}
+
+// The Mueller fixed-point iteration that the exact fit replaced: Gram-Schmidt
+// seed, then 20 fixed steps. Kept local so test [5] can show the regression it
+// guards against.
+void rigid_polar_quat_mueller(const float M[9], float Rout[9]) {
+    float q[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+    {
+        float m0[3] = {M[0], M[1], M[2]}, m1[3] = {M[3], M[4], M[5]};
+        float n0 = std::sqrt(m0[0] * m0[0] + m0[1] * m0[1] + m0[2] * m0[2]);
+        float u0[3] = {m0[0] / n0, m0[1] / n0, m0[2] / n0};
+        float d = m1[0] * u0[0] + m1[1] * u0[1] + m1[2] * u0[2];
+        float t1[3] = {m1[0] - d * u0[0], m1[1] - d * u0[1], m1[2] - d * u0[2]};
+        float n1 = std::sqrt(t1[0] * t1[0] + t1[1] * t1[1] + t1[2] * t1[2]);
+        float u1[3] = {t1[0] / n1, t1[1] / n1, t1[2] / n1};
+        float u2[3] = {u0[1] * u1[2] - u0[2] * u1[1], u0[2] * u1[0] - u0[0] * u1[2],
+                       u0[0] * u1[1] - u0[1] * u1[0]};
+        float Rs[9] = {u0[0], u0[1], u0[2], u1[0], u1[1], u1[2], u2[0], u2[1], u2[2]};
+        pdrd_mat_to_quat(Rs, q);
+    }
     for (int it = 0; it < 20; ++it) {
         float R[9];
         rigid_quat_to_mat(q, R);
@@ -332,6 +382,55 @@ int main() {
             std::printf("  FAIL  %-46s (vol loss %.3f < 0.3; test not exercising bug)\n",
                         "old identity-seed collapses (test in regime)", worst_collapse_old);
             ++g_failures;
+        }
+    }
+
+    // ---- Test 5: an anisotropic body. M = Rt * S with S symmetric positive
+    // definite and its singular values `ratio` apart, the cross-covariance of a
+    // flat or long rigid body at orientation Rt, whose true fit is exactly Rt.
+    // This is the body class the fixed-point iteration got wrong by up to 0.3
+    // rad, so the test also asserts that the old iteration fails here.
+    std::printf("[5] anisotropic bodies (singular values 10 to 1000 apart)\n");
+    {
+        unsigned seed = 0x9e3779b9u;
+        auto rnd = [&]() {
+            seed = seed * 1664525u + 1013904223u;
+            return (float)(seed >> 8) / (float)(1u << 24);
+        };
+        const float ratios[3] = {10.0f, 100.0f, 1000.0f};
+        for (int ri = 0; ri < 3; ++ri) {
+            float worst_exact = 0.0f, worst_old = 0.0f, worst_orth = 0.0f;
+            for (int trial = 0; trial < 500; ++trial) {
+                float ax = rnd() * 2 - 1, ay = rnd() * 2 - 1, az = rnd() * 2 - 1;
+                if (ax * ax + ay * ay + az * az < 1e-6f) continue;
+                float Rt[9], Rs[9];
+                axis_angle(ax, ay, az, rnd() * TEST_PI, Rt);
+                // S = Rs diag(1, sqrt(ratio), ratio) Rs^T, a random frame Rs.
+                axis_angle(rnd() * 2 - 1, rnd() * 2 - 1, rnd() * 2 - 1 + 0.01f, rnd() * TEST_PI, Rs);
+                float D[3] = {1.0f, std::sqrt(ratios[ri]), ratios[ri]};
+                float RD[9], S[9], Rst[9] = {Rs[0], Rs[3], Rs[6], Rs[1], Rs[4], Rs[7], Rs[2], Rs[5], Rs[8]};
+                for (int j = 0; j < 3; ++j)
+                    for (int i = 0; i < 3; ++i) RD[i + 3 * j] = Rs[i + 3 * j] * D[j];
+                matmul(RD, Rst, S);
+                float M[9], R[9], Ro[9];
+                matmul(Rt, S, M);
+                rigid_polar_quat(M, R);
+                rigid_polar_quat_mueller(M, Ro);
+                worst_exact = std::fmax(worst_exact, rot_err_deg(R, Rt));
+                worst_old = std::fmax(worst_old, rot_err_deg(Ro, Rt));
+                worst_orth = std::fmax(worst_orth, orthonormality_err(R));
+            }
+            char name[96];
+            std::snprintf(name, sizeof name, "exact fit, ratio %.0f: worst error (deg)", ratios[ri]);
+            check(worst_exact < 0.1f, name, worst_exact, 0.1f);
+            std::snprintf(name, sizeof name, "exact fit, ratio %.0f: orthonormal", ratios[ri]);
+            check(worst_orth < 1e-3f, name, worst_orth, 1e-3f);
+            if (ratios[ri] >= 100.0f) {
+                bool old_fails = worst_old > 1.0f;
+                std::printf("  %s  old iteration fails at ratio %.0f (worst %.3f deg > 1)\n",
+                            old_fails ? "PASS" : "FAIL", ratios[ri], worst_old);
+                if (!old_fails) ++g_failures;
+            }
         }
     }
 

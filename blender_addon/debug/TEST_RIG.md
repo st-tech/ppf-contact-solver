@@ -373,7 +373,7 @@ PDRD exact-rigid polar fit (``rigid_polar_quat`` in
 ``crates/ppf-cts-solver/src/kernels/energy/model/pdrd_polar.hpp``):
 
 ```sh
-make -C crates/ppf-cts-solver/src/kernels/energy/model/tests test
+make -C crates/ppf-cts-compute/cpu/tests test
 ```
 
 This guards the rigid-body collapse where a PDRD body settled exactly
@@ -384,4 +384,12 @@ the body linearly across it. The test asserts the fit recovers the true
 rotation at the antipode (and over random rotations) and that a partial
 rigidify snap keeps ``det(F) ~ 1`` (no collapse); it also confirms the
 old identity-seed path collapses, so the test self-verifies it is in
-the bug regime. Exit code is nonzero on any failure.
+the bug regime.
+
+It also guards the second defect of that fit (GitHub issue #170): the
+fixed-point iteration that followed stopped short on an anisotropic
+body, a flat or long one whose cross-covariance has singular values 100
+to 1000 times apart, and returned a rotation up to 0.3 rad wrong. The fit
+is now exact (Horn's quaternion eigenproblem by Jacobi sweeps); the test
+asserts it on such bodies and that the old iteration fails there. Exit
+code is nonzero on any failure.
