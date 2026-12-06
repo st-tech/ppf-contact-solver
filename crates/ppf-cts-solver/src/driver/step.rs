@@ -204,6 +204,30 @@ impl StepParams {
     }
 }
 
+/// The most a PDRD body may inflate, relative to its size, in one Newton
+/// iteration: the rotation of one iteration is limited so that `a^2/2` stays
+/// below it. Measured on a dense assembly of twelve spinning bodies (gaps under
+/// a millimetre, bodies up to 0.6 m): 1e-3 left the accepted pose rigid to
+/// 1e-5, 3e-4 and 1e-4 gained nothing visible for 1.7 and 2.6 times the run.
+const PDRD_INFLATION_TOLERANCE: f32 = 1e-3;
+
+/// The line search's fraction `toi`, cut so that no PDRD body turns in this
+/// iteration by more than [`PDRD_INFLATION_TOLERANCE`] allows. `dtheta` holds
+/// each body's reduced rotation, three floats per body, and the iteration turns
+/// a body by `toi_recale * toi` of it. The result is never larger than `toi`.
+fn bound_pdrd_rotation(dtheta: &[f32], toi_recale: f32, toi: f32) -> f32 {
+    let largest = dtheta
+        .chunks_exact(3)
+        .map(|v| (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt())
+        .fold(0.0f32, f32::max);
+    let allowed = (2.0 * PDRD_INFLATION_TOLERANCE).sqrt();
+    if largest * toi_recale * toi > allowed {
+        allowed / (largest * toi_recale)
+    } else {
+        toi
+    }
+}
+
 /// `fix_index` for every vertex, which `compute_target` and the seed both read.
 ///
 /// Gathered into its own array because the shared body takes the index list
@@ -2843,6 +2867,38 @@ pub unsafe fn advance<D: Device>(
         // sweep ends would report a shorter time under the `line_search` name
         // and put the lines in the wrong order.
         log::mark("advance", "line_search", _line_search.elapsed());
+        // STEP B31a. BOUND THE ROTATION A PDRD BODY TAKES IN ONE ITERATION, so
+        // the commit below can finish what the step starts.
+        //
+        // A body's step is applied to its vertices as a displacement, `dx_b -
+        // p x dtheta`, which for a rotation of angle `a` moves each vertex along
+        // the tangent and so leaves the body larger than it was by the factor
+        // `1 + a^2/2`, in the plane it turns in. The rigidify commit that
+        // follows exists to take that back. It is a collision-swept move like
+        // any other, though, so it takes back only the fraction the sweep
+        // allows, and a body with neighbours within the contact gap gets a few
+        // percent of it. The remainder stays in the accepted pose and the next
+        // iteration adds its own, so a body in dense contact ends the frame
+        // visibly stretched, by an amount that depends on how the last
+        // iteration's sweep happened to fall.
+        //
+        // WHAT THIS BOUNDS IS THE AMOUNT TO TAKE BACK. With the angle limited so
+        // that `a^2/2 <= PDRD_INFLATION_TOLERANCE`, the commit's job is a
+        // sliver of the contact gap rather than several times it, and it
+        // completes. Only the body's own relative inflation is bounded, so the
+        // limit is independent of the body's size and of the gap.
+        //
+        // IT IS A CUT OF THE LINE SEARCH, and it is made before the early-stop
+        // and `toi_advanced` bookkeeping below so both see it as one: the step
+        // is shorter and more iterations make up the rest. It applies only
+        // where there is contact to sweep against: with none, the commit is
+        // never cut, and a free body turns in a single step as it did.
+        if pdrd_bodies > 0 && contacts > 0 {
+            let SolverState { rigid_rotation_step, .. } = &mut *state;
+            let mut dtheta = vec![0f32; 3 * pdrd_bodies];
+            rigid_rotation_step.read(device, 0, &mut dtheta)?;
+            toi = bound_pdrd_rotation(&dtheta, toi_recale, toi);
+        }
         // A DIRECTION STOPPED EARLY IS NEVER TAKEN WHOLE. What the line search
         // found, before any holding back, is what the next solve's expectation
         // reads; a direction it did not cut is held to a fraction, and the
@@ -3996,5 +4052,35 @@ mod tests {
             &[0u32, 3, 0, 7][..],
             "the gather copies each vertex's own pin index"
         );
+    }
+
+    #[test]
+    fn a_pdrd_rotation_within_the_tolerance_keeps_the_line_search_fraction() {
+        // 0.01 rad inflates a body by 5e-5, well inside the tolerance.
+        let dtheta = [0.0, 0.01, 0.0, 0.002, 0.0, 0.0];
+        assert_eq!(bound_pdrd_rotation(&dtheta, 1.0, 1.0), 1.0);
+        assert_eq!(bound_pdrd_rotation(&dtheta, 1.0, 0.3), 0.3);
+        assert_eq!(bound_pdrd_rotation(&[0.0; 6], 1.0, 0.7), 0.7);
+    }
+
+    #[test]
+    fn a_large_pdrd_rotation_is_cut_to_the_tolerance_by_its_fastest_body() {
+        // Two bodies; the second turns 0.2 rad, so it decides the cut.
+        let dtheta = [0.05, 0.0, 0.0, 0.0, 0.0, 0.2];
+        for (recale, toi) in [(1.0f32, 1.0f32), (0.5, 0.9), (1.0, 0.4)] {
+            let cut = bound_pdrd_rotation(&dtheta, recale, toi);
+            assert!(cut <= toi, "the bound lengthened the step: {cut} > {toi}");
+            // The cut lands on the tolerance, to float round-off: neither past
+            // it nor needlessly short of it.
+            let angle = 0.2 * recale * cut;
+            let inflation = 0.5 * angle * angle;
+            let relative = (inflation - PDRD_INFLATION_TOLERANCE) / PDRD_INFLATION_TOLERANCE;
+            assert!(
+                relative.abs() < 1e-5,
+                "the cut step inflates the body by {inflation}, not {PDRD_INFLATION_TOLERANCE}"
+            );
+        }
+        // A step already inside the tolerance at this fraction is left alone.
+        assert_eq!(bound_pdrd_rotation(&dtheta, 1.0, 0.1), 0.1);
     }
 }
