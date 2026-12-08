@@ -996,7 +996,6 @@ Why no intersections remain after a successful step, and why an intersection err
 ## 🙏 Acknowledgements
 
 The author thanks [ZOZO, Inc.](https://corp.zozo.com/en/) for permitting the release of the code and the team members for assisting with the internal paperwork for this project.
-The author expresses gratitude to GitHub community users for their feedback in [Issues](https://github.com/st-tech/ppf-contact-solver/issues) and [Discussions](https://github.com/st-tech/ppf-contact-solver/discussions), which has greatly helped track down and fix bugs, and for proposing feature requests that have strengthened this solver.
-Who reported or requested what, and where it shows in the code, is recorded in [Community Credits](./articles/community_credits.md).
+The author expresses gratitude to GitHub community users for their feedback in [Issues](https://github.com/st-tech/ppf-contact-solver/issues) and [Discussions](https://github.com/st-tech/ppf-contact-solver/discussions), which has greatly helped track down and fix bugs, and for proposing feature requests that have strengthened this solver ([Community Credits](./articles/community_credits.md)).
 The author also thanks everyone who has shared videos featuring this solver on YouTube, helping introduce it to a wider audience.
 This repository is owned by [ZOZO, Inc.](https://corp.zozo.com/en/)
