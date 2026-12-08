@@ -952,7 +952,7 @@ Why no intersections remain after a successful step, and why an intersection err
 | Question | Answer |
 | --- | --- |
 | Why did ZOZO, Inc. make this? | To accelerate our internal R&D. Please read this article from [ZOZO, Inc.](https://corp.zozo.com/en/) (Japanese): <https://corp.zozo.com/topics/20241125-siggraphasia/> |
-| A fashion company made this? | Yes. |
+| A fashion company made this? | Yes, and the community helped a lot [(Credits)](./articles/community_credits.md). |
 | Is there any criticism of this solver? | Yes. See [Criticism for Fairness](./articles/criticism.md). |
 | Why is this very slow? | We use a very different physics that guarantees strain limiting (e.g., no stretching over 2%) and penetration-free. That costs a lot. Other popularized solvers (e.g., XPBD) are much faster, but we don't know how to satisfy the two guarantees with them. We keep making it faster; see the [optimization history](#-optimization-history) timeline. |
 | This paper &lt;XXX&gt; is faster than yours! | We are aware of that, so we never claim the state-of-the-art performance. We keep working on speed; see the [optimization history](#-optimization-history) timeline. |
