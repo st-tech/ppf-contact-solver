@@ -978,7 +978,7 @@ Why no intersections remain after a successful step, and why an intersection err
 | Did you write everything using AI? | We try to let AI handle what it is reliable at. However, Claude Code did not exist when our [TOG paper (2024)](#-technical-materials) was published, and until it did, we wrote everything ourselves, except for completions suggested by Copilot. We know what we are doing. |
 | Is this really free? | Yes. |
 | How large is your team? | A single person (Ryoichi Ando). Security reviews and legal checks are done by responsible teams at ZOZO, Inc. |
-| Is this really made by a single person? | The author is a single person backed by the support of the company. |
+| Is this really made by a single person? | The author is a single person backed by the support of the company, and heavily helped by the community [(Credits)](./articles/community_credits.md). |
 | This README is TL;DR. | Just watch the [Faebe Tutorials YouTube video](https://www.youtube.com/watch?v=FfCDo5dDYro). That's the best starting point. |
 | I can make this better! | Please do so. As long as you adhere to the [Apache License 2.0](./LICENSE) (and, for the Blender add-on, the [GPL-3.0-or-later](./blender_addon/LICENSE)), you are free to distribute and commercialize your own. |
 
