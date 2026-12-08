@@ -11,6 +11,8 @@ from ..core.module import clear_install_status, get_installing_status, install_m
 from ..core.availability import refuse_when_unavailable
 
 
+# Credit: paulthien97-ai reported the missing-module traceback on Transfer
+# (GitHub issue #66).
 @refuse_when_unavailable
 class REMOTE_OT_InstallCbor2(AsyncOperator):
     """Install the cbor2 library.

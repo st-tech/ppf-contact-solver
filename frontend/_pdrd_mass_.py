@@ -2,6 +2,9 @@
 # Code: Claude Code
 # Review: Ryoichi Ando (ryoichi.ando@zozo.com)
 # License: Apache v2.0
+#
+# Credit: RathalosArt reported a small chain refused because its mesh was
+# inside out (GitHub issue #156).
 
 """The solid a rigid body's surface encloses: its volume and second moment.
 

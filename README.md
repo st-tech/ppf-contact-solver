@@ -1,7 +1,7 @@
 # ZOZO's Contact Solver 🫶
 
 A contact solver for physics-based simulations
-involving 👚 shells, 🪵 solids, 🪢 rods, 🧱 rigid bodies and ⏳ sand. Started as an in-house physics engine at [ZOZO, Inc.](https://corp.zozo.com/en/), the largest fashion e-commerce company in Japan, and now evolving with the community. All open-source.
+involving 👚 shells, 🪵 solids, 🪢 rods, 🧱 rigid bodies and ⏳ sand. Started as an in-house physics engine at [ZOZO, Inc.](https://corp.zozo.com/en/), the largest fashion e-commerce company in Japan, and now evolving with the community [(Credits)](./articles/community_credits.md). All open-source.
 
 [![Getting Started](https://github.com/st-tech/ppf-contact-solver/actions/workflows/getting-started.yml/badge.svg)](https://github.com/st-tech/ppf-contact-solver/actions/workflows/getting-started.yml)
 [![All Examples](https://github.com/st-tech/ppf-contact-solver/actions/workflows/run-all-once.yml/badge.svg)](https://github.com/st-tech/ppf-contact-solver/actions/workflows/run-all-once.yml)
@@ -38,68 +38,53 @@ To use this through Blender, watch the [Faebe Tutorials walkthrough](https://www
 
 ## 🚧 Disclaimer and Limitations
 
-### Scope
-
 - **⏳ Offline use:** Not real time, though some examples reach interactive rates.
-- **🐢 Not the fastest:** Other recent work reports faster results. Our speed-ups so far are in the [optimization history](#-optimization-history).
-- **📉 Not differentiable:** No gradients, so inverse design and learning are out of scope.
-
-### Maturity
-
 - **🧪 Not production ready (yet):** Many bugs remain, including undiscovered ones. We are actively working to make it production-proof. Known bugs are tracked in [Issues](https://github.com/st-tech/ppf-contact-solver/issues).
 - **🔌 Disable when not in use:** Disable or uninstall the add-on when you are not using it. Undiscovered bugs may affect performance, auto-save, or other parts of Blender in unexpected ways (e.g., [#36](https://github.com/st-tech/ppf-contact-solver/issues/36) and [#145](https://github.com/st-tech/ppf-contact-solver/issues/145), both fixed).
-- **👤 Development pace:** Maintained by Ryoichi Ando alone, with limited time.
+- **🐌 CPU and Metal backends are slow:** Meant for evaluation, learning, and small examples. Larger scenes need a powerful GPU.
 - **⚖️ Criticism exists:** We share critical comments from community videos for fairness [(Markdown)](./articles/criticism.md).
 
-### Hardware and Backends
+<details>
+<summary><b>Show more limitations</b></summary>
 
-- **🐌 CPU and Metal backends are slow:** Meant for evaluation, learning, and small examples. Larger scenes need a powerful GPU.
+- **🐢 Not the fastest:** Other recent work reports faster results. Our speed-ups so far are in the [optimization history](#-optimization-history).
+- **📉 Not differentiable:** No gradients, so inverse design and learning are out of scope.
+- **👤 Development pace:** Maintained by Ryoichi Ando alone, with limited time.
 - **🟥 AMD GPUs not tested every version:** The ROCm backend has run on real AMD hardware (see [the discussion](https://github.com/st-tech/ppf-contact-solver/discussions/131#discussioncomment-18525860)), but the author owns no AMD hardware and does not test every version. We rely on community bug reports.
-
-### Setup
-
 - **🛠️ Add-on setup takes effort:** Not one click. The solver backend is deployed separately, locally or remotely.
+
+</details>
 
 ## ✨ Highlights
 
-### Simulation Quality
-
 - **💪 100% Penetration-Free Upon Success**: No snagging intersections [(Details)](#-our-penetration-free-guarantee).
 - **🥼 Not Rubbery**: Any single triangle never extends beyond strict upper bounds (e.g., 1%).
-- **📐 Finite Element Method**: We use FEM for deformables and symbolic force jacobians.
-- **📊 Parameters Calibrated**: Fabric presets match real measurements [(Report)](https://st-tech.github.io/ppf-contact-solver/fabric-report/index.html).
-
-### Performance and Engineering
-
 - **🚀 Massively Parallel**: Both contact and elasticity solvers are run on the GPU.
 - **⏲ Scalable**: An extreme case includes beyond 180M contacts. Not just one million.
-- **🚲 Cache Efficient**: All on the GPU runs in single precision. No double precision.
-- **🦀 Rust-First**: We minimize the use of C++ to maximize safety. No performance compromised.
-
-### Platforms and Hardware
-
+- **🎨 Blender Add-on**: Simulate remotely and fetch results locally, even on macOS.
 - **🖥️ Cross Platform**: Both the add-on and the solver engine run natively on macOS, Windows, and Linux.
 - **🎛️ Cross Architecture**: We natively support Apple silicon (Metal), NVIDIA (CUDA), and AMD (ROCm) GPUs.
+- **📜 Permissive License**: Apache 2.0 allows commercial and proprietary use.
+
+<details>
+<summary><b>Show more highlights</b></summary>
+
+- **📐 Finite Element Method**: We use FEM for deformables and symbolic force jacobians.
+- **📊 Parameters Calibrated**: Fabric presets match real measurements [(Report)](https://st-tech.github.io/ppf-contact-solver/fabric-report/index.html).
+- **🚲 Cache Efficient**: All on the GPU runs in single precision. No double precision.
+- **🦀 Rust-First**: We minimize the use of C++ to maximize safety. No performance compromised.
 - **🧮 SIMD-Optimized CPU Backend**: Our CPU code runs natively on both x86_64 and ARM64.
-
-### Interfaces
-
-- **🎨 Blender Add-on**: Simulate remotely and fetch results locally, even on macOS.
 - **🤖 MCP Support**: Let a LLM run simulations for you using natural language.
 - **🌐 JupyterLab Included**: Open your browser and run examples right away [(Video)](https://zozo.box.com/s/jgd6ijfmwee04vvnnfzapq7m2eq7cxy8).
 - **🐍 Documented Python APIs**: Our Python code is fully [docstringed](https://st-tech.github.io/ppf-contact-solver/jupyterlab_api/module_reference.html) and lintable [(Video)](https://zozo.box.com/s/52atrfn70vn8u07iwzbyrrz5ameczo03).
-
-### Deployment
-
 - **🐳 Docker Sealed**: All can be deployed fast. The image is ~1GB.
 - **☁️ Cloud-Ready**: Our solver can be seamlessly deployed on major cloud platforms.
 - **✨ Stay Clean**: You can remove all traces after use.
-
-### Trust and Community
-
 - **⚔️ Highly Stressed**: We run GitHub Actions to run stress tests [10 times in a row](#️-ten-consecutive-runs).
 - **🐛 Community Tested**: Users report bugs and we fix them [(Issues)](https://github.com/st-tech/ppf-contact-solver/issues).
-- **📜 Permissive License**: Apache 2.0 allows commercial and proprietary use.
+- **🙏 Community Shaped**: Reports and requests that improved the solver are credited by name [(Credits)](./articles/community_credits.md).
+
+</details>
 
 ## 🔖 Table of Contents
 
@@ -145,6 +130,7 @@ To use this through Blender, watch the [Faebe Tutorials walkthrough](https://www
 
 - 🧑 Setting Up Your Development Environment [(Markdown)](./articles/develop.md#-setting-up-your-development-environment)
 - 🐞 Bug Fixes and Updates [(Markdown)](./articles/bug.md)
+- 🙏 Community Credits [(Markdown)](./articles/community_credits.md)
 
 ## 📈 Optimization History
 
@@ -1010,5 +996,6 @@ Why no intersections remain after a successful step, and why an intersection err
 
 The author thanks [ZOZO, Inc.](https://corp.zozo.com/en/) for permitting the release of the code and the team members for assisting with the internal paperwork for this project.
 The author expresses gratitude to GitHub community users for their feedback in [Issues](https://github.com/st-tech/ppf-contact-solver/issues) and [Discussions](https://github.com/st-tech/ppf-contact-solver/discussions), which has greatly helped track down and fix bugs, and for proposing feature requests that have strengthened this solver.
+Who reported or requested what, and where it shows in the code, is recorded in [Community Credits](./articles/community_credits.md).
 The author also thanks everyone who has shared videos featuring this solver on YouTube, helping introduce it to a wider audience.
 This repository is owned by [ZOZO, Inc.](https://corp.zozo.com/en/)

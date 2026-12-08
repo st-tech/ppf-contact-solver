@@ -18,7 +18,7 @@
 
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
-use std::sync::atomic::{AtomicI32, AtomicPtr, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, Ordering};
 
 use ppf_cts_formats::files;
 use ppf_cts_formats::status::HANDLED_SIGNALS;
@@ -27,6 +27,13 @@ use ppf_cts_formats::status::HANDLED_SIGNALS;
 /// the handler, so it must be lock-free and never point at a closed
 /// descriptor; the file stays open for the whole process.
 static SIDECAR_FD: AtomicI32 = AtomicI32::new(-1);
+
+/// Set by the first signal that records itself, so the sidecar holds ONE line.
+/// One death can raise two handled signals: Rust's guard-page handler reports a
+/// stack overflow and then calls `abort()`, so the `SIGSEGV` that is the cause
+/// is followed by a `SIGABRT` that is only how it ended. The reader takes
+/// exactly one complete line and calls anything else torn.
+static RECORDED: AtomicBool = AtomicBool::new(false);
 
 /// Per-signal payload and previous disposition, one entry per
 /// [`HANDLED_SIGNALS`] slot and in the same order. Leaked to `'static` at
@@ -140,7 +147,7 @@ pub fn install(output_dir: &Path, launch_id: &str) {
 /// # Async-signal-safety audit
 ///
 /// This body may call ONLY: `write(2)`, `sigaction(2)`, `raise(3)`, the
-/// previous handler, an atomic load, and a walk over a `'static` slice.
+/// previous handler, atomic loads and swaps, and a walk over a `'static` slice.
 /// Everything it needs is already formatted and already allocated.
 ///
 /// It may NOT call: anything under `std::fs`, `format!`, `String`, `Vec`,
@@ -193,7 +200,10 @@ extern "C" fn handler(signo: i32, info: *mut libc::siginfo_t, ctx: *mut libc::c_
         if entry.signo != signo {
             continue;
         }
-        if fd >= 0 {
+        let previous = entry.previous.sa_sigaction;
+        // An ignored signal ends nothing, so it is not a cause of death and
+        // must not take the one record from the signal that is.
+        if fd >= 0 && previous != libc::SIG_IGN && !RECORDED.swap(true, Ordering::SeqCst) {
             // SAFETY: a plain write to a descriptor this process owns. A
             // short or failed write is ignored on purpose: there is nothing
             // a handler can do about it, and the server falls back to the
@@ -206,7 +216,6 @@ extern "C" fn handler(signo: i32, info: *mut libc::siginfo_t, ctx: *mut libc::c_
                 );
             }
         }
-        let previous = entry.previous.sa_sigaction;
         // SAFETY: restoring a disposition captured by the matching
         // `sigaction` call in `install`, then handing the signal to it. The
         // transmute picks the signature the previous disposition was
@@ -266,6 +275,19 @@ mod tests {
             },
             "kill" => unsafe {
                 libc::raise(libc::SIGKILL);
+            },
+            "ignored-then-abort" => unsafe {
+                // The disposition `install` captured for SIGTERM is replaced
+                // by "ignore", which is what a parent that ignores it leaves.
+                let base = INSTALLED.load(Ordering::Acquire);
+                for i in 0..HANDLED_SIGNALS.len() {
+                    let entry = &mut *base.add(i);
+                    if entry.signo == libc::SIGTERM {
+                        entry.previous.sa_sigaction = libc::SIG_IGN;
+                    }
+                }
+                libc::raise(libc::SIGTERM);
+                libc::raise(libc::SIGABRT);
             },
             "unpublished" => {
                 // Recreate exactly what a signal sees in the window between
@@ -375,6 +397,18 @@ mod tests {
     }
 
     #[test]
+    fn an_ignored_signal_does_not_take_the_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = run_child("ignored-then-abort", dir.path());
+        use std::os::unix::process::ExitStatusExt as _;
+        assert_eq!(out.status.signal(), Some(libc::SIGABRT));
+        assert_eq!(
+            ppf_cts_formats::status::signal_sidecar::read(dir.path(), "a1b2c3d4e5f6").signal(),
+            Some("SIGABRT")
+        );
+    }
+
+    #[test]
     fn stack_overflow_message_preserved() {
         // The handler hands the signal to the previous disposition instead of
         // re-raising it, so Rust's guard-page handler still receives the
@@ -386,6 +420,8 @@ mod tests {
             stderr.contains("has overflowed its stack"),
             "stack overflow reporting was lost; stderr was: {stderr}"
         );
+        // The runtime aborts after reporting, and that second signal must
+        // not be appended to the record of the first.
         // Which signal a guard-page hit raises is the platform's choice:
         // SIGBUS on Darwin, SIGSEGV on Linux. Either is recorded.
         let recorded =

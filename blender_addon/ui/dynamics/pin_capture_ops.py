@@ -420,6 +420,8 @@ def _cleanup_after_job(context) -> None:
 # ---------------------------------------------------------------------------
 
 
+# Credit: Armature-driven pins were requested by ZZtj12 (GitHub issue #35);
+# capture on solids by EricW-cg and RathalosArt (GitHub issue #67).
 @refuse_when_unavailable
 class OBJECT_OT_CapturePinDeformation(Operator):
     """Sample the pin's vertices from the depsgraph each frame and

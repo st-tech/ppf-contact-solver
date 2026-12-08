@@ -4,7 +4,7 @@
 // License: Apache v2.0
 
 use ppf_cts_disk::PathExt as _;
-use super::builder::{convert_prop, dedup_param, make_collision_mesh, SandParams};
+use super::builder::{convert_prop, dedup_param, make_collision_mesh, membrane_lambda, SandParams};
 use super::data::*;
 use super::{CVec, MeshSet, ParamSet, ProgramArgs, Props, SimArgs, SimMesh};
 use bytemuck::Pod;
@@ -3148,12 +3148,14 @@ impl Scene {
                             0.5,
                             "Skin Poisson's ratio must be less than 0.5"
                         );
-                        convert_prop(skin_young_mod / density, skin_poiss_rat)
+                        let (mu, lambda) = convert_prop(skin_young_mod / density, skin_poiss_rat);
+                        (mu, membrane_lambda(model, mu, lambda))
                     } else {
                         (0.0f32, 0.0f32)
                     }
                 } else {
-                    convert_prop(young_mod, poiss_rat)
+                    let (mu, lambda) = convert_prop(young_mod, poiss_rat);
+                    (mu, membrane_lambda(model, mu, lambda))
                 };
                 let pressure = if solid_face { 0.0 } else { pressure };
                 // PDRD bodies use VOLUMETRIC mass (ρ·V) distributed

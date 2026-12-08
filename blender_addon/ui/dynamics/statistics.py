@@ -321,6 +321,8 @@ class SOLVER_OT_ExportStatisticsCSV(Operator, ExportHelper):
         return {"FINISHED"}
 
 
+# Credit: Per-frame object metrics were requested by SuvrangshuBarua (GitHub
+# issue #75).
 class STATISTICS_PT_Statistics(Panel):
     bl_label = "Object Statistics"
     bl_idname = "STATISTICS_PT_Statistics"

@@ -143,6 +143,8 @@ def solver_wind(direction, strength, what: str) -> list[float]:
     return _swap_axes(_normalize_and_scale(direction, strength, what))
 
 
+# Credit: A configurable start frame was requested by kivig2 (GitHub
+# discussion #77, issue #80).
 def resolve_start_frame(state) -> int:
     """The Blender frame the simulation begins on, in one place.
 

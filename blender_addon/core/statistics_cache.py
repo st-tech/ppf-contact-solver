@@ -185,6 +185,8 @@ def decode_frame(blob: bytes, manifest: dict) -> dict:
         raise StatisticsCacheError("statistics frame time is invalid")
     manifest_objects = manifest["objects"]
     if not isinstance(objects, list) or len(objects) != len(manifest_objects):
+        # Credit: PhysicalTesting reported this error after deleting a group
+        # (GitHub issue #133).
         raise StatisticsCacheError("statistics frame object count does not match manifest")
     for position, (record, obj) in enumerate(zip(objects, manifest_objects, strict=True)):
         if not isinstance(record, dict) or record.get("object_index") != position:

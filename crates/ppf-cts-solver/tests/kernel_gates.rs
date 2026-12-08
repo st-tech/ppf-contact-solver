@@ -384,3 +384,17 @@ fn the_lane_block_product_is_the_scalar_one_bit_for_bit() {
     let out = run_gate_with("lane4_block", &["-ffp-contract=off"]);
     assert!(out.contains("PASS"), "{out}");
 }
+
+/// ARAP, StVK and stable neo-Hookean must each linearize to the Lame pair they
+/// are given, for solids and for membranes, and each must carry derivatives of
+/// its own energy. A model that is self-consistent and still the wrong material
+/// passes every derivative check, which is why the rest Hessian is read too.
+#[test]
+fn every_isotropic_model_is_the_material_it_is_given() {
+    if !have_compiler() {
+        eprintln!("SKIPPED: no C++ compiler on this host");
+        return;
+    }
+    let out = run_gate("elastic_moduli");
+    assert!(out.contains("PASS"), "{out}");
+}

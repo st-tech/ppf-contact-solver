@@ -322,6 +322,8 @@ class SSHState(PropertyGroup):
     # from outside it can be read only by entering the running container.
     docker_path: StringProperty(
         name="Container Path",
+        # Credit: tosroka proposed working Docker defaults (GitHub issue
+        # #106).
         default="/root/ppf-contact-solver",
         description=(
             "Directory INSIDE the container that holds the solver, i.e. the "

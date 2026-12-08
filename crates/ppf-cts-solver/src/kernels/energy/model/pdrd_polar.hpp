@@ -3,6 +3,10 @@
 // Review: Ryoichi Ando (ryoichi.ando@zozo.com)
 // License: Apache v2.0
 //
+// Credit: keqingsdog measured PDRD bodies changing shape in dense contact and
+// supplied the scene that led to the exact best-fit rotation (GitHub issue
+// #170).
+//
 // Pure-float rotation math for the PDRD exact-rigid fit: quaternion <-> matrix
 // conversion and the best-fit (polar) rotation of a 3x3 cross-covariance.
 //

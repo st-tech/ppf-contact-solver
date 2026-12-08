@@ -488,6 +488,8 @@ def _append_leading_gap_frames(pc2_path, frame_idx, n_verts, obj, start_frame,
             scene.frame_set(saved_frame)
 
 
+# Credit: EntityinArray reported fetched results ignoring a moved parent
+# (GitHub issue #167).
 def _write_mesh_frame_to_pc2(obj, map_vert, blender_frame, start_frame,
                               n_verts_override=None,
                               place_after_deformers=False,

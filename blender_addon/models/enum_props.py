@@ -3,6 +3,9 @@
 # Review: Ryoichi Ando (ryoichi.ando@zozo.com)
 # License: GPL-3.0-or-later
 #
+# Credit: utagestudio reported garbled dropdown entries for Japanese vertex
+# group names (GitHub issue #107).
+#
 # Structural guard against the freed-memory dropdown bug.
 #
 # Blender does NOT copy the strings a dynamic ``EnumProperty(items=<callable>)``

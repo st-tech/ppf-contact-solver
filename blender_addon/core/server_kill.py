@@ -151,6 +151,8 @@ def _wait_port_free(port: int, deadline: float) -> list[int]:
         time.sleep(0.1)
 
 
+# Credit: Revln9 reported and traced a Windows connect failure in the local
+# server kill path (GitHub issue #10).
 def kill_local_server(port: int) -> KillReport:
     """End whatever listens on loopback *port* of this machine, and any
     ``ppf-cts-server`` launched for that port.

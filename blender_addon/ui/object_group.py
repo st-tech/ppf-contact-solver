@@ -178,6 +178,8 @@ class ObjectGroup(PropertyGroup):
         description="Select a material parameter profile",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # Credit: Material presets were requested by logan683 (GitHub issue #71)
+    # and KFIflex (GitHub discussion #87).
     material_preset_selection: EnumProperty(
         name="Material Preset",
         items=_get_material_preset_items,
@@ -443,6 +445,8 @@ class ObjectGroup(PropertyGroup):
         description="Volume density of the PDRD body; mass is the density times the enclosed volume of the surface mesh",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # Credit: Bouncy rigid bodies were requested by 11334464 (GitHub issue
+    # #161).
     pdrd_restitution: FloatProperty(
         name="Restitution",
         default=OBJECT_GROUP_DEFAULTS["pdrd_restitution"],
@@ -483,6 +487,8 @@ class ObjectGroup(PropertyGroup):
         description="Inter-grain friction coefficient of the granular (sand) body",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # Credit: a-gostynski reported the crash that motivated spring-held
+    # colliders (GitHub issue #129).
     enable_soft_constraint: BoolProperty(
         name="Apply Soft Constraints",
         default=OBJECT_GROUP_DEFAULTS["enable_soft_constraint"],
@@ -593,6 +599,8 @@ class ObjectGroup(PropertyGroup):
         precision=2,
         description="Young's modulus for the solid material",
     )  # pyright: ignore
+    # Credit: A Young's modulus in true pascals was requested by Geetaur
+    # (GitHub discussion #53, issue #60).
     young_mod_density_normalized: BoolProperty(
         name="Density-Normalized (Pa/\u03c1)",
         default=OBJECT_GROUP_DEFAULTS["young_mod_density_normalized"],
@@ -849,6 +857,8 @@ class ObjectGroup(PropertyGroup):
         precision=2,
         description="Bending stiffness for the shell material",
     )  # pyright: ignore
+    # Credit: Material damping was requested by Geetaur (GitHub discussion
+    # #61, issue #63).
     deformation_damping: FloatProperty(
         name="Deformation Damping",
         default=OBJECT_GROUP_DEFAULTS["deformation_damping"],
@@ -871,6 +881,8 @@ class ObjectGroup(PropertyGroup):
             "(seconds), usually smaller than deformation damping; 0 disables it"
         ),
     )  # pyright: ignore
+    # Credit: The intersection allowances were requested by kivig2 (GitHub
+    # issue #138).
     allow_self_intersection: BoolProperty(
         name="Allow Self-Intersections",
         default=OBJECT_GROUP_DEFAULTS["allow_self_intersection"],

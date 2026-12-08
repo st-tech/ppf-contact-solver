@@ -329,6 +329,21 @@ pub(super) enum BuildOutcome {
     AlreadyDispatched,
 }
 
+/// Runs a blocking `step` off the runtime's worker threads, or returns `None`
+/// as soon as the build is cancelled. The GPU check runs a vendor tool that can
+/// take seconds, before there is any worker process a Cancel could signal.
+/// The abandoned step finishes by itself and its answer is dropped.
+async fn unless_cancelled<T: Send + 'static>(
+    cancel: &CancelHandle,
+    step: impl FnOnce() -> T + Send + 'static,
+) -> Option<Result<T, tokio::task::JoinError>> {
+    tokio::select! {
+        biased;
+        _ = cancel.token().cancelled() => None,
+        done = tokio::task::spawn_blocking(step) => Some(done),
+    }
+}
+
 /// Run the build pipeline in a Python subprocess.
 ///
 /// Cancel signaling: on Unix the worker installs a SIGTERM handler
@@ -348,16 +363,18 @@ async fn run_build_pipeline(
     root: &str,
     preserve_output: bool,
 ) -> BuildOutcome {
-    // Cached GPU check, mirroring the EffectExecutor._gpu_checked
-    // class-level guard. We don't have a process-global cache yet,
-    // so we just call into utils::check_gpu directly. A future
-    // phase can introduce a OnceCell if the cost ever shows up.
-    //
     // Whether this build needs a GPU at all is `check_gpu`'s own question,
     // answered per backend in `ppf-cts-core::utils`, so the check runs
     // unconditionally here and the backend that cannot use a GPU says so
     // there rather than being skipped by a feature flag at the call site.
-    if let Err(e) = ppf_cts_core::utils::check_gpu() {
+    let Some(checked) = unless_cancelled(&cancel, ppf_cts_core::utils::check_gpu).await else {
+        return BuildOutcome::Cancelled;
+    };
+    let checked = match checked {
+        Ok(checked) => checked,
+        Err(e) => return BuildOutcome::Failed(format!("the GPU check did not finish: {e}")),
+    };
+    if let Err(e) = checked {
         // GPU check failure is its own event in transitions.
         dispatch_re_entrant(
             engine,
@@ -1319,6 +1336,22 @@ async fn send_cancel_signal(child: &mut Child) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    /// A Cancel must not wait for a slow step before the worker exists, on any
+    /// host: the step here outlasts the whole test unless it is abandoned.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn a_cancel_does_not_wait_for_a_blocking_step() {
+        let engine = crate::engine::ServerEngine::new(crate::config::EngineConfig::default());
+        let cancel = engine.install_cancel_handle();
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let step = super::unless_cancelled(&cancel, move || held.recv().is_ok());
+        engine.cancel_active_build();
+        let answer = tokio::time::timeout(std::time::Duration::from_secs(10), step)
+            .await
+            .expect("the cancel waited for the blocking step");
+        assert!(answer.is_none(), "a cancelled step reported an answer");
+        drop(release);
+    }
+
     /// A stale status record or terminate request that cannot be removed is an
     /// error the build refuses on; one that is not there is nothing to do.
     #[test]

@@ -607,6 +607,8 @@ def sync_cache_visibility_keys(obj, frame_start) -> None:
             kp.interpolation = "CONSTANT"
 
 
+# Credit: EntityinArray reported an Armature applied on top of the simulation
+# result (GitHub issue #140).
 def setup_mesh_cache_modifier(obj, pc2_path, frame_start=0.0,
                               place_after_deformers=False):
     """Add or update a MESH_CACHE modifier on *obj* pointing to *pc2_path*.
@@ -876,6 +878,8 @@ def remove_orphan_solver_cache(obj) -> bool:
     return True
 
 
+# Credit: kivig2 reported a leftover cache modifier silently disabling Run
+# (GitHub issue #143).
 def scene_has_solver_cache(scene=None) -> bool:
     """Stateless: True when a solver-managed object carries animation.
 

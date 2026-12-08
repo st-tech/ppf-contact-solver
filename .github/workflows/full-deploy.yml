@@ -35,6 +35,12 @@
 # make (build-docker.yml never pushes from one), so there stage 4 runs dry
 # and Deliver leaves the image alone.
 #
+# `release_solver` and `release_addon` pick what the run releases, for a run
+# that needs only one of them. Unchecking one skips the stages that build it
+# (the solver: stage 3's native bundles and stage 4's image; the add-on:
+# stage 5), reserves no capacity for them, and leaves its delivery out of
+# Deliver. The checks (stages 1, 2 and 6) run either way.
+#
 # Each stage takes its workflow's own defaults; only what differs here is
 # passed.
 
@@ -48,6 +54,16 @@ on:
         required: true
         type: boolean
         default: false
+      release_solver:
+        description: 'Release Solver Binary: build and deliver the native bundles and the Docker image'
+        required: true
+        type: boolean
+        default: true
+      release_addon:
+        description: 'Release Addon: build and deliver the Blender add-on'
+        required: true
+        type: boolean
+        default: true
       instance_type:
         description: 'EC2 instance type for the GPU stages'
         required: true
@@ -110,17 +126,24 @@ jobs:
     outputs:
       DELIVER: ${{ steps.mode.outputs.DELIVER }}
       DELIVER_IMAGE: ${{ steps.mode.outputs.DELIVER_IMAGE }}
+      SOLVER: ${{ steps.mode.outputs.SOLVER }}
+      ADDON: ${{ steps.mode.outputs.ADDON }}
     steps:
       - name: Decide
         id: mode
         env:
           PRIVATE: ${{ github.event.repository.private }}
           DRY_RUN: ${{ inputs.dry_run }}
+          SOLVER: ${{ inputs.release_solver }}
+          ADDON: ${{ inputs.release_addon }}
         run: |
           set -euo pipefail
           if [ "$DRY_RUN" = "true" ]; then
             DELIVER=false
             WHY="dry_run is checked"
+          elif [ "$SOLVER" != "true" ] && [ "$ADDON" != "true" ]; then
+            DELIVER=false
+            WHY="neither release_solver nor release_addon is checked"
           else
             DELIVER=true
             WHY="dry_run is unchecked"
@@ -130,6 +153,9 @@ jobs:
           if [ "$DELIVER" != "true" ]; then
             DELIVER_IMAGE=false
             WHY_IMAGE="the run delivers nothing"
+          elif [ "$SOLVER" != "true" ]; then
+            DELIVER_IMAGE=false
+            WHY_IMAGE="release_solver is unchecked"
           elif [ "$PRIVATE" != "false" ]; then
             DELIVER_IMAGE=false
             WHY_IMAGE="the repository is private (visibility: '$PRIVATE')"
@@ -142,12 +168,17 @@ jobs:
           fi
           echo "DELIVER=$DELIVER" >> "$GITHUB_OUTPUT"
           echo "DELIVER_IMAGE=$DELIVER_IMAGE" >> "$GITHUB_OUTPUT"
+          echo "SOLVER=$SOLVER" >> "$GITHUB_OUTPUT"
+          echo "ADDON=$ADDON" >> "$GITHUB_OUTPUT"
           echo "Deliver: $DELIVER ($WHY)"
           echo "Deliver the image: $DELIVER_IMAGE ($WHY_IMAGE)"
+          echo "Build the solver: $SOLVER; build the add-on: $ADDON"
           {
             echo "## Full Deploy"
             echo "- Commit: \`$GITHUB_SHA\` on \`$GITHUB_REF_NAME\`"
-            echo "- Deliver the release and the add-on: **$DELIVER** ($WHY)"
+            echo "- Solver binary (bundles and image) selected: **$SOLVER**"
+            echo "- Add-on selected: **$ADDON**"
+            echo "- Deliver the selected releases: **$DELIVER** ($WHY)"
             echo "- Deliver the image: **$DELIVER_IMAGE** ($WHY_IMAGE)"
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -164,7 +195,8 @@ jobs:
       extra_regions: ${{ inputs.arm64_region }}
       # Each stage's plan, evaluated with its defaults and the inputs this
       # workflow passes on under the same names (instance_type, region).
-      workflows: blender.yml getting-started.yml release.yml build-docker.yml
+      # Stages 3 and 4 only when the solver is released, as they run only then.
+      workflows: ${{ format('blender.yml getting-started.yml{0}', inputs.release_solver && ' release.yml build-docker.yml' || '') }}
       inputs: ${{ toJSON(inputs) }}
 
   # Beside the jobs: at the first failed job, release what is still reserved
@@ -211,6 +243,7 @@ jobs:
   build-release:
     name: 3 Build Release
     needs: capacity
+    if: inputs.release_solver
     uses: ./.github/workflows/release.yml
     # Its own publishing steps are off (dry_run: true), but the jobs still
     # declare the permissions they would publish with, and a called job may
@@ -232,6 +265,7 @@ jobs:
   build-docker:
     name: 4 Docker Build
     needs: [mode, capacity]
+    if: inputs.release_solver
     uses: ./.github/workflows/build-docker.yml
     permissions:
       id-token: write
@@ -248,6 +282,7 @@ jobs:
   addon-release:
     name: 5 Add-on Release
     needs: mode
+    if: inputs.release_addon
     uses: ./.github/workflows/release-extension.yml
     permissions:
       contents: write
@@ -269,7 +304,18 @@ jobs:
   deliver:
     name: 7 Deliver
     needs: [mode, blender-ci, getting-started, build-release, build-docker, addon-release, state-machine]
-    if: needs.mode.outputs.DELIVER == 'true'
+    # always(): a stage left out on purpose is `skipped`, which would skip
+    # this job too. So every stage that ran must have succeeded, the checks
+    # always, and stages 3 to 5 when their release is selected; any other
+    # result (failure, cancelled, or skipped because a need failed) stops it.
+    if: >-
+      always()
+      && needs.mode.outputs.DELIVER == 'true'
+      && needs.blender-ci.result == 'success'
+      && needs.getting-started.result == 'success'
+      && needs.state-machine.result == 'success'
+      && (needs.mode.outputs.SOLVER != 'true' || (needs.build-release.result == 'success' && needs.build-docker.result == 'success'))
+      && (needs.mode.outputs.ADDON != 'true' || needs.addon-release.result == 'success')
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -286,10 +332,13 @@ jobs:
       # The image stage 4 built and pushed, named by build-docker.yml.
       CANDIDATE: ${{ needs.build-docker.outputs.IMAGE }}
       DELIVER_IMAGE: ${{ needs.mode.outputs.DELIVER_IMAGE }}
+      SOLVER: ${{ needs.mode.outputs.SOLVER }}
+      ADDON: ${{ needs.mode.outputs.ADDON }}
     steps:
       - uses: actions/checkout@v5
 
       - name: Download the bundles stage 3 built
+        if: needs.mode.outputs.SOLVER == 'true'
         uses: actions/download-artifact@v6
         with:
           pattern: '*-bundle-*'
@@ -297,6 +346,7 @@ jobs:
           path: assets
 
       - name: Download the add-on stage 5 built
+        if: needs.mode.outputs.ADDON == 'true'
         uses: actions/download-artifact@v6
         with:
           name: ${{ needs.addon-release.outputs.ARTIFACT }}
@@ -311,8 +361,16 @@ jobs:
       - name: Check every delivery is in hand
         run: |
           set -euo pipefail
-          bash "$RELEASE_SCRIPTS/bundles.sh" assets "$VERSION" --all > /dev/null
-          bash "$RELEASE_SCRIPTS/addon.sh" check packages "$ADDON_TAG" "$ADDON_VERSION" "$ADDON_ZIP"
+          if [ "$SOLVER" = "true" ]; then
+            bash "$RELEASE_SCRIPTS/bundles.sh" assets "$VERSION" --all > /dev/null
+          else
+            echo "this run does not deliver the solver release."
+          fi
+          if [ "$ADDON" = "true" ]; then
+            bash "$RELEASE_SCRIPTS/addon.sh" check packages "$ADDON_TAG" "$ADDON_VERSION" "$ADDON_ZIP"
+          else
+            echo "this run does not deliver the add-on."
+          fi
           if [ "$DELIVER_IMAGE" = "true" ]; then
             [ -n "$CANDIDATE" ] || { echo "ERROR: stage 4 reported no image"; exit 1; }
             docker buildx imagetools inspect "$CANDIDATE" >/dev/null
@@ -322,12 +380,15 @@ jobs:
           fi
 
       - name: Tag the release at this run's commit
+        if: needs.mode.outputs.SOLVER == 'true'
         run: bash "$RELEASE_SCRIPTS/tag.sh" create "$VERSION"
 
       - name: Publish the release
+        if: needs.mode.outputs.SOLVER == 'true'
         run: bash "$RELEASE_SCRIPTS/publish.sh" assets "$VERSION"
 
       - name: Publish the add-on
+        if: needs.mode.outputs.ADDON == 'true'
         run: >-
           bash "$RELEASE_SCRIPTS/addon.sh" publish packages
           "$ADDON_TAG" "$ADDON_VERSION" "$ADDON_ZIP"
@@ -343,7 +404,12 @@ jobs:
 
       - name: Summarize
         run: |
-          echo "Delivered: release \`$VERSION\`, add-on \`$ADDON_TAG\`." >> "$GITHUB_STEP_SUMMARY"
+          if [ "$SOLVER" = "true" ]; then
+            echo "Delivered: release \`$VERSION\`." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ "$ADDON" = "true" ]; then
+            echo "Delivered: add-on \`$ADDON_TAG\`." >> "$GITHUB_STEP_SUMMARY"
+          fi
 
       - name: Log out of the image's registry
         if: always() && needs.mode.outputs.DELIVER_IMAGE == 'true'

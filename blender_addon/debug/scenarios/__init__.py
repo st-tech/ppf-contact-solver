@@ -311,6 +311,7 @@ from . import bl_upload_id_desync_recovery
 from . import bl_mesh_cache_self_heal
 from . import bl_live_frame_end_tracking
 from . import bl_live_run_responsive
+from . import bl_artist_session_buttons
 from . import bl_fetch_failed_watchdog
 from . import bl_server_unknown_recovery
 from . import bl_launch_error_unsticks
@@ -910,6 +911,7 @@ REGISTRY = {
     "bl_mesh_cache_self_heal": bl_mesh_cache_self_heal,
     "bl_live_frame_end_tracking": bl_live_frame_end_tracking,
     "bl_live_run_responsive": bl_live_run_responsive,
+    "bl_artist_session_buttons": bl_artist_session_buttons,
     "bl_fetch_failed_watchdog": bl_fetch_failed_watchdog,
     "bl_server_unknown_recovery": bl_server_unknown_recovery,
     "bl_launch_error_unsticks": bl_launch_error_unsticks,

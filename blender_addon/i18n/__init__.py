@@ -3,6 +3,9 @@
 # Review: Ryoichi Ando (ryoichi.ando@zozo.com)
 # License: GPL-3.0-or-later
 #
+# Credit: narznarznarz asked for Korean support and a language setting, and
+# polished the Korean catalog (GitHub discussion #94, issues #97, #137).
+#
 # Centralized localization for the addon. One JSON catalog per locale lives
 # in this directory, keyed by the English source string. Loading builds the
 # {locale: {(context, msgid): msgstr}} dict Blender expects and hands it to

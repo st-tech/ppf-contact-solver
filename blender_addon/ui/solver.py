@@ -1139,6 +1139,8 @@ def saved_checkpoint_frames(state, saved) -> list[int]:
     return [checkpoint_to_blender_frame(n, start) for n in saved]
 
 
+# Credit: Resuming from an earlier frame was requested by Geetaur (GitHub
+# issue #59).
 @refuse_when_unavailable
 class SOLVER_OT_ResumeFrom(AsyncOperator):
     """Resume the simulation from a chosen saved checkpoint.
@@ -1411,6 +1413,8 @@ class SOLVER_OT_RemoveStaleCaches(Operator):
         return {"FINISHED"}
 
 
+# Credit: recappingdude-code asked not to capture each deformation by hand
+# (GitHub issue #79).
 @refuse_when_unavailable
 class SOLVER_OT_RecaptureAllDeformations(Operator):
     """Re-capture deformation for every deforming STATIC collider and every

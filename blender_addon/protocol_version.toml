@@ -236,4 +236,7 @@
 #         on shutdown(SHUT_WR) as the end-of-input signal. Windows tokio did not
 #         deliver that half-close to the server's AsyncRead, so the server hung
 #         in its read loop and connections piled up in FIN_WAIT_2.
+#
+# Credit: The Windows-only pin defect behind 0.11 was reported by
+# enuninstante4-prog, RathalosArt and PhysicalTesting (GitHub issue #73).
 protocol = "0.29"

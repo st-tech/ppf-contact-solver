@@ -85,6 +85,8 @@ def _start_frame_eval_local_verts(obj, context, state, object_type):
     )
 
 
+# Credit: c8ff reported the Armature modifier missing from the starting pose
+# (GitHub issue #49).
 def _shipped_local_verts(obj, context, state, group, rest_verts):
     """The object-local pose *obj* ships at: its starting-frame evaluation, or
     *rest_verts* when no evaluation keeps the vertex count.
@@ -335,6 +337,8 @@ def detect_stitch_edges(mesh):
     return (Ind, W)
 
 
+# Credit: recappingdude-code reported a sewing scene that stopped silently on
+# a vertex midway along a seam (GitHub issue #72).
 def detect_hanging_stitch_vertices(mesh, pinned=None):
     """Return vertices that sit midway along a stitch (loose) edge with no face.
 
@@ -438,6 +442,8 @@ def _group_pinned_vertex_indices(group, obj):
     return pinned
 
 
+# Credit: heyitsmeniraj reported a car drape stuck on the first frame, caused
+# by isolated vertices (GitHub discussion #68, issue #69).
 def detect_isolated_vertices(mesh, pinned=None):
     """Return vertices present in the mesh but in no triangle (in no face).
 
@@ -606,6 +612,8 @@ def _encode_bend_reference_verts(group, assigned, source_obj, context):
     return np.ascontiguousarray(ref_local, dtype=np.float32)
 
 
+# Credit: Rest angles from shape keys were requested by olliebarbs (GitHub
+# issue #158).
 def _encode_bend_reference_anim(group, assigned, source_obj, context, state):
     """The animated bending reference of an object whose rest angle follows
     its shape-key mix, or ``None`` when the mix does not change over the solve.
@@ -817,6 +825,8 @@ def _build_obj_data(context, *, persist_topology_hash: bool) -> list:
                     0 if group.object_type == "SAND"
                     else count_duplicate_faces(obj)
                 )
+                # Credit: SuvrangshuBarua reported the bare solver panic that
+                # duplicate faces caused (GitHub issue #64).
                 if dup_count > 0:
                     raise ValueError(
                         f"Object '{obj.name}' in group '{group.name}' has "

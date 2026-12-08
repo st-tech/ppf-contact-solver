@@ -2,6 +2,10 @@
 // Code: GitHub Copilot
 // Review: Ryoichi Ando (ryoichi.ando@zozo.com)
 // License: Apache v2.0
+//
+// Credit: trinityss reported soft bodies sticking to a collider edge (GitHub
+// issue #113) and ansorre a friction-driven solver crash (GitHub issue #124).
+// Both reshaped the friction Hessian here.
 
 #pragma once
 

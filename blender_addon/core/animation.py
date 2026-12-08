@@ -12,6 +12,7 @@ def sync_scene_timeline_to_sim(scene, state) -> None:
     from .encoder import resolve_start_frame
 
     required_end = resolve_start_frame(state) + int(state.frame_count) - 1
+    # Credit: reported by ysk424 (GitHub issue #127).
     scene.frame_end = max(int(scene.frame_end), required_end)
 
 

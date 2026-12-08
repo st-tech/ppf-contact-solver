@@ -42,6 +42,8 @@ _WINDOWS_FORBIDDEN_CHARS = frozenset('<>"|?*')
 _WINDOWS_SOLVER_ROOT_FORBIDDEN_CHARS = frozenset(";")
 
 
+# Credit: Paths with spaces were reported by MaxKruse, INdIEDeV016,
+# MaxsonRichards and goldennboyy888 (GitHub issues #18, #20, #83).
 def find_unusable_path_char(path: str, *, windows: bool) -> str | None:
     """Return the first character *path* cannot hold, else ``None``.
 
@@ -119,6 +121,9 @@ def resolve_local_path(path: str) -> str:
 #
 # The git branch is resolved on the server and is ``unknown`` for a packaged
 # Windows build (no ``.git``), which is the case this guards.
+#
+# Credit: Duju606 reported the resulting FileNotFoundError on Transfer (GitHub
+# issue #85).
 WINDOWS_MAX_PATH = 260
 
 # Width of the digest the server puts in a tetrahedralize cache name when the
@@ -474,6 +479,8 @@ def _beauty_triangulations(polygons_local):
         bm.free()
 
 
+# Credit: recappingdude-code reported the PCG breakdown that sliver triangles
+# caused, and supplied the mesh (GitHub issue #144).
 def find_degenerate_tessellation(obj, local_verts=None, conditioning=True) -> dict:
     """Locate triangles with no usable rest shape in the tessellation the
     encoder ships.
@@ -1008,6 +1015,8 @@ def eval_deform_local_positions(obj, context=None, exclude_modifier_name=None,
             m.show_viewport = True
 
 
+# Credit: A way to author pleats was requested by recappingdude-code, with
+# analysis from Geetaur (GitHub issue #45).
 def validate_bend_reference(source_obj, ref_obj, context=None, group_type="SHELL"):
     """Validate that *ref_obj* is a positions-only topological copy of
     *source_obj*, usable as a bending rest-angle reference.

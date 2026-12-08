@@ -840,6 +840,9 @@ def _encode_group_params(context, groups, state, fps, start_frame):
             # in pascals, NOT divided by density (the solver divides by the
             # face's density itself). Off ships 0.0, which is no skin; the
             # strip loop keeps both keys for SOLID groups only.
+            #
+            # Credit: Shape-shifting soft bodies were requested by
+            # PhysicalTesting (GitHub discussion #168).
             "skin-young-mod": np.float32(
                 group.skin_young_modulus if group.enable_skin else 0.0),
             "skin-poiss-rat": np.float32(group.skin_poisson_ratio),
@@ -866,6 +869,8 @@ def _encode_group_params(context, groups, state, fps, start_frame):
                 for assigned in group.assigned_objects
                 if assigned.included
             },
+            # Credit: Velocity override for static and rigid objects was
+            # requested by SuvrangshuBarua (GitHub issue #76).
             "velocity-schedule": {
                 assigned.uuid: [
                     (

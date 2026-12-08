@@ -1715,6 +1715,8 @@ impl Contact {
         // the edge-edge sweep and the point-point sweep sees only the rod's end
         // points. Contact assembly forms the pair all the same, so without this
         // a step carries the grain into the rod's contact offset (issue #154).
+        //
+        // Credit: reported by keqingsdog.
         if self.edgeless_vertices > 0 && self.edges > 0 {
             let count = self.edgeless_vertices as u32;
             let args = CcdPointEdgeArgs {

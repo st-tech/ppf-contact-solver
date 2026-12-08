@@ -952,6 +952,8 @@ mod tests {
         // The traversal helper must also accept an empty BVH and return
         // a sentinel, not index `node_bbox_min[0]` (the panic that hit
         // user issue #18 when a Plane was assigned to a SOLID group).
+        //
+        // Credit: reported by MaxKruse.
         let idx = closest_triangle_index([0.0, 0.0, 0.0], &bvh, &[], &[]);
         assert_eq!(idx, -1);
     }

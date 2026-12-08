@@ -3,6 +3,9 @@
 // Review: Ryoichi Ando (ryoichi.ando@zozo.com)
 // License: Apache v2.0
 //
+// Credit: The stall report in this file exists because The-Real-Link reported
+// an over-constrained dress simulation (GitHub issue #160).
+//
 //! Which pins and colliders hold a failed step.
 //!
 //! A Newton stall or a CCD failure in a scene with prescribed geometry is, in

@@ -812,7 +812,12 @@ mod tests {
         let told = p.path().join("told");
         let (engine, root, _bin) = project_with_a_run_script(
             p.path(),
-            &format!("printf '%s' \"${RESUMED_FROM_ENV}\" > '{}'\n", told.display()),
+            // Written beside and renamed: the test reads `told` as soon as it
+            // exists, and a redirection creates it before it holds anything.
+            &format!(
+                "printf '%s' \"${RESUMED_FROM_ENV}\" > '{t}.part' && mv '{t}.part' '{t}'\n",
+                t = told.display()
+            ),
         );
         let out = session_output_dir(p.path());
         ppf_cts_disk::create_dir_all(&out).unwrap();
@@ -865,7 +870,8 @@ mod tests {
         let (engine, root, _bin) = project_with_a_run_script(
             p.path(),
             &format!(
-                "if [ -e '{}' ]; then echo save > '{t}'; else echo none > '{t}'; fi\n",
+                "if [ -e '{}' ]; then echo save > '{t}.part'; else echo none > '{t}.part'; fi; \
+                 mv '{t}.part' '{t}'\n",
                 sentinel.display(),
                 t = told.display()
             ),

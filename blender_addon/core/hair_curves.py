@@ -3,6 +3,9 @@
 # Review: Ryoichi Ando (ryoichi.ando@zozo.com)
 # License: GPL-3.0-or-later
 #
+# Credit: Hair Curves simulation, with weighted pins, was requested by
+# RathalosArt (GitHub issue #146).
+#
 # Hair Curves as rods. Single source of truth for everything the add-on
 # reads from or writes to a Hair Curves object (Blender object type
 # ``CURVES``): its rod topology, the pose it ships at, its pins, and the

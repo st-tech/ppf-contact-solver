@@ -3,6 +3,9 @@
 # Review: Ryoichi Ando (ryoichi.ando@zozo.com)
 # License: GPL-3.0-or-later
 #
+# Credit: Intersection correction was requested, and its edge cases reported,
+# by RathalosArt (GitHub issue #157).
+#
 # Push apart closed objects that start out interpenetrating, by a penalty
 # relaxation in which every object moves as a rigid body.
 #

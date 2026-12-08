@@ -3,6 +3,9 @@
 // Review: Ryoichi Ando (ryoichi.ando@zozo.com)
 // License: Apache v2.0
 //
+// Credit: Hurleyworks showed that the host-device synchronization inside PCG
+// was a major cost, and kept benchmarking the fix (GitHub discussion #86).
+//
 //! Preconditioned conjugate gradient: the iteration control.
 //!
 //! Every value comes from a shared body: the operator apply through

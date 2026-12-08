@@ -2,6 +2,10 @@
 // Code: Claude Code and Codex
 // Review: Ryoichi Ando (ryoichi.ando@zozo.com)
 // License: Apache v2.0
+//
+// Credit: ebgenius verified the elastic models against an independent
+// double-precision FEM and found where they departed from the authored
+// material (GitHub issue #171).
 
 #ifndef STVK_HPP
 #define STVK_HPP
@@ -31,54 +35,47 @@
 
 namespace StVK {
 
+// THE SHEAR TERM IS mu/4 * sum (s^2 - 1)^2, which is mu * |E|^2 for the Green
+// strain E, and it must be a function of s^2: written in (s - 1) with the fourth
+// power it has no curvature at rest, so the material has no shear stiffness and
+// a zero Young's modulus whatever was authored. The volume term is detsqr, so
+// the match to St. Venant-Kirchhoff is at small strain.
 SM_INLINE float sqr(float x) { return x * x; }
 
 SM_INLINE float energy(SM_THREAD const Vec2f &a, float mu, float lmd) {
-    float a0 = a[0] - 1.0f;
-    float a1 = a[1] - 1.0f;
-    return mu * (sqr(a0) * sqr(a0) + sqr(a1) * sqr(a1)) / 4.0f +
-           detsqr::energy(a, lmd);
+    float a0 = sqr(a[0]) - 1.0f;
+    float a1 = sqr(a[1]) - 1.0f;
+    return mu * (sqr(a0) + sqr(a1)) / 4.0f + detsqr::energy(a, lmd);
 }
 
 SM_INLINE float energy(SM_THREAD const Vec3f &a, float mu, float lmd) {
-    float a0 = a[0] - 1.0f;
-    float a1 = a[1] - 1.0f;
-    float a2 = a[2] - 1.0f;
-    return mu * (sqr(a0) * sqr(a0) + sqr(a1) * sqr(a1) + sqr(a2) * sqr(a2)) /
-               4.0f +
-           detsqr::energy(a, lmd);
+    float a0 = sqr(a[0]) - 1.0f;
+    float a1 = sqr(a[1]) - 1.0f;
+    float a2 = sqr(a[2]) - 1.0f;
+    return mu * (sqr(a0) + sqr(a1) + sqr(a2)) / 4.0f + detsqr::energy(a, lmd);
 }
 
 SM_INLINE Vec2f gradient(SM_THREAD const Vec2f &a) {
-    float a0 = a[0] - 1.0f;
-    float a1 = a[1] - 1.0f;
-    return Vec2f(a0 * a0 * a0, a1 * a1 * a1);
+    return Vec2f(a[0] * (sqr(a[0]) - 1.0f), a[1] * (sqr(a[1]) - 1.0f));
 }
 
 SM_INLINE Vec3f gradient(SM_THREAD const Vec3f &a) {
-    float a0 = a[0] - 1.0f;
-    float a1 = a[1] - 1.0f;
-    float a2 = a[2] - 1.0f;
-    return Vec3f(a0 * a0 * a0, a1 * a1 * a1, a2 * a2 * a2);
+    return Vec3f(a[0] * (sqr(a[0]) - 1.0f), a[1] * (sqr(a[1]) - 1.0f),
+                 a[2] * (sqr(a[2]) - 1.0f));
 }
 
 SM_INLINE Mat2x2f hessian(SM_THREAD const Vec2f &a) {
     Mat2x2f result = Mat2x2f::Zero();
-    float a0 = a[0] - 1.0f;
-    float a1 = a[1] - 1.0f;
-    result(0, 0) = 3.0f * a0 * a0;
-    result(1, 1) = 3.0f * a1 * a1;
+    result(0, 0) = 3.0f * sqr(a[0]) - 1.0f;
+    result(1, 1) = 3.0f * sqr(a[1]) - 1.0f;
     return result;
 }
 
 SM_INLINE Mat3x3f hessian(SM_THREAD const Vec3f &a) {
     Mat3x3f result = Mat3x3f::Zero();
-    float a0 = a[0] - 1.0f;
-    float a1 = a[1] - 1.0f;
-    float a2 = a[2] - 1.0f;
-    result(0, 0) = 3.0f * a0 * a0;
-    result(1, 1) = 3.0f * a1 * a1;
-    result(2, 2) = 3.0f * a2 * a2;
+    result(0, 0) = 3.0f * sqr(a[0]) - 1.0f;
+    result(1, 1) = 3.0f * sqr(a[1]) - 1.0f;
+    result(2, 2) = 3.0f * sqr(a[2]) - 1.0f;
     return result;
 }
 

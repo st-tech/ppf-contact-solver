@@ -703,6 +703,9 @@ if errorlevel 1 (
     REM frontend without scipy refuses to build such a scene, naming scipy.
     REM scipy is present transitively on Linux but not here, so it must be
     REM listed explicitly.
+    REM Credit: mieshixiao reported the build worker exiting with code 1
+    REM (GitHub discussion #105).
+    REM
     REM PIN the ABI-coupled / native-extension deps to a verified-good set.
     REM Left unpinned, every warmup bundles whatever was latest that day.
     REM scipy is built against a specific numpy ABI; when pip pairs a scipy

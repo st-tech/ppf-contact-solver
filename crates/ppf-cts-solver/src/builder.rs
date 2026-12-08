@@ -2467,6 +2467,19 @@ pub fn convert_prop(young_mod: f32, poiss_rat: f32) -> (f32, f32) {
     (mu, lambda)
 }
 
+/// The Lame lambda a MEMBRANE takes. `convert_prop` returns the 3D pair, and a
+/// triangle given it behaves as a plane-STRAIN slice: its in-plane Poisson's
+/// ratio comes out as `nu / (1 - nu)`. A sheet is free to thin, which is plane
+/// stress, `2 mu lambda / (lambda + 2 mu)`, and mu is the same in both.
+/// BaraffWitkin is not an isotropic material: it reads lambda as the stiffness
+/// of its own orthotropic terms, so it keeps the value as given.
+pub fn membrane_lambda(model: Model, mu: f32, lambda: f32) -> f32 {
+    match model {
+        Model::Arap | Model::StVK | Model::SNHk => 2.0 * mu * lambda / (lambda + 2.0 * mu),
+        Model::BaraffWitkin | Model::Pdrd => lambda,
+    }
+}
+
 /// Deduplicate a param against a (map, store) pair and return its index.
 /// The map caches `param -> index`; on a miss the param is appended to `store`
 /// and the fresh index is recorded. Used by every per-element param table so

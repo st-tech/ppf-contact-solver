@@ -2,6 +2,10 @@
 // Code: Claude Code and Codex
 // Review: Ryoichi Ando (ryoichi.ando@zozo.com)
 // License: Apache v2.0
+//
+// Credit: The failing scenes of Zheng, Luo and Li, "Robust and Efficient
+// Penetration-Free Elastodynamics without Barriers" (SIGGRAPH 2026), drove a
+// hardening pass over the distance and CCD routines (GitHub issue #117).
 
 #ifndef DISTANCE_HPP
 #define DISTANCE_HPP
@@ -64,6 +68,9 @@ __device__ Vec2<Y> point_edge_distance_coeff(
 // caller tests the coordinates against 0 and 1 to decide whether the projection
 // lies inside, and on a sliver the Gram form can put that verdict on the wrong
 // side of the comparison.
+//
+// Credit: xiaolai raised the single-precision conditioning of the 2x2
+// distance solve (GitHub issue #27).
 template <class T, class Y>
 __device__ Vec3<Y>
 point_triangle_distance_coeff(SM_THREAD const Vec3<T> &p,

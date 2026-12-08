@@ -2,6 +2,10 @@
 # Code: Claude Code
 # Review: Ryoichi Ando (ryoichi.ando@zozo.com)
 # License: GPL-3.0-or-later
+#
+# Credit: Force fields were requested by trinityss, with a wind workaround
+# from kivig2 (GitHub issue #114); scripted and fluid-driven forces by
+# polyworks-art (GitHub issues #151, #155).
 """Blender force fields, and the exact force-field script, for the solver.
 
 The solver takes an external force field as FIELD OBJECTS, each evaluated

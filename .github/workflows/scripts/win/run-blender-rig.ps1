@@ -14,6 +14,14 @@
 # (blender_harness' bootstrap calls _start() directly when bpy.app.background).
 # Verified on an L4: the whole real subset passes headless with no display.
 #
+# ONE SCENARIO RUNS WITH A WINDOW, after the rest, on the first shard:
+# bl_artist_session_buttons presses Connect, Start Server, Transfer, Run and
+# Fetch and leaves Blender's event loop to carry them out, which --background
+# does not have. A window needs OpenGL, which a compute-only (TCC) GPU does not
+# have, so this one run uses the Blender copy install-mesa.ps1 makes, drawing
+# with Mesa's software OpenGL while the solver stays on the GPU. A host where
+# that copy is missing or cannot open a window fails, by name.
+#
 # The script exits with the rig's exit code so the invoking SSH command
 # reflects pass/fail; it also mirrors output to C:\ci\rig.log and the code to
 # C:\ci\rig_exit.txt for artifact collection.
@@ -106,17 +114,69 @@ try {
     $env:PPF_CTS_BUILD_PYTHON = $Py
     # Worker dirs (report.json + per-worker logs) land here; collected after.
     $env:PPF_DEBUG_ROOT = "C:\ppf-debug"
-    # Run Blender headless (--background): no OpenGL/desktop required.
-    $env:PPF_BLENDER_HEADLESS = "1"
+    # NOT `$shard`: see above.
+    $windowed = "bl_artist_session_buttons"
+    $headlessNames = @($names | Where-Object { $_ -ne $windowed })
+    $runHeadless = ($names.Count -eq 0) -or ($headlessNames.Count -gt 0)
+    $firstShard = (-not $Shard.Trim()) -or ($Shard.Trim() -like "0/*")
+    $runWindowed = $firstShard -and (($names.Count -eq 0) -or ($names -contains $windowed))
+    $exitCode = 0
 
-    Log "Running rig: main.py runtests $($names -join ' ') $($shardArgs -join ' ') --backend real (headless, timeout=$Timeout parallel=$Parallel)"
-    & $Py "$Src\blender_addon\debug\main.py" runtests @names @shardArgs `
-        --backend real `
-        --timeout $Timeout `
-        --parallel $Parallel `
-        --report "$CiDir\report.json" *>&1 | Tee-Object -FilePath $Log -Append
-    $exitCode = $LASTEXITCODE
-    Log "rig exit code: $exitCode"
+    if ($runHeadless) {
+        # Run Blender headless (--background): no OpenGL/desktop required.
+        $env:PPF_BLENDER_HEADLESS = "1"
+
+        Log "Running rig: main.py runtests $($headlessNames -join ' ') $($shardArgs -join ' ') --backend real (headless, timeout=$Timeout parallel=$Parallel)"
+        & $Py "$Src\blender_addon\debug\main.py" runtests @headlessNames @shardArgs `
+            --backend real `
+            --timeout $Timeout `
+            --parallel $Parallel `
+            --report "$CiDir\report.json" *>&1 | Tee-Object -FilePath $Log -Append
+        $exitCode = $LASTEXITCODE
+        Log "rig exit code: $exitCode"
+    }
+
+    if ($runWindowed) {
+        Remove-Item Env:PPF_BLENDER_HEADLESS -ErrorAction SilentlyContinue
+        if (-not (Test-Path "C:\blender_mesa_bin.txt")) {
+            throw "C:\blender_mesa_bin.txt missing (run install-mesa.ps1 first), so $windowed cannot run"
+        }
+        $env:PPF_BLENDER_BIN = (Get-Content "C:\blender_mesa_bin.txt" -Raw).Trim()
+        $env:GALLIUM_DRIVER = "llvmpipe"
+        Log "PPF_BLENDER_BIN=$($env:PPF_BLENDER_BIN)"
+        Log "GPU: $(& nvidia-smi --query-gpu=name,driver_version,driver_model.current --format=csv,noheader)"
+        # A WINDOW FIRST, ON ITS OWN AND BOUNDED: without OpenGL a windowed
+        # Blender can block rather than fail, which would read as a hung rig.
+        $probe = "$CiDir\window_probe.py"
+        $probeOut = "$CiDir\window_probe.txt"
+        Remove-Item $probeOut -ErrorAction SilentlyContinue
+        Set-Content -Path $probe -Encoding ASCII -Value @"
+import bpy
+def tick():
+    import gpu
+    with open(r"$probeOut", "w") as f:
+        f.write(gpu.platform.renderer_get() + " | " + gpu.platform.version_get())
+    bpy.ops.wm.quit_blender()
+bpy.app.timers.register(tick, first_interval=1.0)
+"@
+        $p = Start-Process $env:PPF_BLENDER_BIN -PassThru `
+            -ArgumentList "--factory-startup", "--python", $probe `
+            -RedirectStandardOutput "$CiDir\window_probe.out" `
+            -RedirectStandardError "$CiDir\window_probe.err"
+        if (-not $p.WaitForExit(120000)) { Stop-Process -Id $p.Id -Force }
+        if (-not (Test-Path $probeOut)) {
+            Get-Content "$CiDir\window_probe.out", "$CiDir\window_probe.err" -Tail 20 | ForEach-Object { Log $_ }
+            throw "Blender with Mesa could not open a window on this host, so $windowed cannot run"
+        }
+        Log "window: $(Get-Content $probeOut -Raw)"
+        Log "Running rig: main.py runtests $windowed --backend real (windowed)"
+        & $Py "$Src\blender_addon\debug\main.py" runtests $windowed `
+            --backend real `
+            --timeout $Timeout `
+            --report "$CiDir\report-window.json" *>&1 | Tee-Object -FilePath $Log -Append
+        if ($LASTEXITCODE -ne 0) { $exitCode = $LASTEXITCODE }
+        Log "windowed rig exit code: $LASTEXITCODE"
+    }
 }
 catch {
     Log "EXCEPTION: $_"

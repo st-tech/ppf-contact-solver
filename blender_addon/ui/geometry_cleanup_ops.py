@@ -79,6 +79,7 @@ def _delete_vertices(obj, indices):
     return len(to_del)
 
 
+# Credit: Added for heyitsmeniraj's report (GitHub issue #69).
 class MESH_OT_RemoveIsolatedVertices(bpy.types.Operator):
     """Remove stray vertices that belong to no face from the assigned STATIC
     collider meshes, so the scene can be transferred. Only vertices in no

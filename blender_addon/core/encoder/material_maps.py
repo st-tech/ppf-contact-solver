@@ -3,6 +3,10 @@
 # Review: Ryoichi Ando (ryoichi.ando@zozo.com)
 # License: GPL-3.0-or-later
 #
+# Credit: Painted and animated material parameters were requested by
+# VerMaxArts, Geetaur, ilisho, polyworks-art and recappingdude-code (GitHub
+# issues #47, #48, #54, #120, #142).
+#
 # Reads a group's spatial material maps into per-vertex weight arrays.
 #
 # A map varies one parameter across the surface, or along a rod: the effective

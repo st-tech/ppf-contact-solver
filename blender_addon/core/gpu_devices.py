@@ -3,6 +3,9 @@
 # Review: Ryoichi Ando (ryoichi.ando@zozo.com)
 # License: GPL-3.0-or-later
 #
+# Credit: GPU selection was requested by ansorre (GitHub discussion #122,
+# issue #123).
+#
 # CUDA device enumeration and selection for the solver server.
 #
 # The add-on starts the solver server on every backend, so on every backend the

@@ -394,6 +394,8 @@ class BlenderApp:
         # which belongs in the app-state pickle written at the end of make().
         if self._scene_decoder is not None:
             self._scene_decoder.release_solid_weight_transfers()
+        # Credit: PhysicalTesting reported this stage timing out and supplied
+        # the test scenes (GitHub issue #108).
         self._report_progress(0.72, "Applying pin configuration...")
         param_decoder.apply_pin_config(self._scene, verbose=self._verbose)
         if param_decoder.cross_stitch:
@@ -2422,6 +2424,8 @@ class ParamDecoder:
         if transition != "linear":
             pin_holder.interp("linear")
 
+    # Credit: 11334464 reported Flip Direction being ignored on solids (GitHub
+    # discussion #148, issue #149).
     @staticmethod
     def _apply_pin_op_spin(pin_holder, op, t_start, t_end):
         center_mode = op.get("center_mode", "absolute")

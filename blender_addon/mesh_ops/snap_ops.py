@@ -290,6 +290,9 @@ def _closest_point_on_triangle(point, p0, p1, p2):
     return proj, [alpha, beta, gamma]
 
 
+# Credit: ilisho reported snapped parts drifting (GitHub issue #57) and
+# Geetaur that solids and static objects could not be snapped (GitHub issue
+# #70).
 def _build_explicit_cross_stitch(scene, obj_a, obj_b, threshold):
     source_obj, target_obj, target_type = _resolve_stitch_source_target(
         scene, obj_a, obj_b,

@@ -609,6 +609,8 @@ def draw_overlay_callback():
     except Exception:
         pass
 
+    # Credit: Highlighting self-intersections was requested by VerMaxArts
+    # (GitHub issue #46).
     violation_batches = (_overlay_cache["violation_batches"]
                          + _overlay_cache["exemption_batches"])
     if violation_batches:
@@ -726,6 +728,8 @@ def unregister_overlay():
         _text_handler = None
 
 
+# Credit: AngryDraconequus reported viewport colors being reverted to white
+# (GitHub issue #115).
 def apply_object_overlays():
     """Update object colors for addon-managed objects only.
 

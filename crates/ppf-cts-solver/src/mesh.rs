@@ -77,6 +77,9 @@ impl Mesh {
         // neighbor tables consistently with the vertex buffer. For meshes whose
         // vertices are all element-referenced the two are equal, so behavior is
         // unchanged.
+        //
+        // Credit: EntityinArray reported the out-of-bounds panic that a pinned,
+        // face-less sewing vertex caused (GitHub issue #78).
         let vertex_count = get_vertex_count(&rod, &face, &tet).max(n_vertices);
         // Contact-participating vertices vs interior vertices. The contact
         // engine dispatches over `surface_vert_count` (every

@@ -592,6 +592,10 @@ $(OUT_DIR)/cpp/%.o: $(KERNEL_ROOT)/%.cpp Makefile
 # SimpleLog and the print_rust stub are linked in rather than reached through
 # libsimplelog.so, exactly as the orchestrator's image does it, so the two
 # libraries are independent artifacts that can be loaded together or apart.
+#
+# Credit: subfauna reported "named symbol not found" on an RTX 50-series card
+# (GitHub issue #92), and Nimrod-Yohan asked for and tested older
+# architectures (GitHub issue #141).
 $(LIBDIR)/libppfbe_cuda.so: $(MECHANISM_OBJS) $(ABI_OBJS) $(ENTRY_OBJS) \
                             $(SIMPLELOG_OBJS) $(STUB_OBJS) $(CUDA_ARCH_FILE)
 	mkdir -p $(LIBDIR)

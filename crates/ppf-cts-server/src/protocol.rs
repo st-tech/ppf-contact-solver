@@ -74,6 +74,9 @@ const RECV_CHUNK: usize = 32 * 1024;
 /// untrusted `n` cannot request a multi-terabyte buffer before the
 /// first byte is read. Callers should still reject oversized declared
 /// sizes up front (see MAX_PAYLOAD_BYTES); this is defense-in-depth.
+///
+/// Credit: xiaolai pointed out the unbounded up-front reservation (GitHub
+/// issue #28).
 const MAX_RECV_RESERVE: usize = 256 * 1024;
 
 /// Read `n` bytes in 32 KB chunks. Avoids one giant allocation for

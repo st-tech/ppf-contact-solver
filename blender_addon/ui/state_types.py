@@ -640,6 +640,8 @@ class AssignedObject(PropertyGroup):
     # as the PDRD hinge above. The encoder rejects a zero axis when enabled
     # (see `_encode_lock_translation_axis`); the UI also warns inline so a
     # scene never reaches build time with a silently-disabled lock.
+    #
+    # Credit: Axis locks were requested by SuvrangshuBarua (GitHub issue #74).
     lock_translation_enable: BoolProperty(
         name="Lock Translation",
         default=False,
@@ -711,6 +713,9 @@ class AssignedObject(PropertyGroup):
     # bit, not the axis. Unchecked (the default) leaves the two per-axis
     # modes exactly as they are. Only the aggregate rotation is removed:
     # translation and deformation stay free either way.
+    #
+    # Credit: SuvrangshuBarua asked to disallow rotation entirely (GitHub
+    # issue #139).
     lock_rotation_all: BoolProperty(
         name="Lock All Rotations",
         default=False,
@@ -1227,6 +1232,8 @@ class PinVertexGroupItem(PropertyGroup):
         description="Use pull force instead of hard constraint",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # Credit: Armature-driven soft bodies that stay soft were requested by
+    # ilisho (GitHub issue #55).
     pull_strength: FloatProperty(
         name="Strength",
         default=1.0,

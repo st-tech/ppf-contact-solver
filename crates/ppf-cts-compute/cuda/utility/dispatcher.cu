@@ -13,6 +13,9 @@
 // driver-version-dependent miscompiles, so the backend depends on neither. The
 // grid-flat index guard matches the raw kernels in kernels/vec_ops.cu and
 // kernels/reduce.cu.
+//
+// Credit: zhenchen-jay reported contact collection failing on Windows driver
+// 560.94; removing the thrust dependency fixed it (GitHub issue #1).
 template <typename F> __global__ void indexed_apply(unsigned n, F fn) {
     unsigned idx = blockIdx.x * blockDim.x + threadIdx.x;
     if (idx < n) {

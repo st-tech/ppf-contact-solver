@@ -3,6 +3,9 @@
 # Review: Ryoichi Ando (ryoichi.ando@zozo.com)
 # License: GPL-3.0-or-later
 #
+# Credit: kivig2 reported that auto-save stopped while the add-on was enabled
+# (GitHub issue #145).
+#
 # A dedicated modal operator that drives apply_animation + MESH_CACHE
 # self-heal from a modal-operator timer context. This is the only context
 # where Blender 5.x permits the ID writes these involve (writes to the

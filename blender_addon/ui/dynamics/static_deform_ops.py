@@ -606,6 +606,8 @@ class _ModalCaptureBase:
 # ---------------------------------------------------------------------------
 
 
+# Credit: Animated character colliders were requested by poomnatt and
+# carlosedubarreto, who supplied a test animation (GitHub discussion #15).
 @refuse_when_unavailable
 class OBJECT_OT_CaptureStaticDeformation(_ModalCaptureBase, Operator):
     """Sample this object's depsgraph-evaluated mesh per frame and

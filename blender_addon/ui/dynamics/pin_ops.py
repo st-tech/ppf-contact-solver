@@ -184,6 +184,9 @@ class OBJECT_OT_CreatePinVertexGroup(Operator):
             else:
                 # vg.add(..., "REPLACE") only overwrites weights for the
                 # listed indices, so clear stale membership first.
+                #
+                # Credit: recappingdude-code reported pin vertices that could
+                # not be removed (GitHub issue #42).
                 vg.remove(list(range(len(obj.data.vertices))))
             vg.add(selected, 1.0, "REPLACE")
         elif obj.type == "CURVE":

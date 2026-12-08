@@ -21,6 +21,10 @@
 #                   instance type is chosen) comes up in TCC (compute-only)
 #                   mode with no OpenGL, so a GUI launch is
 #                   avoided entirely (see scripts/win/run-blender-rig.ps1).
+#                   One scenario, the artist's Transfer, Run and Fetch
+#                   by their buttons, then runs with a window on rig 0, in
+#                   a Blender copy drawing with Mesa's software OpenGL
+#                   (scripts/win/install-mesa.ps1); the solver is on the GPU.
 #
 # The GPU jobs reuse the disposable-AWS launcher pattern from
 # template/aws-template.yml (Linux) and template/aws-template-win.yml
@@ -624,6 +628,9 @@ jobs:
       # connects macOS Native to the local CPU build above and watches
       # Blender write a real auto-save while connected; Windows runs Blender
       # headless, which never auto-saves, so macOS is its only other leg.
+      # And bl_artist_session_buttons: Connect, Start Server, Transfer, Run
+      # and Fetch pressed as an artist presses them, on that CPU build, with
+      # a window and Blender's event loop. Linux runs it with the whole rig.
       # Keep an
       # ec2-instance-connect tunnel (localhost:2222 -> instance:22) alive
       # for the whole run; the addon's paramiko connects to localhost:2222
@@ -642,6 +649,7 @@ jobs:
             bl_ssh_remote_solve bl_ssh_remote_solid \
             bl_connection_default_native \
             bl_autosave_modal_residency \
+            bl_artist_session_buttons \
             --backend real \
             --timeout 600 \
             --report report.json \
@@ -1332,6 +1340,11 @@ jobs:
               ssh -p "$port" $SSH_OPTS Administrator@localhost "powershell -ExecutionPolicy Bypass -File C:/install_driver.ps1" || return 1
               scp -P "$port" $SSH_OPTS .github/workflows/scripts/win/download-blender.ps1 Administrator@localhost:C:/download_blender.ps1 || return 1
               ssh -p "$port" $SSH_OPTS Administrator@localhost "powershell -ExecutionPolicy Bypass -File C:/download_blender.ps1 -Version ${BLENDER_VERSION}" || return 1
+              # Rig 0 alone runs the one scenario that needs a window.
+              if [ "$i" = "0" ]; then
+                scp -P "$port" $SSH_OPTS .github/workflows/scripts/win/install-mesa.ps1 Administrator@localhost:C:/install_mesa.ps1 || return 1
+                ssh -p "$port" $SSH_OPTS Administrator@localhost "powershell -ExecutionPolicy Bypass -File C:/install_mesa.ps1" || return 1
+              fi
             fi
             for f in run-blender-rig launch-rig poll-rig phony-rig install-addon; do
               scp -P "$port" $SSH_OPTS ".github/workflows/scripts/win/$f.ps1" "Administrator@localhost:C:/${f//-/_}.ps1" || return 1
@@ -1608,7 +1621,7 @@ jobs:
             # copy must not hold this step, which a cancel then cannot end.
             # One file per call, so a rig that died before writing its
             # report still yields its log and its exit code.
-            for f in rig_exit.txt report.json rig.log; do
+            for f in rig_exit.txt report.json report-window.json rig.log; do
               timeout 60 scp -P "$port" -o ServerAliveInterval=15 -o ServerAliveCountMax=4 $SSH_OPTS \
                 "Administrator@localhost:C:/ci/$f" "$D/" 2>/dev/null || echo "rig $i: no $f"
             done

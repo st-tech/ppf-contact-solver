@@ -2150,6 +2150,9 @@ fn rigid_interpolate(
 /// such that `prev + alpha * (curr - prev)` is the pose at `t_frame`. A
 /// zero/degenerate span (frame 0 rest pose where `t_prev == t_curr`) returns
 /// `1.0`, which writes `curr_vertex` verbatim.
+///
+/// Credit: kivig2 reported frame-time jitter in fetched results and supplied
+/// the test scene that exposed it (GitHub issue #100).
 fn frame_interp_alpha(t_frame: f64, t_prev: f64, t_curr: f64) -> f32 {
     let span = t_curr - t_prev;
     if span > 1e-12 {

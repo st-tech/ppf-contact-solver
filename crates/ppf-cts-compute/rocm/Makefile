@@ -3,6 +3,9 @@
 # Review: Ryoichi Ando (ryoichi.ando@zozo.com)
 # License: Apache v2.0
 #
+# Credit: rafrafek asked for AMD support and offered to test it on real
+# hardware (GitHub discussion #131).
+#
 # The ROCm backend library, on the same terms as cuda/Makefile beside it: one
 # object per generated entry point, this directory's own mechanism, and the C
 # boundary the neutral Rust driver calls. No simulation is compiled here.

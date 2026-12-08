@@ -2,6 +2,8 @@
 // Code: Claude Code
 // Review: Ryoichi Ando (ryoichi.ando@zozo.com)
 // License: Apache v2.0
+//
+// Credit: Native rigid bodies were requested by ilisho (GitHub issue #56).
 
 //! The PDRD reduced six-DOF solve's host orchestration.
 //!

@@ -3153,6 +3153,8 @@ class Scene:
             obj.static or obj.pdrd or Scene._flag(obj, "allow-self-intersection")
         )
 
+    # Credit: joshdroid123 reported large soft-body scenes stalling, which led
+    # to per-object contact gaps (GitHub issue #153).
     def _contact_gap_limits(self) -> dict[str, GapLimit]:
         """Each object's ``contact-gap-limit``, resolved onto its elements.
 
@@ -3447,6 +3449,8 @@ class Scene:
                     "stop streaming the rest shape"
                 )
 
+    # Credit: Keyframeable shrink was requested by OOPotato (GitHub issue
+    # #162).
     def _check_shrink_anim(self) -> None:
         """Refuse what cannot be set together with a keyframed shrink.
 

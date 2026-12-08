@@ -3,6 +3,9 @@
 # Review: Ryoichi Ando (ryoichi.ando@zozo.com)
 # License: GPL-3.0-or-later
 #
+# Credit: Untangling cloth was requested by The-Real-Link (GitHub issue #93)
+# and SuvrangshuBarua (GitHub issue #157).
+#
 # Remove the intersections of open triangle surfaces (cloth) by deforming them.
 # Built on Minarcik, Liu, Crane and Li, "Untangling Surfaces via Shape and Mesh
 # Repulsion" (ACM Trans. Graph. 45(4), 163, 2026), and departing from it where
@@ -2623,6 +2626,7 @@ class Run:
 _REPLACE_WAIT_SECONDS = 5.0
 
 
+# Credit: Reported with a diagnosis by olliebarbs (GitHub issue #159).
 def _replace_while_read(source: str, target: str) -> None:
     """``os.replace(source, target)`` while another process may be reading ``target``.
 
