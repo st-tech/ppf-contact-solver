@@ -953,7 +953,7 @@ Why no intersections remain after a successful step, and why an intersection err
 | Question | Answer |
 | --- | --- |
 | Why did ZOZO, Inc. make this? | To accelerate our internal R&D. Please read this article from [ZOZO, Inc.](https://corp.zozo.com/en/) (Japanese): <https://corp.zozo.com/topics/20241125-siggraphasia/> |
-| A fashion company made this? | Yes, and the community helped a lot [(Credits)](./articles/community_credits.md). |
+| A fashion company made this? | We started, and the community helped a lot [(Credits)](./articles/community_credits.md). |
 | Is there any criticism of this solver? | Yes. See [Criticism for Fairness](./articles/criticism.md). |
 | Why is this very slow? | We use a very different physics that guarantees strain limiting (e.g., no stretching over 2%) and penetration-free. That costs a lot. Other popularized solvers (e.g., XPBD) are much faster, but we don't know how to satisfy the two guarantees with them. We keep making it faster; see the [optimization history](#-optimization-history) timeline. |
 | This paper &lt;XXX&gt; is faster than yours! | We are aware of that, so we never claim the state-of-the-art performance. We keep working on speed; see the [optimization history](#-optimization-history) timeline. |
@@ -967,7 +967,7 @@ Why no intersections remain after a successful step, and why an intersection err
 | So what is it good for? | See the [Catalogue](#️-catalogue) and the community [YouTube](#-youtube) videos. They show what we can do. |
 | Why did you separate the backend communicator and the solver engine? I would prefer an all-in-one, single-click setup. | Our main target is cloud use, such as AWS, rather than running on a desktop computer. |
 | Why did you make the setup this complicated? | For internal use reasons. For now, see the [Faebe Tutorials YouTube video](https://www.youtube.com/watch?v=FfCDo5dDYro) and our [video tutorials](https://st-tech.github.io/ppf-contact-solver/blender_addon/tutorial.html). They are much cleaner. |
-| The UI is not very user friendly, either. | True. We designed it that way to make debugging easier for us. At least we are aware. |
+| The UI is not very user friendly, either. | Due to internal reasons. We designed it that way to make debugging easier for us. |
 | I don't have GPUs. Can I use this? | Yes, all the features run on the CPU backend (or Metal on Apple silicon), but it does not scale to large-scale scenes. See [Requirements](#️-requirements). |
 | Does it run on AMD and Apple silicon (Metal) GPUs? | Yes. See [Requirements](#️-requirements). |
 | Is it really intersection-free? | If the simulation does not crash or stall, yes, it is exactly 100% intersection-free. We never promise that the simulation will not crash or stall. |
