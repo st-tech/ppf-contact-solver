@@ -41,8 +41,17 @@ def _refuse_greyed_scene_fields(scene, state, param_map: dict) -> None:
     """
     from ...models.groups import iterate_active_object_groups
 
+    def unchanged(field):
+        # get_scene_parameters reports a field the panel greys out beside the
+        # rest, so a client that writes the report back names every one of
+        # them. The value a field holds is not a change to it.
+        held = getattr(state, field)
+        if field in ("gravity_3d", "wind_direction"):
+            return tuple(param_map[field]) == tuple(held)
+        return param_map[field] == held
+
     for field, switch, offered_at, shown in _SWITCHED_SCENE_FIELDS:
-        if param_map.get(field) is None:
+        if param_map.get(field) is None or unchanged(field):
             continue
         value = param_map.get(switch)
         if value is None:
@@ -55,7 +64,21 @@ def _refuse_greyed_scene_fields(scene, state, param_map: dict) -> None:
                 f"Pass {switch} {str(offered_at).lower()}, which the same call "
                 "may. Nothing was written."
             )
-    if param_map.get("inactive_momentum_frames") is not None and not any(
+    precond = param_map.get("precond") or state.precond
+    if (
+        param_map.get("schwarz_levels") is not None
+        and not unchanged("schwarz_levels")
+        and precond != "SCHWARZ"
+    ):
+        raise MCPError(
+            "schwarz_levels cannot be set while precond is not SCHWARZ: the "
+            "panel draws no level count. Pass precond SCHWARZ, which the same "
+            "call may. Nothing was written."
+        )
+    if (
+        param_map.get("inactive_momentum_frames") is not None
+        and not unchanged("inactive_momentum_frames")
+    ) and not any(
         group.object_type == "SHELL"
         for group in iterate_active_object_groups(scene)
     ):
@@ -245,8 +268,8 @@ def set_scene_parameters(
             with a PDRD group that holds an included object cannot be
             transferred with "MULTIGRID"; the transfer refuses it by name
         schwarz_levels: Number of additive Schwarz levels, 1 (single-level
-            smoother) or 2 (two-level coarse correction, default). Only used
-            when precond is "SCHWARZ".
+            smoother) or 2 (two-level coarse correction, default). Refused
+            unless precond is "SCHWARZ"
         use_scene_fps: Run the simulation at the Blender scene's frame
             rate instead of the frame_rate field
         use_scene_gravity: Use Blender's Scene > Gravity (its vector, or
@@ -396,6 +419,16 @@ def set_scene_parameters(
 def get_scene_parameters():
     """Get current scene parameters.
 
+    `parameters` holds exactly the arguments set_scene_parameters takes, so
+    what it reports can be written straight back. The values the scene works
+    out from them are beside it, not in it: `effective_fps`,
+    `effective_gravity`, `effective_world_scaling` and `effective_start_frame`
+    are the frame rate, gravity, world scaling and starting frame in use,
+    which differ from `frame_rate`, `gravity`, `world_scaling` and
+    `frame_start` while the scene supplies them. A field the panel greys out
+    (the auto-save interval with Auto Save off) is reported with the value it
+    holds, and writing that same value back is accepted.
+
     `keyframed` names the settings that carry keyframes, which the solve
     follows instead of the value reported here; list_scene_keyframes gives
     their keys. `notes` are the status lines the Scene Configuration panel
@@ -453,26 +486,26 @@ def get_scene_parameters():
             "post_snap_exactly": state.post_snap_exactly,
             "project_name": state.project_name,
             "jupyter_port": state.jupyter_port,
-            # The scene-time rate in use. `frame_rate` above keeps its last
-            # value while `use_scene_fps` is on, so reporting only that would
-            # name a rate the simulation is not using. Time Scale is a separate
-            # knob on top: the solver's time mapping runs at
-            # effective_fps * time_scale (see resolve_solver_fps).
-            "effective_fps": resolve_fps(state),
-            # The gravity in use: `gravity` above keeps its last value while
-            # `use_scene_gravity` takes Blender's Scene > Gravity instead.
-            "effective_gravity": list(resolve_gravity_3d(state)),
-            # Likewise `world_scaling` keeps its last value while
-            # `use_scene_unit_scale` takes the scene's Unit Scale.
-            "effective_world_scaling": resolve_world_scaling(state),
-            # Same reasoning for the timeline origin: `frame_start` above keeps
-            # its last value while `use_scene_frame_start` is on.
-            "effective_start_frame": resolve_start_frame(state),
-            "keyframed": sorted(
-                name for name, prop in KEYABLE_SCENE_SETTINGS.items()
-                if prop in keyed_scene_settings(scene)
-            ),
-        }
+        },
+        # The scene-time rate in use. `frame_rate` above keeps its last
+        # value while `use_scene_fps` is on, so reporting only that would
+        # name a rate the simulation is not using. Time Scale is a separate
+        # knob on top: the solver's time mapping runs at
+        # effective_fps * time_scale (see resolve_solver_fps).
+        "effective_fps": resolve_fps(state),
+        # The gravity in use: `gravity` above keeps its last value while
+        # `use_scene_gravity` takes Blender's Scene > Gravity instead.
+        "effective_gravity": list(resolve_gravity_3d(state)),
+        # Likewise `world_scaling` keeps its last value while
+        # `use_scene_unit_scale` takes the scene's Unit Scale.
+        "effective_world_scaling": resolve_world_scaling(state),
+        # Same reasoning for the timeline origin: `frame_start` above keeps
+        # its last value while `use_scene_frame_start` is on.
+        "effective_start_frame": resolve_start_frame(state),
+        "keyframed": sorted(
+            name for name, prop in KEYABLE_SCENE_SETTINGS.items()
+            if prop in keyed_scene_settings(scene)
+        ),
     }
 
 

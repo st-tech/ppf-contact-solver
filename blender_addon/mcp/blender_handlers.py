@@ -9,7 +9,7 @@ import io
 import os
 import sys
 
-from typing import Optional
+from typing import Literal, Optional
 
 import bmesh  # pyright: ignore
 import bpy  # pyright: ignore
@@ -268,7 +268,7 @@ def create_curve(
     bevel_depth: float = 0.0,
     bevel_resolution: int = 2,
     resolution_u: int = 4,
-    dimensions: str = "3D",
+    dimensions: Literal["3D", "2D"] = "3D",
     clear_existing: bool = True,
 ):
     """Create a pending curve builder for ROD-scene authoring.
@@ -418,9 +418,9 @@ _UI_CATEGORIES = frozenset({"solver", "dynamics", "client", "debug"})
 
 @mcp_handler
 def get_ui_element_status(
-    element_type: str = "all",
+    element_type: Literal["operator", "property", "all"] = "all",
     element_name: Optional[str] = None,
-    category: Optional[str] = None,
+    category: Optional[Literal["solver", "dynamics", "client", "debug"]] = None,
 ):
     """Get status of Blender addon UI elements - poll results for operators, values for properties.
 

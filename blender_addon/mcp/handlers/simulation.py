@@ -46,6 +46,23 @@ def _require_operator_poll(op_cls, action: str) -> None:
         )
 
 
+def _refuse_other_project(action: str) -> None:
+    """Name why Fetch All and Delete Remote Data are greyed: the scene names
+    one project and the connection works on another, after a rename that has
+    not switched the connection (or was taken back by undo)."""
+    from ...models.groups import get_addon_data
+    from ...ui.solver import _panel_names_connected_project
+
+    if com.is_connected() and not _panel_names_connected_project(bpy.context):
+        shown = get_addon_data(bpy.context.scene).state.project_name
+        raise MCPError(
+            f"Cannot {action}: the scene names project {shown!r} but the "
+            f"connection is still on {com.project_name!r}. Set project_name "
+            "again with set_scene_parameters, or use transfer_data or "
+            "run_simulation, which switch to it."
+        )
+
+
 def _refuse_scene_job(action: str) -> None:
     """Name the bake or capture that keeps the scene from being encoded."""
     from ...ui.dynamics.static_deform_ops import scene_job_refusal
@@ -100,13 +117,21 @@ def transfer_data():
 def run_simulation():
     """Start simulation.
 
-    Refused, as the Run button refuses it, when the geometry or the
+    Refused, as the Run button refuses it, while the scene holds a solved
+    animation (clear_local_animation removes it), and when the geometry or the
     parameters changed since the last transfer. The run goes on after this
     returns; poll get_remote_status, where `start_refusal` and `error` report
     a start the server turned down.
     """
-    from ...ui.solver import SOLVER_OT_Run
+    from ...ui.solver import SOLVER_OT_ClearAnimation, SOLVER_OT_Run
 
+    if (com.is_connected() and not SOLVER_OT_Run.poll(bpy.context)
+            and SOLVER_OT_ClearAnimation.poll(bpy.context)):
+        raise MCPError(
+            "Cannot start simulation: the scene holds a solved animation, "
+            "which Run does not overwrite; clear_local_animation removes it "
+            f"({_status_detail()})"
+        )
     _require_operator_poll(SOLVER_OT_Run, "start simulation")
     _press_staged(bpy.ops.solver.run, "start simulation")
     return {
@@ -117,7 +142,13 @@ def run_simulation():
 
 @simulation_handler
 def resume_simulation():
-    """Resume paused simulation."""
+    """Continue the run on the server from its latest saved checkpoint.
+
+    The panel offers Resume From, with the latest checkpoint already chosen.
+    Refused when no checkpoint is saved, and when the geometry or the
+    parameters changed since the last transfer (resume_simulation_from picks
+    an earlier checkpoint, list_checkpoint_frames lists them).
+    """
     from ...ui.solver import SOLVER_OT_Resume
 
     _require_operator_poll(SOLVER_OT_Resume, "resume simulation")
@@ -217,9 +248,14 @@ def update_params():
 
 @simulation_handler
 def delete_remote_data():
-    """Delete data on the remote server."""
+    """Delete data on the remote server.
+
+    Refused when the scene's project name is not the project the connection
+    works on, as the panel greys the button then.
+    """
     from ...ui.solver import SOLVER_OT_DeleteRemoteData
 
+    _refuse_other_project("delete remote data")
     _require_operator_poll(SOLVER_OT_DeleteRemoteData, "delete remote data")
     # Use bpy.ops for the modal timer loop
     bpy.ops.solver.delete_remote_data()
@@ -231,9 +267,17 @@ def delete_remote_data():
 
 @simulation_handler
 def fetch_animation():
-    """Fetch simulation results from server."""
+    """Fetch the simulated frames from the server onto the objects.
+
+    As the Fetch All Animation button: returns once the fetch has started, and
+    when it finishes it sets the timeline to the simulated range and starts
+    playback in Blender. get_fetch_status reports how it ended (`last_fetch`)
+    and the frames it brought. Refused when the scene's project name is not
+    the project the connection works on.
+    """
     from ...ui.solver import SOLVER_OT_FetchData
 
+    _refuse_other_project("fetch animation")
     _require_operator_poll(SOLVER_OT_FetchData, "fetch animation")
     # Use bpy.ops for the modal timer loop
     bpy.ops.solver.fetch_remote_data()
@@ -245,7 +289,13 @@ def fetch_animation():
 
 @mcp_handler
 def clear_local_animation():
-    """Clear local animation data and keyframes."""
+    """Clear the solved animation from Blender, as Clear Local Animation does.
+
+    The solver cache of every object of an active group (its ContactSolverCache
+    modifier and PC2 file) and the record of fetched frames are deleted, and
+    the timeline returns to the starting frame. The objects' own keyframes,
+    shape keys and captured deformations stay.
+    """
     from ...ui.solver import SOLVER_OT_ClearAnimation
 
     _require_operator_poll(SOLVER_OT_ClearAnimation, "clear animation")
@@ -420,7 +470,8 @@ def export_usd(filepath: str):
     A lighter alternative to baking shape keys: the deformation is sampled per
     frame from the solver cache into a file other DCC tools can play back.
     Requires every frame to be fetched first; call fetch_animation and wait for
-    it to finish. Rod and curve objects are not carried by this format.
+    it to finish. Rod and curve objects are not carried by this format. A mesh
+    whose cache does not fit it or cannot be read refuses the export.
 
     Args:
         filepath: Destination path, used as given once a leading "//"
@@ -444,7 +495,8 @@ def export_alembic(filepath: str):
     A lighter alternative to baking shape keys: the deformation is sampled per
     frame from the solver cache into a file other DCC tools can play back.
     Requires every frame to be fetched first; call fetch_animation and wait for
-    it to finish. Rod and curve objects are not carried by this format.
+    it to finish. Rod and curve objects are not carried by this format. A mesh
+    whose cache does not fit it or cannot be read refuses the export.
 
     Args:
         filepath: Destination .abc path, used as given once a leading "//"
@@ -473,6 +525,12 @@ def get_fetch_status():
     `get_modal_job_status` (whether a bake or a deformation capture is still
     running inside Blender).
 
+    `last_fetch` is how the latest Fetch All (this tool's or the button's)
+    ended, with the `level` (INFO or ERROR) and `message` the status bar
+    showed: an ERROR when it failed, was aborted or lost its connection,
+    which leaves fewer frames than it asked for. Null while one is running,
+    before any has run on this file, and after a new connection.
+
     `unfetched_count` is the count in the panel's "frames unfetched" warning
     (0 while a run is going). `modifiers_bake_removes` maps each object to
     the modifiers above its simulation cache that baking it deletes, the
@@ -488,6 +546,7 @@ def get_fetch_status():
         unfetched_frame_count,
     )
     from ...ui.dynamics.export_ops import _excluded_sim_curves, preflight_error
+    from ...ui.dynamics.job_outcomes import FETCH, outcomes_on
 
     scene = bpy.context.scene
     if scene is None:
@@ -500,6 +559,7 @@ def get_fetch_status():
     return {
         "fetched_frames": fetched,
         "fetched_count": len(fetched),
+        "last_fetch": outcomes_on(com.session_id).get(FETCH),
         "expected_frame_count": state.frame_count,
         "unfetched_count": unfetched_frame_count(scene),
         "modifiers_bake_removes": bake_removed_modifiers(bpy.context),
@@ -815,10 +875,18 @@ def get_modal_job_status():
     returns, so ``bake`` stays running false throughout and there is nothing to
     poll for after one of them.
 
-    ``last_outcomes`` holds how the latest bake, capture and Re-capture All
+    ``last_outcomes`` holds how the latest bake, capture, Re-capture All and
+    Fetch All (``fetch_animation``, get_fetch_status's `last_fetch`)
     ended (``level`` INFO or ERROR, and the message the status bar showed),
-    keyed by job name; a job that starts again drops its entry. A job Blender
-    canceled, as loading a file does, is held as an ERROR that says so.
+    keyed by job name; a job that starts again drops its entry, a file load
+    drops those of the file left, and a new connection drops Fetch All's. A
+    job Blender canceled, as loading a file does, is held as an ERROR that
+    says so.
+
+    A job belongs to the scene that was active when it started. Making another
+    scene active stops a capture (its outcome is an ERROR naming the scene
+    change, and the scene it ran on is back on its own frame); a bake goes on
+    and finishes on the scene it started on.
 
     ``abort_requested`` is true once the job is unwinding, whether an abort tool
     asked for it or the job hit an internal failure: the two deformation
@@ -832,7 +900,7 @@ def get_modal_job_status():
     much of a solve has been fetched back into Blender and whether an export
     would be accepted, and get_remote_status reports the run on the server.
     """
-    from ...ui.dynamics.job_outcomes import last_outcomes
+    from ...ui.dynamics.job_outcomes import outcomes_on
 
     jobs = [
         _bake_job_state(),
@@ -845,7 +913,7 @@ def get_modal_job_status():
         "jobs": jobs,
         "running_jobs": running,
         "any_running": bool(running),
-        "last_outcomes": dict(last_outcomes),
+        "last_outcomes": outcomes_on(com.session_id),
     }
 
 
@@ -876,8 +944,8 @@ def get_cache_status():
     migrate_pc2_cache would make when every such object points into one
     data/<old>/ folder named after the file's previous name, or null.
     `stale_caches` names the objects that carry a ContactSolverCache
-    modifier but belong to no group, which is what duplicating a simulated
-    object leaves; remove_stale_caches takes those modifiers off.
+    modifier but belong to no group of any scene, which is what duplicating
+    a simulated object leaves; remove_stale_caches takes those modifiers off.
     """
     from ...core.pc2 import find_orphan_solver_caches
     from ...ui.solver import _find_missing_pc2_paths
@@ -886,13 +954,14 @@ def get_cache_status():
     return {
         "missing_pc2_paths": list(_find_missing_pc2_paths(context)),
         "migration": _pc2_migration(context),
-        "stale_caches": [obj.name for obj in find_orphan_solver_caches(context.scene)],
+        "stale_caches": [obj.name for obj in find_orphan_solver_caches()],
     }
 
 
 @mcp_handler
 def remove_stale_caches():
-    """Remove the ContactSolverCache modifiers left on objects in no group.
+    """Remove the ContactSolverCache modifiers left on objects in no group of
+    any scene.
 
     Duplicating a simulated object copies its cache modifier onto a copy
     that belongs to no group, so the copy plays back a cache nothing
@@ -904,12 +973,11 @@ def remove_stale_caches():
     """
     from ...core.pc2 import find_orphan_solver_caches
 
-    scene = bpy.context.scene
-    before = [obj.name for obj in find_orphan_solver_caches(scene)]
+    before = [obj.name for obj in find_orphan_solver_caches()]
     if not before:
         return {"message": "No stale caches to remove", "removed": []}
     bpy.ops.solver.remove_stale_caches()
-    left = {obj.name for obj in find_orphan_solver_caches(scene)}
+    left = {obj.name for obj in find_orphan_solver_caches()}
     removed = [name for name in before if name not in left]
     if left:
         raise MCPError(

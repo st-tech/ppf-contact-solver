@@ -34,6 +34,9 @@ def _init_collider(state, collider_type, name_prefix):
     item.collider_type = collider_type
     existing = [c.name for c in state.invisible_colliders if c.collider_type == collider_type]
     item.name = generate_unique_name(name_prefix, existing)
+    # A collider is previewed from the moment it is added, as the panel's Add
+    # shows it.
+    item.show_preview = True
     kf = item.keyframes.add()
     kf.frame = 1
     state.invisible_colliders_index = len(state.invisible_colliders) - 1

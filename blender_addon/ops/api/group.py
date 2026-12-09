@@ -479,7 +479,8 @@ class _Group:
             ValueError: If the object is not assigned to this group, a
                 keyframe already exists at the requested frame, ``frame`` is
                 below 1, ``speed`` is negative (``direction`` carries the
-                sign), or ``angular_axis`` names no axis.
+                sign), ``angular_axis`` names no axis, or a non-zero
+                ``angular_speed`` comes with ``enable_angular=False``.
 
         Example::
 
@@ -501,7 +502,12 @@ class _Group:
             speed=speed,
             angular_axis=angular_axis,
             angular_speed=angular_speed,
-            angular_axis_custom=list(angular_axis_custom),
+            # Read only under CUSTOM, and the tool refuses it elsewhere.
+            # The identifier is matched in any case, as the tool resolves it.
+            angular_axis_custom=(
+                list(angular_axis_custom)
+                if str(angular_axis).upper() == "CUSTOM" else None
+            ),
             enable_translational=enable_translational,
             enable_angular=enable_angular,
         )
@@ -597,7 +603,8 @@ class _Group:
                 and no ``indices`` were supplied, a Hair Curves object has
                 no attribute of that name and the name is not ``"Roots"``,
                 ``indices`` is passed for a mesh, or ``weights`` is passed
-                for anything but a Hair Curves object with ``indices``.
+                for anything but a Hair Curves object with ``indices``. An entry
+                of ``indices`` past the last point is refused too.
 
         Example::
 
@@ -650,8 +657,8 @@ class _Group:
                 from ...core.hair_curves import store_pin_indices
                 store_pin_indices(obj, vertex_group_name, indices, weights)
             else:
-                import json
-                obj[f"_pin_{vertex_group_name}"] = json.dumps(list(indices))
+                from ...core.curve_rod import store_pin_indices as store_curve_pin
+                store_curve_pin(obj, vertex_group_name, indices)
 
         # Validation + locking + raw mutation all go through
         # core.mutation so scripts and MCP clients share one gate.

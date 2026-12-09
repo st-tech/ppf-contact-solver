@@ -11,9 +11,9 @@
 # lock_rotation_prohibit_axis. The MODE carries the enable bit, not the axis,
 # so an axis of exactly zero is a legal stored value and says nothing about
 # whether the lock is on. That is the property this scenario is written
-# around: an axis that a per-axis lock would read has to be non-zero, and the
-# same axis under a disabled lock, or under the all-axes mode that reads no
-# axis at all, has to be accepted.
+# around: an axis that a per-axis lock would read has to be non-zero, while a
+# stored zero axis under the all-axes mode, which reads no axis at all, has to
+# be accepted.
 #
 # The refusal is decided on the state the call RESULTS in rather than on its
 # arguments, since the enable bit, the mode and the axis can each come from
@@ -44,10 +44,10 @@
 #      mode that would make the axis unnecessary.
 #   F. ``refused_call_applies_nothing`` -- the refusal in E also drops the
 #      second, valid field that call carried, so a refused call is atomic.
-#   G. ``zero_axis_accepted_while_disabled`` -- the same zero axis is stored
-#      without complaint once the lock is disabled.
-#   H. ``zero_axis_accepted_under_all_mode`` -- and while the lock is still
-#      ENABLED, provided the all-axes mode is on, which reads no axis.
+#   G. ``hidden_axis_refused_while_disabled`` -- a call that leaves a lock off
+#      takes none of its fields, which the panel hides, and writes nothing.
+#   H. ``zero_axis_accepted_under_all_mode`` -- a stored zero axis is accepted
+#      on an enabled lock under the all-axes mode, which reads no axis.
 #   I. ``reenable_over_zero_axis_is_refused`` -- enabling a per-axis lock
 #      whose stored axis is zero is refused by the same message, which is
 #      what makes the check one on the resulting state.
@@ -242,18 +242,18 @@ try:
 
     # ----- C. a call naming one field moves one field -------------
     expected_c = dict(expected_b)
-    expected_c["lock_rotation_prohibit_axis"] = True
-    set_c, _ = locks_call(6, lock_rotation_prohibit_axis=True)
+    expected_c["lock_translation_axis"] = [0.0, 1.0, 0.0]
+    set_c, _ = locks_call(6, lock_translation_axis=[0.0, 1.0, 0.0])
     stored_c = rna_locks()
     untouched_c = {
         k: v
         for k, v in stored_c.items()
-        if k != "lock_rotation_prohibit_axis"
+        if k != "lock_translation_axis"
     }
     mcp_check(
         result, "C_partial_call_leaves_others_unchanged",
         set_c.get("status") == "success"
-        and set_c.get("updates") == {"lock_rotation_prohibit_axis": True}
+        and set_c.get("updates") == {"lock_translation_axis": [0.0, 1.0, 0.0]}
         and stored_c == expected_c,
         {
             "set_status": set_c.get("status"),
@@ -282,7 +282,7 @@ try:
         and set_d.get("locks") == expected_d
         and stored_d == expected_d
         and stored_d["lock_translation_enable"] is True
-        and stored_d["lock_translation_axis"] == [0.0, 0.0, 1.0],
+        and stored_d["lock_translation_axis"] == [0.0, 1.0, 0.0],
         {
             "set_status": set_d.get("status"),
             "set_updates": set_d.get("updates"),
@@ -328,41 +328,48 @@ try:
         },
     )
 
-    # ----- G. the same zero axis under a disabled lock ------------
-    expected_g = dict(expected_d)
-    expected_g["lock_translation_enable"] = False
-    expected_g["lock_translation_axis"] = [0.0, 0.0, 0.0]
-    set_g, _ = locks_call(
+    # ----- G. a field of a lock that is off is not on the panel ----
+    set_g, raw_g = locks_call(
         9,
         lock_translation_enable=False,
         lock_translation_axis=[0.0, 0.0, 0.0],
     )
+    stored_refused = rna_locks()
+    off_g, _ = locks_call(14, lock_translation_enable=False)
+    expected_g = dict(expected_d)
+    expected_g["lock_translation_enable"] = False
     stored_g = rna_locks()
     mcp_check(
-        result, "G_zero_axis_accepted_while_disabled",
-        set_g.get("status") == "success"
-        and set_g.get("locks") == expected_g
+        result, "G_hidden_axis_refused_while_disabled",
+        set_g.get("status") == "error"
+        and raw_g.get("isError") is True
+        and "lock_translation_axis" in (set_g.get("message") or "")
+        and stored_refused == expected_d
+        and off_g.get("status") == "success"
         and stored_g == expected_g,
         {
             "set_status": set_g.get("status"),
             "set_message": set_g.get("message"),
-            "set_updates": set_g.get("updates"),
             "stored": stored_g,
             "expected": expected_g,
         },
     )
 
-    # ----- H. and under the all-axes mode, still enabled ----------
+    # ----- H. a zero axis under the all-axes mode, still enabled --
+    # The panel can leave a zero axis behind (typed while the lock was on),
+    # so store both through the property.
+    held = next(
+        a for a in groups.get_active_group_by_uuid(
+            bpy.context.scene, group_uuid).assigned_objects
+        if a.name == OBJ_NAME
+    )
+    held.lock_translation_axis = (0.0, 0.0, 0.0)
+    held.lock_rotation_axis = (0.0, 0.0, 0.0)
     expected_h = dict(expected_g)
+    expected_h["lock_translation_axis"] = [0.0, 0.0, 0.0]
+    expected_h["lock_rotation_enable"] = True
     expected_h["lock_rotation_all"] = True
     expected_h["lock_rotation_axis"] = [0.0, 0.0, 0.0]
-    # The panel greys the axis out under the all-axes mode, so the zero axis
-    # is stored while the lock is off and the mode is turned on over it.
-    locks_call(
-        10,
-        lock_rotation_enable=False,
-        lock_rotation_axis=[0.0, 0.0, 0.0],
-    )
     set_h, _ = locks_call(
         12,
         lock_rotation_enable=True,

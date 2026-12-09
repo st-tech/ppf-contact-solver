@@ -322,7 +322,7 @@ try:
               is_offline(offline_before)
               and no_module.get("status") == "error"
               and "paramiko" in no_module.get("message", "")
-              and "ssh.install_paramiko" in no_module.get("message", "")
+              and "install_paramiko" in no_module.get("message", "")
               and "context is incorrect" not in no_module.get("message", "")
               and bad_path.get("status") == "error"
               and "'\\t'" in bad_path.get("message", "")

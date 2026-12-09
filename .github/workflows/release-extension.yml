@@ -36,12 +36,14 @@ on:
         value: ${{ jobs.release-extension.outputs.ARTIFACT }}
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   release-extension:
     name: Build and Release Blender Extension
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     outputs:
       TAG: ${{ steps.vt.outputs.TAG }}
       VERSION: ${{ steps.vt.outputs.VERSION }}
@@ -60,7 +62,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           fetch-depth: 0
 
@@ -97,7 +99,7 @@ jobs:
 
       - name: Cache Blender
         id: blender-cache
-        uses: actions/cache@v5
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: blender
           key: blender-${{ env.BLENDER_VERSION }}-linux-x64
@@ -196,7 +198,7 @@ jobs:
 
       - name: Upload dry-run artifact
         if: ${{ inputs.dry_run }}
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: ${{ steps.vt.outputs.ARTIFACT }}
           path: ${{ env.PACKAGES }}/

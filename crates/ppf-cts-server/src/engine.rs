@@ -455,7 +455,21 @@ impl ServerEngine {
         if guard.deleting.iter().any(|r| r == root) {
             return Err(LandRefused::Deleting);
         }
-        commit().map_err(LandRefused::Commit)?;
+        if let Err(e) = commit() {
+            // A commit that failed part way has removed the build marker
+            // before a rename failed, and some files may have landed. The
+            // project is then not built, whatever the state still says: a
+            // Start would run the old build over a mixed payload.
+            if guard.state.build == Build::Built
+                && guard.state.root == root
+                && !ppf_cts_disk::exists(crate::executor::build_marker(std::path::Path::new(root)))
+            {
+                let mut unbuilt = guard.state.clone();
+                unbuilt.build = Build::None;
+                guard.replace(unbuilt);
+            }
+            return Err(LandRefused::Commit(e));
+        }
         let new = ppf_cts_core::transitions::upload_context(guard.state.clone(), name, root);
         guard.replace(new);
         Ok(guard.apply(landed))
@@ -573,6 +587,11 @@ impl ServerEngine {
         let state = &self.inner.state.read().state;
         matches!(state.solver, Solver::Running | Solver::Saving)
             || state.build == Build::Building
+    }
+
+    /// Whether the folder of the project at `root` is still being removed.
+    pub fn is_deleting(&self, root: &str) -> bool {
+        self.inner.state.read().deleting.iter().any(|r| r == root)
     }
 
     // --- Cancellation token plumbing --------------------------------
@@ -714,6 +733,39 @@ mod tests {
             h.is_cancelled(),
             "cancel latched before install must apply to the new handle"
         );
+    }
+
+    #[test]
+    fn a_commit_that_failed_after_the_marker_went_leaves_the_project_unbuilt() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_str().unwrap().to_string();
+        let built = |engine: &ServerEngine| {
+            let mut s = select_project("p", &root);
+            if let Event::ProjectSelected { has_data, has_app, .. } = &mut s {
+                *has_data = true;
+                *has_app = true;
+            }
+            engine.dispatch(s);
+            assert_eq!(engine.state().build, Build::Built);
+        };
+        let failure = || Err(std::io::Error::other("rename failed"));
+
+        // The marker is still there: nothing was put in place, so the
+        // build stands.
+        let engine = ServerEngine::new(EngineConfig::default());
+        built(&engine);
+        let marker = crate::executor::build_marker(dir.path());
+        ppf_cts_disk::create_dir_all(marker.parent().unwrap()).unwrap();
+        ppf_cts_disk::write(&marker, "").unwrap();
+        let refused = engine.land_upload("p", &root, Event::upload_landed("u1"), failure);
+        assert!(matches!(refused, Err(LandRefused::Commit(_))), "{refused:?}");
+        assert_eq!(engine.state().build, Build::Built);
+
+        // The marker is gone: the commit got as far as removing it.
+        ppf_cts_disk::remove_file(&marker).unwrap();
+        let refused = engine.land_upload("p", &root, Event::upload_landed("u2"), failure);
+        assert!(matches!(refused, Err(LandRefused::Commit(_))), "{refused:?}");
+        assert_eq!(engine.state().build, Build::None);
     }
 
     #[test]

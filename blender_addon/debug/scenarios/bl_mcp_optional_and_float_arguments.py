@@ -81,7 +81,7 @@ try:
     keyed = call(
         "add_velocity_keyframe", group_uuid=group_uuid,
         object_name=plane.name, frame=5, direction=[1.0, 0.0, 0.0],
-        speed=1.0, angular_speed=30.0, enable_angular="false",
+        speed=1.0, enable_angular="false",
     )
     group = next(g for g in groups_mod.iterate_active_object_groups(
         bpy.context.scene) if g.uuid == group_uuid)

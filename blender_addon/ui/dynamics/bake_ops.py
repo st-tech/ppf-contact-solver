@@ -3,6 +3,7 @@
 # Review: Ryoichi Ando (ryoichi.ando@zozo.com)
 # License: GPL-3.0-or-later
 import os
+import struct
 import time
 
 import bpy  # pyright: ignore
@@ -13,9 +14,15 @@ from bpy.app.translations import pgettext_iface as iface_  # pyright: ignore
 
 from ...core.client import communicator as com
 from ...core.derived import is_server_busy_from_response as is_running
+from ...core.curve_rod import get_curve_cv_count
 from ...core.linked_data import linked_data_refusal
 from ...core.pc2 import (
+    FRAME_VERTEX_SIZE,
     MODIFIER_NAME,
+    PC2_FRAMECOUNT_OFFSET,
+    PC2_HEADER,
+    PC2_HEADER_SIZE,
+    PC2_NVERTS_OFFSET,
     _curve_cache,
     cleanup_mesh_cache,
     get_pc2_path,
@@ -26,7 +33,6 @@ from ...core.pc2 import (
     read_pc2_frame,
     read_pc2_frame_count,
     read_pc2_n_verts,
-    strip_modifiers_above_cache,
 )
 from ...core.utils import (
     _get_fcurves,
@@ -36,6 +42,7 @@ from ...core.utils import (
 )
 from ...models.collection_utils import safe_update_index
 from ..state import iterate_active_object_groups
+from . import job_scene
 from .job_outcomes import (
     BAKE,
     clear_outcome,
@@ -59,12 +66,16 @@ from ...core.availability import refuse_when_unavailable
 _bake_job: dict = {
     "active": False,
     "aborted": False,
+    "undone": False,       # the abort was an undo's, not the user's
     "kind": "",            # "single" (per-object) or "all"
     "objects": [],         # list of per-object entry dicts
     "object_cursor": 0,    # index into objects of the in-flight entry
     "total_frames_processed": 0,
     "total_frames": 0,
     "status": "",
+    "cleanup_failures": [],  # "name: error" of entries finalize could not clean
+    "error": "",           # why the job stopped itself, when it did
+    "scene_uid": 0,        # session_uid of the scene the bake started on
 }
 
 
@@ -72,12 +83,16 @@ def _reset_job() -> None:
     _bake_job.update({
         "active": False,
         "aborted": False,
+        "undone": False,
         "kind": "",
         "objects": [],
         "object_cursor": 0,
         "total_frames_processed": 0,
         "total_frames": 0,
         "status": "",
+        "cleanup_failures": [],
+        "error": "",
+        "scene_uid": 0,
     })
 
 
@@ -336,6 +351,59 @@ def _force_bezier_free(obj) -> None:
 
 
 # ---------------------------------------------------------------------------
+# A solve that cannot be baked or exported
+# ---------------------------------------------------------------------------
+
+
+def cache_misfit(obj, path: str) -> str:
+    """Why the solver cache at *path* cannot be read onto *obj*, or "".
+
+    Every bake ends by deleting the cache and taking the object out of its
+    group, so a solve that cannot be read onto the object is refused before
+    anything changes. An export samples what Blender plays, which for such a
+    cache is the unsimulated object, so it is refused too. A cache file that
+    is not there, or records no frame, holds nothing to lose.
+    """
+    if not os.path.exists(path):
+        return ""
+    try:
+        with open(path, "rb") as f:
+            header = f.read(PC2_HEADER_SIZE)
+        size = os.path.getsize(path)
+    except OSError as exc:
+        return iface_("its cache file cannot be read: {error}").format(error=exc)
+    if len(header) < PC2_HEADER_SIZE or not header.startswith(PC2_HEADER):
+        return iface_("its cache file is not a PC2 file")
+    n_points = struct.unpack_from("<i", header, PC2_NVERTS_OFFSET)[0]
+    n_frames = struct.unpack_from("<i", header, PC2_FRAMECOUNT_OFFSET)[0]
+    if n_frames == 0:
+        return ""
+    count = (get_curve_cv_count(obj) if obj.type == "CURVE"
+             else len(obj.data.vertices))
+    if n_points != count:
+        return iface_(
+            "its cache holds {cached} points and the object has {count}"
+        ).format(cached=n_points, count=count)
+    if size < PC2_HEADER_SIZE + n_frames * n_points * FRAME_VERTEX_SIZE:
+        return iface_("its cache file is cut short")
+    return ""
+
+
+def _cache_misfit(obj) -> str:
+    """:func:`cache_misfit` of the cache a bake of *obj* reads and deletes."""
+    return cache_misfit(obj, get_pc2_path(object_pc2_key(obj)))
+
+
+def _misfit_refusal(misfits: list) -> str:
+    """The refusal over ``(object name, why)`` pairs from :func:`cache_misfit`."""
+    return iface_(
+        "Cannot bake, and nothing was changed: {details}. Restore the object "
+        "or fetch the animation again, or use Clear Local Animation to discard "
+        "the solve."
+    ).format(details="; ".join(f"'{name}': {why}" for name, why in misfits))
+
+
+# ---------------------------------------------------------------------------
 # Queue builders
 # ---------------------------------------------------------------------------
 
@@ -353,10 +421,11 @@ def _make_entry(obj, group_index: int, assigned_uuid: str, assigned_name: str):
     """Build one bake-queue entry.
 
     Always returns an entry when the object is :func:`_is_bakeable` — a
-    stale modifier with no readable PC2 still needs finalize to strip it.
-    When the cache is unreadable or the vertex count doesn't match, the
-    entry is queued with ``n_frames == 0`` so ``_tick_job`` skips
-    keyframing and ``_finalize_job`` just cleans up the modifier + file.
+    stale modifier with no PC2 file still needs finalize to strip it. With no
+    file, or one that records no frame, the entry has ``n_frames == 0`` so
+    ``_tick_job`` skips keyframing and ``_finalize_job`` just cleans up the
+    modifier + file. A cache that cannot be read onto the object is recorded
+    in ``misfit``, over which the bake is refused.
     """
     from ...core.uuid_registry import get_or_create_object_uuid
 
@@ -379,8 +448,10 @@ def _make_entry(obj, group_index: int, assigned_uuid: str, assigned_name: str):
         "start_frame": _resolve_bake_start_frame(),
     }
 
-    pc2_exists = os.path.exists(path)
-    pc2_n_frames = read_pc2_frame_count(path) if pc2_exists else 0
+    entry["misfit"] = _cache_misfit(obj)
+    pc2_n_frames = 0
+    if not entry["misfit"] and os.path.exists(path):
+        pc2_n_frames = read_pc2_frame_count(path)
 
     if obj.type == "MESH":
         sk_block = obj.data.shape_keys
@@ -391,10 +462,8 @@ def _make_entry(obj, group_index: int, assigned_uuid: str, assigned_name: str):
         entry["added_sk_names"] = []
         entry["sk_prefix"] = "ContactSolverBake"
         if pc2_n_frames > 0:
-            n_verts = read_pc2_n_verts(path)
-            if len(obj.data.vertices) == n_verts:
-                entry["n_verts"] = n_verts
-                entry["n_frames"] = pc2_n_frames
+            entry["n_verts"] = read_pc2_n_verts(path)
+            entry["n_frames"] = pc2_n_frames
     else:
         entry["pre_fcurves"] = _snapshot_fcurves(obj)
         entry["handle_snapshot"] = _snapshot_bezier_handles(obj)
@@ -460,14 +529,15 @@ def _single_frame_pose(context, obj) -> tuple:
 
     Before the Starting Frame the cache is keyed off and the object shows its
     own animation, which is evaluated, as is an object whose cache file holds
-    nothing to read.
+    nothing to read. The caller has refused a cache that does not fit the
+    object (:func:`_cache_misfit`).
     """
     scene = context.scene
     mod = obj.modifiers.get(MODIFIER_NAME)
     path = get_pc2_path(object_pc2_key(obj))
     n_verts = len(obj.data.vertices)
     n_frames = read_pc2_frame_count(path) if os.path.exists(path) else 0
-    solved = n_frames > 0 and read_pc2_n_verts(path) == n_verts
+    solved = n_frames > 0
     lead_in = False
     if solved:
         keys = obj.data.shape_keys
@@ -627,6 +697,7 @@ def _start_job(queue: list, kind: str) -> tuple[bool, str]:
         "total_frames_processed": 0,
         "total_frames": sum(e["n_frames"] for e in queue),
         "status": "Baking...",
+        "scene_uid": bpy.context.scene.session_uid,
     })
     return True, ""
 
@@ -719,12 +790,49 @@ def _process_one_frame(entry) -> bool:
     return True
 
 
+def left_group_refusal(entries: list) -> str:
+    """Why the running bake must stop because an object it bakes has left its
+    group, or "".
+
+    The panel and the MCP tools stay live while a bake runs. Finalize takes
+    each baked object out of the group slot it was queued from and deletes its
+    solver cache, so an object moved to another group, or whose group was
+    deleted, switched off or replaced in the slot, would be baked and stripped
+    from a group the bake never read it from. The job ends with this reason
+    and undoes what it wrote.
+    """
+    from ...models.groups import get_addon_data
+
+    # The groups of the scene the bake started on, not the active one.
+    scene = job_scene.scene_with_uid(_bake_job["scene_uid"])
+    if scene is None:
+        return ""
+    addon_data = get_addon_data(scene)
+    for entry in entries:
+        group = getattr(addon_data, f"object_group_{entry['group_index']}", None)
+        if (
+            not group
+            or not group.active
+            or not any(a.uuid == entry["assigned_uuid"] for a in group.assigned_objects)
+        ):
+            return iface_(
+                "'{name}' is no longer in the group it was queued from, so "
+                "the bake was stopped and the animation caches are kept."
+            ).format(name=entry["obj_name"])
+    return ""
+
+
 def _tick_job(*, budget_ms: int = 40) -> bool:
     """Run work until the per-tick budget expires. Returns ``True`` if
     more frames remain after the tick, ``False`` when keyframing is
     complete (or aborted)."""
     deadline = time.perf_counter() + budget_ms / 1000.0
     objects = _bake_job["objects"]
+    refusal = left_group_refusal(objects)
+    if refusal:
+        _bake_job["error"] = refusal
+        _bake_job["aborted"] = True
+        return False
     while time.perf_counter() < deadline:
         if _bake_job["aborted"]:
             return False
@@ -750,20 +858,22 @@ def _tick_job(*, budget_ms: int = 40) -> bool:
 def _finalize_job(context) -> tuple[int, int]:
     """After all keyframes are in, drop PC2 + ContactSolverCache modifier
     and remove baked objects from their groups. Returns
-    ``(objects_baked, total_frames_baked)``."""
+    ``(objects_baked, total_frames_baked)``. An object whose cleanup raises
+    stays in its group and is listed in the job's ``cleanup_failures``."""
     from ...core.uuid_registry import get_object_by_uuid
     from ...models.groups import get_addon_data
 
     baked_frames = _bake_job["total_frames_processed"]
     objects_baked = 0
     uuids_per_group: dict[int, set] = {}
+    failures = _bake_job["cleanup_failures"] = []
     for entry in _bake_job["objects"]:
         obj = get_object_by_uuid(entry["obj_uuid"])
         if obj is None:
             continue
         # Always drop the ContactSolverCache modifier + PC2 file for every
         # queued entry, even if frames_done is 0 (a stale modifier with no
-        # readable PC2 file can otherwise survive the bake). cleanup is
+        # PC2 file can otherwise survive the bake). cleanup is
         # idempotent — safe if nothing is there.
         try:
             # Strip Case-3 upstream deformers (Armature, Lattice, ...)
@@ -772,18 +882,18 @@ def _finalize_job(context) -> tuple[int, int]:
             # the local-space baked shape keys at playback. No-op when
             # ContactSolverCache is at index 0, which covers dynamics,
             # Case 1 (fcurves), and Case 2 (UI ops).
-            if entry["obj_type"] == "MESH":
-                strip_modifiers_above_cache(obj)
             cleanup_mesh_cache(
                 obj,
                 keep_baked_pose=(entry["obj_type"] == "CURVE"),
+                strip_above=(entry["obj_type"] == "MESH"),
             )
             reset_object_display(obj)
             if entry["obj_type"] == "CURVE":
                 if obj.data.animation_data and obj.data.animation_data.action:
                     set_linear_interpolation(obj.data.animation_data.action)
-        except Exception:
-            pass
+        except Exception as exc:  # noqa: BLE001 - the modal reports it
+            failures.append(f"{entry['obj_name']}: {exc}")
+            continue
         # Always remove from the group — Bake Animation is the terminal
         # group step. Colliders and fcurve-driven statics that had nothing
         # to keyframe still get evicted so groups are empty afterwards.
@@ -791,7 +901,13 @@ def _finalize_job(context) -> tuple[int, int]:
             objects_baked += 1
         uuids_per_group.setdefault(entry["group_index"], set()).add(entry["assigned_uuid"])
 
-    addon_data = get_addon_data(context.scene)
+    # The groups of the scene the bake started on, which is not the active
+    # one if the window was given another scene meanwhile. Deleted with it,
+    # they hold nothing to remove from.
+    scene = job_scene.scene_with_uid(_bake_job["scene_uid"])
+    if scene is None:
+        return objects_baked, baked_frames
+    addon_data = get_addon_data(scene)
     for gi, uuids in uuids_per_group.items():
         prop_name = f"object_group_{gi}"
         group = getattr(addon_data, prop_name, None)
@@ -951,6 +1067,10 @@ class _ModalBakeBase:
                 if not _is_bakeable(get_object_by_uuid(entry["obj_uuid"])):
                     self.report({"WARNING"}, iface_("No animation data on '{name}'").format(name=entry["obj_name"]))
                     return {"CANCELLED"}
+        misfits = [(e["obj_name"], e["misfit"]) for e in queue if e["misfit"]]
+        if misfits:
+            self.report({"ERROR"}, _misfit_refusal(misfits))
+            return {"CANCELLED"}
         # Before anything is baked: an entry with frames writes into the
         # object's data, and finishing it deletes the solve cache.
         from ...core.uuid_registry import get_object_by_uuid
@@ -984,12 +1104,15 @@ class _ModalBakeBase:
             return {"PASS_THROUGH"}
         if _bake_job["aborted"]:
             undone = _bake_job.get("undone", False)
+            error = _bake_job.get("error", "")
             _abort_job()
             self._teardown(context)
             redraw_all_areas(context)
             if undone:
                 report_outcome(self, BAKE, "ERROR", iface_(
                     "Bake stopped by undo; the animation caches are kept"))
+            elif error:
+                report_outcome(self, BAKE, "ERROR", error)
             else:
                 report_outcome(self, BAKE, "INFO", iface_("Bake aborted"))
             return {"CANCELLED"}
@@ -1008,16 +1131,21 @@ class _ModalBakeBase:
         redraw_all_areas(context)
         if not more and not _bake_job["aborted"]:
             n_objs, n_frames = _finalize_job(context)
+            failures = list(_bake_job["cleanup_failures"])
             self._teardown(context)
             from .overlay import apply_object_overlays
             apply_object_overlays()
             redraw_all_areas(context)
+            message = iface_(
+                "Baked {frame_count} frame(s) for {object_count} object(s)"
+            ).format(frame_count=n_frames, object_count=n_objs)
+            if failures:
+                message += ". " + iface_(
+                    "The solver cache could not be cleaned up, and these "
+                    "objects stay in their groups: {failures}"
+                ).format(failures="; ".join(failures))
             report_outcome(
-                self, BAKE, "INFO",
-                iface_("Baked {frame_count} frame(s) for {object_count} object(s)").format(
-                    frame_count=n_frames, object_count=n_objs
-                ),
-            )
+                self, BAKE, "ERROR" if failures else "INFO", message)
             hair_left = getattr(self, "_hair_left", [])
             if hair_left:
                 last_outcomes[BAKE]["unbaked_hair_curves"] = list(hair_left)
@@ -1158,6 +1286,11 @@ class OBJECT_OT_BakeSingleFrame(Operator):
             self.report({"WARNING"}, iface_("No animation data on '{name}'").format(name=obj_name))
             return {"CANCELLED"}
 
+        misfit = _cache_misfit(obj)
+        if misfit:
+            self.report({"ERROR"}, _misfit_refusal([(obj_name, misfit)]))
+            return {"CANCELLED"}
+
         linked = linked_data_refusal([obj])
         if linked:
             self.report({"ERROR"}, linked)
@@ -1165,28 +1298,40 @@ class OBJECT_OT_BakeSingleFrame(Operator):
 
         data = obj.data
 
+        # Capture the pose FIRST, while the cache is there.
         if obj.type == "CURVE":
             eval_obj = obj.evaluated_get(context.evaluated_depsgraph_get())
-            snapshot = _capture_curve_pose(eval_obj.data)
-            cleanup_mesh_cache(obj, keep_baked_pose=True)
-            scene.frame_set(_resolve_bake_start_frame())
-            _apply_curve_pose(data, snapshot)
+            pose = _capture_curve_pose(eval_obj.data)
         else:
-            # Capture the pose FIRST, while the cache is there. Then strip
-            # the Case-3 upstream deformers so they don't re-deform the
-            # captured positions once we drop MESH_CACHE.
-            positions, refusal = _single_frame_pose(context, obj)
+            pose, refusal = _single_frame_pose(context, obj)
             if refusal:
                 self.report({"ERROR"}, refusal)
                 return {"CANCELLED"}
-            strip_modifiers_above_cache(obj)
-            cleanup_mesh_cache(obj)
-            scene.frame_set(_resolve_bake_start_frame())
-            _write_pose(obj, positions)
+        # The Case-3 upstream deformers of a mesh go with the cache, so they
+        # don't re-deform the captured positions.
+        try:
+            cleanup_mesh_cache(
+                obj, keep_baked_pose=(obj.type == "CURVE"),
+                strip_above=(obj.type == "MESH"),
+            )
+        except OSError as exc:
+            self.report({"ERROR"}, iface_(
+                "Nothing was baked: the solver cache of '{name}' could not be "
+                "deleted: {error}"
+            ).format(name=obj_name, error=exc))
+            return {"CANCELLED"}
+        scene.frame_set(_resolve_bake_start_frame())
+        if obj.type == "CURVE":
+            _apply_curve_pose(data, pose)
+        else:
+            _write_pose(obj, pose)
 
         reset_object_display(obj)
+        # Read before the row goes: ``assigned`` then names the row that
+        # moved into its place, another object's.
+        object_uuid = assigned.uuid
         group.assigned_objects.remove(index)
-        cleanup_group_references_for_object(group, assigned.uuid)
+        cleanup_group_references_for_object(group, object_uuid)
         group.assigned_objects_index = safe_update_index(index, len(group.assigned_objects))
 
         apply_object_overlays()
@@ -1306,6 +1451,10 @@ class SOLVER_OT_BakeAllSingleFrame(Operator):
                     continue
                 if not _is_bakeable(obj):
                     continue
+                misfit = _cache_misfit(obj)
+                if misfit:
+                    self.report({"ERROR"}, _misfit_refusal([(assigned.name, misfit)]))
+                    return {"CANCELLED"}
                 if obj.type == "MESH":
                     positions, refusal = _single_frame_pose(context, obj)
                     if refusal:
@@ -1340,8 +1489,12 @@ class SOLVER_OT_BakeAllSingleFrame(Operator):
 
         # Tear down existing caches and apply the captured pose at frame 1.
         from ...core.uuid_registry import resolve_assigned as _resolve2
+        frame_before = (scene.frame_current, scene.frame_subframe)
         scene.frame_set(_resolve_bake_start_frame())
         count = 0
+        # An object whose cache file cannot be deleted keeps its solve and its
+        # place in its group; the others bake.
+        failures = []
         for group in iterate_active_object_groups(scene):
             i = len(group.assigned_objects) - 1
             while i >= 0:
@@ -1350,16 +1503,24 @@ class SOLVER_OT_BakeAllSingleFrame(Operator):
                 uid = assigned_item.uuid
                 if obj and uid and uid in captured:
                     cap_type, cap_data = captured[uid]
+                    try:
+                        cleanup_mesh_cache(
+                            obj, keep_baked_pose=(cap_type == "CURVE"),
+                            strip_above=(cap_type == "MESH"),
+                        )
+                    except OSError as exc:
+                        failures.append(f"{assigned_item.name}: {exc}")
+                        i -= 1
+                        continue
                     if cap_type == "MESH":
-                        strip_modifiers_above_cache(obj)
-                        cleanup_mesh_cache(obj)
                         _write_pose(obj, cap_data)
                     else:
-                        cleanup_mesh_cache(obj, keep_baked_pose=True)
                         _apply_curve_pose(obj.data, cap_data)
                     reset_object_display(obj)
                     group.assigned_objects.remove(i)
-                    cleanup_group_references_for_object(group, assigned_item.uuid)
+                    # ``uid``, not ``assigned_item``, which now names the row
+                    # that moved into the removed one's place.
+                    cleanup_group_references_for_object(group, uid)
                     count += 1
                 i -= 1
             group.assigned_objects_index = safe_update_index(
@@ -1367,7 +1528,20 @@ class SOLVER_OT_BakeAllSingleFrame(Operator):
             )
 
         apply_object_overlays()
-        self.report({"INFO"}, iface_("Baked single frame for {count} object(s)").format(count=count))
+        if failures and not count:
+            scene.frame_set(frame_before[0], subframe=frame_before[1])
+            self.report({"ERROR"}, iface_(
+                "Nothing was baked: no solver cache could be deleted: "
+                "{failures}"
+            ).format(failures="; ".join(failures)))
+            return {"CANCELLED"}
+        message = iface_("Baked single frame for {count} object(s)").format(count=count)
+        if failures:
+            message += ". " + iface_(
+                "The solver cache could not be cleaned up, and these "
+                "objects stay in their groups: {failures}"
+            ).format(failures="; ".join(failures))
+        self.report({"ERROR" if failures else "INFO"}, message)
         _report_hair_curves_left_on_cache(
             self, _hair_curves_left_on_cache(context),
         )

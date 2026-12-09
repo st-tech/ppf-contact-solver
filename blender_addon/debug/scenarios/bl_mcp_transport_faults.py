@@ -30,6 +30,15 @@
 #      never started and never runs; one already running says it may still be.
 #   J. a_client_that_reads_nothing_is_dropped: a response too large to buffer,
 #      to a client that does not read it, is given up after the write bound.
+#   K. a_refusal_reaches_a_client_still_sending: a body past the size limit,
+#      and a large one refused for its Origin, path or Accept, are answered
+#      with the refusal, not with a reset connection.
+#   L. headers_are_read_as_http_defines_them: space around a value is not part
+#      of it, and a repeated single-valued header is refused, running nothing.
+#   M. bytes_after_a_request_do_not_hide_a_disconnect: a 2026-07-28 client
+#      that sends more and then closes cancels its queued call.
+#   N. an_impossible_frame_count_is_invalid_params: a prompt given thousands
+#      of digits is refused as bad parameters, not as an internal error.
 #
 # Pure UI scenario: no server, no solver, no transfer.
 
@@ -48,6 +57,7 @@ PLATFORMS = ("linux", "win32")
 
 
 _DRIVER_BODY = r"""
+import http.client
 import struct
 import sys
 import traceback
@@ -255,6 +265,104 @@ try:
                   for text, queued in truncated.values())
               and "Created group" in whole,
               {"truncated": truncated, "whole": whole[-200:]})
+
+    # ----- K ---------------------------------------------------------
+    def sent_whole(path, extra, size):
+        client = http.client.HTTPConnection("127.0.0.1", port, timeout=10.0)
+        headers = {"Content-Type": "application/json", "Accept": "application/json"}
+        headers.update(extra)
+        try:
+            client.request("POST", path, b" " * size, headers)
+            response = client.getresponse()
+            return response.status, response.read().decode()[:200]
+        except OSError as exc:
+            return type(exc).__name__, ""
+        finally:
+            client.close()
+
+    refused = {
+        "limit": sent_whole("/mcp", {}, 11 * 1024 * 1024),
+        "origin": sent_whole("/mcp", {"Origin": "http://evil.example"}, 3_000_000),
+        "path": sent_whole("/nope", {}, 3_000_000),
+        "accept": sent_whole("/mcp", {"Accept": "text/html"}, 3_000_000),
+    }
+    mcp_check(result, "K_a_refusal_reaches_a_client_still_sending",
+              [refused[k][0] for k in ("limit", "origin", "path", "accept")]
+              == [400, 403, 404, 406]
+              and "too large" in refused["limit"][1], refused)
+
+    # ----- L ---------------------------------------------------------
+    body, headers = mcp_build("tools/call", {"name": "create_group", "arguments": {}}, 70)
+    payload70 = json.dumps(body)
+
+    def sent(lines):
+        return raw("POST /mcp HTTP/1.1\r\n" + "".join(
+            "%s: %s\r\n" % item for item in lines)
+            + "Content-Length: %d\r\n\r\n%s" % (len(payload70), payload70))
+
+    # JSON only: a call wrongly queued then ends the read by its timeout,
+    # where an event stream's keep-alives would hold it open.
+    headers["Accept"] = "application/json"
+    one = [("Host", "127.0.0.1")] + list(headers.items())
+    repeated = {
+        name: sent(one + [(name, value)])
+        for name, value in (("Mcp-Method", "tools/call"), ("Mcp-Name", "x"),
+                            ("Host", "localhost"))
+    }
+    repeated["Origin"] = sent(one + [("Origin", "http://localhost"),
+                                     ("Origin", "http://evil.example")])
+    ran_repeated = len(ts._mcp_task_queue)
+    ts._mcp_task_queue.clear()
+    box = {}
+    sender = threading.Thread(target=lambda: box.update(
+        text=sent([(name, " %s \t" % value) for name, value in one])))
+    sender.start()
+    deadline = time.time() + 10.0
+    while sender.is_alive() and time.time() < deadline:
+        ts.process_mcp_tasks()
+        time.sleep(0.01)
+    sender.join(5.0)
+    padded = box.get("text", "")
+    mcp_check(result, "L_headers_are_read_as_http_defines_them",
+              ran_repeated == 0 and "Created group" in padded
+              and "-32020" in repeated["Mcp-Method"] and "-32020" in repeated["Mcp-Name"]
+              and " 400 " in repeated["Host"] and " 403 " in repeated["Origin"],
+              {"repeated": {k: v[-200:] for k, v in repeated.items()},
+               "queued": ran_repeated, "padded": padded[-200:]})
+
+    # ----- M ---------------------------------------------------------
+    gone = socket.create_connection(("127.0.0.1", port), timeout=5.0)
+    gone.sendall(("POST /mcp HTTP/1.1\r\n" + "".join(
+        "%s: %s\r\n" % item for item in one)
+        + "Content-Length: %d\r\n\r\n%s" % (len(payload70), payload70)).encode())
+    deadline = time.time() + 10.0
+    while not ts._mcp_task_queue and time.time() < deadline:
+        time.sleep(0.01)
+    waiting = len(ts._mcp_task_queue)
+    gone.sendall(b"\r\n")
+    time.sleep(0.3)
+    still_waiting = len(ts._mcp_task_queue)
+    gone.close()
+    deadline = time.time() + 5.0
+    while ts._mcp_task_queue and time.time() < deadline:
+        time.sleep(0.01)
+    left = len(ts._mcp_task_queue)
+    ts._mcp_task_queue.clear()
+    mcp_check(result, "M_bytes_after_a_request_do_not_hide_a_disconnect",
+              (waiting, still_waiting, left) == (1, 1, 0),
+              {"waiting": waiting, "still_waiting": still_waiting, "left": left})
+
+    # ----- N ---------------------------------------------------------
+    long_count, _ = mcp_call(pkg, url, "prompts/get",
+                             {"name": "run_simulation",
+                              "arguments": {"frames": "9" * 5000}}, request_id=71)
+    fine, _ = mcp_call(pkg, url, "prompts/get",
+                       {"name": "run_simulation", "arguments": {"frames": "250"}},
+                       request_id=72)
+    mcp_check(result, "N_an_impossible_frame_count_is_invalid_params",
+              (long_count.get("error") or {}).get("code") == -32602
+              and "250 frames" in json.dumps(fine),
+              {"long": str(long_count)[:200], "fine": str(fine)[:200]})
 
     # ----- G ---------------------------------------------------------
     http = module("mcp.http_handler")

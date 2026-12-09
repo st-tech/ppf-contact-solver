@@ -22,6 +22,8 @@
 #   E. console_log_path_that_cannot_be_written_is_refused: a folder, a path
 #      under a file and a "//" path are refused and the setting is kept; a
 #      writable path and "" are accepted.
+#   F. second_pull_is_refused_by_name: while a pull runs, git_pull_local says
+#      so, not that Blender's context is incorrect.
 
 from __future__ import annotations
 
@@ -233,6 +235,20 @@ try:
         subprocess.Popen = real_popen
     cls = debug_ui.DEBUG_OT_GitPullLocal
     proc = cls._process
+    running = real_popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    cls._process = running
+    try:
+        second = tool("git_pull_local")
+    finally:
+        running.kill()
+        running.wait()
+        cls._process = proc
+    dh.record(
+        "F_a_second_pull_is_refused_by_name",
+        second.get("status") == "error"
+        and "still running" in second.get("message", ""),
+        {"second": second},
+    )
     deadline = time.time() + 20.0
     while proc is not None and proc.poll() is None and time.time() < deadline:
         time.sleep(0.05)

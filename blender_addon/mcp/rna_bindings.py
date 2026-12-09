@@ -136,6 +136,7 @@ TOOL_PROPERTY_BINDINGS: dict[str, tuple[str, dict[str, str | None]]] = {
     ),
     "rename_group": ("ObjectGroup", {}),
     "set_group_type": ("ObjectGroup", {"type": "object_type"}),
+    "list_material_presets": ("ObjectGroup", {}),
     "create_group": ("ObjectGroup", {"type": "object_type"}),
     "connect_ssh": (
         "SSHState", {"remote_path": "ssh_remote_path"},
@@ -561,14 +562,61 @@ def schema_facts(prop) -> dict:
     return facts
 
 
+# The limits of arguments no property carries, which the handler enforces
+# itself and the schema has to state: a list position or a picked item counts
+# from 0, a colour channel runs 0 to 1. {tool: {argument: {"minimum": ...}}}.
+# A limit here is only stated; ``bl_mcp_contract_audit`` sends each bound and
+# one step past it, so a handler that stops enforcing the one it states, or
+# a limit that changes in one place only, fails there.
+_INDEX = {"minimum": 0}
+ARGUMENT_BOUNDS: dict[str, dict[str, dict]] = {
+    "add_collider_keyframe": {"index": _INDEX},
+    "add_material_map_sample": {"index": _INDEX},
+    "list_collider_keyframes": {"index": _INDEX},
+    "move_pin_operation": {"index": _INDEX, "new_index": _INDEX},
+    "move_static_op": {"index": _INDEX, "new_index": _INDEX},
+    "remove_collider_keyframe": {"index": _INDEX},
+    "remove_collision_window": {"index": _INDEX},
+    "remove_invisible_collider": {"index": _INDEX},
+    "remove_material_map": {"index": _INDEX},
+    "remove_material_map_sample": {"index": _INDEX},
+    "remove_pin_operation": {"index": _INDEX},
+    "remove_static_op": {"index": _INDEX},
+    "set_collider_properties": {"index": _INDEX},
+    "set_collision_window": {"index": _INDEX},
+    "set_curve_material": {"spline_index": _INDEX},
+    "set_material_map": {"index": _INDEX},
+    "set_pin_operation": {"index": _INDEX},
+    "set_static_op": {"index": _INDEX},
+    "set_velocity_keyframe": {"index": _INDEX},
+    "set_viewport_preview": {
+        "operation_index": _INDEX, "static_op_index": _INDEX,
+        "collider_index": _INDEX,
+    },
+    "get_object_vertices": {"offset": _INDEX, "limit": _INDEX},
+    "capture_viewport_image": {"max_size": {"minimum": 4}},
+    "create_vertex_group": {"weight": {"minimum": 0.0, "maximum": 1.0}},
+    "set_pdrd_hinge": {"pca_axis": {"minimum": 0, "maximum": 2}},
+    "set_scene_parameters": {"schwarz_levels": {"minimum": 1, "maximum": 2}},
+    "set_solver_gpu": {"index": {"minimum": -1}},
+    "set_group_overlay_color": {
+        channel: {"minimum": 0.0, "maximum": 1.0} for channel in "rgba"
+    },
+}
+
+
 def enrich_tool_schema(schema: dict, func) -> dict:
     """*schema* with the limits of every bound argument's property stated."""
     bound = tool_bindings(schema["name"], func)
-    if not bound:
+    stated = ARGUMENT_BOUNDS.get(schema["name"], {})
+    if not bound and not stated:
         return schema
     enriched = dict(schema)
     input_schema = dict(enriched["inputSchema"])
     properties = dict(input_schema.get("properties", {}))
+    for name, facts in stated.items():
+        if name in properties and name not in bound:
+            properties[name] = {**properties[name], **facts}
     for name, prop in bound.items():
         if name not in properties:
             continue

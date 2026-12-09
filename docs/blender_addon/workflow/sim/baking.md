@@ -321,7 +321,9 @@ bpy.ops.solver.bake_abort()
 For LLM and MCP-driven flows, the same actions are the
 `bake_all_animation`, `bake_all_single_frame`, `bake_group_animation` and
 `bake_group_single_frame` handlers, and `abort_bake` stops a running bake
-(see [MCP Server](../../integrations/mcp.md)). An MCP tool carries the
+(see [MCP Server](../../integrations/mcp.md)). The two animation bakes
+return once the bake has started; `get_modal_job_status` reports it until it
+ends. An MCP tool carries the
 bare handler-function name. The `scene.` and `group.` prefixes are only
 the handler module files and are not part of the name a client calls.
 

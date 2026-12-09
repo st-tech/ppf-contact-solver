@@ -11,6 +11,7 @@ from typing import Optional
 import bpy  # pyright: ignore
 
 from ..decorators import MCPError, mcp_handler
+from ._helpers import refuse_unshown as _refuse_unshown
 from ...models.groups import get_addon_data
 
 
@@ -268,7 +269,7 @@ def set_force_field_settings(
             given as well replaces the template in the new Text
         visualize: Draw the field as arrows in the viewport
         preview_resolution: Arrows drawn along X, Y and Z (drawing only), at
-            the timeline's current frame
+            the timeline's current frame. Refused while visualize is off
     """
     state = get_addon_data(bpy.context.scene).state
 
@@ -284,6 +285,19 @@ def set_force_field_settings(
         len(preview_resolution) != 3 or any(int(v) < 2 for v in preview_resolution)
     ):
         raise MCPError("preview_resolution takes three counts, each at least 2")
+    shown = state.force_field_visualize if visualize is None else visualize
+    # get_force_field_settings reports the resolution while it is not drawn, so
+    # writing the report back names it; the value it holds is not a change.
+    if (
+        preview_resolution is not None
+        and not shown
+        and [int(v) for v in preview_resolution]
+        != list(state.force_field_preview_resolution)
+    ):
+        _refuse_unshown(
+            ["preview_resolution"], "while visualize is on",
+            "pass visualize true, which the same call may",
+        )
     if new_script and script_text is not None:
         raise MCPError("new_script creates the script, so script_text cannot name one")
     chosen_collection = None if collection is None else lookup("collections", collection)
@@ -347,13 +361,44 @@ def check_force_field_script():
     return {"message": "check started"}
 
 
+def _require_targets_shown(scene, state, source) -> None:
+    """Refuse to narrow a source the Force Fields box offers no groups for:
+    the script with none chosen, an object it does not list, and a field it
+    lists as one that cannot be sent."""
+    from ...core import force_field as ff
+    from ...models import force_field_targets as targets
+    from ...ui.dynamics import force_field_status
+
+    if source == targets.SCRIPT:
+        if state.force_field_script is None:
+            _refuse_unshown(
+                ["SCRIPT"], "while a force field script is chosen",
+                "choose one with set_force_field_settings first",
+            )
+        return
+    if source not in ff.field_objects(scene, state):
+        _refuse_unshown(
+            [source.name], "for the field objects the Force Fields box lists",
+            "it lists those of the scene, or of its chosen collection",
+        )
+    refusal = force_field_status.static_refusal(source)
+    if refusal is not None:
+        _refuse_unshown(
+            [source.name], "for a field Transfer can send", str(refusal))
+
+
 @mcp_handler
 def set_force_field_targets(source: str, group_uuids: Optional[list[str]] = None):
     """Point a force field source at every simulated group, or at chosen groups.
 
     A source reaches every group by default. Narrowed, it pushes only the
     objects of the groups named; Static groups are refused, since colliders
-    ignore force fields.
+    ignore force fields. A field object linked from another .blend, or a
+    library override, cannot be narrowed, since the choice could not be
+    recorded for it. Narrowing is also refused where the Force Fields box
+    offers no groups: for SCRIPT with no script chosen, for a field object
+    outside the chosen field collection, and for a field Transfer cannot send.
+    Passing null (every group) is always accepted.
 
     Args:
         source: A force field object's name, or "SCRIPT" for the script
@@ -365,6 +410,8 @@ def set_force_field_targets(source: str, group_uuids: Optional[list[str]] = None
     state = get_addon_data(scene).state
     try:
         resolved = targets.resolve_source(state, source)
+        if group_uuids is not None:
+            _require_targets_shown(scene, state, resolved)
         targets.set_targets(scene, state, resolved, group_uuids)
     except ValueError as e:
         raise MCPError(str(e)) from None

@@ -2,7 +2,9 @@
 # Code: Claude Code and Codex
 # Review: Ryoichi Ando (ryoichi.ando@zozo.com)
 # License: GPL-3.0-or-later
+import functools
 import os
+import shutil
 
 import bpy  # pyright: ignore
 
@@ -24,10 +26,12 @@ from ..core.animation import (
 from ..core import encode_progress
 from ..core.async_op import AsyncOperator, StageAbort
 from .dynamics.job_outcomes import (
+    FETCH,
     RECAPTURE_ALL,
     clear_outcome,
     record_canceled,
     report_outcome,
+    start_fetch,
 )
 from ..core.client import RemoteStatus
 from ..core.client import communicator as com
@@ -38,7 +42,10 @@ from ..core.module import Cbor2NotInstalledError, cbor2_available
 from ..core.encoder.mesh import compute_data_hash, encode_obj_with_hash
 from ..core.encoder.params import compute_param_hash, encode_param_with_hash
 from ..core.pc2 import (
+    CACHE_FOLDER_KEY,
     is_capture_cache_name,
+    refresh_curves_at_current_frame,
+    unload_curve_cache,
     MODIFIER_NAME,
     assigned_uuids_in_active_groups,
     find_orphan_solver_caches,
@@ -61,6 +68,7 @@ from ..models.groups import (
 )
 from .geometry_cleanup_ops import popup_transfer_error
 from .state import blender_frame_to_checkpoint, checkpoint_to_blender_frame
+from .dynamics import job_scene
 from .dynamics.utils import unregister_classes
 from .dynamics.bake_ops import (
     bake_progress_snapshot,
@@ -129,6 +137,8 @@ def _find_missing_pc2_paths(context) -> list[str]:
       * Hair Curves with ``ContactSolverCache``: the same canonical path.
         Its modifier is a Geometry Nodes group holding no path, and playback
         reads the file by key as it does for a curve.
+    A CURVE counts as evidence of a solve through the data folder recorded
+    on it (``CACHE_FOLDER_KEY``), so a scene of curves alone is reported too.
 
     An absent directory lists as empty; any other listing failure raises
     ``OSError``.
@@ -143,9 +153,9 @@ def _find_missing_pc2_paths(context) -> list[str]:
     life of the file.
 
     Gated on ``bpy.data.filepath`` (path resolution is meaningless for
-    an unsaved scene) and on at least one assigned mesh carrying the
-    modifier (proxy for "a sim has been run"), otherwise absent PC2
-    files are the expected state for a fresh project.
+    an unsaved scene) and on at least one assigned object carrying such
+    evidence that a sim has been run, otherwise absent PC2 files are the
+    expected state for a fresh project.
     """
     if not bpy.data.filepath:
         return []
@@ -207,16 +217,13 @@ def _find_missing_pc2_paths(context) -> list[str]:
         # data/<basename>/ folder, canonical now targets the new one).
         candidates.append(get_pc2_path(key))
 
-    if not saw_modifier:
+    curves = [
+        obj for obj in bpy.data.objects
+        if obj.type == "CURVE" and get_object_uuid(obj) in active_uuids
+    ]
+    if not saw_modifier and not any(CACHE_FOLDER_KEY in obj for obj in curves):
         return []
-
-    for obj in bpy.data.objects:
-        if obj.type != "CURVE":
-            continue
-        uid = get_object_uuid(obj)
-        if not uid or uid not in active_uuids:
-            continue
-        candidates.append(get_pc2_path(uid))
+    candidates.extend(get_pc2_path(get_object_uuid(obj)) for obj in curves)
 
     # Resolve existence per directory: one os.listdir() per unique dir, then
     # membership in that set (an absent dir lists as empty -> all missing,
@@ -248,6 +255,10 @@ def _detect_pc2_basename_mismatch(context):
     points into a single ``data/<old_name>/`` folder that differs from
     the current .blend basename, else ``None``.
 
+    A Curve or Hair Curves object names its folder in ``CACHE_FOLDER_KEY``.
+    It counts only while its cache is in that folder and not in the current
+    one.
+
     Fires only on the unambiguous "rename / OS-copy of the .blend"
     shape: one old prefix across all modifiers, current basename is
     the new one, old folder still on disk (so a migration can actually
@@ -270,6 +281,15 @@ def _detect_pc2_basename_mismatch(context):
 
     old_names: set[str] = set()
     for obj in bpy.data.objects:
+        if obj.type in ("CURVE", "CURVES"):
+            name = obj.get(CACHE_FOLDER_KEY)
+            uid = get_object_uuid(obj)
+            if (name and uid in active_uuids
+                    and not os.path.isfile(get_pc2_path(uid))
+                    and os.path.isfile(os.path.join(
+                        expected_root, name, f"{uid}.pc2"))):
+                old_names.add(name)
+            continue
         if obj.type != "MESH":
             continue
         mod = obj.modifiers.get(MODIFIER_NAME)
@@ -612,7 +632,7 @@ class SOLVER_PT_SolverPanel(Panel):
         # ignores it on purpose, so name it here: otherwise it is an
         # addon-created modifier, usually with a filepath that resolves to
         # nothing, that the addon will neither act on nor admit exists.
-        orphans = find_orphan_solver_caches(context.scene)
+        orphans = find_orphan_solver_caches()
         if orphans:
             names = ", ".join(repr(obj.name) for obj in orphans[:3])
             if len(orphans) > 3:
@@ -1268,13 +1288,16 @@ class SOLVER_OT_ResumeFrom(AsyncOperator):
             return {"CANCELLED"}
         from_frame = blender_frame_to_checkpoint(
             frames[index], resolve_start_frame(state))
+        # The rows were listed when the dialog opened, and timers run while it
+        # is open: a project or connection change, or a new run, leaves rows
+        # naming checkpoints the server no longer holds.
+        if from_frame not in com.saved_state_frames():
+            self.report({"ERROR"}, iface_(
+                "The saved checkpoints changed since they were listed; "
+                "open Resume again."))
+            return {"CANCELLED"}
         if context.screen and context.screen.is_animation_playing:
             bpy.ops.screen.animation_cancel(restore_frame=False)
-        # The list the choice was made from is saved in the .blend, so it can
-        # be of an earlier run or project than the one connected.
-        if from_frame not in com.saved_state_frames():
-            self.report({"ERROR"}, iface_("The server holds no checkpoint at that frame"))
-            return {"CANCELLED"}
         if not com.resume(context, from_frame=from_frame):
             return not_taken_up(self)
         self.setup_modal(context)
@@ -1440,12 +1463,12 @@ class SOLVER_OT_RemoveStaleCaches(Operator):
 
     @classmethod
     def poll(cls, context):
-        return bool(find_orphan_solver_caches(context.scene))
+        return bool(find_orphan_solver_caches())
 
     def execute(self, context):
         removed = [
             obj.name
-            for obj in find_orphan_solver_caches(context.scene)
+            for obj in find_orphan_solver_caches()
             if remove_orphan_solver_cache(obj)
         ]
         if not removed:
@@ -1521,6 +1544,7 @@ class SOLVER_OT_RecaptureAllDeformations(Operator):
             self.report({"WARNING"}, iface_("Nothing to capture"))
             return {"CANCELLED"}
         clear_outcome(RECAPTURE_ALL)
+        self._scene_uid = context.scene.session_uid
         self._timer = attach_modal(self, context, 0.01)
         redraw_all_areas(context)
         return {"RUNNING_MODAL"}
@@ -1554,6 +1578,18 @@ class SOLVER_OT_RecaptureAllDeformations(Operator):
         from .dynamics import static_deform_ops as sd
 
         try:
+            # Between its two phases the job belongs to no capture's own
+            # check, and the pin phase would start on whatever scene is
+            # active.
+            reason = job_scene.changed(
+                self._scene_uid,
+                iface_(
+                    "The active scene changed while the re-capture ran, so it "
+                    "was stopped; run it again on the scene it was started on"
+                ),
+            )
+            if reason:
+                return self._abort(context, reason)
             if self._phase == self._PHASE_STATIC:
                 more, aborted, err = sd.advance_capture(context)
                 if aborted:
@@ -1705,6 +1741,14 @@ class SOLVER_OT_ClearAllDeformations(Operator):
         return {"FINISHED"}
 
 
+def _remove_made(path):
+    """Remove the file or folder a step made, if the step got that far."""
+    if os.path.isdir(path):
+        shutil.rmtree(path)
+    elif os.path.lexists(path):
+        os.remove(path)
+
+
 @refuse_when_unavailable
 class SOLVER_OT_MigratePC2Folder(Operator):
     """Rename or copy data/<old>/ to match the current .blend basename
@@ -1740,8 +1784,6 @@ class SOLVER_OT_MigratePC2Folder(Operator):
         layout.prop(self, "keep_copy")
 
     def execute(self, context):
-        import shutil
-
         mismatch = _detect_pc2_basename_mismatch(context)
         if mismatch is None:
             self.report({"ERROR"}, iface_("No migration target detected."))
@@ -1782,6 +1824,9 @@ class SOLVER_OT_MigratePC2Folder(Operator):
                 )
                 return {"CANCELLED"}
 
+        # What undoes each step taken, so a migration that fails part way
+        # leaves no half-filled folder, which the next try would refuse.
+        undo = []
         try:
             # The cache files are about to move.
             from ..core import cache_files
@@ -1797,15 +1842,24 @@ class SOLVER_OT_MigratePC2Folder(Operator):
                     source = os.path.join(old_dir, name)
                     target = os.path.join(new_dir, name)
                     if self.keep_copy:
+                        undo.append(functools.partial(_remove_made, target))
                         shutil.copy2(source, target)
                     else:
                         os.rename(source, target)
+                        undo.append(functools.partial(os.rename, target, source))
             elif self.keep_copy:
+                undo.append(functools.partial(_remove_made, new_dir))
                 shutil.copytree(old_dir, new_dir)
             else:
                 os.rename(old_dir, new_dir)
         except OSError as exc:
-            self.report({"ERROR"}, iface_("Migration failed: {error}").format(error=exc))
+            error = str(exc)
+            for step in reversed(undo):
+                try:
+                    step()
+                except OSError as left:
+                    error += f"; {left}"
+            self.report({"ERROR"}, iface_("Migration failed: {error}").format(error=error))
             return {"CANCELLED"}
 
         n_rewritten = 0
@@ -1823,6 +1877,13 @@ class SOLVER_OT_MigratePC2Folder(Operator):
             new_abs = os.path.join(new_dir, filename)
             mod.filepath = bpy.path.relpath(new_abs)
             n_rewritten += 1
+        for obj in bpy.data.objects:
+            if obj.library is None and obj.get(CACHE_FOLDER_KEY) == old_name:
+                obj[CACHE_FOLDER_KEY] = new_name
+        # Curves play from memory, loaded from the current folder: load
+        # what has just arrived there.
+        unload_curve_cache()
+        refresh_curves_at_current_frame()
 
         try:
             from ..models.groups import invalidate_overlays
@@ -1877,19 +1938,27 @@ class SOLVER_OT_FetchData(AsyncOperator):
         self._fetch_id = com.fetch(context)
         if not self._fetch_id:
             return not_taken_up(self)
+        start_fetch(com.session_id)
         self.setup_modal(context)
         return {"RUNNING_MODAL"}
 
     def is_complete(self) -> bool:
         return not com.busy() and len(com.animation.frame) == 0
 
+    def on_timeout(self, context):
+        report_outcome(self, FETCH, "ERROR", iface_("Operation timed out"))
+
+    def cancel(self, context):
+        record_canceled(FETCH)
+        super().cancel(context)
+
     def on_complete(self, context):
         redraw_all_areas(context)
         if engine.state.completed_fetch != self._fetch_id:
-            self.report({"ERROR"}, iface_("Fetch did not finish: {reason}").format(
+            report_outcome(self, FETCH, "ERROR", iface_("Fetch did not finish: {reason}").format(
                 reason=com.info.error or iface_("aborted or disconnected")))
             return
-        self.report({"INFO"}, iface_("Animation data fetch finished."))
+        report_outcome(self, FETCH, "INFO", iface_("Animation data fetch finished."))
 
         state = get_addon_data(context.scene).state
         start_frame = resolve_start_frame(state)

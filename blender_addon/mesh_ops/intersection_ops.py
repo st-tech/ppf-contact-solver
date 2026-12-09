@@ -82,6 +82,14 @@ def clear_last_report():
     _last_report = None
 
 
+def _no_scene_job() -> bool:
+    """False while a bake, a capture or an encode reads the scene across timer
+    ticks: Resolve moves vertices and objects under it."""
+    from ..ui.dynamics.static_deform_ops import capture_refusal
+
+    return not capture_refusal("BAKE")
+
+
 def get_busy():
     """The state of the run in progress (see `shell_intersection_ops`), or None."""
     return _busy
@@ -346,7 +354,7 @@ class OBJECT_OT_ResolveIntersections(Operator):
 
     @classmethod
     def poll(cls, context):
-        return context.mode == "OBJECT" and _busy is None
+        return context.mode == "OBJECT" and _busy is None and _no_scene_job()
 
     def invoke(self, context, event):
         push_undo_before("Resolve Intersections (before)")
@@ -424,7 +432,8 @@ def draw_intersection_correction(layout, context):
 
     count = sum(1 for _entry in volumetric_entries(scene))
     col = box.column()
-    col.enabled = context.mode == "OBJECT" and count >= 2 and _busy is None
+    col.enabled = (context.mode == "OBJECT" and count >= 2 and _busy is None
+                   and _no_scene_job())
     op = col.operator(
         "object.resolve_intersections",
         text="Resolve Intersections",

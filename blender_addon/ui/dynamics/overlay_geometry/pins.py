@@ -84,7 +84,8 @@ def _pc2_frame_positions(obj, scene):
     """Read the current frame's vertex positions from the addon's PC2 cache.
 
     Returns a list of ``Vector`` (one per base-mesh vertex) when the PC2
-    file is present and the current frame falls inside it; otherwise
+    file is present, holds this mesh's vertex count and the current frame
+    falls inside it; otherwise (a mesh edited since the solve plays as itself)
     None so the caller falls back to ``obj.data`` rest positions. PC2 is
     the source of truth for simulation playback (the MESH_CACHE modifier
     drives it), and reading it directly avoids modifier output that
@@ -97,6 +98,7 @@ def _pc2_frame_positions(obj, scene):
         object_pc2_key,
         read_pc2_frame,
         read_pc2_frame_count,
+        read_pc2_n_verts,
     )
 
     pc2 = get_pc2_path(object_pc2_key(obj))
@@ -112,6 +114,8 @@ def _pc2_frame_positions(obj, scene):
     # whenever the solve does not start at frame 1.
     frame_idx = scene.frame_current - resolve_start_frame_or_default(scene)
     if n_frames <= 0 or not (0 <= frame_idx < n_frames):
+        return None
+    if read_pc2_n_verts(pc2) != n_verts:
         return None
     verts = read_pc2_frame(pc2, frame_idx, n_verts)
     return [Vector(v) for v in verts]

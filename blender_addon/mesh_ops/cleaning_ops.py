@@ -583,8 +583,14 @@ def can_clean(context) -> bool:
     Factored into one predicate so the disabled column and the operator poll
     can never disagree (the pattern used by sand_ops._is_convertible_solid_mesh).
     """
-    return context.mode == "OBJECT" and any(
-        o.type == "MESH" and o.data for o in context.selected_objects
+    from ..ui.dynamics.static_deform_ops import capture_refusal
+
+    # A bake or a capture reads the mesh across timer ticks; rewriting its
+    # vertices under it leaves frames of another topology.
+    return (
+        context.mode == "OBJECT"
+        and not capture_refusal("BAKE")
+        and any(o.type == "MESH" and o.data for o in context.selected_objects)
     )
 
 

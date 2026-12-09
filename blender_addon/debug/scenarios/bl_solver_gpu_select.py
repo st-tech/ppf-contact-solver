@@ -463,7 +463,7 @@ try:
         current_directory = "/home/u/ppf-contact-solver"
 
         def exec_command(self, command, shell=False, cwd=None, timeout=None):
-            if "start_server.sh\n" in command:
+            if command.startswith("bash -c "):
                 launched_script["script"] = command
             # Fail the script invocation so the launch stops here, with the
             # command already recorded, instead of waiting on a server that

@@ -28,6 +28,19 @@ use crate::engine::ServerEngine;
 use crate::error::ServerError;
 use crate::protocol::read_exact_n_chunked;
 
+/// The refusal of a `data_send` whose `path` is a scene payload.
+fn refuse_payload(path: &Path) -> Option<Value> {
+    let payload = [DATA_PICKLE, PARAM_PICKLE]
+        .into_iter()
+        .find(|p| path.file_name() == Some(std::ffi::OsStr::new(p)))?;
+    Some(
+        ServerError::BadRequest(format!(
+            "data_send no longer accepts {payload}; use upload_atomic for scene uploads."
+        ))
+        .into_response(),
+    )
+}
+
 pub(super) async fn handle_data_send<R, W>(
     reader: &mut R,
     writer: &mut W,
@@ -48,15 +61,7 @@ where
         let resp = ServerError::BadRequest("Missing path or name".into()).into_response();
         return write_response(writer, &resp).await;
     }
-    let basename = Path::new(path)
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("");
-    if basename == DATA_PICKLE || basename == PARAM_PICKLE {
-        let resp = ServerError::BadRequest(format!(
-            "data_send no longer accepts {basename}; use upload_atomic for scene uploads."
-        ))
-        .into_response();
+    if let Some(resp) = refuse_payload(Path::new(path)) {
         return write_response(writer, &resp).await;
     }
     if size == 0 {
@@ -84,6 +89,11 @@ where
             return write_response(writer, &resp).await;
         }
     };
+    // And off the resolved path: `data.pickle/x/..` names no file and
+    // resolves to the payload.
+    if let Some(resp) = refuse_payload(&target) {
+        return write_response(writer, &resp).await;
+    }
     if let Some(parent) = target.parent() {
         ppf_cts_disk::tokio::create_dir_all(parent).await?;
     }
@@ -149,7 +159,13 @@ where
         if n == 0 {
             break;
         }
-        writer.write_all(&buf[..n]).await?;
+        // A client that stops reading is given up on, as one that stops
+        // sending is: held open, it also holds off the idle stop.
+        tokio::time::timeout(crate::protocol::READ_IDLE, writer.write_all(&buf[..n]))
+            .await
+            .map_err(|_| {
+                std::io::Error::new(std::io::ErrorKind::TimedOut, "the client stopped reading")
+            })??;
     }
     Ok(())
 }
@@ -166,7 +182,7 @@ where
     let mut total: u64 = 0;
     let mut buf = [0u8; 4096];
     loop {
-        let n = match reader.read(&mut buf).await {
+        let n = match crate::protocol::read_some(reader, &mut buf).await {
             Ok(0) => break,
             Ok(n) => n,
             Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
@@ -245,6 +261,26 @@ mod tests {
         let root = PathBuf::from("/data/proj");
         assert!(resolve_under_root(&root, "/etc/cron.d/x").is_none());
         assert!(resolve_under_root(&root, "/home/user/.ssh/authorized_keys").is_none());
+    }
+
+    /// A path that names no file of its own and resolves to the payload.
+    #[tokio::test]
+    async fn the_payload_cannot_be_reached_through_a_parent_step() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = ServerEngine::new(crate::EngineConfig {
+            data_root: Some(dir.path().into()),
+            ..Default::default()
+        });
+        let req: HashMap<String, Value> = serde_json::from_value(
+            serde_json::json!({"name": "p", "path": "data.pickle/x/..", "size": 4}),
+        )
+        .unwrap();
+        let mut out = Vec::new();
+        handle_data_send(&mut std::io::Cursor::new(b"evil".to_vec()), &mut out, &engine, &req)
+            .await
+            .unwrap();
+        assert!(String::from_utf8_lossy(&out).contains("no longer accepts data.pickle"));
+        assert!(!ppf_cts_disk::exists(dir.path().join("p").join(DATA_PICKLE)));
     }
 
     #[test]

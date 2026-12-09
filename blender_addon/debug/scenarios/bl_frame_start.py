@@ -197,7 +197,7 @@ try:
                         fromlist=["get_scene_parameters"])
     params = remote.get_scene_parameters({})
     reported = params.get("parameters", {})
-    eff = reported.get("effective_start_frame")
+    eff = params.get("effective_start_frame")
     dh.record(
         "C_mcp_reports_effective",
         eff is not None and int(eff) == SCENE_START,

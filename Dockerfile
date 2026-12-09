@@ -4,7 +4,7 @@
 # License: Apache v2.0
 
 # Base image stage - always from NVIDIA CUDA
-FROM nvidia/cuda:13.2.0-devel-ubuntu24.04 AS base-image
+FROM nvidia/cuda:13.2.0-devel-ubuntu24.04@sha256:f9492f2eea77fbc3d0c14fa8738f35946b42da72917bf5959d284ca39b4f209a AS base-image
 ENV NVIDIA_DRIVER_CAPABILITIES=utility,compute
 ENV LANG=en_US.UTF-8
 ENV PROJ_NAME=ppf-contact-solver
@@ -72,7 +72,7 @@ RUN mkdir -p /root/backend-lib && \
 RUN CARGO_TARGET_DIR=target/cpu /root/.cargo/bin/cargo build --release --features cpu
 
 # Runtime stage for compiled mode (minimal Ubuntu)
-FROM ubuntu:24.04 AS runtime-image
+FROM ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391 AS runtime-image
 ENV LANG=en_US.UTF-8
 ENV PROJ_NAME=ppf-contact-solver
 ENV BUILT_MODE=compiled

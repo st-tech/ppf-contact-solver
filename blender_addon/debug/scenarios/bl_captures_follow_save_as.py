@@ -28,6 +28,9 @@
 #      beside the copy and keeps them for the open file.
 #   H. nothing_made_without_captures: Save As of a file with a solve cache and
 #      no capture makes no data folder for the new name.
+#   I. failed_migration_leaves_the_folder: a Migrate PC2 Cache whose copy
+#      fails part way leaves nothing of it behind, whether it copied the
+#      folder or single files beside the captures, and the next try succeeds.
 #
 # Pure UI scenario: no server, no solver, no transfer.
 
@@ -193,6 +196,39 @@ try:
               solve_name in files("disk")
               and not os.path.exists(data("bare")),
               {"disk": files("disk"), "bare": files("bare")})
+
+    # I. A copy that runs out of space part way.
+    def full_disk(*paths, **_kw):
+        target = paths[1]
+        if not target.endswith(".pc2"):
+            os.makedirs(target)
+            target = os.path.join(target, "partial")
+        with open(target, "wb") as f:
+            f.write(b"part")
+        raise OSError("no space left")
+
+    seen, ok = {}, True
+    shutil.copy(blend("first"), blend("fresh"))
+    for stem, patched in (("fresh", "copytree"), ("beside", "copy2")):
+        if stem == "beside":
+            bpy.ops.wm.open_mainfile(filepath=blend("first"))
+            bpy.ops.wm.save_as_mainfile(filepath=blend(stem))
+        else:
+            bpy.ops.wm.open_mainfile(filepath=blend(stem))
+        before = files(stem)
+        real = getattr(shutil, patched)
+        setattr(shutil, patched, full_disk)
+        try:
+            reply, failed, _p = call("migrate_pc2_cache")
+        finally:
+            setattr(shutil, patched, real)
+        left = files(stem)
+        _p, retry_error, protocol = call("migrate_pc2_cache")
+        seen[stem] = {"reply": reply, "before": before, "left": left,
+                      "after": files(stem)}
+        ok = (ok and bool(failed) and left == before and not retry_error
+              and protocol is None and solve_name in files(stem))
+    mcp_check(result, "I_failed_migration_leaves_the_folder", ok, seen)
 
     # G. Never saved: the captures sit in the temp folder.
     bpy.ops.wm.read_homefile(use_empty=True)

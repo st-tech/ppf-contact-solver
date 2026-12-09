@@ -16,7 +16,7 @@ from bpy.props import (  # pyright: ignore
 from bpy.types import PropertyGroup  # pyright: ignore
 from bpy.app.translations import pgettext_iface as iface_, pgettext_tip as tip_  # pyright: ignore
 
-from ..models.enum_props import EnumProperty, dynamic_enum_items
+from ..models.enum_props import EnumProperty, dynamic_enum_items, kept_by_name
 from ..models.groups import OBJECT_GROUP_DEFAULTS, get_object_type, get_vertex_group_items
 from ..models.material_locks import LOCKABLE_MATERIAL_PROPS, lock_name, unlocked_values
 from .state_types import (
@@ -166,6 +166,12 @@ def _on_pin_profile_selected(self, context):
     except PinMotionRefusal as e:
         # An update callback has no operator to report through.
         message = iface_(str(e))
+        if bpy.app.background:
+            # No window to draw a popup in: Blender 5.2 crashes in
+            # popup_menu_end under --background (the Windows CI leg, a
+            # script). The refusal already left the pin untouched.
+            print(f"ZOZO's Contact Solver: {message}")
+            return
         context.window_manager.popup_menu(
             lambda menu, _context: menu.layout.label(text=message), icon="ERROR",
         )
@@ -185,7 +191,7 @@ class ObjectGroup(PropertyGroup):
     )  # pyright: ignore
     material_profile_selection: EnumProperty(
         name="Material Profile",
-        items=_get_material_profile_items,
+        **kept_by_name("material_profile_selection", _get_material_profile_items),
         update=_on_material_profile_selected,
         description="Select a material parameter profile",
         options=NOT_ANIMATABLE,
@@ -209,7 +215,7 @@ class ObjectGroup(PropertyGroup):
     )  # pyright: ignore
     pin_profile_selection: EnumProperty(
         name="Pin Profile",
-        items=_get_pin_profile_items,
+        **kept_by_name("pin_profile_selection", _get_pin_profile_items),
         update=_on_pin_profile_selected,
         description="Select a pin configuration profile",
         options=NOT_ANIMATABLE,
@@ -232,7 +238,7 @@ class ObjectGroup(PropertyGroup):
 
     velocity_object_selection: EnumProperty(
         name="Object",
-        items=_get_velocity_object_items,
+        **kept_by_name("velocity_object_selection", _get_velocity_object_items),
         description="Select object for velocity keyframes",
         options={"SKIP_SAVE"},
     )  # pyright: ignore
@@ -256,7 +262,7 @@ class ObjectGroup(PropertyGroup):
 
     collision_window_object_selection: EnumProperty(
         name="Object",
-        items=_get_collision_window_object_items,
+        **kept_by_name("collision_window_object_selection", _get_collision_window_object_items),
         description="Select object for collision window editing",
         options={"SKIP_SAVE"},
     )  # pyright: ignore
@@ -267,7 +273,7 @@ class ObjectGroup(PropertyGroup):
 
     tet_object_selection: EnumProperty(
         name="Object",
-        items=_get_tet_object_items,
+        **kept_by_name("tet_object_selection", _get_tet_object_items),
         description="Select object whose tetrahedralizer settings to edit",
         options={"SKIP_SAVE"},
     )  # pyright: ignore
@@ -537,7 +543,7 @@ class ObjectGroup(PropertyGroup):
 
     pdrd_hinge_object_selection: EnumProperty(
         name="Object",
-        items=_get_pdrd_hinge_object_items,
+        **kept_by_name("pdrd_hinge_object_selection", _get_pdrd_hinge_object_items),
         description="Select which PDRD body's hinge to edit",
         options={"SKIP_SAVE"},
     )  # pyright: ignore
@@ -555,7 +561,7 @@ class ObjectGroup(PropertyGroup):
 
     lock_translation_object_selection: EnumProperty(
         name="Object",
-        items=_get_lock_translation_object_items,
+        **kept_by_name("lock_translation_object_selection", _get_lock_translation_object_items),
         description="Select which object's Lock Translation / Lock Rotation to edit",
         options={"SKIP_SAVE"},
     )  # pyright: ignore
@@ -576,7 +582,7 @@ class ObjectGroup(PropertyGroup):
 
     bend_ref_object_selection: EnumProperty(
         name="Object",
-        items=_get_bend_ref_object_items,
+        **kept_by_name("bend_ref_object_selection", _get_bend_ref_object_items),
         description="Select which object's reference rest angle to edit",
         options={"SKIP_SAVE"},
     )  # pyright: ignore
@@ -586,7 +592,7 @@ class ObjectGroup(PropertyGroup):
 
     rest_shape_object_selection: EnumProperty(
         name="Object",
-        items=_get_rest_shape_object_items,
+        **kept_by_name("rest_shape_object_selection", _get_rest_shape_object_items),
         description="Select which object's rest shape to edit",
         options={"SKIP_SAVE"},
     )  # pyright: ignore
@@ -1233,7 +1239,7 @@ class ObjectGroup(PropertyGroup):
     )  # pyright: ignore
     pin_vertex_group_items: EnumProperty(
         name="Vertex Groups",
-        items=get_vertex_group_items,
+        **kept_by_name("pin_vertex_group_items", get_vertex_group_items),
         description="Select a vertex group to pin",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore

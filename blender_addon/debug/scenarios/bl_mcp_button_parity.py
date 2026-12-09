@@ -29,6 +29,8 @@
 #      offered while simulating and in no other state, so the comparison
 #      above is not passing over states it never reached. The set states
 #      are held to a button only they offer, for the same reason.
+#   D. update_status_during_a_build -- the button stays enabled and only
+#      redraws, so the tool takes the call too.
 #
 # A pinned plane and a run slowed by PPF_STEP_DELAY_MS keep it short.
 
@@ -65,9 +67,9 @@ BUTTONS = {
     "ssh.stop_server": ("stop_remote_server", {}),
     "ssh.cancel_start_server": ("stop_remote_server", {}),
     "ssh.refresh_gpu_devices": ("refresh_solver_gpus", {}),
-    "ssh.open_profile": ("load_profile", {"kind": "CONNECTION", "name": "none"}),
-    "ssh.save_profile": ("save_profile", {"kind": "CONNECTION", "name": "none"}),
-    "ssh.reload_profile": ("load_profile", {"kind": "CONNECTION", "name": "none"}),
+    "ssh.open_profile": ("load_profile", {"kind": "CONNECTION", "name": "Parity"}),
+    "ssh.save_profile": ("save_profile", {"kind": "CONNECTION", "name": "Parity"}),
+    "ssh.reload_profile": ("load_profile", {"kind": "CONNECTION", "name": "Parity"}),
     "ssh.clear_profile": ("clear_profile_path", {"kind": "CONNECTION"}),
     "solver.force_terminate_port": ("force_terminate_server", {}),
     "solver.update_status": ("update_remote_status", {}),
@@ -132,7 +134,6 @@ ACCEPTED_WITHOUT_BUTTON = {
     "ssh.refresh_gpu_devices": "reads only, and lists the builds too",
     # Cleanups that answer that there was nothing to clean, and change
     # nothing.
-    "ssh.clear_profile": "says no profile was bound",
     "solver.remove_stale_caches": "says there are no stale caches",
     "ssh.remove_isolated_vertices": "says no isolated vertex was found",
 }
@@ -247,9 +248,16 @@ try:
     cloth.add("ParityMesh")
     cloth.create_pin("ParityMesh", "AllPin")
     data_bytes, param_bytes = dh.encode_payload()
+    # A bound connection profile, so the panel draws its whole profile row,
+    # which it greys while a connection is up or being made.
+    PROFILE = SCRATCH + "/connection.toml"
+    with open(PROFILE, "w") as handle:
+        handle.write('[Parity]\ntype = "Linux Native"\n')
+    root.ssh_state.profile_path = PROFILE
 
     compare("offline")
 
+    # The fields the Parity entry would write are the connect's own.
     dh.connect(local_path=LOCAL_PATH, server_port=SERVER_PORT,
                project_name=root.state.project_name)
     dh.settle_idle(timeout=20.0)
@@ -326,6 +334,15 @@ try:
             job["active"] = True
         try:
             compare(name)
+            if name == "building":
+                # The button stays enabled and only redraws: the tool takes
+                # the call and sends nothing.
+                answer = registry["update_remote_status"]["func"]({})
+                dh.record(
+                    "D_update_status_during_a_build",
+                    answer.get("status") != "error"
+                    and engine.state.activity == A.BUILDING,
+                    {"answer": str(answer)[:300]})
         finally:
             if job is not None:
                 job["active"] = False

@@ -64,8 +64,10 @@ from .protocol import (
     is_loopback_origin,
     is_request_id,
     negotiate_legacy_version,
+    normalize_header_fields,
     parse_message,
     reject_unknown_cursor,
+    repeated_header_error,
     request_meta,
     resource_not_found,
     rpc_error,
@@ -238,6 +240,12 @@ class MCPRequestHandler(BaseHTTPRequestHandler):
     # failure; after it, the era decides the HTTP status of a JSON-RPC error.
     _era = None
 
+    # Whether the whole request body has been read off the socket.
+    _body_read = False
+
+    # The single-valued headers the request repeats.
+    _repeated_headers: tuple = ()
+
     def setup(self):
         super().setup()
         self.connection.settimeout(_WRITE_SECONDS)
@@ -249,14 +257,47 @@ class MCPRequestHandler(BaseHTTPRequestHandler):
     def log_message(self, format, *args):
         return
 
+    def parse_request(self):
+        """Parse the request, and read its header fields as HTTP defines them."""
+        if not super().parse_request():
+            return False
+        fields, repeated = normalize_header_fields(list(self.headers.items()))
+        for name in list(self.headers.keys()):
+            del self.headers[name]
+        for name, value in fields:
+            self.headers[name] = value
+        self._repeated_headers = tuple(repeated)
+        return True
+
     def handle_one_request(self):
         # A client may leave at any moment, so any write can fail, the write
         # of an error reply included. There is then nobody to answer and
         # nothing to report: left to the server, each one prints a traceback.
         try:
             super().handle_one_request()
+            if getattr(self, "command", None) == "POST" and not self._body_read:
+                self._discard_unread_body()
         except ConnectionError:
             self.close_connection = True
+
+    def _discard_unread_body(self) -> None:
+        """Take what the client is still sending after it has been refused.
+
+        Closing a socket that holds unread bytes resets the connection, and a
+        client in the middle of sending a large body then sees the reset and
+        never the refusal. So the response is ended first, and the rest is
+        read and dropped until the client stops, within the time one request
+        may take to arrive.
+        """
+        self.close_connection = True
+        try:
+            self.wfile.flush()
+            self.connection.shutdown(socket.SHUT_WR)
+            while self.rfile.read1(65_536):
+                pass
+        except OSError:
+            # The deadline of the request, or a client that has left.
+            return
 
     def _server_info(self):
         return server_info()
@@ -312,8 +353,11 @@ class MCPRequestHandler(BaseHTTPRequestHandler):
             ),
         )
 
-    def _reject_non_local_origin(self) -> bool:
-        """Refuse a request from a page not served from loopback, or via a foreign Host.
+    def _reject_headers(self) -> bool:
+        """Refuse a request for its headers alone, before any of it is read.
+
+        That is one from a page not served from loopback or via a foreign
+        Host (403), or one that repeats a single-valued header (400).
 
         Both headers are checked because a DNS-rebinding page resolves its own
         name to 127.0.0.1: the browser then names that domain in Host on every
@@ -321,17 +365,28 @@ class MCPRequestHandler(BaseHTTPRequestHandler):
         answer is 403 with a JSON-RPC error that has no id, which is the body
         the transport allows for a refused Origin.
         """
-        origin = self.headers.get("Origin", "")
-        host = self.headers.get("Host", "")
-        if _is_local_origin(origin) and _is_local_host(host):
-            return False
-        refused = (
-            f"Origin not allowed: {origin}"
-            if not _is_local_origin(origin)
-            else f"Host not allowed: {host}"
+        # Every line of each: one foreign value among them is enough.
+        refused = next(
+            (
+                f"{name} not allowed: {value}"
+                for name, allowed in (
+                    ("Origin", _is_local_origin),
+                    ("Host", _is_local_host),
+                )
+                for value in self.headers.get_all(name, [])
+                if not allowed(value)
+            ),
+            None,
         )
-        self._send_json(rpc_error(None, INVALID_REQUEST, refused), status=403)
-        return True
+        if refused is not None:
+            self._send_json(rpc_error(None, INVALID_REQUEST, refused), status=403)
+            return True
+        if self._repeated_headers:
+            self._send_rpc_error(
+                None, repeated_header_error(list(self._repeated_headers))
+            )
+            return True
+        return False
 
     def _reject_non_mcp_path(self) -> bool:
         path = urlparse(self.path).path.rstrip("/") or "/"
@@ -346,7 +401,7 @@ class MCPRequestHandler(BaseHTTPRequestHandler):
     # ------------------------------------------------------------ verbs
 
     def do_OPTIONS(self):
-        if self._reject_non_local_origin():
+        if self._reject_headers():
             return
         self.send_response(204)
         self._cors_headers()
@@ -359,7 +414,7 @@ class MCPRequestHandler(BaseHTTPRequestHandler):
         when it names a live legacy session, which a stateless client never
         has.
         """
-        if self._reject_non_local_origin() or self._reject_non_mcp_path():
+        if self._reject_headers() or self._reject_non_mcp_path():
             return
 
         session_id = self.headers.get("Mcp-Session-Id", "")
@@ -402,7 +457,7 @@ class MCPRequestHandler(BaseHTTPRequestHandler):
 
     def do_DELETE(self):
         """End a legacy session, or 405."""
-        if self._reject_non_local_origin() or self._reject_non_mcp_path():
+        if self._reject_headers() or self._reject_non_mcp_path():
             return
         session_id = self.headers.get("Mcp-Session-Id", "")
         if session_id and self._reject_unserved_version():
@@ -502,7 +557,7 @@ class MCPRequestHandler(BaseHTTPRequestHandler):
                 raise ProtocolError(PARSE_ERROR, "Malformed chunked body")
 
     def do_POST(self):
-        if self._reject_non_local_origin() or self._reject_non_mcp_path():
+        if self._reject_headers() or self._reject_non_mcp_path():
             return
 
         accept = self.headers.get("Accept", "")
@@ -512,7 +567,9 @@ class MCPRequestHandler(BaseHTTPRequestHandler):
 
         request_id = None
         try:
-            message = parse_message(self._read_body())
+            body = self._read_body()
+            self._body_read = True
+            message = parse_message(body)
 
             # Read the id before validating, so a malformed envelope is still
             # answered against the request the client believes it sent.
@@ -958,15 +1015,17 @@ class MCPRequestHandler(BaseHTTPRequestHandler):
     def _client_hung_up(self) -> bool:
         """Whether the client has closed this connection.
 
-        The socket is looked at without taking anything from it: it reads as
-        ready with nothing to read only once the other side has closed.
+        The socket reads as ready with nothing to read only once the other
+        side has closed. Anything it sent after its request is taken and
+        dropped: the connection serves this one request, and the close stays
+        hidden behind bytes left unread.
         """
         with selectors.DefaultSelector() as selector:
             selector.register(self.connection, selectors.EVENT_READ)
             if not selector.select(timeout=0):
                 return False
         try:
-            return self.connection.recv(1, socket.MSG_PEEK) == b""
+            return self.connection.recv(65_536) == b""
         except OSError:
             return True
 

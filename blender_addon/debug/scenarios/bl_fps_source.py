@@ -123,7 +123,7 @@ try:
     # return {"status": ..., **payload}.
     params = remote.get_scene_parameters({})
     reported = params.get("parameters", {})
-    eff = reported.get("effective_fps")
+    eff = params.get("effective_fps")
     dh.record(
         "C_mcp_reports_effective",
         eff is not None and float(eff) == float(SCENE_FPS),

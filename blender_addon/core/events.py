@@ -310,13 +310,12 @@ class UploadPipelineComplete(Event):
     upstream event (BuildPipelineRequested vs UploadOnlyRequested)
     initiated the upload.
 
-    ``upload_id`` is the request's (``BuildPipelineRequested.upload_id``) and
-    ``pipeline`` says the request was a Transfer's, whose scene record is made
+    ``upload_id`` is the request's (``BuildPipelineRequested.upload_id``,
+    ``UploadOnlyRequested.upload_id``). The request's scene record is made
     when the report arrives: an Abort or a Terminate that gave the upload up
     meanwhile does not undo the server taking it.
     """
     upload_id: int = 0
-    pipeline: bool = False
 
 
 @dataclass(frozen=True)

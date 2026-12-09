@@ -481,7 +481,8 @@ Each press records a keyframe for every vertex of the pin at the current
 frame, with linear interpolation. The keys are ordinary vertex keyframes, so
 the Dope Sheet and Graph Editor show them, and **Transfer** sends them. The
 rest of the cloth is simulated around the pinned vertices. Only one
-**[Embedded] Move** row exists per pin.
+**[Embedded] Move** row exists per pin. The button is grayed while a
+deformation capture or a bake runs, since those step the current frame.
 
 **Delete All Keyframes** removes this pin's **[Embedded] Move** row and the
 vertex keyframes of the **whole mesh**, not just those of this pin's vertices.
@@ -984,7 +985,8 @@ list.
   vertex indices and refuses a name the object already has.
   `add_pin_vertex_group` and `remove_pin_vertex_group` add a pin to the list
   and remove it. For a curve, `add_pin_vertex_group` takes `indices` for the
-  control points. For a Hair Curves object it takes `indices` for the points,
+  control points, numbered across the splines in order, and refuses one the
+  curve does not have. For a Hair Curves object it takes `indices` for the points,
   and `weights`, one per index and each above 0 and at most 1, to make a
   weighted pin; `weights` is refused for any other object. Without `indices`
   the name has to be an attribute the hair carries, or `Roots`.
@@ -1020,7 +1022,8 @@ list.
 - **Keyframes.** `add_pin_keyframe` is **Make Keyframe**: it keys the pin's
   vertices at the scene's current frame, so set the frame and pose the mesh
   first. `delete_pin_keyframes` is **Delete All Keyframes** and removes the
-  keys of the whole mesh. Both are refused on a curve pin.
+  keys of the whole mesh. Both are refused on a curve pin, and
+  `add_pin_keyframe` also while a deformation capture or a bake runs.
 - **Capture Deformation.** `capture_pin_deformation`, `clear_pin_deformation`
   (**Clear Deformation Cache**) and `get_pin_deformation_status` mirror the
   buttons. A capture runs in the background: poll `get_modal_job_status` until

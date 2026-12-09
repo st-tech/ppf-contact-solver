@@ -609,6 +609,7 @@ class OBJECT_OT_DeselectPinVertices(Operator):
         return _pin_select(self, context, select=False)
 
 
+@refuse_when_unavailable
 class OBJECT_OT_MakePinKeyframe(Operator):
     """Insert a positional keyframe for vertices in the selected pin vertex group"""
 
@@ -617,6 +618,19 @@ class OBJECT_OT_MakePinKeyframe(Operator):
     bl_options = {"UNDO"}
 
     group_index: bpy.props.IntProperty(options={'HIDDEN'})  # pyright: ignore
+
+    @classmethod
+    def poll(cls, context):
+        # A capture or a bake walks the current frame, so a key made now would
+        # land on a frame nobody chose; a pin's own capture would also end up
+        # beside the manual keys it refuses to start over.
+        from .static_deform_ops import scene_job_refusal
+
+        refusal = scene_job_refusal()
+        if refusal:
+            cls.poll_message_set(refusal)
+            return False
+        return True
 
     def execute(self, context):
         from ...models.groups import decode_vertex_group_identifier

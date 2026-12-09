@@ -131,11 +131,8 @@ try:
         target_dir=os.path.join(root, "target"),
         env_prefix=gd.shell_prefix(1),
         activate_clause="", server_log=log)
-    script_path = os.path.join(home, "start_server.sh")
-    # Written and run the way the add-on does it on the solver host.
-    rc1, _, err1 = remote(f"cat <<'EOF' > {shlex.quote(script_path)}\n{script}EOF\n")
-    rc2, _, err2 = remote(f"chmod +x {shlex.quote(script_path)}")
-    rc3, _, err3 = remote(shlex.quote(script_path))
+    # Run the way the add-on does it on the solver host.
+    rc3, _, err3 = remote(f"bash -c {shlex.quote(script)}")
     deadline = time.time() + 10.0
     while time.time() < deadline and not os.path.exists(record):
         time.sleep(0.1)
@@ -144,11 +141,11 @@ try:
                 "--port", "9090", "--idle-timeout", "0"]
     got_norm = [os.path.realpath(got[0])] + got[1:] if got else []
     dh.record("E_server_launch_script",
-              rc1 == rc2 == rc3 == 0 and got_norm == expected
+              rc3 == 0 and got_norm == expected
               and os.path.isfile(log),
-              {"rc": [rc1, rc2, rc3], "got": got, "expected": expected,
+              {"rc": rc3, "got": got, "expected": expected,
                "log_exists": os.path.isfile(log),
-               "stderr": (err1 + err2 + err3)[-400:], "script": script})
+               "stderr": err3[-400:], "script": script})
 
     rc, out, err = remote(rb.probe_command(root))
     listing = rb.parse_listing(out.splitlines())

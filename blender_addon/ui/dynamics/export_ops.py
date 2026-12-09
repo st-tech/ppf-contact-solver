@@ -55,7 +55,7 @@ from ...core.pc2 import (
     object_pc2_key_readonly,
     read_pc2_frame_count,
 )
-from .bake_ops import _has_unfetched_frames, is_bake_running
+from .bake_ops import _has_unfetched_frames, cache_misfit, is_bake_running
 from .pin_capture_ops import is_pin_capture_running
 from .static_deform_ops import is_capture_running
 from ...core.availability import refuse_when_unavailable
@@ -123,6 +123,12 @@ def _exportable_meshes(context):
             path = get_pc2_path(key) if key else ""
         if not path or not os.path.exists(path):
             continue
+        why = cache_misfit(obj, path)
+        if why:
+            raise RuntimeError(iface_(
+                "Cannot export '{name}' (cache file {file}): {why}. Restore "
+                "the object or fetch the animation again."
+            ).format(name=obj.name, file=os.path.basename(path), why=why))
         try:
             n_frames = read_pc2_frame_count(path)
         except (OSError, struct.error) as e:

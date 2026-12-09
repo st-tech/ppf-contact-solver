@@ -10,6 +10,7 @@ bastion.
 from dataclasses import dataclass, field
 from typing import List, Optional, Tuple
 import os
+import re
 import fnmatch
 
 
@@ -50,7 +51,8 @@ class SSHHostConfig:
 
 
 def _parse_ssh_config_file(
-    config_path: str, ssh_dir: str, visited: set
+    config_path: str, ssh_dir: str, visited: set,
+    patterns: Optional[List[str]],
 ) -> List[SSHHostConfig]:
     """
     Parse a single SSH config file and return list of host configurations.
@@ -59,6 +61,9 @@ def _parse_ssh_config_file(
         config_path: Path to the config file
         ssh_dir: The ~/.ssh directory for resolving relative Include paths
         visited: Set of already visited files to prevent infinite loops
+        patterns: The block the file's first lines belong to: every host for
+            the main file, the including block for an included one, None
+            inside a Match
 
     Returns:
         List of SSHHostConfig entries
@@ -73,7 +78,8 @@ def _parse_ssh_config_file(
         return []
 
     hosts: List[SSHHostConfig] = []
-    current_host: Optional[SSHHostConfig] = None
+    current_host: Optional[SSHHostConfig] = (
+        None if patterns is None else SSHHostConfig(patterns=patterns))
 
     try:
         with open(config_path, "r") as f:
@@ -83,21 +89,35 @@ def _parse_ssh_config_file(
                 if not line or line.startswith("#"):
                     continue
 
-                # Split into keyword and value
-                # Handle both "Key Value" and "Key=Value" formats
-                if "=" in line and " " not in line.split("=")[0]:
-                    parts = line.split("=", 1)
-                else:
-                    parts = line.split(None, 1)
+                # "Key Value", "Key=Value" and "Key = Value", as ssh reads them
+                parts = re.split(r"\s*=\s*|\s+", line, maxsplit=1)
 
                 if len(parts) < 2:
                     continue
 
                 keyword = parts[0].lower()
                 value = parts[1].strip()
+                if keyword != "host" and len(value) > 1 and value[0] == value[-1] == '"':
+                    value = value[1:-1]
+
+                # A Match block's conditions are not evaluated here, so none of
+                # it applies, except `Match all`; it ends the block before it.
+                if keyword == "match":
+                    if current_host is not None:
+                        hosts.append(current_host)
+                    current_host = (SSHHostConfig(patterns=["*"])
+                                    if value.lower() == "all" else None)
+                    continue
 
                 # Handle Include directive
                 if keyword == "include":
+                    # What this block set so far comes before the included
+                    # file, and the first value met wins.
+                    inner = None
+                    if current_host is not None:
+                        inner = current_host.patterns
+                        hosts.append(current_host)
+                        current_host = SSHHostConfig(patterns=inner)
                     include_path = value
                     # Resolve relative paths from ~/.ssh/
                     if not os.path.isabs(include_path):
@@ -111,11 +131,13 @@ def _parse_ssh_config_file(
 
                         for matched_path in sorted(glob.glob(include_path)):
                             hosts.extend(
-                                _parse_ssh_config_file(matched_path, ssh_dir, visited)
+                                _parse_ssh_config_file(
+                                    matched_path, ssh_dir, visited, inner)
                             )
                     else:
                         hosts.extend(
-                            _parse_ssh_config_file(include_path, ssh_dir, visited)
+                            _parse_ssh_config_file(
+                                include_path, ssh_dir, visited, inner)
                         )
                     continue
 
@@ -125,7 +147,7 @@ def _parse_ssh_config_file(
                     if current_host is not None:
                         hosts.append(current_host)
                     # Start new host block - can have multiple patterns
-                    patterns = value.split()
+                    patterns = [p.strip('"') for p in value.split()]
                     current_host = SSHHostConfig(patterns=patterns)
                     continue
 
@@ -207,7 +229,7 @@ def resolve_ssh_config(
 
     # Parse all config files (including Include'd files)
     visited: set = set()
-    all_hosts = _parse_ssh_config_file(config_path, ssh_dir, visited)
+    all_hosts = _parse_ssh_config_file(config_path, ssh_dir, visited, ["*"])
 
     if _DEBUG:
         _log(f"Parsed {len(all_hosts)} host entries from config")
@@ -222,7 +244,11 @@ def resolve_ssh_config(
 
     for host_config in all_hosts:
         # Check if any pattern matches the host
-        matches = any(_match_host(p, host) for p in host_config.patterns)
+        matches = (
+            any(_match_host(p, host)
+                for p in host_config.patterns if not p.startswith("!"))
+            and not any(_match_host(p[1:], host)
+                        for p in host_config.patterns if p.startswith("!")))
         if not matches:
             continue
 
@@ -243,6 +269,11 @@ def resolve_ssh_config(
             resolved_identity_file = host_config.identity_file
         if resolved_proxy_jump is None and host_config.proxy_jump is not None:
             resolved_proxy_jump = host_config.proxy_jump
+
+    if resolved_hostname:
+        resolved_hostname = re.sub(
+            r"%([%h])", lambda m: host if m.group(1) == "h" else "%",
+            resolved_hostname)
 
     result = SSHConfigEntry(
         hostname=resolved_hostname if resolved_hostname else host,

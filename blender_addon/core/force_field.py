@@ -2135,7 +2135,8 @@ def local_script(source: str):
 # --- Compile and Check --------------------------------------------------------
 
 _check_lock = threading.Lock()
-_check_state: dict = {"running": False, "result": None, "text": "", "digest": None}
+_check_state: dict = {"running": False, "result": None, "text": "", "digest": None,
+                      "ticket": 0}
 
 
 def check_state() -> dict:
@@ -2171,6 +2172,8 @@ def request_check(open_channel, source: str, text_name: str) -> None:
         if _check_state["running"]:
             raise RuntimeError(
                 f"a check of '{_check_state['text']}' is still running")
+        _check_state["ticket"] += 1
+        ticket = _check_state["ticket"]
         _check_state.update(running=True, result=None, text=text_name, digest=_digest(source))
 
     def work():
@@ -2187,9 +2190,25 @@ def request_check(open_channel, source: str, text_name: str) -> None:
             result = {"ok": False, "error": f"the server could not be asked: {e}",
                       "line": None, "transport": True}
         with _check_lock:
-            _check_state.update(running=False, result=result)
+            # An abandoned check (see abandon_check) answers into nothing.
+            if _check_state["ticket"] == ticket:
+                _check_state.update(running=False, result=result)
 
     threading.Thread(target=work, name="ppf-force-field-check", daemon=True).start()
+
+
+def abandon_check(reason: str) -> None:
+    """End a check that will not be answered: the connection it asked on is
+    gone, or its caller gave up waiting. Its thread may be stuck in opening the
+    channel, and without this ``running`` would stay set and refuse every later
+    check. A late answer of the abandoned check is dropped."""
+    with _check_lock:
+        if not _check_state["running"]:
+            return
+        _check_state["ticket"] += 1
+        _check_state.update(
+            running=False,
+            result={"ok": False, "error": reason, "line": None, "transport": True})
 
 
 def json_request(open_channel, request: dict, timeout: float = 60.0) -> dict:

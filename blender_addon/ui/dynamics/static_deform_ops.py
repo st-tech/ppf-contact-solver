@@ -42,6 +42,7 @@ from ...core.utils import (
     redraw_all_areas,
 )
 from .utils import get_group_from_index, unregister_classes
+from . import job_scene
 from .job_outcomes import (
     STATIC_CAPTURE,
     clear_outcome,
@@ -67,6 +68,8 @@ _capture_job: dict = {
     "total_frames_processed": 0,
     "total_frames": 0,
     "saved_frame": 1,
+    # session_uid of the scene the job started on (see job_scene).
+    "scene_uid": 0,
     "status": "",
     "error": "",
     # {obj_uuid: prior show_viewport} for ContactSolverCache modifiers
@@ -84,10 +87,21 @@ def _reset_job() -> None:
         "total_frames_processed": 0,
         "total_frames": 0,
         "saved_frame": 1,
+        "scene_uid": 0,
         "status": "",
         "error": "",
         "suspended_caches": {},
     })
+
+
+def interrupt_capture_for_undo() -> None:
+    """An undo or redo rewinds the scene a running capture is reading (the
+    frame, and the rows it records), so the job ends and writes nothing."""
+    if _capture_job.get("active") and not _capture_job.get("aborted"):
+        _capture_job["aborted"] = True
+        _capture_job["error"] = iface_(
+            "The capture was stopped by an undo or redo; nothing was written."
+        )
 
 
 def is_capture_running() -> bool:
@@ -130,6 +144,22 @@ def capture_refusal(kind: str) -> str:
         return iface_("A bake is in progress; wait for it to finish")
     if encode_progress.is_active():
         return iface_("The scene is being encoded; wait for it to finish")
+    # Render Animation steps the current frame too, and each of the jobs
+    # above restores the frame it found when it ends.
+    from ..debug_ops import is_render_anim_running
+
+    if is_render_anim_running():
+        return iface_("Render Animation is in progress; wait for it to finish")
+    return _resolve_refusal()
+
+
+def _resolve_refusal() -> str:
+    """Why a job that reads the scene's meshes cannot start while Resolve
+    Intersections or Resolve All moves them, or ""."""
+    from ...mesh_ops.intersection_ops import get_busy
+
+    if get_busy() is not None:
+        return iface_("Resolving intersections is in progress; wait for it to finish")
     return ""
 
 
@@ -151,7 +181,37 @@ def scene_job_refusal() -> str:
         return iface_("Static-collider capture is in progress; wait for it to finish")
     if is_pin_capture_running():
         return iface_("Pin-deformation capture is in progress; wait for it to finish")
+    return _resolve_refusal()
+
+
+def frame_walk_refusal() -> str:
+    """Why a button that reads the timeline's current frame is refused, or "".
+
+    A bake, a capture and Render Animation step the scene's current frame
+    across timer ticks, so a keyframe, a checkpoint or a map sample made from
+    "the current frame" meanwhile lands on a frame nobody chose. Add Keyframe
+    on a dynamic parameter or an invisible collider, Add on a velocity
+    keyframe or a save checkpoint, and Add Map Sample poll on this, as Make
+    Keyframe on a pin does. The MCP tools of the same names take their frame
+    as an argument and are not subject to it.
+    """
+    refusal = scene_job_refusal()
+    if refusal:
+        return refusal
+    from ..debug_ops import is_render_anim_running
+
+    if is_render_anim_running():
+        return iface_("Render Animation is stepping the frame; wait for it to finish")
     return ""
+
+
+def poll_timeline_idle(cls) -> bool:
+    """The poll of an operator that reads the timeline's current frame."""
+    refusal = frame_walk_refusal()
+    if refusal:
+        cls.poll_message_set(refusal)
+        return False
+    return True
 
 
 def show_suspended_caches_for_save(shown: bool) -> None:
@@ -176,6 +236,28 @@ def show_suspended_caches_for_save(shown: bool) -> None:
                 resume_mesh_cache_display(obj, prior)
             else:
                 suspend_mesh_cache_display(obj)
+
+
+def show_caches_left_hidden() -> None:
+    """Show the caches a capture hid that no running capture holds hidden.
+
+    Run after an undo, a redo and a file load: an undo step recorded while a
+    capture ran holds the hidden flag, and going back to it after the job
+    ended would show the object without its solve.
+    """
+    from ...core.pc2 import HIDDEN_CACHE_MARK
+    from ...core.uuid_registry import get_object_by_uuid
+    from .pin_capture_ops import _capture_job as pin_job
+
+    held = {
+        get_object_by_uuid(uid)
+        for job in (_capture_job, pin_job)
+        for uid, prior in job.get("suspended_caches", {}).items()
+        if prior
+    }
+    for obj in bpy.data.objects:
+        if HIDDEN_CACHE_MARK in obj and obj not in held:
+            resume_mesh_cache_display(obj, True)
 
 
 def capture_progress_snapshot() -> tuple[int, int, str, int]:
@@ -485,6 +567,7 @@ def _start_job(context, entries: list) -> tuple[bool, str]:
         "total_frames_processed": 0,
         "total_frames": total,
         "saved_frame": int(scene.frame_current),
+        "scene_uid": scene.session_uid,
         "status": iface_("Capturing..."),
         "error": "",
         "suspended_caches": suspended,
@@ -497,7 +580,24 @@ def _tick_job(context, *, budget_ms: int = 40) -> bool:
     if more frames remain, ``False`` when complete or aborted/failed."""
     deadline = time.perf_counter() + budget_ms / 1000.0
     objects = _capture_job["objects"]
+    # The scene change first: the group check below reads the active scene.
+    reason = job_scene.changed(
+        _capture_job["scene_uid"],
+        iface_(
+            "The active scene changed while the capture ran, so it was "
+            "stopped; run it again on the scene it was started on"
+        ),
+    )
+    if reason:
+        _capture_job["error"] = reason
+        _capture_job["aborted"] = True
+        return False
     scene = context.scene
+    refusal = left_group_refusal(scene, objects)
+    if refusal:
+        _capture_job["error"] = refusal
+        _capture_job["aborted"] = True
+        return False
     while time.perf_counter() < deadline:
         if _capture_job["aborted"]:
             return False
@@ -528,6 +628,33 @@ def _tick_job(context, *, budget_ms: int = 40) -> bool:
     return _capture_job["object_cursor"] < len(objects)
 
 
+def left_group_refusal(scene, entries: list) -> str:
+    """Why a running capture must stop because an object left its group, or "".
+
+    The panel and the MCP tools stay live while a capture runs, so an object
+    can be removed from its group, its group deleted or turned into another
+    type, or the group switched off. The recording would then land as a
+    collider cache on an object that is no longer a collider, which nothing
+    lists and the encoder does not read. The job ends instead, with this
+    reason, and writes nothing.
+    """
+    from ...models.groups import iterate_active_object_groups
+
+    held = {
+        a.uuid
+        for group in iterate_active_object_groups(scene)
+        if group.object_type == "STATIC"
+        for a in group.assigned_objects
+    }
+    for entry in entries:
+        if entry["obj_uuid"] not in held:
+            return iface_(
+                "'{name}' is no longer in an active STATIC group, so its "
+                "capture was stopped and nothing was written."
+            ).format(name=entry["obj_name"])
+    return ""
+
+
 def _finalize_job(context) -> tuple[int, int]:
     """Write completed entries to PC2 and restore the saved frame.
 
@@ -553,8 +680,11 @@ def _finalize_job(context) -> tuple[int, int]:
 
 def _restore_frame(context) -> None:
     saved = _capture_job.get("saved_frame")
-    if saved is not None:
-        context.scene.frame_set(int(saved))
+    # The frame goes back on the scene the capture stepped, which is not the
+    # active one when the capture stopped for a scene change.
+    scene = job_scene.scene_with_uid(_capture_job.get("scene_uid"))
+    if saved is not None and scene is not None:
+        scene.frame_set(int(saved))
 
 
 def _cleanup_after_job(context) -> None:

@@ -375,6 +375,8 @@ the add-on refuses (an unsupported pair, for example) raises
 Over MCP, `snap_to_vertices(object_a, object_b)` is **Snap A to B**: it
 moves object A (object B when A is in a **Static** group), records the
 stitch points and registers the pair, with the same gap as the button.
+While a deformation capture or a bake runs, which steps the current frame,
+**Snap A to B** and **Re-snap** are grayed and both tools are refused.
 `add_merge_pair` and `remove_merge_pair` register and remove a pair
 without moving anything, `clear_merge_pairs` removes every pair, and
 `resnap_merge_pair`, `list_merge_pairs` and `set_merge_pair_properties`

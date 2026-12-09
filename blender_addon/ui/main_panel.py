@@ -314,9 +314,9 @@ def _draw_native_device(layout, props, root, resolver, builds=None) -> None:
     the reverse is the common case: an ordinary GPU checkout has no CPU build
     until someone asks for one.
     """
-    from ..core.connection import DEVICE_CPU, DEVICE_GPU, native_device_choice_open
+    from ..core.connection import DEVICE_CPU, DEVICE_GPU, native_device_choice_open, trim_root
 
-    root = resolve_local_path(root or "").rstrip("/\\")
+    root = trim_root(resolve_local_path(root or ""))
     have = {device: bool(resolver(root, device)) for device in (DEVICE_GPU, DEVICE_CPU)}
     row = layout.row(align=True)
     # Only a root that holds BOTH gives the artist a choice to make; with one,
@@ -378,10 +378,10 @@ def _draw_native_status(layout, server_type, path) -> None:
     and the executable's name, and both come from the backend's own entry in
     `core.connection`, so neither is spelled here.
     """
-    from ..core.connection import native_resolvers
+    from ..core.connection import native_resolvers, trim_root
 
     backend_type = SERVER_TYPE_BACKENDS[server_type]
-    path = resolve_local_path(path or "").rstrip("/\\")
+    path = trim_root(resolve_local_path(path or ""))
     if not path:
         return
     resolve_root = native_resolvers(backend_type)[3]

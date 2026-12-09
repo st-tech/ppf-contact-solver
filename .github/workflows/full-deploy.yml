@@ -335,11 +335,11 @@ jobs:
       SOLVER: ${{ needs.mode.outputs.SOLVER }}
       ADDON: ${{ needs.mode.outputs.ADDON }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       - name: Download the bundles stage 3 built
         if: needs.mode.outputs.SOLVER == 'true'
-        uses: actions/download-artifact@v6
+        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
         with:
           pattern: '*-bundle-*'
           merge-multiple: true
@@ -347,7 +347,7 @@ jobs:
 
       - name: Download the add-on stage 5 built
         if: needs.mode.outputs.ADDON == 'true'
-        uses: actions/download-artifact@v6
+        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
         with:
           name: ${{ needs.addon-release.outputs.ARTIFACT }}
           path: packages

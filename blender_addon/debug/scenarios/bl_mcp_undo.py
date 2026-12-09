@@ -57,6 +57,11 @@ BACKENDS = ("real",)
 # rig does not select this scenario there.
 PLATFORMS = ("linux", "win32")
 
+# Its subject is the undo history, which a background Blender does not keep (the
+# add-on records no step there), so it is left out where Blender runs without an
+# event loop (PPF_BLENDER_HEADLESS=1, the Windows CI leg).
+NEEDS_EVENT_LOOP = True
+
 
 _DRIVER_BODY = r"""
 import os

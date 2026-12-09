@@ -16,15 +16,16 @@ _OBJ_UUID_KEY = "_solver_uuid"
 
 
 def _is_writable(obj: bpy.types.Object) -> bool:
-    """True when a custom property can be safely written to obj.
+    """True when a custom property written to obj is kept by the .blend.
 
-    Library-linked objects (obj.library is not None) are read-only;
-    attempting to write raises `RuntimeError: Writing to ID classes in
-    this context is not allowed`.  Library overrides (obj.override_library)
-    DO allow custom-prop writes because overrides have local storage for
-    ID-properties, so we allow those.
+    Nothing written on a library-linked object is saved. A library override
+    takes the write, and the property is gone on the next open: Blender
+    saves an override's differences from its source, and a property the
+    source lacks is none of them. An identifier recorded there would leave
+    the group, pair or reference that names it pointing at nothing. An
+    override whose source already carries an identifier keeps that one.
     """
-    return obj.library is None
+    return obj.library is None and obj.override_library is None
 
 
 def resolve_uuid_owner(
@@ -52,9 +53,9 @@ def get_or_create_object_uuid(obj: bpy.types.Object) -> str:
     If another object shares the same UUID (duplicate), the object that is
     referenced by a group keeps its UUID; the other gets a fresh one.
 
-    For library-linked objects we cannot write custom props — we return
-    any existing UUID but never create one.  Callers that receive an
-    empty string MUST treat the object as unidentifiable.
+    For library-linked objects and library overrides no custom prop is
+    kept, so we return any existing UUID but never create one.  Callers
+    that receive an empty string MUST treat the object as unidentifiable.
     """
     uid = obj.get(_OBJ_UUID_KEY)
     if uid:

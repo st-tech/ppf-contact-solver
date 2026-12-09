@@ -41,6 +41,13 @@ def ensure_entry(state, obj):
     from ..core.uuid_registry import get_or_create_object_uuid
 
     uid = get_or_create_object_uuid(obj)
+    if not uid:
+        raise ValueError(
+            f"'{obj.name}' is linked from another .blend (or is a library "
+            "override), so the groups chosen for it cannot be recorded; it "
+            "reaches every group. Make it local first (Object > Relations > "
+            "Make Local) to narrow it"
+        )
     for entry in state.force_field_targets:
         if entry.source_uuid == uid:
             entry.source_name = obj.name
@@ -119,6 +126,10 @@ def set_targets(scene, state, source, group_uuids) -> None:
             return
         state.force_field_script_all = False
     else:
+        # A source with no entry already reaches every group, and a linked
+        # one can have none.
+        if group_uuids is None and entry_for(state, source) is None:
+            return
         entry = ensure_entry(state, source)
         groups = entry.groups
         if group_uuids is None:

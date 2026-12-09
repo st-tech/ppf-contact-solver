@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import json
 import socket
+import threading
 
 import pytest
 
@@ -69,6 +70,10 @@ class Channel:
         return len(data)
 
     def recv(self, _n):
+        if self.answers == "closes":
+            return b""
+        if self.answers == "resets":
+            raise ConnectionResetError(104, "Connection reset by peer")
         if not self.answers:
             raise socket.timeout("timed out")
         return self.reply.pop(0)
@@ -82,12 +87,13 @@ class Backend:
 
     def __init__(self, backends, server):
         self.backends = backends
-        self.server = server  # "answers", "refuses" or "stalls"
+        self.server = server  # "answers", "refuses", "stalls", "closes", "resets"
 
     def open_channel(self):
         if self.server == "refuses":
             raise ConnectionRefusedError(111, "Connection refused")
-        return Channel(answers=self.server == "answers")
+        answers = {"answers": True, "stalls": False}
+        return Channel(answers=answers.get(self.server, self.server))
 
     def query(self, request, project, chunk):
         return self.backends._query_via_channel(self.open_channel, request,
@@ -127,6 +133,11 @@ def dispatched(mods, server, behaviour, request, terminate=False):
     ("RUNNING", "stalls", {"request": "delete"}, ["ErrorOccurred"]),
     ("UNKNOWN", "refuses", {"request": "delete"}, ["ServerLost"]),
     ("UNKNOWN", "stalls", {"request": "delete"}, ["ErrorOccurred"]),
+    # A published Docker port with nothing behind it accepts, then closes.
+    ("RUNNING", "closes", None, ["ServerLost"]),
+    ("RUNNING", "resets", None, ["ServerLost"]),
+    ("UNKNOWN", "closes", None, []),
+    ("RUNNING", "closes", {"request": "delete"}, ["ServerLost"]),
 ])
 def test_an_unanswered_query(mods, server, behaviour, request_, expected):
     state = mods[0]
@@ -173,3 +184,68 @@ def test_a_stalled_request_keeps_the_server(mods):
     assert s.server == state.Server.RUNNING
     assert s.solver == state.Solver.RUNNING
     assert s.activity == state.Activity.IDLE and s.error
+
+
+@pytest.mark.parametrize("activity, expected", [
+    # The Abort is done: the old job's error would end what came after it.
+    ("IDLE", []),
+    # Still aborting: the error is what ends it.
+    ("ABORTING", ["ErrorOccurred"]),
+])
+def test_an_aborted_transfers_late_error(mods, activity, expected):
+    state, _, _, runner_mod, _ = mods
+
+    class Engine:
+        def __init__(self):
+            self.state = state.AppState(phase=state.Phase.ONLINE,
+                                        activity=getattr(state.Activity, activity))
+            self.sent = []
+
+        def dispatch(self, event):
+            self.sent.append(type(event).__name__)
+
+    class Alive:
+        def is_alive(self):
+            return True
+
+    engine = Engine()
+    runner = runner_mod.EffectRunner(engine)
+    reported, done = [], threading.Event()
+    runner._report = lambda event: reported.append(type(event).__name__)
+
+    def interrupted(*_):
+        runner._interrupt.set()  # the Abort, while the job was running
+        try:
+            raise RuntimeError("Upload interrupted")
+        finally:
+            runner._submit_cmd(done.set)
+
+    runner._do_send_data = interrupted
+    runner._backend = Alive()
+    try:
+        runner._submit_cmd(runner._do_send_data)
+        assert done.wait(5)
+    finally:
+        runner._backend = None
+        runner.stop()
+    assert reported == expected
+
+
+@pytest.mark.parametrize("exit_code", [None, 0])
+def test_stop_server_looks_at_the_port_once_ours_is_gone(mods, monkeypatch,
+                                                         exit_code):
+    backends = mods[4]
+    asked = []
+    monkeypatch.setattr(backends, "kill_local_server",
+                        lambda port: asked.append(port) or "killed")
+
+    class Exited:
+        def poll(self):
+            return 0
+
+    class Native:
+        _port = 9090
+        _process = None if exit_code is None else Exited()
+
+    assert backends._native_stop_server(Native()) == "killed"
+    assert asked == [9090]

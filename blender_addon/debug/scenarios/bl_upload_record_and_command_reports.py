@@ -286,6 +286,8 @@ try:
         for status in ("running", "exited"):
             online()
             runner.project_name = "rig-upload-record"
+            # What a new transfer does first: the Abort in E left the flag up.
+            runner.execute(effects.DoClearInterrupt())
             runner._backend = backends.DockerBackend(
                 _Container(status), "/root/ppf-contact-solver", closed_port,
                 container="rig")

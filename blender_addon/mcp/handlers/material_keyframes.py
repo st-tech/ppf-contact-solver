@@ -22,7 +22,11 @@ from ...models.groups import get_addon_data, get_group_slot_index
 from ...models.material_locks import LOCKABLE_MATERIAL_PROPS, is_locked
 from ..decorators import MCPError, group_handler, mcp_handler
 from ..rna_bindings import value_refusal
-from .group import _check_material_value, get_active_group_by_uuid_helper
+from .group import (
+    _check_material_value,
+    get_active_group_by_uuid_helper,
+    refuse_unshown_material,
+)
 
 
 def _keyable(group) -> dict:
@@ -111,6 +115,9 @@ def set_group_material_keyframe(
     Plasticity or a pin tracking its rest shape on any group, with the reason
     Transfer would give.
 
+    A slider the panel hides, such as one behind a switch that is off, is
+    refused.
+
     Args:
         group_uuid: UUID of the group
         property_name: The slider to keyframe, as
@@ -130,6 +137,7 @@ def set_group_material_keyframe(
             "value; unlock it with set_group_material_locks first"
         )
     _check_material_value(group, name, value)
+    refuse_unshown_material(group, {name: value})
     # Transfer's own check, asked of the scene as it will be once this slider
     # is keyed: the check reads which sliders carry a curve, never its values.
     scene = bpy.context.scene

@@ -22,6 +22,16 @@
 #      render starts.
 #   D. how_a_render_ended_is_reported: get_render_animation_status says a
 #      render finished, was stopped, or failed and why.
+#   E. failed_render_keeps_earlier_frames: a render that writes no frame (no
+#      camera; an output file that cannot be written) deletes none of the
+#      frame files an earlier render left; one that writes its first frame
+#      deletes the others.
+#   F. scene_switch_ends_render: another scene made active between two frames
+#      fails the render; that scene keeps its output path and no frame of it
+#      is written over the first scene's files.
+#   G. load_drops_how_the_last_render_ended: a file load drops the record of the
+#      render of the file left, as it drops a bake's and a capture's; a render
+#      the load cuts short is still told.
 #
 # Pure UI scenario: no server, no solver, no transfer.
 
@@ -143,12 +153,96 @@ try:
     scene.camera = camera
     result["checks"]["D_how_a_render_ended_is_reported"] = {
         "ok": finished == {"outcome": "finished", "frames_done": 3,
-                           "frames_total": 3, "error": ""}
+                           "frames_total": 3, "error": "",
+                           "deleted_frame_files": 0,
+                           "undeleted_frame_files": []}
         and stopped == {"outcome": "stopped", "frames_done": 1,
-                        "frames_total": 3, "error": ""}
+                        "frames_total": 3, "error": "",
+                        "deleted_frame_files": 2,
+                        "undeleted_frame_files": []}
         and failed.get("outcome") == "failed" and failed.get("frames_done") == 0
         and "camera" in failed.get("error", ""),
         "details": {"finished": finished, "stopped": stopped, "failed": failed},
+    }
+
+    def old_frames(stem):
+        scene.render.filepath = os.path.join(work, stem)
+        for number in (1, 2, 3):
+            with open(os.path.join(work, f"{stem}{number:04d}.png"), "wb") as f:
+                f.write(b"old")
+
+    def frames_of(stem):
+        found = {}
+        for name in sorted(os.listdir(work)):
+            path = os.path.join(work, name)
+            if name.startswith(stem) and os.path.isfile(path):
+                with open(path, "rb") as f:
+                    found[name[len(stem):]] = "old" if f.read() == b"old" else "new"
+        return found
+
+    untouched = {"0001.png": "old", "0002.png": "old", "0003.png": "old"}
+    old_frames("nocam_")
+    scene.camera = None
+    tool("render_animation", {"overwrite": True})
+    drive()
+    scene.camera = camera
+    no_camera = frames_of("nocam_")
+    old_frames("blocked_")
+    os.remove(os.path.join(work, "blocked_0001.png"))
+    os.mkdir(os.path.join(work, "blocked_0001.png"))
+    tool("render_animation", {"overwrite": True})
+    drive()
+    blocked = frames_of("blocked_")
+    old_frames("first_")
+    tool("render_animation", {"overwrite": True})
+    tick()
+    after_first = frames_of("first_")
+    tool("stop_render_animation")
+    drive()
+    result["checks"]["E_failed_render_keeps_earlier_frames"] = {
+        "ok": no_camera == untouched
+        and blocked == {"0002.png": "old", "0003.png": "old"}
+        and after_first == {"0001.png": "new"},
+        "details": {"no_camera": no_camera, "blocked": blocked,
+                    "after_first": after_first},
+    }
+
+    other = bpy.data.scenes.new("RigOtherScene")
+    other.collection.objects.link(camera)
+    other.camera = camera
+    other.render.engine = "CYCLES"
+    other.cycles.samples = 1
+    other.cycles.device = "CPU"
+    other.render.resolution_x = other.render.resolution_y = 8
+    other_path = os.path.join(work, "other_")
+    other.render.filepath = other_path
+    scene.render.filepath = switched_path = os.path.join(work, "switched_")
+    window = bpy.context.window_manager.windows[0]
+    tool("render_animation", {"overwrite": True})
+    tick()
+    window.scene = other
+    drive()
+    after_switch = tool("get_render_animation_status")
+    window.scene = scene
+    switched = frames_of("switched_")
+    run = after_switch.get("last_run") or {}
+    result["checks"]["F_scene_switch_ends_render"] = {
+        "ok": not after_switch.get("running") and run.get("outcome") == "failed"
+        and "scene changed" in run.get("error", "")
+        and switched == {"0001.png": "new"}
+        and other.render.filepath == other_path
+        and scene.render.filepath == switched_path,
+        "details": {"status": after_switch, "frames": switched,
+                    "other_path": other.render.filepath,
+                    "scene_path": scene.render.filepath},
+    }
+
+    before_load = tool("get_render_animation_status").get("last_run")
+    bpy.ops.wm.open_mainfile(filepath=blend)
+    after_load = tool("get_render_animation_status").get("last_run")
+    result["checks"]["G_load_drops_how_the_last_render_ended"] = {
+        "ok": before_load is not None and after_load is None,
+        "details": {"before_load": before_load, "after_load": after_load},
     }
 
     setup()
@@ -157,10 +251,12 @@ try:
     bpy.ops.wm.read_homefile(use_empty=True)
     running = dbg.is_render_anim_running()
     accepts = bpy.ops.debug.render_animation.poll()
+    cut_short = (tool("get_render_animation_status").get("last_run") or {}
+                 ).get("outcome")
     result["checks"]["A_load_ends_render"] = {
-        "ok": started and not running and accepts,
+        "ok": started and not running and accepts and cut_short == "stopped",
         "details": {"started": started, "running_after_load": running,
-                    "render_accepted": accepts},
+                    "render_accepted": accepts, "cut_short": cut_short},
     }
 except Exception as exc:
     result["errors"].append(type(exc).__name__ + ": " + str(exc))

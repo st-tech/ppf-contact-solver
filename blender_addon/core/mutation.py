@@ -117,8 +117,40 @@ def _refuse_unstitchable(uuid_a: str, uuid_b: str) -> None:
         raise MutationError(f"{refusal}, so the pair was not added")
 
 
+def _deleted_merge_pair(pairs, object_a: str, object_b: str):
+    """The (uuid_a, uuid_b) of a pair naming a deleted object, matched by the
+    two names in either order, or None.
+
+    A deleted object has no data-block to resolve, so its side goes by the
+    name the pair stored and the other side by its present name.
+    """
+    from .uuid_registry import get_object_by_uuid
+
+    for pair in pairs:
+        sides = []
+        deleted = False
+        for stored, uuid in (
+            (pair.object_a, pair.object_a_uuid),
+            (pair.object_b, pair.object_b_uuid),
+        ):
+            obj = get_object_by_uuid(uuid) if uuid else None
+            deleted = deleted or obj is None
+            sides.append((stored if obj is None else obj.name, uuid))
+        (name_a, uuid_a), (name_b, uuid_b) = sides
+        if not deleted:
+            continue
+        if (object_a, object_b) == (name_a, name_b):
+            return uuid_a, uuid_b
+        if (object_a, object_b) == (name_b, name_a):
+            return uuid_b, uuid_a
+    return None
+
+
 def remove_merge_pair(object_a: str, object_b: str) -> dict[str, Any]:
-    """Remove an existing merge pair.  Raises when no such pair."""
+    """Remove an existing merge pair.  Raises when no such pair.
+
+    A pair naming a deleted object is removed by the names it lists.
+    """
     import bpy  # pyright: ignore
 
     if not object_a or not object_b:
@@ -127,12 +159,16 @@ def remove_merge_pair(object_a: str, object_b: str) -> dict[str, Any]:
     with _mutation_lock:
         from ..models.groups import get_addon_data
 
-        _, uuid_a = _resolve_writable(object_a)
-        _, uuid_b = _resolve_writable(object_b)
+        state = get_addon_data(bpy.context.scene).state
+        deleted = _deleted_merge_pair(state.merge_pairs, object_a, object_b)
+        if deleted is None:
+            _, uuid_a = _resolve_writable(object_a)
+            _, uuid_b = _resolve_writable(object_b)
+        else:
+            uuid_a, uuid_b = deleted
 
         # Check existence by UUID, not name; rename-safe.
         from ..models.collection_utils import find_merge_pair_index
-        state = get_addon_data(bpy.context.scene).state
         if find_merge_pair_index(state.merge_pairs, uuid_a, uuid_b) < 0:
             raise MutationError(
                 f"no merge pair exists between '{object_a}' and '{object_b}'"

@@ -70,11 +70,13 @@ jobs:
       PYTHONUNBUFFERED: '1'
       REPORT: ${{ github.workspace }}/acceptance-report
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
 
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: '3.12'
 
@@ -93,7 +95,7 @@ jobs:
       - name: Install the frontend packages
         run: |
           set -euo pipefail
-          python -m pip install --upgrade pip
+          python -m pip install pip==26.3
           python - > "$RUNNER_TEMP/requirements.txt" <<'PY'
           import runpy
           ns = runpy.run_path("warmup.py")
@@ -105,7 +107,7 @@ jobs:
             FIND_LINKS=(--find-links "$RUNNER_TEMP/wheels")
             cp "$RUNNER_TEMP"/wheels/*.sources.txt "$REPORT/" || true
           fi
-          python -m pip install --only-binary=:all: "${FIND_LINKS[@]}" -r "$RUNNER_TEMP/requirements.txt"
+          python -m pip install -c .github/requirements-ci.txt --only-binary=:all: "${FIND_LINKS[@]}" -r "$RUNNER_TEMP/requirements.txt"
           python -m pip freeze > "$REPORT/pip-freeze.txt"
 
       - name: Build the release CPU backend
@@ -222,7 +224,7 @@ jobs:
       - name: Upload the acceptance report
         if: always()
         continue-on-error: true
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: cpu-acceptance-${{ matrix.arch }}
           path: ${{ env.REPORT }}
@@ -234,14 +236,14 @@ jobs:
     if: always() && inputs.envelope_scenes != 'none'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
-      - uses: actions/download-artifact@v6
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
         with:
           name: cpu-acceptance-x86_64
           path: x86_64
 
-      - uses: actions/download-artifact@v6
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
         with:
           name: cpu-acceptance-aarch64
           path: aarch64

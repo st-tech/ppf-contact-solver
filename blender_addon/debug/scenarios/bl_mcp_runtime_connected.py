@@ -26,12 +26,24 @@
 #      get_remote_status carries the panel's statistics and Scene Info, and
 #      get_fetch_status the unfetched count before and after the fetch and the
 #      modifiers a bake would delete.
+#   I. ``fetch_outcome_is_reported`` -- get_fetch_status's last_fetch is null
+#      while a Fetch All runs, then INFO for one that finished and ERROR for
+#      one abort_operation stopped; with a project name in the scene that the
+#      connection does not work on, fetch_animation and delete_remote_data
+#      refuse naming both.
 #   F. ``statistics_csv_exported`` -- export_statistics_csv writes one row per
 #      recorded frame, and refuses a value the object lacks, a path with no
 #      .csv suffix and a missing folder without writing; export_usd and
 #      export_alembic refuse a suffix their format does not use.
 #   G. ``data_round_trip_is_verified`` -- Data Receive finishes and
 #      get_debug_operation_results reports that the data matches.
+#   H. ``a_new_connection_has_no_earlier_results`` -- after disconnect and a
+#      new connection, no Data Receive outcome and no kill report of the
+#      earlier one are reported, and Data Receive is refused until a send.
+#      Nor is the earlier connection's Fetch All outcome.
+#   J. ``aborted_receive_says_nothing_arrived`` -- a Data Receive stopped by
+#      abort_operation is not a mismatch with an empty error: the error says
+#      nothing arrived.
 
 from __future__ import annotations
 
@@ -187,6 +199,60 @@ try:
                "scene_info": scene_info, "before": before, "after": after,
                "applied": applied})
 
+    # ----- I -----------------------------------------------------------------
+    class Fetch:
+        def setup_modal(self, context):
+            pass
+
+        def report(self, kind, message):
+            pass
+
+    fetch_class = solver_ui.SOLVER_OT_FetchData
+
+    def press_fetch():
+        dh.wait_not_busy(timeout=30.0)
+        root.state.clear_fetched_frames()
+        dh.facade.runner.clear_fetched_frames()
+        op = Fetch()
+        return op, fetch_class.execute(op, bpy.context)
+
+    def finish_fetch(op):
+        def done():
+            dh.client.apply_animation()
+            return fetch_class.is_complete(op)
+
+        ended = wait(done, 60.0)
+        if ended:
+            fetch_class.on_complete(op, bpy.context)
+        if bpy.context.screen and bpy.context.screen.is_animation_playing:
+            bpy.ops.screen.animation_cancel(restore_frame=False)
+        return ended
+
+    op, pressed = press_fetch()
+    running = tool("get_fetch_status").get("last_fetch", "missing")
+    ended = finish_fetch(op)
+    whole = tool("get_fetch_status").get("last_fetch") or {}
+    op, _ = press_fetch()
+    aborted = tool("abort_operation")
+    cut_ended = finish_fetch(op)
+    cut = tool("get_fetch_status").get("last_fetch") or {}
+    dh.wait_not_busy(timeout=30.0)
+    root.state.project_name = "other."  # not a name the connection can take
+    mismatched = [tool("fetch_animation"), tool("delete_remote_data")]
+    root.state.project_name = PROJECT
+    dh.record("I_fetch_outcome_is_reported",
+              pressed == {"RUNNING_MODAL"} and running is None and ended
+              and whole.get("level") == "INFO"
+              and aborted.get("status") == "success" and cut_ended
+              and cut.get("level") == "ERROR"
+              and "did not finish" in cut.get("message", "")
+              and all(refused(a, "'other.'") and PROJECT in a.get("message", "")
+                      for a in mismatched),
+              {"pressed": list(pressed), "running": running, "whole": whole,
+               "aborted": aborted, "cut": cut, "mismatched": mismatched})
+    # The scene is left fetched, as E left it.
+    finish_fetch(press_fetch()[0])
+
     # ----- F -----------------------------------------------------------------
     tmp = tempfile.mkdtemp()
     good = os.path.join(tmp, "speed.csv")
@@ -236,6 +302,64 @@ try:
               sent.get("status") == "success" and finished
               and (outcome.get("data_receive") or {}).get("matches") is True,
               {"sent": sent, "finished": finished, "outcome": outcome})
+
+    # ----- J -----------------------------------------------------------------
+    tool("debug_data_send", {"data_size_mb": 128})
+    dh.wait_not_busy(timeout=120.0)
+    receive = Receive()
+    cls.execute(receive, bpy.context)
+    aborted = tool("abort_operation")
+    finished = wait(lambda: cls.is_complete(receive), 60.0)
+    if finished:
+        cls.on_complete(receive, bpy.context)
+    outcome = tool("get_debug_operation_results").get("data_receive") or {}
+    dh.record("J_aborted_receive_says_nothing_arrived",
+              aborted.get("status") == "success" and finished
+              and outcome.get("matches") is False and bool(outcome.get("error")),
+              {"aborted": aborted, "finished": finished, "outcome": outcome})
+
+    # ----- H -----------------------------------------------------------------
+    def drop():
+        tool("disconnect")
+        deadline = time.time() + 10.0
+        while time.time() < deadline and dh.com.is_connected():
+            dh.facade.tick()
+            time.sleep(0.05)
+
+    drop()
+    dh.connect(local_path=LOCAL_PATH, server_port=SERVER_PORT, project_name=PROJECT)
+    dh.settle_idle()
+    after = tool("get_debug_operation_results")
+    fetch_after = tool("get_fetch_status")
+    receive_again = tool("debug_data_receive")
+    # Last, since the rig's server is not started again.
+    dh.wait_not_busy(timeout=60.0)
+    killed = tool("force_terminate_server")
+    deadline = time.time() + 30.0
+    while time.time() < deadline and (dh.com.is_server_stopping() or dh.com.busy()
+                                      or dh.com.is_server_running()):
+        dh.facade.tick()
+        time.sleep(0.05)
+    held = tool("get_remote_status").get("kill_report")
+    drop()
+    try:
+        dh.connect(local_path=LOCAL_PATH, server_port=SERVER_PORT,
+                   project_name=PROJECT, timeout=10.0)
+    except RuntimeError as exc:
+        # Online with no server, which is all the status needs.
+        if "never reached RUNNING" not in str(exc):
+            raise
+    status = tool("get_remote_status")
+    dh.record("H_a_new_connection_has_no_earlier_results",
+              after.get("status") == "success"
+              and after.get("data_receive", "missing") is None
+              and fetch_after.get("last_fetch", "missing") is None
+              and refused(receive_again, "none was sent on this connection")
+              and killed.get("status") == "success" and bool(held)
+              and status.get("kill_report", "missing") is None,
+              {"after": after, "last_fetch": fetch_after.get("last_fetch"),
+               "receive_again": receive_again, "killed": killed,
+               "held": held, "kill_report": status.get("kill_report", "missing")})
 
 except Exception as exc:
     result["errors"].append("%s: %s" % (type(exc).__name__, exc))

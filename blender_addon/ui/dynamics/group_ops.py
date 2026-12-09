@@ -279,7 +279,9 @@ class OBJECT_OT_AddObjectsToGroup(Operator):
             for obj in list(context.selected_objects):
                 is_acceptable = accepts_object_type(obj, group.object_type)
                 obj_uid = get_or_create_object_uuid(obj)
-                if not obj_uid:
+                # A linked object keeps nothing written on it (its solve's
+                # cache modifier included), whatever identifier it came with.
+                if obj.library is not None or not obj_uid:
                     self.report(
                         {"WARNING"},
                         iface_("Object '{name}' is library-linked and cannot be assigned").format(name=obj.name),
@@ -397,8 +399,10 @@ def remove_assigned_object(group, index: int) -> None:
     obj = resolve_assigned(assigned)
     obj_uuid = assigned.uuid
     if obj:
-        reset_object_display(obj)
+        # First, so a cache file that cannot be deleted leaves the object
+        # untouched in its group.
         cleanup_mesh_cache(obj)
+        reset_object_display(obj)
 
     group.assigned_objects.remove(index)
     cleanup_group_references_for_object(group, obj_uuid)

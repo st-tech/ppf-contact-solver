@@ -53,6 +53,7 @@ def _get_selected_assigned(group):
     return get_assigned_by_selection_uuid(group, "velocity_object_selection")
 
 
+@refuse_when_unavailable
 class OBJECT_OT_AddVelocityKeyframe(Operator):
     """Add a velocity keyframe at the current frame"""
 
@@ -61,6 +62,14 @@ class OBJECT_OT_AddVelocityKeyframe(Operator):
     bl_options = {"REGISTER", "UNDO"}
 
     group_index: bpy.props.IntProperty(options={'HIDDEN'})  # pyright: ignore
+
+    @classmethod
+    def poll(cls, context):
+        # Reads the timeline's current frame, which a bake, a capture or
+        # Render Animation is stepping.
+        from .static_deform_ops import poll_timeline_idle
+
+        return poll_timeline_idle(cls)
 
     def execute(self, context):
         group = get_group_from_index(context.scene, self.group_index)

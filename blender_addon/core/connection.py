@@ -37,6 +37,24 @@ class PortInUseByForeignProcess(Exception):
         self.detail = detail
 
 
+def trim_root(path: str, separators: str = "/\\") -> str:
+    """*path* without its trailing separators, except where they ARE the path.
+
+    A drive root (`D:\\`) or the filesystem root (`/`) trimmed to `D:` or ``""``
+    is no longer a root: `D:` names the current directory on drive D, and an
+    empty string joins onto the current directory, so the native launch and the
+    build probe would look in another tree than the one chosen.
+    """
+    trimmed = path.rstrip(separators)
+    if len(trimmed) == len(path):
+        return path
+    if not trimmed:
+        return path[:1]
+    if len(trimmed) == 2 and trimmed[1] == ":" and "\\" in separators:
+        return trimmed + path[len(trimmed)]
+    return trimmed
+
+
 def _port_is_in_use(port: int) -> bool:
     """Return True iff the port is bound on the loopback interface.
 
@@ -700,7 +718,7 @@ def resolve_win_native_root(selected):
     """
     if not selected or not selected.strip():
         return None
-    current = selected.strip().rstrip("/\\")
+    current = trim_root(selected.strip())
     # DIR_PATH yields a directory, but a hand-typed path might name the binary
     # itself; ascend from its containing directory in that case.
     if os.path.isfile(current):
@@ -786,7 +804,7 @@ def spawn_win_native_server(
         PortInUseByForeignProcess: if *port* is bound by something that
             isn't a ppf-cts-server we recognize.
     """
-    root = root.rstrip("/\\")
+    root = trim_root(root)
 
     # Test/CI mode: an external orchestrator (e.g. the headless debug
     # rig) already started the server. Bail out before any path probes
@@ -950,8 +968,8 @@ def connect_win_native(
     # keeps current_directory / remote_root pointed at the real root, which the
     # backend uses as the transfer cwd and PYTHONPATH base and which
     # start_server spawns from.
-    root = resolve_win_native_root(root) or root.rstrip("/\\")
-    root = root.rstrip("/\\")
+    root = resolve_win_native_root(root) or trim_root(root)
+    root = trim_root(root)
 
     # Refuse a root that holds no solver, rather than reporting a connection
     # and leaving the failure to Start Server. The panel draws
@@ -1098,7 +1116,7 @@ def resolve_mac_native_root(selected):
     """
     if not selected or not selected.strip():
         return None
-    current = selected.strip().rstrip("/")
+    current = trim_root(selected.strip(), "/")
     # DIR_PATH yields a directory, but a hand-typed path might name the binary
     # itself; ascend from its containing directory in that case.
     if os.path.isfile(current):
@@ -1208,7 +1226,7 @@ def resolve_linux_native_root(selected):
     """
     if not selected or not selected.strip():
         return None
-    current = selected.strip().rstrip("/")
+    current = trim_root(selected.strip(), "/")
     # DIR_PATH yields a directory, but a hand-typed path might name the binary
     # itself; ascend from its containing directory in that case.
     if os.path.isfile(current):
@@ -1540,7 +1558,7 @@ def spawn_mac_native_server(root, port, device=DEVICE_GPU, idle_timeout=None):
         PortInUseByForeignProcess: if *port* is bound by something that isn't
             a ppf-cts-server we recognize.
     """
-    root = root.rstrip("/")
+    root = trim_root(root, "/")
 
     # Test/CI mode: an external orchestrator (e.g. the headless debug rig)
     # already started the server. Bail out before any path probes so we don't
@@ -1695,8 +1713,8 @@ def connect_mac_native(root, port, device=DEVICE_GPU, project_name=""):
     # path the user chose. Resolving here keeps current_directory /
     # remote_root pointed at the real root, which the backend uses as the
     # transfer cwd and PYTHONPATH base and which start_server spawns from.
-    root = resolve_mac_native_root(root) or root.rstrip("/")
-    root = root.rstrip("/")
+    root = resolve_mac_native_root(root) or trim_root(root, "/")
+    root = trim_root(root, "/")
 
     # Refuse a root that holds no solver, rather than reporting a connection
     # and leaving the failure to Start Server. The panel draws
@@ -1773,7 +1791,7 @@ def spawn_linux_native_server(
         PortInUseByForeignProcess: if *port* is bound by something that isn't
             a ppf-cts-server we recognize.
     """
-    root = root.rstrip("/")
+    root = trim_root(root, "/")
 
     # Test/CI mode: an external orchestrator (e.g. the headless debug rig)
     # already started the server. Bail out before any path probes so we don't
@@ -1930,8 +1948,8 @@ def connect_linux_native(
     # Resolving here keeps current_directory / remote_root pointed at the real
     # root, which the backend uses as the transfer cwd and PYTHONPATH base and
     # which start_server spawns from.
-    root = resolve_linux_native_root(root) or root.rstrip("/")
-    root = root.rstrip("/")
+    root = resolve_linux_native_root(root) or trim_root(root, "/")
+    root = trim_root(root, "/")
 
     # Refuse a root that holds no solver, rather than reporting a connection and
     # leaving the failure to Start Server. The panel draws "ppf-cts-server not

@@ -42,6 +42,15 @@ file and deletes the animation data stored on the mesh data of every mesh
 object in it, whether or not the object is in a group (see
 [Reset](python_api.md#reset)). Call it only when the scene should start over.
 
+## A Tool Takes What the Panel Offers
+
+A value the panel hides or greys out is refused, since nothing would read it:
+for example a strain limit while **Strain Limit** is off, a contact gap while
+the bounding-box ratio is used, a lock axis while the lock is off, a
+tetrahedralizer value of the backend that is not selected, or a value on a held
+keyframe. The refusal names the switch, and the switch can go in the same call
+where the tool takes both.
+
 ## Use MCP Tools, Not Raw Python
 
 `run_python_script` evaluates arbitrary Python inside Blender. Use it only for
@@ -407,6 +416,9 @@ and [Connection Profiles](../connections/profiles.md).
   touch the file or the settings already applied. No tool removes an entry from
   a file.
 
+While a connection is up or being made, the three tools refuse to load, save
+or clear a `CONNECTION` profile, as the panel greys its profile row.
+
 `path` is absolute, or starts with `//` to be relative to the saved `.blend`
 file.
 
@@ -507,7 +519,10 @@ last error, as `(status=..., error=...)`. `start_remote_server` and
    seconds, `0` for never, applied at Start Server) and `ping_interval`
    included, and refuses the connection fields while connected. The solver
    GPU is set with `set_solver_gpu`, and a connection profile with the
-   profile tools.
+   profile tools. Its `warnings` are the warning lines the panel draws about
+   those settings. The JupyterLab port, the last exported notebook and the
+   address **Open URL** would open are the `jupyter` field of
+   `get_connection_info`.
 2. If `is_remote_server_running` returns `server_running: false`, call
    `start_remote_server`, and poll `is_remote_server_running` until
    `server_running` is `true`.

@@ -1,7 +1,7 @@
 # License: GPL-3.0-or-later
 """Dynamic scene parameter and invisible-collider keyframe handlers."""
 
-from typing import Optional
+from typing import Literal, Optional
 
 import bpy  # pyright: ignore
 
@@ -10,6 +10,7 @@ from ...core.mutation import wall_normal_refusal
 from ...models.collection_utils import collider_keyframe_states, safe_update_index, sort_keyframes_by_frame
 from ...models.groups import get_addon_data
 from ..decorators import MCPError, ValidationError, mcp_handler
+from ._helpers import holds, refuse_unshown as _refuse_unshown
 
 
 _DYN_PARAM_TYPES = {
@@ -19,6 +20,12 @@ _DYN_PARAM_TYPES = {
     "AIR_FRICTION",
     "VERTEX_AIR_DAMP",
 }
+
+# The same five as a type hint, so the keyframe tools' schemas offer them as
+# add_dynamic_param's does.
+DynParamType = Literal[
+    "GRAVITY", "WIND", "AIR_DENSITY", "AIR_FRICTION", "VERTEX_AIR_DAMP"
+]
 
 
 from ._helpers import check_vec3_validation as _check_vec3
@@ -164,7 +171,7 @@ def list_dynamic_params():
 
 @mcp_handler
 def add_dynamic_param_keyframe(
-    param_type: str,
+    param_type: DynParamType,
     frame: int,
     gravity: Optional[list[float]] = None,
     wind_direction: Optional[list[float]] = None,
@@ -176,6 +183,9 @@ def add_dynamic_param_keyframe(
 
     Supply the field matching the param_type (gravity for GRAVITY; wind_direction
     + wind_strength for WIND; value for the scalar params).
+
+    A hold (use_hold) repeats the value before it and the panel draws no
+    value field for it, so any value beside use_hold is refused.
 
     Args:
         param_type: GRAVITY, WIND, AIR_DENSITY, AIR_FRICTION, or VERTEX_AIR_DAMP
@@ -212,7 +222,22 @@ def add_dynamic_param_keyframe(
             f"A {param_type} keyframe takes {' and '.join(taken)}, not "
             f"{', '.join(stray)}"
         )
-    if param_type == "GRAVITY":
+    if use_hold:
+        _refuse_unshown(
+            [name for name, v in fields.items() if v is not None],
+            "on a keyframe whose use_hold is off",
+            "a hold repeats the value before it, so leave them out",
+        )
+        # Nothing reads a hold's own value; it stores the scene's, as Add
+        # Keyframe does.
+        if param_type == "GRAVITY":
+            gravity = tuple(state.gravity_3d)
+        elif param_type == "WIND":
+            wind_direction = tuple(state.wind_direction)
+            wind_strength = state.wind_strength
+        else:
+            value = getattr(state, param_type.lower())
+    elif param_type == "GRAVITY":
         if gravity is None:
             raise ValidationError("GRAVITY keyframe requires 'gravity' argument")
         gravity = _check_vec3("gravity", gravity)
@@ -251,7 +276,7 @@ def add_dynamic_param_keyframe(
 
 
 @mcp_handler
-def remove_dynamic_param_keyframe(param_type: str, frame: int):
+def remove_dynamic_param_keyframe(param_type: DynParamType, frame: int):
     """Remove a keyframe from a dynamic scene parameter.
 
     The initial keyframe (frame 1) cannot be removed.
@@ -314,6 +339,9 @@ def set_collider_properties(
     Pass only the fields you want to change. `normal` is wall-only;
     `radius`/`invert`/`hemisphere` are sphere-only.
 
+    active_duration is refused unless the call leaves enable_active_duration
+    on, as the panel hides the field otherwise.
+
     Args:
         index: Zero-based collider index as reported by list_invisible_colliders
         name: Display name
@@ -342,6 +370,15 @@ def set_collider_properties(
         refusal = wall_normal_refusal(normal)
         if refusal is not None:
             raise ValidationError(refusal)
+
+    shown = (col.enable_active_duration if enable_active_duration is None
+             else enable_active_duration)
+    if active_duration is not None and not shown and not holds(
+            col, "active_duration", active_duration):
+        _refuse_unshown(
+            ["active_duration"], "while enable_active_duration is on",
+            "pass enable_active_duration true, which the same call may",
+        )
 
     if name is not None:
         col.name = name
@@ -388,6 +425,8 @@ def add_collider_keyframe(
     come after the starting frame; one at or before it is refused by name when
     the scene is transferred.
 
+    A hold (use_hold) takes no position and no radius.
+
     Args:
         index: Zero-based collider index
         frame: Blender frame (>= 1), after the starting frame
@@ -404,6 +443,13 @@ def add_collider_keyframe(
         if kf.frame == frame:
             raise MCPError(f"Keyframe at frame {frame} already exists on collider {index}")
 
+    if use_hold:
+        _refuse_unshown(
+            [name for name, given in (("position", position), ("radius", radius))
+             if given is not None],
+            "on a keyframe whose use_hold is off",
+            "a hold repeats the value before it, so leave them out",
+        )
     if position is not None:
         position = _check_vec3("position", position)
     if radius is not None and col.collider_type != "SPHERE":

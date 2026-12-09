@@ -85,33 +85,83 @@ async fn run_worker(request: &Value) -> Result<Value, String> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    let out = ask(cmd, &python, request.to_string(), WORKER_TIMEOUT).await?;
+    serde_json::from_str(out.trim())
+        .map_err(|e| format!("the compile worker answered {out:?}, which is not JSON: {e}"))
+}
+
+/// Run the worker on `body` and return what it printed, within `limit`.
+async fn ask(
+    mut cmd: Command,
+    python: &std::path::Path,
+    body: String,
+    limit: std::time::Duration,
+) -> Result<String, String> {
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("cannot run {}: {e}", python.display()))?;
     let mut stdin = child.stdin.take().expect("stdin was piped");
-    stdin
-        .write_all(request.to_string().as_bytes())
-        .await
-        .map_err(|e| format!("cannot write the request to the worker: {e}"))?;
-    drop(stdin);
     let mut stdout = child.stdout.take().expect("stdout was piped");
     let mut stderr = child.stderr.take().expect("stderr was piped");
+    // The request is written while the answer is read, all under the one
+    // timeout: a script larger than the pipe would otherwise wait on a worker
+    // that never reads it.
     let collect = async {
         let mut out = String::new();
         let mut err = String::new();
-        let _ = stdout.read_to_string(&mut out).await;
-        let _ = stderr.read_to_string(&mut err).await;
+        let write = async move { stdin.write_all(body.as_bytes()).await };
+        let (written, read_out, read_err) = tokio::join!(
+            write,
+            stdout.read_to_string(&mut out),
+            stderr.read_to_string(&mut err),
+        );
         let status = child.wait().await;
-        (out, err, status)
+        (written, read_out.and(read_err), out, err, status)
     };
-    let (out, err, status) = tokio::time::timeout(WORKER_TIMEOUT, collect)
+    let (written, read, out, err, status) = tokio::time::timeout(limit, collect)
         .await
-        .map_err(|_| format!("the compile worker did not answer in {WORKER_TIMEOUT:?}"))?;
+        .map_err(|_| format!("the compile worker did not answer in {limit:?}"))?;
     let status = status.map_err(|e| format!("the compile worker failed: {e}"))?;
     if !status.success() {
         let tail: String = err.lines().rev().take(8).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n");
         return Err(format!("the compile worker exited with {status}: {tail}"));
     }
-    serde_json::from_str(out.trim())
-        .map_err(|e| format!("the compile worker answered {out:?}, which is not JSON: {e}"))
+    // Only once it succeeded: a worker that died says why in its status above.
+    read.map_err(|e| format!("cannot read the compile worker's answer: {e}"))?;
+    written.map_err(|e| format!("cannot write the request to the worker: {e}"))?;
+    Ok(out)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    fn shell(script: &str) -> Command {
+        let mut cmd = Command::new("/bin/sh");
+        cmd.arg("-c")
+            .arg(script)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        cmd
+    }
+
+    /// A request larger than the pipe, to a worker that never reads it, is
+    /// still timed out; and one that dies says why.
+    #[tokio::test]
+    async fn a_worker_that_does_not_read_its_request() {
+        let body = "x".repeat(200_000);
+        let sh = std::path::Path::new("/bin/sh");
+        let hung = tokio::time::timeout(
+            Duration::from_secs(20),
+            ask(shell("exec sleep 30"), sh, body.clone(), Duration::from_millis(200)),
+        )
+        .await
+        .expect("the worker's timeout did not cover the write");
+        assert!(hung.unwrap_err().contains("did not answer"));
+        let dead = ask(shell("echo why >&2; exit 3"), sh, body, Duration::from_secs(20)).await;
+        assert!(dead.unwrap_err().ends_with("why"));
+    }
 }

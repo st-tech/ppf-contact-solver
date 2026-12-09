@@ -1033,7 +1033,7 @@ def _mesh_has_loose_edge(mesh) -> bool:
     return has
 
 
-def _group_has_stitch(group) -> bool:
+def group_has_stitch(group) -> bool:
     """Check if any assigned object in the group has stitch (loose) edges."""
     from ...core.uuid_registry import resolve_assigned
     for obj_ref in group.assigned_objects:
@@ -1057,7 +1057,7 @@ def _draw_stitch_stiffness(layout, group):
     stitches, rather than hidden. The value drives this group's objects'
     stitch forces (resolved per stitch in the solver).
     """
-    has = _group_has_stitch(group)
+    has = group_has_stitch(group)
     col = layout.column()
     col.enabled = has
     _material_prop(col, group, "stitch_stiffness")

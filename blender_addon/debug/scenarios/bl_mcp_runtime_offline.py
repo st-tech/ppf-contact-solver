@@ -47,6 +47,10 @@ from . import _runner as r
 NEEDS_BLENDER = True
 BACKENDS = ("real",)
 
+# It captures the viewport, which needs an OpenGL context, so it is left out
+# where Blender runs without one (PPF_BLENDER_HEADLESS=1, the Windows CI leg).
+NEEDS_EVENT_LOOP = True
+
 
 _DRIVER_BODY = r"""
 import io

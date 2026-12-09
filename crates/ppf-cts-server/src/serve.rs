@@ -154,17 +154,19 @@ pub async fn stop_when_idle(engine: ServerEngine, timeout: std::time::Duration) 
     // While a request is open or work is running, look again this often.
     let recheck = timeout.min(std::time::Duration::from_secs(5));
     loop {
+        // Looked at on every turn, not only once the timeout has passed, so
+        // the idle time counts from the end of the work.
+        if engine.work_in_progress() {
+            engine.mark_busy();
+            tokio::time::sleep(recheck).await;
+            continue;
+        }
         let Some(idle) = engine.idle_for() else {
             tokio::time::sleep(recheck).await;
             continue;
         };
         if idle < timeout {
-            tokio::time::sleep(timeout - idle).await;
-            continue;
-        }
-        if engine.work_in_progress() {
-            engine.mark_busy();
-            tokio::time::sleep(recheck).await;
+            tokio::time::sleep((timeout - idle).min(recheck)).await;
             continue;
         }
         log::info!(
@@ -195,6 +197,28 @@ mod tests {
         for _ in 0..8 {
             tokio::task::yield_now().await;
         }
+    }
+
+    /// The idle time counts from the end of the work, also when it ends just
+    /// short of the timeout.
+    #[tokio::test(start_paused = true)]
+    async fn the_idle_time_counts_from_the_end_of_the_work() {
+        let engine = engine();
+        engine.dispatch(crate::engine::select_project("p", "/p"));
+        engine.dispatch(Event::ExternalSolverAdopted {
+            has_data_on_disk: true,
+            has_app_on_disk: true,
+        });
+        let stop = tokio::spawn(stop_when_idle(engine.clone(), Duration::from_secs(60)));
+        settle().await;
+        for _ in 0..59 {
+            advance(Duration::from_secs(1)).await;
+            settle().await;
+        }
+        engine.dispatch(Event::SolverFinished { resumable: false });
+        let finished = Instant::now();
+        stop.await.unwrap();
+        assert!(finished.elapsed() >= Duration::from_secs(54), "{:?}", finished.elapsed());
     }
 
     #[tokio::test(start_paused = true)]

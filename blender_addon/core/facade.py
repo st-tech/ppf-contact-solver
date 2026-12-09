@@ -182,7 +182,7 @@ class CommunicatorFacade:
 
         config = resolve_ssh_config(host)
         resolved_host = config.hostname
-        resolved_port = port if port != 22 else config.port
+        resolved_port = config.port if port is None else port
         resolved_username = username if username else config.user
         resolved_key_path = key_path if key_path else config.identity_file
 
@@ -269,6 +269,8 @@ class CommunicatorFacade:
         ))
 
     def disconnect(self):
+        from . import force_field
+        force_field.abandon_check("the connection was closed")
         unsent = self._runner.withdraw_queued_start()
         self._dispatch_and_tick(DisconnectRequested(unsent=unsent))
 
@@ -574,19 +576,24 @@ class CommunicatorFacade:
         return accepted
 
     def upload_only(self, data=b"", param=b"",
-                    data_hash="", param_hash="", message="") -> bool:
+                    data_hash="", param_hash="", message="",
+                    on_landed=None) -> bool:
         """Atomic upload of data/param without chaining a build.
 
         Used by the debug "Transfer without Build" operator that exercises
         the upload path in isolation. Either payload may be empty but at
-        least one must be non-empty.
+        least one must be non-empty. ``on_landed`` is ``build_pipeline``'s.
         """
         from .events import UploadOnlyRequested
-        return bool(self._dispatch_and_tick(UploadOnlyRequested(
+        upload_id = self._upload_id()
+        accepted = bool(self._dispatch_and_tick(UploadOnlyRequested(
             data=data, param=param,
             data_hash=data_hash, param_hash=param_hash, message=message,
-            upload_id=self._upload_id(),
+            upload_id=upload_id,
         )))
+        if accepted and on_landed is not None:
+            self._runner.upload_hooks[upload_id] = on_landed
+        return accepted
 
     def data_receive(self, remote_path, message="") -> bool:
         return bool(self._dispatch_and_tick(ReceiveDataRequested(

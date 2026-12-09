@@ -28,7 +28,7 @@ from ..models.defaults import (
     DEFAULT_RELOAD_PORT,
     DEFAULT_SERVER_PORT,
 )
-from ..models.enum_props import EnumProperty, dynamic_enum_items
+from ..models.enum_props import EnumProperty, dynamic_enum_items, kept_by_name
 # `decode_vertex_group_identifier`, `assign_display_indices`,
 # `find_available_group_slot` are imported here because ui.dynamics
 # submodules import them via ``from ..state import ...``.
@@ -265,13 +265,15 @@ class SSHState(PropertyGroup):
     )  # pyright: ignore
     profile_selection: EnumProperty(
         name="Profile",
-        items=_get_profile_items,
+        **kept_by_name("profile_selection", _get_profile_items),
         update=_on_profile_selected,
         description="Select a connection profile",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
     host: StringProperty(name="Host", default="")  # pyright: ignore
-    port: IntProperty(name="Port", default=22, options=NOT_ANIMATABLE)  # pyright: ignore
+    port: IntProperty(  # pyright: ignore
+        name="Port", default=22, min=1, max=65535, options=NOT_ANIMATABLE
+    )
     username: StringProperty(name="User", default="")  # pyright: ignore
     default_key_path = os.path.expanduser("~/.ssh/id_ed25519")
     if not os.path.exists(default_key_path):
@@ -748,7 +750,7 @@ class State(PropertyGroup):
     )  # pyright: ignore
     scene_profile_selection: EnumProperty(
         name="Scene Profile",
-        items=_get_scene_profile_items,
+        **kept_by_name("scene_profile_selection", _get_scene_profile_items),
         update=_on_scene_profile_selected,
         description="Select a scene parameter profile",
         options=NOT_ANIMATABLE,
@@ -1489,13 +1491,13 @@ class State(PropertyGroup):
     # Snap to vertices properties
     snap_object_a: EnumProperty(
         name="Object A",
-        items=get_snap_objects,
+        **kept_by_name("snap_object_a", get_snap_objects),
         description="Object to move (will snap to Object B)",
         options={"SKIP_SAVE"},
     )  # pyright: ignore
     snap_object_b: EnumProperty(
         name="Object B",
-        items=get_snap_objects,
+        **kept_by_name("snap_object_b", get_snap_objects),
         description="Target object (stays in place)",
         options={"SKIP_SAVE"},
     )  # pyright: ignore
@@ -1797,6 +1799,10 @@ def _carry_records(*_args):
     # What is in the middle of writing the data the step replaces ends first.
     from .dynamics.bake_ops import interrupt_bake_for_undo
     interrupt_bake_for_undo()
+    from .dynamics.pin_capture_ops import interrupt_pin_capture_for_undo
+    from .dynamics.static_deform_ops import interrupt_capture_for_undo
+    interrupt_capture_for_undo()
+    interrupt_pin_capture_for_undo()
     _carried.clear()
     for scene in bpy.data.scenes:
         if has_addon_data(scene):

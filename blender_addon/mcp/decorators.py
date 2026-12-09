@@ -16,7 +16,7 @@ import re
 import types
 
 from collections.abc import Callable
-from typing import Any, Union, get_type_hints
+from typing import Any, Literal, Union, get_type_hints
 
 # Registry for all decorated handlers
 _handler_registry: dict[str, dict[str, Any]] = {}
@@ -204,6 +204,11 @@ def get_json_schema_type(python_type: type) -> dict[str, Any]:
             return get_json_schema_type(non_none[0])
         # Genuine multi-member union -> advertise the alternatives.
         return {"anyOf": [get_json_schema_type(arg) for arg in non_none]}
+
+    # A closed set of spellings: the handler refuses every other text, so the
+    # schema offers exactly these.
+    if getattr(python_type, "__origin__", None) is Literal:
+        return {"type": "string", "enum": list(python_type.__args__)}
 
     # Handle List types
     if hasattr(python_type, "__origin__") and python_type.__origin__ is list:
@@ -424,6 +429,16 @@ def checked_argument(name: str, value: Any, hint: Any) -> Any:
             f"Parameter '{name}' must be one of "
             f"{', '.join(m.__name__ for m in members)}, got {value!r}"
         )
+
+    if getattr(hint, "__origin__", None) is Literal:
+        # The schema's enum, held exactly: a spelling it does not list is not
+        # read as one it does.
+        if not isinstance(value, str) or value not in hint.__args__:
+            raise ValidationError(
+                f"Parameter '{name}' must be one of "
+                f"{', '.join(map(repr, hint.__args__))}, got {value!r}"
+            )
+        return value
 
     if hint is list or getattr(hint, "__origin__", None) is list:
         if not isinstance(value, list | tuple):

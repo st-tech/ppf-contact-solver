@@ -84,15 +84,8 @@ UNBOUNDED = {
     "set_pin_operation.spin_center_vertex", "set_pin_operation.scale_center_vertex",
     "add_material_map.target_value", "set_material_map.target_value",
     "set_group_material_keyframe.value", "set_scene_keyframe.value",
-    "set_group_overlay_color.r", "set_group_overlay_color.g",
-    "set_group_overlay_color.b", "set_group_overlay_color.a",
-    "create_vertex_group.weight", "capture_viewport_image.max_size",
-    "get_object_vertices.offset", "get_object_vertices.limit",
     "get_object_statistics_series.frame_start",
     "get_object_statistics_series.frame_end",
-    "connect_ssh.port",
-    # an enum spelled as an integer, checked by the handler
-    "set_pdrd_hinge.pca_axis", "set_scene_parameters.schwarz_levels",
 }
 
 
@@ -239,6 +232,7 @@ try:
 
     # ----- C --------------------------------------------------------
     spare = {"group_uuid": rigid, "object_name": "Spare"}
+    call("set_use_collision_windows", {"group_uuid": rigid, "enable": True})
     writes = (
         ("add_velocity_keyframe", {"frame": 5, "direction": [1, 0, 0], "speed": 1.0}),
         ("clear_velocity_keyframes", {}),
@@ -377,7 +371,7 @@ try:
     call("add_dynamic_param_keyframe",
          {"param_type": "AIR_DENSITY", "frame": 10, "value": 0.002})
     call("add_dynamic_param_keyframe",
-         {"param_type": "AIR_DENSITY", "frame": 20, "value": 0.007, "use_hold": True})
+         {"param_type": "AIR_DENSITY", "frame": 20, "use_hold": True})
     call("set_scene_parameters", {"air_density": 0.005})
     listed = next(d for d in call("list_dynamic_params")["dynamic_params"]
                   if d["param_type"] == "AIR_DENSITY")

@@ -49,27 +49,29 @@ jobs:
     steps:
       # A full checkout: ppf-cts-core's build.rs compiles against headers under
       # crates/ppf-cts-solver (unit-tests.yml says which).
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: state-machine
 
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: '3.12'
 
       # Node, for the model checks where this tree carries them.
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: '22'
 
       # The host suites load the add-on's modules directly (conftest's
       # load_addon_module); the effect runner among them imports numpy.
       - name: Install Python deps
-        run: python -m pip install pytest numpy
+        run: python -m pip install -c .github/requirements-ci.txt pytest numpy
 
       - name: Server machine (Rust)
         run: cargo test -p ppf-cts-core --lib 'transitions::'

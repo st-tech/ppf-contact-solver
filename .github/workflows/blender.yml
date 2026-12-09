@@ -289,7 +289,7 @@ jobs:
       CAPACITY: ${{ needs.capacity.outputs.CAPACITY }}
       PYTHONUNBUFFERED: '1'
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       - name: Pin debug root under runner temp
         shell: bash
@@ -331,7 +331,7 @@ jobs:
       # RUNNING without the start_server dance.
       # ------------------------------------------------------------------
       - name: Configure AWS credentials via OIDC
-        uses: aws-actions/configure-aws-credentials@v6
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6
         with:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
@@ -512,8 +512,10 @@ jobs:
       # macOS side: local server (the rig gives every worker slot one),
       # venv, addon, and paramiko in Blender's Python.
       # ------------------------------------------------------------------
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: cpu-macos
 
@@ -529,7 +531,7 @@ jobs:
           ./target/release/ppf-cts-server --help >/dev/null
           echo "ppf-cts-server --help OK"
 
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: '3.12'
           cache: 'pip'
@@ -538,7 +540,7 @@ jobs:
         shell: bash
         run: |
           python -m venv .venv
-          .venv/bin/python -m pip install --upgrade pip
+          .venv/bin/python -m pip install pip==26.3
           # The tetrahedralizers come from warmup.py's tetra_packages(), which
           # pins pytetwild; reading them keeps that version named in one place.
           # NOT `mapfile`: this step runs under the macOS runner's /bin/bash
@@ -548,7 +550,7 @@ jobs:
           # shellcheck disable=SC2207
           TETRA=($(python -c "import runpy; print('\n'.join(runpy.run_path('warmup.py')['tetra_packages']()))"))
           [ "${#TETRA[@]}" -gt 0 ] || { echo "warmup.py tetra_packages() returned nothing"; exit 1; }
-          .venv/bin/python -m pip install \
+          .venv/bin/python -m pip install -c .github/requirements-ci.txt \
             numpy scipy numba plyfile requests trimesh pywavefront \
             matplotlib tqdm pythreejs ipywidgets fast-simplification \
             tabulate triangle psutil tomli ipython pillow jsonschema \
@@ -575,7 +577,7 @@ jobs:
       # so an expired credential shows only as port 2222 refused (the Windows
       # leg below records the measurement). A refresh costs about one second.
       - name: Re-authenticate AWS credentials
-        uses: aws-actions/configure-aws-credentials@v6
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6
         with:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
@@ -666,7 +668,7 @@ jobs:
 
       - name: Re-authenticate AWS credentials
         if: success() || failure()
-        uses: aws-actions/configure-aws-credentials@v6
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6
         with:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
@@ -690,7 +692,7 @@ jobs:
 
       - name: Upload report
         if: success() || failure()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: report-macos-ssh
           path: ci
@@ -703,7 +705,7 @@ jobs:
       # discards the evidence in the one case that needs it.
       - name: Upload worker artifacts on failure or timeout
         if: failure() || cancelled()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: ppf-debug-macos-ssh
           path: ${{ runner.temp }}/ppf-debug/
@@ -718,7 +720,7 @@ jobs:
       - name: Re-authenticate for cleanup
         if: always()
         continue-on-error: true
-        uses: aws-actions/configure-aws-credentials@v6
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6
         with:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
@@ -754,10 +756,10 @@ jobs:
       CAPACITY: ${{ needs.capacity.outputs.CAPACITY }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       - name: Configure AWS credentials via OIDC
-        uses: aws-actions/configure-aws-credentials@v6
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6
         with:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
@@ -981,7 +983,7 @@ jobs:
           kill $TUNNEL_PID 2>/dev/null || true
 
       - name: Re-authenticate AWS credentials
-        uses: aws-actions/configure-aws-credentials@v6
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6
         with:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
@@ -1047,7 +1049,7 @@ jobs:
 
       - name: Re-authenticate AWS credentials
         if: success() || failure()
-        uses: aws-actions/configure-aws-credentials@v6
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6
         with:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
@@ -1073,7 +1075,7 @@ jobs:
 
       - name: Upload report
         if: success() || failure()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: report-linux-gpu-shard-${{ matrix.shard }}
           path: ci
@@ -1088,7 +1090,7 @@ jobs:
       - name: Re-authenticate for cleanup
         if: always()
         continue-on-error: true
-        uses: aws-actions/configure-aws-credentials@v6
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6
         with:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
@@ -1135,10 +1137,10 @@ jobs:
       SHARDS: ${{ inputs.shards }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       - name: Configure AWS credentials via OIDC
-        uses: aws-actions/configure-aws-credentials@v6
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6
         with:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
@@ -1358,7 +1360,7 @@ jobs:
 
       - name: Re-authenticate AWS credentials
         if: ${{ !inputs.pipeline_test && !inputs.dispatch_test }}
-        uses: aws-actions/configure-aws-credentials@v6
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6
         with:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
@@ -1379,7 +1381,7 @@ jobs:
 
       - name: Re-authenticate AWS credentials
         if: ${{ !inputs.pipeline_test && !inputs.dispatch_test && env.BUILD_RC == '' }}
-        uses: aws-actions/configure-aws-credentials@v6
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6
         with:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
@@ -1397,7 +1399,7 @@ jobs:
 
       - name: Re-authenticate AWS credentials
         if: ${{ !inputs.pipeline_test && !inputs.dispatch_test }}
-        uses: aws-actions/configure-aws-credentials@v6
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6
         with:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
@@ -1437,7 +1439,7 @@ jobs:
 
       - name: Re-authenticate AWS credentials
         if: ${{ !inputs.pipeline_test && !inputs.dispatch_test }}
-        uses: aws-actions/configure-aws-credentials@v6
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6
         with:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
@@ -1492,7 +1494,7 @@ jobs:
           exit $FAIL
 
       - name: Re-authenticate AWS credentials
-        uses: aws-actions/configure-aws-credentials@v6
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6
         with:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
@@ -1529,7 +1531,7 @@ jobs:
         run: bash .github/workflows/scripts/win/wait-rigs.sh 40
 
       - name: Re-authenticate AWS credentials
-        uses: aws-actions/configure-aws-credentials@v6
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6
         with:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
@@ -1540,7 +1542,7 @@ jobs:
         run: bash .github/workflows/scripts/win/wait-rigs.sh 40
 
       - name: Re-authenticate AWS credentials
-        uses: aws-actions/configure-aws-credentials@v6
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6
         with:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
@@ -1562,7 +1564,7 @@ jobs:
 
       - name: Re-authenticate AWS credentials
         if: success() || failure()
-        uses: aws-actions/configure-aws-credentials@v6
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6
         with:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
@@ -1648,7 +1650,7 @@ jobs:
 
       - name: Upload report
         if: always()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: report-windows-gpu
           path: ci
@@ -1712,7 +1714,7 @@ jobs:
       - name: Re-authenticate for cleanup
         if: always()
         continue-on-error: true
-        uses: aws-actions/configure-aws-credentials@v6
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6
         with:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
@@ -1755,7 +1757,7 @@ jobs:
       contents: read
     steps:
       - name: Configure AWS credentials via OIDC
-        uses: aws-actions/configure-aws-credentials@v6
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6
         with:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}

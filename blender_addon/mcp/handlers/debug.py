@@ -39,12 +39,18 @@ def debug_data_send(data_size_mb: int = 1):
 def debug_data_receive():
     """Receive test data from remote server and verify integrity.
 
-    Call after debug_data_send, to test the round trip. Returns once the
+    Call after debug_data_send on the same connection, to test the round
+    trip; refused until one was made. Returns once the
     download has started; get_debug_operation_results reports whether the
     data received matches what was sent.
     """
-    from ...ui.debug_ops import DEBUG_OT_DataReceive
+    from ...ui.debug_ops import DEBUG_OT_DataReceive, sent_test_data
 
+    if com.is_server_running() and sent_test_data() is None:
+        raise MCPError(
+            "Cannot receive test data: none was sent on this connection; "
+            "call debug_data_send first"
+        )
     _require_poll(DEBUG_OT_DataReceive, "receive test data")
     # Use bpy.ops for the modal timer loop
     bpy.ops.debug.data_receive()
@@ -54,6 +60,9 @@ def debug_data_receive():
 @debug_handler
 def execute_server_command(server_script: str):
     """Execute a server command/script.
+
+    Returns once the query has been sent; the server's answer is written to
+    the console (get_console_lines) between two "------" lines.
 
     Args:
         server_script: Server script command to execute
@@ -153,6 +162,13 @@ def git_pull_local():
     Returns once the pull has started; get_debug_operation_results reports
     how it ended. Refused while an earlier pull is still running.
     """
+    from ...ui.debug_ops import DEBUG_OT_GitPullLocal
+
+    if not DEBUG_OT_GitPullLocal.poll(bpy.context):
+        raise MCPError(
+            "A local git pull is still running; get_debug_operation_results "
+            "reports when it ends"
+        )
     # Use bpy.ops for the modal subprocess loop
     bpy.ops.debug.git_pull_local()
     return {
@@ -172,10 +188,13 @@ def debug_transfer_without_build():
 
     The debug panel's Transfer without Build: what transfer_data uploads,
     with no scene build on the server afterwards, so build_remote_scene can
-    build it later. Data already on the server is deleted first. Needs a
-    running server, idle, and a scene with something to simulate, with no
-    bake or deformation capture running. Returns
-    once the upload has started; poll get_remote_status.
+    build it later. Data already on a built project, its simulated frames
+    included, is deleted first, once the scene has encoded: what transfer_data
+    refuses (a scene that does not encode, a project name the server cannot
+    hold) is refused here with nothing deleted. Needs a running server, idle,
+    and a scene with something to simulate, with no bake or deformation
+    capture running. Returns once the upload, or the delete before it, has
+    started; poll get_remote_status.
     """
     from ...ui.debug_ops import DEBUG_OT_TransferWithoutBuild
     from ...ui.dynamics.static_deform_ops import scene_job_refusal
@@ -240,25 +259,38 @@ def render_animation(overwrite: bool = False):
     a timer after this returns; poll get_render_animation_status, and stop it
     with stop_render_animation.
 
-    Frame files already at those paths are deleted before rendering starts,
-    which the panel asks before doing; this is refused while any exist unless
-    `overwrite` is true, and the refusal says how many. A video output
-    format is refused: each frame is written as an image of its own.
+    Frame files already at those paths are deleted once the first frame has
+    rendered (a render that writes no frame keeps them all), which the panel
+    asks before doing; this is refused while any exist unless `overwrite` is
+    true, and the refusal says how many. `existing_frame_files` in the result
+    is how many there are, and get_render_animation_status reports what was
+    deleted. It is refused while a bake, a deformation capture or a scene
+    encode is running, which step the frame as well. A video output format is
+    refused: each frame is written as an image of its own. The render fails if
+    another scene is made active while it runs.
 
     Args:
-        overwrite: Delete existing frame files at the output paths and render
+        overwrite: Render over existing frame files at the output paths and
+            delete the rest of them
     """
     from ...ui.debug_ops import (
-        DEBUG_OT_RenderAnimation,
         _expected_frame_paths,
+        is_render_anim_running,
         render_anim_refusal,
     )
 
-    if not DEBUG_OT_RenderAnimation.poll(bpy.context):
+    from ...ui.dynamics.static_deform_ops import capture_refusal
+
+    if is_render_anim_running():
         raise MCPError(
             "A Debug Render is already running; poll get_render_animation_status, "
             "or stop it with stop_render_animation"
         )
+    # The button's own refusal: a bake, a capture or an encode steps the frame
+    # as well, and the one that ends last would leave the frame it found.
+    busy = capture_refusal("STATIC")
+    if busy:
+        raise MCPError(busy)
     reason = render_anim_refusal(bpy.context.scene)
     if reason:
         raise MCPError(reason)
@@ -272,14 +304,10 @@ def render_animation(overwrite: bool = False):
     from ...ui.debug_ops import get_render_anim_progress
 
     bpy.ops.debug.render_animation("EXEC_DEFAULT")
-    # A path the operator could not delete (it says so in the console) is
-    # still there; the first frame is rendered only on a later timer tick.
-    kept = [p for p in existing if os.path.exists(p)]
     return {
         "message": "Debug Render started",
         "frames_total": int(get_render_anim_progress()[1]),
-        "deleted_frame_files": len(existing) - len(kept),
-        "undeleted_frame_files": kept,
+        "existing_frame_files": len(existing),
     }
 
 
@@ -307,8 +335,10 @@ def get_render_animation_status():
     scene frame being rendered. All three are zero when no render runs.
     `last_run` is how the last render of this Blender session ended, null
     before one has: `outcome` ("finished", "stopped" or "failed"), its
-    `frames_done` of `frames_total`, and for a failed one `error`, what
-    Blender refused (a scene with no camera, for one).
+    `frames_done` of `frames_total`, for a failed one `error`, what
+    Blender refused (a scene with no camera, for one),
+    `deleted_frame_files`, how many earlier frame files it deleted, and
+    `undeleted_frame_files`, those it could not.
     """
     from ...ui.debug_ops import (
         get_render_anim_progress,
@@ -330,17 +360,17 @@ def get_render_animation_status():
 def get_debug_operation_results():
     """Report the outcomes the Debug panel shows only in Blender's status bar.
 
-    `data_receive` is the last debug_data_receive or Data Receive: null until
-    one finished, else `matches` (the data equals what was sent) and `error`
+    `data_receive` is the last debug_data_receive or Data Receive on the open
+    connection: null until one finished (disconnect drops it), else `matches` (the data equals what was sent) and `error`
     (why nothing arrived, or "").
     `local_git_pull` is the last git_pull_local or local Git Pull button:
     null until one started, else `running`, `exit_code` (null while running,
     and when it was killed at the timeout) and `error`.
     """
-    from ...ui.debug_ops import debug_results
+    from ...ui.debug_ops import data_receive_result, debug_results
 
     return {
-        "data_receive": debug_results["data_receive"],
+        "data_receive": data_receive_result(),
         "local_git_pull": debug_results["local_git_pull"],
     }
 

@@ -190,10 +190,19 @@ def tick():
             lambda *a, **k: handshaking.__setitem__("on", True))
         with bpy.context.temp_override(window=window):
             st["connect"] = sorted(bpy.ops.ssh.run_command())
-            st["capture"] = sorted(bpy.ops.object.capture_static_deformation(
-                group_index=group_index))
             st["resolve"] = sorted(bpy.ops.object.resolve_all_intersections(
                 "INVOKE_DEFAULT"))
+            # A capture is refused while Resolve All runs, and the other way
+            # round (bl_mesh_edits_wait_for_scene_jobs); this scenario is about
+            # the teardown of every modal at once, so the refusal is lifted for
+            # the one start.
+            refusal = sd._resolve_refusal
+            sd._resolve_refusal = lambda: ""
+            try:
+                st["capture"] = sorted(bpy.ops.object.capture_static_deformation(
+                    group_index=group_index))
+            finally:
+                sd._resolve_refusal = refusal
             bpy.ops.ppf_rig.timer_probe("INVOKE_DEFAULT")
         PPF_RIG_OT_timer_probe.timer_events = 0
         st["phase"] = "running"

@@ -10,6 +10,11 @@
 import contextlib
 
 
+def name_key(prop: str) -> str:
+    """Where a dropdown kept by name (models/enum_props.py) stores its choice."""
+    return prop + "_name"
+
+
 @contextlib.contextmanager
 def selected_row(owner, prop: str, value, keep: bool = True):
     """Select the row a panel operator is to act on, for the call inside.
@@ -20,8 +25,18 @@ def selected_row(owner, prop: str, value, keep: bool = True):
     *keep* is False.
     """
     before = getattr(owner, prop)
+    # A dropdown kept by name (models/enum_props.py) is put back to what it
+    # had stored, which may name an item that is not listed now.
+    key = name_key(prop)
+    stored = owner.get(key) if hasattr(owner, "get") else None
+    kept_by_name_ = stored is not None
 
     def restore():
+        if kept_by_name_:
+            if before != "NONE":
+                setattr(owner, prop, before)
+            owner[key] = stored
+            return
         # A pulldown whose stored choice names no current item reads as "",
         # which cannot be written back; unsetting it is the way off the row.
         if before == "":

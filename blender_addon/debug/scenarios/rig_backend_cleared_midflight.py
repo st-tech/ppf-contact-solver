@@ -283,12 +283,15 @@ def run(ctx: r.ScenarioContext) -> dict:
                 "_E", (), {"dispatch": lambda self, event: None}
             )()
 
+        def _keep_kill_report(self, report) -> None:
+            self.last_kill_report = report
+
         def _report(self, event) -> None:
             # The runner's reports go through _report, which drops one from
             # an earlier connection; this job's connection is current.
             self._engine.dispatch(event)
 
-        def _report_failed_kill(self) -> bool:
+        def _report_failed_kill(self, report) -> bool:
             return False
 
     # The body is compiled on its own with the names it closes over supplied,

@@ -60,7 +60,7 @@ try:
             builds.load_builds([], "/tmp/rig-next")
             return {"exit_code": 1, "stdout": [], "stderr": ["rig: closed"]}
 
-    saved = runner._backend, runner.last_kill_report, runner._report
+    saved = runner._backend, runner._report
     try:
         runner._backend = old = _Old()
         runner._probe_solver_host_builds(old)
@@ -70,18 +70,16 @@ try:
 
         reported = []
         runner._report = lambda event, *a, **k: reported.append(event)
-        runner.last_kill_report = kill.KillReport(
-            where="the solver host", port=9090, error="rig: link down", checked=False)
-        failed = runner._report_failed_kill()
-        runner.last_kill_report = kill.KillReport(
-            where="the solver host", port=9090, killed=(1,))
-        clean = runner._report_failed_kill()
+        failed = runner._report_failed_kill(kill.KillReport(
+            where="the solver host", port=9090, error="rig: link down", checked=False))
+        clean = runner._report_failed_kill(kill.KillReport(
+            where="the solver host", port=9090, killed=(1,)))
         check("B_failed_kill_is_not_a_stop",
               failed and not clean and len(reported) == 1
               and "link down" in reported[0].error,
               {"failed": failed, "clean": clean, "reported": [str(e) for e in reported]})
     finally:
-        runner._backend, runner.last_kill_report, runner._report = saved
+        runner._backend, runner._report = saved
         builds.forget_builds()
 
     with ff._check_lock:

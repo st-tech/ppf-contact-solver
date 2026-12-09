@@ -475,7 +475,7 @@ Panel `SSH_PT_SolverPanel`. Key operators:
 |----------|-----------|---------|-------------|
 | Transfer | `solver.transfer` | 300s | Upload data.pickle + param.pickle atomically; preserves remote caches |
 | Run | `solver.run` | 86400s (24h) | Validates mesh hash, clears animation, starts simulation |
-| Resume | `solver.resume` | 86400s | Resumes paused simulation |
+| Resume | `solver.resume` | 86400s | Resumes from a saved checkpoint |
 | UpdateParams | `solver.update_params` | 120s | Re-sends parameters and rebuilds |
 | ClearAnimation | `solver.clear_animation` | - | Clears simulation keyframes, preserves pin keyframes |
 | FetchData | `solver.fetch_remote_data` | 600s | Downloads animation, validates mesh hash |

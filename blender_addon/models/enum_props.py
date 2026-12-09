@@ -39,6 +39,9 @@ from __future__ import annotations
 import functools
 
 import bpy  # pyright: ignore
+from bpy.app.translations import pgettext_iface as iface_
+
+from ..core.selected_row import name_key
 
 # Attribute stamped on a callback by ``dynamic_enum_items``; ``EnumProperty``
 # gates on it. Kept private to this module so nothing can forge the mark
@@ -73,6 +76,38 @@ def dynamic_enum_items(fn):
     setattr(wrapper, _RETAINED_MARKER, True)
     setattr(wrapper, _HOLDER_ATTR, holder)
     return wrapper
+
+
+def kept_by_name(prop: str, items_callback) -> dict:
+    """``items`` / ``get`` / ``set`` for a dropdown whose choice is kept as the
+    chosen item's identifier.
+
+    Blender stores a dynamic enum's choice as a position, so an item added or
+    removed above it silently selected another one, and the button beside it
+    then acted on that one. Here a choice that is gone reads as NONE, and one
+    never made reads as the first item, as before.
+    """
+
+    @dynamic_enum_items
+    def items(self, context):
+        listed = items_callback(self, context)
+        chosen = self.get(name_key(prop))
+        if (chosen and listed and listed[0][0] != "NONE"
+                and all(item[0] != chosen for item in listed)):
+            return [("NONE", iface_("None"), "")] + list(listed)
+        return listed
+
+    def get(self):
+        chosen = self.get(name_key(prop))
+        for index, item in enumerate(items(self, bpy.context)):
+            if item[0] == chosen:
+                return index
+        return 0
+
+    def set_(self, value):
+        self[name_key(prop)] = items(self, bpy.context)[value][0]
+
+    return {"items": items, "get": get, "set": set_}
 
 
 def EnumProperty(*args, **kwargs):

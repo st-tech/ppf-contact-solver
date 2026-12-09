@@ -835,7 +835,6 @@ def _transition(state: AppState, event: Event) -> tuple[AppState, list[Effect]]:
                     DoUploadAtomic(
                         project_root=state.remote_root, data=d, param=p,
                         data_hash=dh, param_hash=ph, upload_id=uid,
-                        pipeline=True,
                     ),
                 ],
             )
@@ -874,7 +873,8 @@ def _transition(state: AppState, event: Event) -> tuple[AppState, list[Effect]]:
                 and state.upload_req == uid:
             # Upload finished. If the upload was part of a pipeline
             # (BuildPipelineRequested), kick off the build now. Otherwise
-            # the caller just wanted to ship files — return to IDLE.
+            # (UploadOnlyRequested) return to IDLE. Either way the server
+            # now holds this scene, which is recorded here.
             if state.pending_build:
                 build_request = {"request": "build"}
                 if state.pending_build_preserve_output:
@@ -917,21 +917,20 @@ def _transition(state: AppState, event: Event) -> tuple[AppState, list[Effect]]:
                     traffic="",
                     message="",
                 ),
-                [DoRedrawUI()],
+                [DoUploadLanded(upload_id=uid), DoClearAnimation(), DoRedrawUI()],
             )
 
         # THE SERVER TOOK THE UPLOAD, whatever became of the request that sent
         # it: an Abort or a Terminate between the server taking it and its
         # report arriving gave up the wait, not the data. The data the server
         # holds is this add-on's (the next answer names its id as its own),
-        # and a Transfer's scene record is of it: left unrecorded, the
+        # and the upload's scene record is of it: left unrecorded, the
         # objects' transferred matrices stayed those of the data before, and a
         # Fetch All placed frames with them.
-        case UploadPipelineComplete(upload_id=uid, pipeline=pipeline):
+        case UploadPipelineComplete(upload_id=uid):
             return (
                 replace(state, own_upload=True),
-                [DoUploadLanded(upload_id=uid), DoClearAnimation()]
-                if pipeline else [],
+                [DoUploadLanded(upload_id=uid), DoClearAnimation()],
             )
 
         case ReceiveDataRequested(remote_path=p, message=m, command_id=c) \

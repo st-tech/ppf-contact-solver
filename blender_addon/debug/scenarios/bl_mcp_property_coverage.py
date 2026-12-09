@@ -307,6 +307,8 @@ _NOT_STORED = {
     "resolve_intersections", "resolve_all_intersections",
     "execute_server_command", "execute_shell_command", "debug_data_send",
     "remove_dynamic_param",
+    # A filter on the bundled presets: the group type it names is not stored.
+    "list_material_presets",
 }
 
 try:
@@ -466,13 +468,20 @@ try:
         expect("add_dynamic_param_keyframe",
                dict({"param_type": param_type, "frame": 10}, **keyed))
     # Every override on, so the reader reports each one.
+    # One call per backend, each taking only its own values; FTETWILD last, so
+    # the object is left on it.
     expect("set_object_tet_settings", {
         "group_uuid": solid_uuid, "object_name": solid_obj,
+        "tet_backend": "TETGEN", "tetgen_min_ratio": 1.5,
+        "tetgen_max_volume": 0.1,
+    })
+    expect("set_object_tet_settings", {
+        "group_uuid": solid_uuid, "object_name": solid_obj,
+        "tet_backend": "FTETWILD",
         "ftetwild_edge_length_fac": 0.04, "ftetwild_epsilon": 0.002,
         "ftetwild_stop_energy": 12.0, "ftetwild_num_opt_iter": 40,
         "ftetwild_optimize": True, "ftetwild_simplify": True,
-        "ftetwild_coarsen": False, "tetgen_min_ratio": 1.5,
-        "tetgen_max_volume": 0.1,
+        "ftetwild_coarsen": False,
     })
     expect("add_merge_pair", {"object_a": shell_obj, "object_b": solid_obj})
     expect("set_save_checkpoint_frames", {"frames": [20]})

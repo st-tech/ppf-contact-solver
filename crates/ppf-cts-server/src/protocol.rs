@@ -29,10 +29,10 @@ pub const HEADER_BDAT: &[u8; 4] = b"BDAT";
 /// How long a request waits for its client's next bytes. A connection that
 /// sends nothing was held for good, and an open connection keeps the server
 /// from stopping when idle.
-pub const READ_IDLE: std::time::Duration = std::time::Duration::from_secs(120);
+pub(crate) const READ_IDLE: std::time::Duration = std::time::Duration::from_secs(120);
 
 /// One read, refused once the client has sent nothing for [`READ_IDLE`].
-async fn read_some<R>(reader: &mut R, buf: &mut [u8]) -> std::io::Result<usize>
+pub(crate) async fn read_some<R>(reader: &mut R, buf: &mut [u8]) -> std::io::Result<usize>
 where
     R: AsyncReadExt + Unpin,
 {

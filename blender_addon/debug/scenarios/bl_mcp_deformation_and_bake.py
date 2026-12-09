@@ -24,11 +24,16 @@
 #      says there is nothing to re-capture and names what it applies to.
 #   E. ``bake_group_animation_needs_a_solve`` -- baking an object that has no
 #      fetched simulation is refused by name and leaves it in its group, one
-#      with a cache is baked, and an object that is not in the scene is
-#      refused by name.
+#      with a cache has its bake started (the reply says started, not
+#      baked), and an object that is not in the scene is refused by name.
 #   F. ``bake_all_needs_a_ui_context`` -- bake_all_animation reports the
-#      operator's poll failure in a headless Blender rather than claiming a
-#      bake that did not happen.
+#      operator's poll failure while the bake E started is still running,
+#      rather than claiming a second one.
+#   G. ``pin_capture_refusal_names_what_counts`` -- a mesh pin moved by shape
+#      keys alone is refused with a message that says shape keys do not count,
+#      and the tool's description promises no capture of them.
+#   H. ``bake_all_says_there_is_nothing_to_bake`` -- both Bake All tools, with
+#      no fetched animation, say so.
 
 from __future__ import annotations
 
@@ -150,6 +155,16 @@ try:
               and "STATIC" in recapture.get("message", ""),
               {"reply": recapture})
 
+    # Both Bake All buttons are greyed with nothing fetched, and the reply
+    # says that rather than that a poll failed.
+    nothing = [call(tool) for tool in
+               ("bake_all_animation", "bake_all_single_frame")]
+    mcp_check(result, "H_bake_all_says_there_is_nothing_to_bake",
+              all(p.get("status") == "error"
+                  and "no object in an active group carries simulated"
+                  in p.get("message", "") for p in nothing),
+              {"replies": [p.get("message") for p in nothing]})
+
     # ----- E --------------------------------------------------------
     bare = call("bake_group_animation",
                 {"group_uuid": shell, "object_name": "Sheet"})
@@ -169,6 +184,8 @@ try:
               and "Sheet" in kept
               and baked.get("status") == "success"
               and baked.get("object_name") == "Sheet"
+              # The bake runs after the call, so the reply claims a start.
+              and baked.get("message", "").startswith("Started baking")
               and bool(baked.get("object_uuid"))
               and missing.get("status") == "error"
               and "Ghost" in missing.get("message", ""),
@@ -181,6 +198,34 @@ try:
               bake_all.get("status") == "error"
               and "poll" in bake_all.get("message", ""),
               {"reply": bake_all})
+
+    # ----- G --------------------------------------------------------
+    sheet2 = bpy.data.meshes.new("Keyed")
+    sheet2.from_pydata([(0, 0, 0), (1, 0, 0), (0, 1, 0)], [], [(0, 1, 2)])
+    keyed = bpy.data.objects.new("Keyed", sheet2)
+    bpy.context.scene.collection.objects.link(keyed)
+    keyed.shape_key_add(name="Basis")
+    block = keyed.shape_key_add(name="Raise")
+    block.data[0].co.z = 1.0
+    for frame, value in ((1, 0.0), (10, 1.0)):
+        block.value = value
+        block.keyframe_insert("value", frame=frame)
+    call("add_objects_to_group", {"group_uuid": shell, "object_names": ["Keyed"]})
+    call("create_vertex_group",
+         {"object_name": "Keyed", "name": "Tip", "indices": [0]})
+    call("add_pin_vertex_group",
+         {"group_uuid": shell, "vertex_group_identifier": "Keyed::Tip"})
+    keyed_capture = call(
+        "capture_pin_deformation",
+        {"group_uuid": shell, "vertex_group_identifier": "Keyed::Tip"})
+    object_ops = importlib.import_module(pkg + ".mcp.handlers.object_ops")
+    described = " ".join(object_ops.capture_pin_deformation.__doc__.split())
+    mcp_check(result, "G_pin_capture_refusal_names_what_counts",
+              keyed_capture.get("status") == "error"
+              and "shape keys or drivers alone do not count"
+              in keyed_capture.get("message", "")
+              and "shape keys or drivers alone is refused" in described,
+              {"reply": keyed_capture, "described": described[:400]})
 
     call("clear_solver")
     mcp_mod.stop_mcp_server()

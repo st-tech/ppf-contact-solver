@@ -133,6 +133,13 @@ async fn tick(
         && s.build != Build::Building
         && !s.root.is_empty()
         && !ended_run_exiting(&output_dir(Path::new(&s.root)))
+        // Not a run asked to stop that is still on its way out: followed
+        // again, it reads as running after its Terminate. A run started
+        // since scrubbed the request as it took the session.
+        && !match terminate_requested(&output_dir(Path::new(&s.root))) {
+            Ok(asked) => asked,
+            Err(e) => return refuse_unprobed(engine, executor, ctx, &output_dir(Path::new(&s.root)), &e).await,
+        }
         && match lock::is_held_by_other(&output_dir(Path::new(&s.root))) {
             Ok(held) => held,
             Err(e) => return refuse_unprobed(engine, executor, ctx, &output_dir(Path::new(&s.root)), &e).await,
@@ -3646,5 +3653,60 @@ mod tests {
         let v = read_intersection_violations(dir.path()).unwrap();
         assert_eq!(v.len(), 1);
         assert!(v[0].contains("tri-tri"));
+    }
+
+    /// A run that takes a while to exit after its Terminate holds its lock
+    /// meanwhile, and is not followed again.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_terminated_run_on_its_way_out_is_not_adopted_again() {
+        use std::os::unix::fs::PermissionsExt;
+        let _slot = crate::executor::solver::exit_watch::TEST_LOCK.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("p");
+        let out = output_dir(&root);
+        ppf_cts_disk::create_dir_all(&out).unwrap();
+        // Ends by itself within 4 s whatever happens: the scan sees the host.
+        let stub = dir.path().join("ppf-contact-stub");
+        ppf_cts_disk::write(
+            &stub,
+            "#!/bin/bash\nexec 9>\"$2/status.lock\"\nflock -x 9\n\
+             trap 'sleep 1 9>&-; exit 143' TERM\n\
+             for i in $(seq 40); do sleep 0.1 9>&-; done\n",
+        )
+        .unwrap();
+        ppf_cts_disk::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut child = loop {
+            match std::process::Command::new(&stub).arg("--output").arg(&out).spawn() {
+                Ok(child) => break child,
+                // Another test's fork may still hold the script open for writing.
+                Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                    std::thread::sleep(Duration::from_millis(20))
+                }
+                Err(e) => panic!("{e}"),
+            }
+        };
+        for _ in 0..100 {
+            if lock::is_held_by_other(&out).unwrap() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let engine = ServerEngine::new(Default::default());
+        let exec = crate::executor::DefaultExecutor::new();
+        engine
+            .land_upload("p", root.to_str().unwrap(), Event::upload_landed("u"), || Ok(()))
+            .unwrap();
+        engine.dispatch(Event::BuildCompleted { exemptions: vec![] });
+        let mut ctx = MonitorContext::default();
+        tick(&engine, &exec, &mut ctx, 0).await.unwrap();
+        assert_eq!(engine.state().solver, Solver::Running);
+        for fx in engine.dispatch(Event::TerminateRequested) {
+            exec.execute(fx, &engine).await;
+        }
+        assert!(lock::is_held_by_other(&out).unwrap(), "the stub exited too soon");
+        tick(&engine, &exec, &mut ctx, 0).await.unwrap();
+        assert_eq!(engine.state().solver, Solver::Idle);
+        child.wait().unwrap();
     }
 }

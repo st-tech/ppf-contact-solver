@@ -30,7 +30,8 @@
 #      nothing on a fresh scene, names an object carrying a ContactSolverCache
 #      modifier in no group, remove_stale_caches takes it off (and reports
 #      nothing removed when called again), and migrate_pc2_cache refuses with
-#      nothing to migrate.
+#      nothing to migrate. With another scene shown, an object a group of
+#      this scene holds is not stale: neither listed nor stripped.
 #   E. ``install_status_and_install_refusal`` -- get_install_status reports
 #      the three libraries (cbor2 available, since every upload needs it) and
 #      no install running; while an install runs, install_cbor2 and
@@ -39,7 +40,9 @@
 #   F. ``force_terminate_refuses_remote_and_reports_a_local_kill`` -- with a
 #      remote server type and no connection it refuses naming the missing
 #      connection; with this platform's native type on a port nothing holds
-#      it answers with a kill report for that port that found nothing.
+#      it answers with a kill report for that port that found nothing; a kill
+#      that could not inspect the port, or left the server running, is an
+#      error that says so.
 #   G. ``solver_builds_report_this_tree`` -- list_solver_builds for this
 #      platform's native type at this tree reports a GPU and a CPU entry, at
 #      least one build, no refusal for a device the tree holds and the native
@@ -236,6 +239,30 @@ try:
     )
     bpy.data.objects.remove(copy, do_unlink=True)
 
+    bpy.ops.mesh.primitive_plane_add(size=1.0)
+    member = bpy.context.active_object
+    member.name = "OtherSceneMember"
+    holder = ok_call("create_group", {"type": "SHELL"})["group_uuid"]
+    ok_call("add_objects_to_group",
+            {"group_uuid": holder, "object_names": [member.name]})
+    member.modifiers.new("ContactSolverCache", "MESH_CACHE")
+    home = bpy.context.scene
+    elsewhere = bpy.data.scenes.new("Elsewhere")
+    bpy.context.window.scene = elsewhere
+    seen_elsewhere = ok_call("get_cache_status")
+    removed_elsewhere = ok_call("remove_stale_caches")
+    bpy.context.window.scene = home
+    mcp_check(
+        result, "D_another_scenes_cache_is_not_stale",
+        seen_elsewhere.get("stale_caches") == []
+        and removed_elsewhere.get("removed") == []
+        and member.modifiers.get("ContactSolverCache") is not None,
+        {"seen": seen_elsewhere, "removed": removed_elsewhere},
+    )
+    bpy.data.scenes.remove(elsewhere)
+    ok_call("delete_group", {"group_uuid": holder})
+    bpy.data.objects.remove(member, do_unlink=True)
+
     # ----- E. install status --------------------------------------------
     module = __import__(pkg + ".core.module", fromlist=["is_installing"])
     idle = ok_call("get_install_status")
@@ -269,12 +296,28 @@ try:
     ssh.docker_port = free_port
     local = ok_call("force_terminate_server")
     report = local.get("kill_report") or {}
+    kill_mod = __import__(pkg + ".core.server_kill", fromlist=["KillReport"])
+    real_kill = kill_mod.kill_local_server
+    failed = []
+    try:
+        for kwargs, needle in (
+            (dict(checked=False, error="rig: lsof is missing"), "rig: lsof is missing"),
+            (dict(killed=(11,), survivors=(11,)), "Still running: pid 11"),
+        ):
+            kill_mod.kill_local_server = (
+                lambda port, kwargs=kwargs: kill_mod.KillReport(
+                    where="this machine", port=port, **kwargs))
+            failed.append(refused("force_terminate_server", {}, needle))
+    finally:
+        kill_mod.kill_local_server = real_kill
     mcp_check(
         result, "F_force_terminate_refuses_remote_and_reports_a_local_kill",
         remote_refused[0] and local.get("connected") is False
+        and all(f[0] for f in failed)
         and report.get("port") == free_port and report.get("checked") is True
         and report.get("nothing_found") is True and report.get("killed") == [],
-        {"remote": remote_refused[1], "local": local, "port": free_port},
+        {"remote": remote_refused[1], "local": local, "port": free_port,
+         "failed": failed},
     )
 
     # ----- G. solver builds ------------------------------------------------
@@ -522,18 +565,33 @@ try:
     ok_call("add_objects_to_group", {"group_uuid": pdrd, "object_names": ["PdrdBox"]})
     listed_keys = {}
     keyed = {}
+    behind_switch = (
+        ("enable_strain_limit", ("strain_limit_percent",)),
+        ("enable_inflate", ("inflate_pressure",)),
+        ("enable_plasticity", ("plasticity", "plasticity_threshold")),
+        ("enable_bend_plasticity", ("bend_plasticity", "bend_plasticity_threshold")),
+    )
     for label, uuid in (("SHELL", shell), ("SOLID", solid), ("PDRD", pdrd)):
         listed_keys[label] = ok_call("list_group_material_keyframes",
                                      {"group_uuid": uuid}).get("keyframable") or []
-        for name in listed_keys[label]:
+        # Shrink last: a Strain Limit row is not keyed beside a keyed shrink.
+        for name in sorted(listed_keys[label], key=lambda n: n.startswith("shrink")):
             group = models.get_active_group_by_uuid(scene, uuid)
             current = float(getattr(group, name))
+            # A slider behind a switch is keyed while its row is drawn. The
+            # switch goes back off, since Strain Limit and Plasticity do not
+            # go beside a keyframed shrink.
+            switch = next((s for s, fields in behind_switch if name in fields), None)
+            if switch is not None:
+                setattr(group, switch, True)
             for frame in (1, 10):
                 payload, is_error, _p = call("set_group_material_keyframe",
                                              {"group_uuid": uuid, "property_name": name,
                                               "frame": frame, "value": current})
                 keyed.setdefault(label, {})[name] = (
                     keyed.get(label, {}).get(name, True) and not is_error)
+            if switch is not None:
+                setattr(group, switch, False)
     groups_now = list(models.iterate_active_object_groups(scene))
     state = root.state
     encode_error = None

@@ -22,6 +22,13 @@
 #      and no export is recorded.
 #   H. ``silent_server_does_not_hang_the_notebook`` -- a server that accepts
 #      the connection and never answers ends the export with an error.
+#   I. ``notebook_url_is_readable_without_exporting`` -- get_connection_info
+#      reports where Open URL would go and writes no notebook.
+#   J. ``other_project_refusal_names_it`` -- Fetch and Delete Remote Data,
+#      greyed while the connection is on another project, say so.
+#   K. ``connection_warnings_are_readable`` -- get_connection_settings carries
+#      the connection box's warning lines.
+#   L. ``run_refusal_names_the_solved_animation``
 
 from __future__ import annotations
 
@@ -31,6 +38,10 @@ from . import REPO_ROOT_POSIX
 
 NEEDS_BLENDER = True
 BACKENDS = ("real",)
+
+# It captures the viewport, which needs an OpenGL context, so it is left out
+# where Blender runs without one (PPF_BLENDER_HEADLESS=1, the Windows CI leg).
+NEEDS_EVENT_LOOP = True
 
 
 _DRIVER_BODY = r"""
@@ -191,6 +202,7 @@ try:
                project_name=root.state.project_name)
     dh.settle_idle()
     folder = "rig-notebook-%d" % os.getpid()
+    unexported = tool("get_connection_info").get("jupyter")
     absolute = tool("export_jupyter_notebook", {"filepath": "/" + folder + "/a.ipynb"})
     nameless = tool("export_jupyter_notebook", {"filepath": folder + "/.ipynb"})
     kept = root.state.jupyter_last_export
@@ -203,6 +215,10 @@ try:
     written = [path for path in places if os.path.isfile(path)]
     existed = len(written) == 1
     found = written[0] if written else places[0]
+    # Where Open URL would go, read without writing the notebook again.
+    stamp = os.path.getmtime(found) if existed else 0.0
+    read_back = tool("get_connection_info").get("jupyter") or {}
+    untouched = existed and os.path.getmtime(found) == stamp
     removed = tool("delete_jupyter_notebook")
     gone = not os.path.exists(found)
     if os.path.isdir(os.path.dirname(found)):
@@ -214,6 +230,79 @@ try:
               and removed.get("status") == "success" and gone,
               {"absolute": absolute, "nameless": nameless, "wrote": wrote,
                "existed": existed, "removed": removed, "gone": gone})
+
+    # ----- I -----------------------------------------------------------------
+    after_delete = tool("get_connection_info").get("jupyter")
+    empty = {"port": root.state.jupyter_port, "last_export": None, "url": None}
+    dh.record("I_notebook_url_is_readable_without_exporting",
+              unexported == empty and after_delete == empty and untouched
+              and read_back.get("last_export") == relative
+              and read_back.get("url") == wrote.get("url"),
+              {"unexported": unexported, "read_back": read_back,
+               "after_delete": after_delete, "untouched": untouched})
+
+    # ----- J -----------------------------------------------------------------
+    # A connection still on another project than the scene names greys Fetch
+    # and Delete Remote Data; the refusals say so.
+    com.switch_project("elsewhere")
+    dh.settle_idle()
+    fetch = tool("fetch_animation")
+    delete = tool("delete_remote_data")
+    com.switch_project(root.state.project_name)
+    dh.settle_idle()
+    after = tool("fetch_animation")
+    dh.record("J_other_project_refusal_names_it",
+              all(refused(a) and "'elsewhere'" in str(a) for a in (fetch, delete))
+              and "elsewhere" not in str(after),
+              {"fetch": fetch, "delete": delete, "after": after})
+
+    # ----- K -----------------------------------------------------------------
+    # The warning lines of the connection box, read from the settings.
+    utils = __import__(pkg + ".core.utils", fromlist=["x"])
+    quiet = tool("get_connection_settings").get("warnings")
+    props = root.ssh_state
+    kept_type, kept_path = props.server_type, props.win_native_path
+    kept_ping, kept_idle = props.ping_interval, props.server_idle_timeout
+    real_long = utils.windows_long_paths_enabled
+    try:
+        props.ping_interval, props.server_idle_timeout = 60, 30
+        pinged = tool("get_connection_settings").get("warnings")
+        props.ping_interval, props.server_idle_timeout = kept_ping, kept_idle
+        utils.windows_long_paths_enabled = lambda: False
+        props.server_type = "WIN_NATIVE"
+        props.win_native_path = "C:\\" + "a" * 250
+        long_path = tool("get_connection_settings").get("warnings")
+        props.win_native_path = "C:\\a"
+        short_path = tool("get_connection_settings").get("warnings")
+        utils.windows_long_paths_enabled = lambda: True
+        props.win_native_path = "C:\\" + "a" * 250
+        enabled = tool("get_connection_settings").get("warnings")
+    finally:
+        utils.windows_long_paths_enabled = real_long
+        props.server_type, props.win_native_path = kept_type, kept_path
+        props.ping_interval, props.server_idle_timeout = kept_ping, kept_idle
+    dh.record("K_connection_warnings_are_readable",
+              quiet == [] and short_path == [] and enabled == []
+              and len(pinged or []) == 1 and "ping_interval" in pinged[0]
+              and len(long_path or []) == 1 and "too long" in long_path[0],
+              {"quiet": quiet, "pinged": pinged, "long": long_path,
+               "short": short_path, "enabled": enabled})
+
+    # ----- L -----------------------------------------------------------------
+    # Run is greyed while the scene holds a solved animation, which the panel
+    # says under the buttons; the refusal says it too.
+    solver_ui = __import__(pkg + ".ui.solver", fromlist=["x"])
+    bare = tool("run_simulation")
+    real_poll = solver_ui.SOLVER_OT_ClearAnimation.poll
+    solver_ui.SOLVER_OT_ClearAnimation.poll = classmethod(lambda cls, _c: True)
+    try:
+        cached = tool("run_simulation")
+    finally:
+        solver_ui.SOLVER_OT_ClearAnimation.poll = real_poll
+    dh.record("L_run_refusal_names_the_solved_animation",
+              refused(bare) and "clear_local_animation" not in str(bare)
+              and refused(cached) and "clear_local_animation" in str(cached),
+              {"bare": bare, "cached": cached})
 
     # ----- G -----------------------------------------------------------------
     escaping = tool("export_jupyter_notebook",

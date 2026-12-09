@@ -241,6 +241,61 @@ def cacheable(
     return hinted
 
 
+# --------------------------------------------------------- header fields
+
+# The fields a client may send on several lines, each line adding to one list.
+_LIST_FIELDS = ("accept", "transfer-encoding")
+
+# The fields this server reads one value of. A request repeating one is
+# refused: two readers of it (a proxy that routes, this server that acts)
+# could each take a different line.
+_SINGLE_FIELDS = (
+    "host",
+    "origin",
+    "content-length",
+    "mcp-protocol-version",
+    "mcp-method",
+    "mcp-name",
+    "mcp-session-id",
+)
+
+
+def normalize_header_fields(
+    fields: list[tuple[str, str]],
+) -> tuple[list[tuple[str, str]], list[str]]:
+    """The header fields of a request as RFC 9110 reads them.
+
+    Returns the fields to read and the names of the single-valued ones the
+    request repeats. Space and tab around a value are not part of it, and the
+    lines of a list field are one value, joined by commas.
+    """
+    read: list[tuple[str, str]] = []
+    where: dict[str, int] = {}
+    repeated: list[str] = []
+    for name, value in fields:
+        value = value.strip(" \t")
+        key = name.lower()
+        if key in where and key in _LIST_FIELDS:
+            first_name, first_value = read[where[key]]
+            read[where[key]] = (first_name, f"{first_value}, {value}")
+            continue
+        if key in where and key in _SINGLE_FIELDS and name not in repeated:
+            repeated.append(name)
+        where.setdefault(key, len(read))
+        read.append((name, value))
+    return read, repeated
+
+
+def repeated_header_error(names: list[str]) -> ProtocolError:
+    """The refusal of a request that repeats a single-valued header."""
+    mirrored = any(name.lower() in ("mcp-method", "mcp-name") for name in names)
+    return ProtocolError(
+        HEADER_MISMATCH if mirrored else INVALID_REQUEST,
+        f"Header sent more than once: {', '.join(names)}",
+        http_status=400,
+    )
+
+
 # --------------------------------------------------------- header values
 
 _SENTINEL_PREFIX = "=?base64?"

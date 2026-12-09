@@ -6,12 +6,11 @@
 # A Transfer records the scene as transferred once its upload has landed on
 # the server, not when the add-on accepts the request.
 #
-# The reducer emits ``DoUploadLanded`` when the report of a pipeline's upload
-# arrives, whether or not an Abort or a Terminate gave the request up before
+# The reducer emits ``DoUploadLanded`` when the report of a scene upload
+# (a Transfer's, or one with no build after it) arrives, whether or not an Abort or a Terminate gave the request up before
 # it did (the server took the data all the same), and the runner runs the hook
-# the request left, by the request's upload id, once. An upload that fails, or
-# that was asked for with no build after it (the debug transfer), never emits
-# it.
+# the request left, by the request's upload id, once. An upload that fails
+# never emits it.
 #
 # Covers, on the pure state machine and the runner's effect arm:
 #   * the request itself emits no ``DoUploadLanded`` and drops no frame buffer;
@@ -21,7 +20,7 @@
 #     being recorded, the data being the add-on's own;
 #   * the report of an upload given up ends nothing of a later upload, which
 #     its own report ends;
-#   * an upload with no build after it emits none;
+#   * an upload with no build after it emits it once, with no build request;
 #   * the runner calls each request's hook once and drops it, a later request
 #     does not take the hook of the one an Abort gave up, and a hook that
 #     raises is reported to the console and does not stop the effects behind it.
@@ -59,10 +58,10 @@ def requested(mods, *, pipeline=True, upload_id=1, s=None):
     return transitions.transition(online(mods) if s is None else s, event)
 
 
-def report(mods, s, upload_id=1, pipeline=True):
+def report(mods, s, upload_id=1):
     _state, events, transitions, _effects, _runner = mods
     return transitions.transition(
-        s, events.UploadPipelineComplete(upload_id=upload_id, pipeline=pipeline))
+        s, events.UploadPipelineComplete(upload_id=upload_id))
 
 
 def test_the_request_emits_no_landing_and_keeps_the_buffer(mods):
@@ -127,11 +126,12 @@ def test_the_report_of_a_given_up_upload_ends_nothing_of_a_later_one(mods):
     assert "DoQuery" in kinds(effects)
 
 
-def test_an_upload_with_no_build_emits_no_landing(mods):
-    s, _ = requested(mods, pipeline=False)
-    assert not s.pending_build
-    s, effects = report(mods, s, pipeline=False)
-    assert "DoUploadLanded" not in kinds(effects)
+def test_an_upload_with_no_build_is_recorded_once_it_lands(mods):
+    s, effects = requested(mods, pipeline=False)
+    assert not s.pending_build and "DoUploadLanded" not in kinds(effects)
+    s, effects = report(mods, s)
+    assert [e.upload_id for e in effects if type(e).__name__ == "DoUploadLanded"] == [1]
+    assert "DoQuery" not in kinds(effects)
 
 
 class Engine:

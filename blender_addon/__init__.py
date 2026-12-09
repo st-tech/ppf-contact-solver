@@ -59,6 +59,14 @@ def _hide_capture_caches_post_save(*_args):
 
 
 @persistent
+def _show_capture_caches_post_step(*_args):
+    """undo_post / redo_post / load_post hook: a copy of the file taken
+    while a capture ran has the captured objects' solver caches hidden."""
+    from .ui.dynamics.static_deform_ops import show_caches_left_hidden
+    show_caches_left_hidden()
+
+
+@persistent
 def _save_manifest_post(*_args):
     """save_post hook: write the project manifest next to the .blend.
 
@@ -396,6 +404,9 @@ def _register_body():
         (bpy.app.handlers.save_pre, _show_capture_caches_pre_save),
         (bpy.app.handlers.save_post, _hide_capture_caches_post_save),
         (bpy.app.handlers.save_post_fail, _hide_capture_caches_post_save),
+        (bpy.app.handlers.undo_post, _show_capture_caches_post_step),
+        (bpy.app.handlers.redo_post, _show_capture_caches_post_step),
+        (bpy.app.handlers.load_post, _show_capture_caches_post_step),
     ):
         if not any(
             getattr(h, "__name__", "") == handler.__name__ for h in handler_list
@@ -425,7 +436,12 @@ def _register_body():
         for h in bpy.app.handlers.load_post
     ):
         bpy.app.handlers.load_post.append(_release_force_field_cache_on_load)
-    from .ui.debug_ops import end_render_anim_on_load
+    from .ui.debug_ops import end_render_anim_on_load, forget_render_run_on_load
+    if not any(
+        getattr(h, "__name__", "") == "forget_render_run_on_load"
+        for h in bpy.app.handlers.load_pre
+    ):
+        bpy.app.handlers.load_pre.append(forget_render_run_on_load)
     if not any(
         getattr(h, "__name__", "") == "end_render_anim_on_load"
         for h in bpy.app.handlers.load_post
@@ -608,6 +624,12 @@ def unregister():
                     "_hide_capture_caches_post_save",
                 ):
                     handler_list.remove(h)
+        for handler_list in (bpy.app.handlers.undo_post,
+                             bpy.app.handlers.redo_post,
+                             bpy.app.handlers.load_post):
+            for h in list(handler_list):
+                if getattr(h, "__name__", "") == "_show_capture_caches_post_step":
+                    handler_list.remove(h)
         for h in list(bpy.app.handlers.load_post):
             if getattr(h, "__name__", "") in (
                 "_reconcile_manifest_on_load",
@@ -617,7 +639,10 @@ def unregister():
             ):
                 bpy.app.handlers.load_post.remove(h)
         for h in list(bpy.app.handlers.load_pre):
-            if getattr(h, "__name__", "") == "_disconnect_on_load":
+            if getattr(h, "__name__", "") in (
+                "_disconnect_on_load",
+                "forget_render_run_on_load",
+            ):
                 bpy.app.handlers.load_pre.remove(h)
         import atexit as _atexit
         _atexit.unregister(_disconnect_at_exit)

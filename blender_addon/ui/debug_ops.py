@@ -26,15 +26,38 @@ from ..models.groups import (
     get_addon_data,
     has_simulatable_dynamics,
 )
-from ..ui.solver import TransferRequestMixin, report_build_outcome
+from ..ui.solver import (
+    TransferRequestMixin,
+    _check_merge_pairs_stitch,
+    _check_project_name_sync,
+    _check_uuid_consistency,
+    _staged_encode_active,
+    report_build_outcome,
+)
 from .dynamics.static_deform_ops import scene_job_refusal
 from ..core.availability import not_taken_up, refuse_when_unavailable
 
+# The data Data Send last sent, and the connection it was sent on.
 test_data = None
+test_session = ""
 
 # The last outcomes the buttons report only in the status bar, kept for
 # get_debug_operation_results.
 debug_results = {"data_receive": None, "local_git_pull": None}
+# The connection the data_receive outcome is of.
+_receive_session = ""
+
+
+def sent_test_data():
+    """The test data sent on the open connection, or None."""
+    return test_data if com.session_id and test_session == com.session_id else None
+
+
+def data_receive_result():
+    """How the last Data Receive of the open connection ended, or None."""
+    if not com.session_id or _receive_session != com.session_id:
+        return None
+    return debug_results["data_receive"]
 
 
 @refuse_when_unavailable
@@ -120,9 +143,10 @@ class DEBUG_OT_DataSend(AsyncOperator):
         return com.is_server_running() and not com.busy()
 
     def execute(self, context):
-        global test_data
+        global test_data, test_session
         state = get_addon_data(context.scene).state
         test_data = os.urandom(state.data_size * 1024 * 1024)
+        test_session = com.session_id
         # Remote is always Linux; build a POSIX path regardless of local OS.
         remote_root = com.normalized_remote_root()
         if not remote_root:
@@ -160,11 +184,16 @@ class DEBUG_OT_DataReceive(AsyncOperator):
 
     @classmethod
     def poll(cls, _):
-        global test_data
-        return not com.busy() and test_data is not None and com.is_server_running()
+        return (
+            not com.busy()
+            and sent_test_data() is not None
+            and com.is_server_running()
+        )
 
     def execute(self, context):
+        global _receive_session
         debug_results["data_receive"] = None
+        _receive_session = com.session_id
         # Held to tell this download from an earlier one's, which stays until
         # another arrives.
         self._previous = com.data
@@ -180,13 +209,16 @@ class DEBUG_OT_DataReceive(AsyncOperator):
         return not com.busy()
 
     def on_complete(self, context):
-        global test_data
         received_data = com.data
         arrived = received_data is not self._previous
         matches = arrived and received_data == test_data
         debug_results["data_receive"] = {
-            "matches": matches, "error": "" if arrived else com.error}
-        if matches:
+            "matches": matches,
+            "error": "" if arrived else (com.error or iface_("aborted or disconnected"))}
+        if not arrived:
+            self.report({"ERROR"}, iface_("Data was not received: {reason}").format(
+                reason=debug_results["data_receive"]["error"]))
+        elif matches:
             self.report({"INFO"}, iface_("Data received matches test data."))
         else:
             self.report({"ERROR"}, iface_("Data received does not match test data."))
@@ -214,6 +246,7 @@ class DEBUG_OT_TransferWithoutBuild(TransferRequestMixin, AsyncOperator):
         return (
             has_dynamic
             and not com.busy()
+            and not _staged_encode_active()
             and com.connection.remote_root
             and com.is_connected()
             and com.is_server_running()
@@ -222,40 +255,91 @@ class DEBUG_OT_TransferWithoutBuild(TransferRequestMixin, AsyncOperator):
         )
 
     def execute(self, context):
-        status = com.info.status
-        if status in (RemoteStatus.READY, RemoteStatus.RESUMABLE):
+        for check in (_check_project_name_sync, _check_uuid_consistency,
+                      _check_merge_pairs_stitch):
+            error = check(context)
+            if error:
+                self.report({"ERROR"}, error)
+                return {"CANCELLED"}
+        # Encoded before anything is deleted: the delete takes the server's
+        # copy of the scene and every frame solved from it, and a scene that
+        # then did not encode would have lost them for nothing.
+        try:
+            from ..core.encoder import prepare_upload
+            self._payload = prepare_upload(context)
+        except (Cbor2NotInstalledError, ValueError) as e:
+            com.set_error(str(e))
+            redraw_all_areas(context)
+            self.report({"ERROR"}, str(e))
+            return {"CANCELLED"}
+        # The scene as encoded, recorded once the upload has landed, as
+        # Transfer records it: a fetch places its frames by the matrices the
+        # objects were sent with.
+        scene = context.scene
+        stamp = get_addon_data(scene).state.pending_transfer_stamp()
+        # A list, not a field of this operator: an upload that lands after an
+        # Abort reports once the operator is gone.
+        landed = []
+
+        def record_landed_upload():
+            landed.append(True)
+            get_addon_data(scene).state.commit_transfer(stamp)
+            com.animation.clear()
+
+        self._on_landed = record_landed_upload
+        self._landed = landed
+        # What the requests below belong to. The operator ends with them, so
+        # no later delete or connection receives the scene encoded here.
+        self._session = com.session_id
+        self._error_before = com.error
+        if com.info.status in (RemoteStatus.READY, RemoteStatus.RESUMABLE):
             self.report(
                 {"INFO"},
                 iface_("Remote data already exists. Deleting first."),
             )
             if not self.request_delete():
                 return not_taken_up(self)
-        else:
-            try:
-                from ..core.encoder import prepare_upload
-                data, param, data_hash, param_hash = prepare_upload(context)
-            except (Cbor2NotInstalledError, ValueError) as e:
-                self.report({"ERROR"}, str(e))
-                com.set_error(str(e))
-                redraw_all_areas(context)
-                return {"CANCELLED"}
-            if not com.upload_only(
-                data=data, param=param,
-                data_hash=data_hash,
-                param_hash=param_hash,
-                message="Uploading scene (no build)...",
-            ):
-                return not_taken_up(self)
-            self._mode = "uploading"
+        elif not self._upload():
+            return not_taken_up(self)
         self.setup_modal(context)
         return {"RUNNING_MODAL"}
 
+    def _upload(self) -> bool:
+        data, param, data_hash, param_hash = self._payload
+        if not com.upload_only(
+            data=data, param=param,
+            data_hash=data_hash,
+            param_hash=param_hash,
+            message="Uploading scene (no build)...",
+            on_landed=self._on_landed,
+        ):
+            return False
+        self._mode = "uploading"
+        return True
+
     def is_complete(self) -> bool:
-        return self._mode == "uploading" and not com.busy() and not com.error
+        return self._mode == "uploading" and not com.busy()
 
     def on_complete(self, context):
         redraw_all_areas(context)
+        if not self._landed:
+            self._report_unfinished()
+            return
         self.report({"INFO"}, iface_("Transfer completed successfully."))
+
+    def _report_unfinished(self):
+        self.report({"ERROR"}, iface_("Transfer did not finish: {reason}").format(
+            reason=com.error or iface_("aborted or disconnected")))
+
+    def _request_lost(self) -> bool:
+        """Whether the delete or upload this operator waits on cannot
+        complete: aborted, on a connection or server that is gone, or, for
+        the delete, answered with an error."""
+        if com.is_aborting() or com.session_id != self._session \
+                or not com.is_server_running():
+            return True
+        return (self._mode == "delete" and not com.busy()
+                and bool(com.error) and com.error != self._error_before)
 
     def modal(self, context, event):
         if event.type != "TIMER":
@@ -270,6 +354,10 @@ class DEBUG_OT_TransferWithoutBuild(TransferRequestMixin, AsyncOperator):
                 return {"CANCELLED"}
 
         redraw_all_areas(context)
+        if self._request_lost():
+            self.cleanup_modal(context)
+            self._report_unfinished()
+            return {"CANCELLED"}
         if self._mode == "delete":
             # Wait for the delete query to finish so com.upload_only
             # isn't silently dropped by the can_operate guard.
@@ -277,32 +365,10 @@ class DEBUG_OT_TransferWithoutBuild(TransferRequestMixin, AsyncOperator):
                 return {"PASS_THROUGH"}
             data_stat = com.info.response.get("data", None)
             if data_stat == "NO_DATA":
-                # A bake or a capture can have started while the delete ran.
-                refusal = scene_job_refusal()
-                if refusal:
-                    self.report({"ERROR"}, refusal)
-                    self.cleanup_modal(context)
-                    redraw_all_areas(context)
-                    return {"CANCELLED"}
-                try:
-                    from ..core.encoder import prepare_upload
-                    data, param, data_hash, param_hash = prepare_upload(context)
-                except ValueError as e:
-                    self.report({"ERROR"}, str(e))
-                    com.set_error(str(e))
-                    self.cleanup_modal(context)
-                    redraw_all_areas(context)
-                    return {"CANCELLED"}
-                if not com.upload_only(
-                    data=data, param=param,
-                    data_hash=data_hash,
-                    param_hash=param_hash,
-                    message="Uploading scene (no build)...",
-                ):
+                if not self._upload():
                     self.cleanup_modal(context)
                     redraw_all_areas(context)
                     return not_taken_up(self)
-                self._mode = "uploading"
                 self.report({"INFO"}, iface_("Remote data deleted successfully."))
 
         if self.is_complete():
@@ -333,6 +399,7 @@ class DEBUG_OT_Build(AsyncOperator):
                 RemoteStatus.RESUMABLE,
             )
             and not com.busy()
+            and not _staged_encode_active()
             and com.connection.remote_root
             and com.is_connected()
             and com.is_server_running()
@@ -610,6 +677,10 @@ _render_anim_state = {
     "end": 0,
     "saved_filepath": "",
     "saved_frame": 0,
+    "scene_uid": 0,       # session_uid of the scene being rendered
+    "stale": [],          # earlier frame files, deleted after the first frame
+    "deleted": 0,
+    "undeleted": [],
 }
 
 # How the last render ended, for MCP's get_render_animation_status: None
@@ -629,13 +700,27 @@ def render_anim_refusal(scene) -> str:
 
 def last_render_run() -> dict | None:
     """How the last Debug Render ended: its ``outcome`` ("finished",
-    "stopped" or "failed"), the frames it wrote of how many, and the
-    failure's ``error``."""
+    "stopped" or "failed"), the frames it wrote of how many, the failure's
+    ``error``, and the earlier frame files it deleted and could not delete."""
     run = _render_anim_last["run"]
     return None if run is None else dict(run)
 
 
 def _render_anim_tick():
+    """One step of the render (:func:`_render_anim_step`). A step that raises
+    ends the render as failed, with the error: Blender drops a timer that
+    raises, and the render would stay "running" with nothing left to end it,
+    refusing every bake and capture until a file load."""
+    try:
+        return _render_anim_step()
+    except Exception as e:
+        console.write(f"[render anim] step failed: {type(e).__name__}: {e}")
+        if _render_anim_state["running"]:
+            _cleanup_render_anim("failed", f"{type(e).__name__}: {e}")
+        return None
+
+
+def _render_anim_step():
     """One frame per timer fire.
 
     Driven by ``bpy.app.timers.register``: returning a float from this
@@ -656,22 +741,26 @@ def _render_anim_tick():
         return None
 
     scene = bpy.context.scene
+    # The range, the output path and the frame to return to are of the scene
+    # the render was started on; another one made active in between would be
+    # rendered into them, and be left with that output path.
+    if scene.session_uid != s["scene_uid"]:
+        reason = "the active scene changed during the render"
+        console.write(f"[render anim] {reason}")
+        _cleanup_render_anim("failed", reason)
+        return None
     # Drive the curve playback handler synchronously before any
     # render-related work touches the scene.
     scene.frame_set(fr)
     s["current_frame"] = fr
     # Compose the per-frame output path against the *original*
     # render.filepath so frame_path() doesn't accumulate frame
-    # numbers ("0001", "00010002", ...). frame_path() returns the
-    # numeric stem without the format extension; append the
-    # configured extension explicitly via scene.render.file_extension
-    # ("." + "png" etc.). Disable use_file_extension while we render
-    # so Blender does not double-append.
+    # numbers ("0001", "00010002", ...). frame_path() is the whole name
+    # Render Animation writes, with the format's extension only when File
+    # Extensions is on. Disable use_file_extension while we render so
+    # Blender does not append it again.
     scene.render.filepath = s["saved_filepath"]
     target = scene.render.frame_path(frame=fr)
-    ext = scene.render.file_extension
-    if ext and not target.endswith(ext):
-        target = target + ext
     saved_use_ext = scene.render.use_file_extension
     scene.render.filepath = target
     scene.render.use_file_extension = False
@@ -689,6 +778,8 @@ def _render_anim_tick():
     # frame's file.
     scene.render.filepath = s["saved_filepath"]
 
+    if s["current"] == 0:
+        _delete_stale_frames(bpy.path.abspath(target))
     s["current"] += 1
     s["next_frame"] += s["step"]
     redraw_all_areas(bpy.context)
@@ -698,13 +789,35 @@ def _render_anim_tick():
     return 0.05
 
 
+def _delete_stale_frames(written):
+    """Delete the earlier frame files, all but *written*, which the first
+    frame has just replaced.
+
+    Only once a frame has rendered: a render Blender refuses (no camera, an
+    output that cannot be written) then loses none of them.
+    """
+    s = _render_anim_state
+    for path in s["stale"]:
+        if path == written or not os.path.exists(path):
+            continue
+        try:
+            os.remove(path)
+            s["deleted"] += 1
+        except OSError as e:
+            console.write(f"[render anim] could not delete {path}: {e}")
+            s["undeleted"].append(path)
+    s["stale"] = []
+
+
 def _cleanup_render_anim(outcome, error=""):
-    scene = bpy.context.scene
-    scene.render.filepath = _render_anim_state["saved_filepath"]
-    try:
-        scene.frame_set(_render_anim_state["saved_frame"])
-    except Exception:
-        pass
+    for scene in bpy.data.scenes:
+        if scene.session_uid != _render_anim_state["scene_uid"]:
+            continue
+        scene.render.filepath = _render_anim_state["saved_filepath"]
+        try:
+            scene.frame_set(_render_anim_state["saved_frame"])
+        except Exception:
+            pass
     _end_render_anim(outcome, error)
 
 
@@ -721,10 +834,21 @@ def _end_render_anim(outcome, error=""):
     _render_anim_last["run"] = {
         "outcome": outcome, "frames_done": n_done, "frames_total": n_total,
         "error": error,
+        "deleted_frame_files": _render_anim_state["deleted"],
+        "undeleted_frame_files": list(_render_anim_state["undeleted"]),
     }
+    _render_anim_state["stale"] = []
     verb = "finished" if outcome == "finished" else "cancelled"
     console.write(f"[render anim] {verb}: {n_done}/{n_total} frames written")
     redraw_all_areas(bpy.context)
+
+
+@persistent
+def forget_render_run_on_load(*_args):
+    """load_pre hook: drop how the last Debug Render of the file being left
+    ended, as a bake's and a capture's outcomes are dropped. A render the load
+    cuts short is still told, by ``end_render_anim_on_load`` after it."""
+    _render_anim_last["run"] = None
 
 
 @persistent
@@ -747,14 +871,10 @@ def _expected_frame_paths(context):
     start = scene.frame_start
     end = scene.frame_end
     step = max(1, scene.frame_step)
-    ext = scene.render.file_extension
-    paths = []
-    for fr in range(start, end + 1, step):
-        target = scene.render.frame_path(frame=fr)
-        if ext and not target.endswith(ext):
-            target = target + ext
-        paths.append(bpy.path.abspath(target))
-    return paths
+    return [
+        bpy.path.abspath(scene.render.frame_path(frame=fr))
+        for fr in range(start, end + 1, step)
+    ]
 
 
 @refuse_when_unavailable
@@ -777,7 +897,15 @@ class DEBUG_OT_RenderAnimation(Operator):
 
     @classmethod
     def poll(cls, _):
-        return not _render_anim_state["running"]
+        # A bake, a capture or an encode steps the frame as well, and each
+        # restores the one it found, so two of them would leave the other's.
+        from .dynamics.static_deform_ops import capture_refusal
+
+        refusal = capture_refusal("STATIC")
+        if refusal:
+            cls.poll_message_set(refusal)
+            return False
+        return True
 
     def invoke(self, context, _event):
         reason = render_anim_refusal(context.scene)
@@ -800,7 +928,7 @@ class DEBUG_OT_RenderAnimation(Operator):
             ).format(count=self._existing_count),
             icon="ERROR",
         )
-        layout.label(text="They will be deleted before rendering starts.")
+        layout.label(text="They will be deleted once the first frame has rendered.")
         layout.label(text="Click OK to proceed, or Cancel to abort.")
 
     def execute(self, context):
@@ -809,15 +937,9 @@ class DEBUG_OT_RenderAnimation(Operator):
         if reason:
             self.report({"ERROR"}, reason)
             return {"CANCELLED"}
-        # Clean any previous frame files that would be overwritten.
-        deleted = 0
-        for p in _expected_frame_paths(context):
-            if os.path.exists(p):
-                try:
-                    os.remove(p)
-                    deleted += 1
-                except OSError as e:
-                    console.write(f"[render anim] could not delete {p}: {e}")
+        # The previous frame files that would be overwritten, which go once
+        # the first frame has rendered.
+        stale = [p for p in _expected_frame_paths(context) if os.path.exists(p)]
 
         start = scene.frame_start
         end = scene.frame_end
@@ -834,18 +956,17 @@ class DEBUG_OT_RenderAnimation(Operator):
         _render_anim_state["end"] = end
         _render_anim_state["saved_filepath"] = scene.render.filepath
         _render_anim_state["saved_frame"] = scene.frame_current
+        _render_anim_state["scene_uid"] = scene.session_uid
+        _render_anim_state["stale"] = stale
+        _render_anim_state["deleted"] = 0
+        _render_anim_state["undeleted"] = []
 
-        suffix = (
-            iface_(" ({count} previous file(s) removed)").format(count=deleted)
-            if deleted
-            else ""
-        )
         self.report(
             {"INFO"},
             iface_(
                 "Render Animation: frames {start}..{end} step {step} "
-                "-> {total} frames{suffix}"
-            ).format(start=start, end=end, step=step, total=n_total, suffix=suffix),
+                "-> {total} frames"
+            ).format(start=start, end=end, step=step, total=n_total),
         )
         bpy.app.timers.register(_render_anim_tick, first_interval=0.05)
         return {"FINISHED"}

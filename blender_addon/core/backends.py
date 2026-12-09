@@ -315,17 +315,32 @@ _last_query_failure = ""
 # live server can accept and then stall past the channel timeout (see
 # _QUERY_CHANNEL_TIMEOUT_S). Only the first is evidence the server is gone.
 _last_query_unreachable = False
+# Whether it failed because the other end closed the connection without a
+# word, which is what a published Docker port does once nothing listens behind
+# it: the server is gone, though the request may have reached it.
+_last_query_closed = False
 
 
 def _clear_query_failure() -> None:
-    global _last_query_failure, _last_query_unreachable
+    global _last_query_failure, _last_query_unreachable, _last_query_closed
     _last_query_failure = ""
     _last_query_unreachable = False
+    _last_query_closed = False
 
 
 def last_query_unreachable() -> bool:
     """True if the last failed status query could not connect to the server."""
     return _last_query_unreachable
+
+
+def last_query_closed() -> bool:
+    """True if the last failed status query's connection was closed on it
+    with no answer."""
+    return _last_query_closed
+
+
+class _ClosedUnanswered(Exception):
+    pass
 
 
 def _query_via_channel(
@@ -354,7 +369,8 @@ def _query_via_channel(
     for key, value in args.items():
         flattened += f"--{key} {value} "
 
-    global _last_query_unreachable
+    global _last_query_unreachable, _last_query_closed
+    _last_query_closed = False
     channel = None
     try:
         try:
@@ -386,7 +402,7 @@ def _query_via_channel(
                 break
             response_data += chunk
         if not response_data:
-            raise Exception("Empty JSON response.")
+            raise _ClosedUnanswered("Empty JSON response.")
         response = json.loads(response_data.decode())
         _clear_query_failure()
         return response, True
@@ -405,6 +421,8 @@ def _query_via_channel(
         # everything else in it. One line per distinct cause is what a
         # diagnosis needs, and a cause that alternates still shows both.
         global _last_query_failure
+        _last_query_closed = isinstance(
+            e, (_ClosedUnanswered, ConnectionResetError, BrokenPipeError))
         cause = f"{type(e).__name__}: {e}"
         if cause != _last_query_failure:
             _last_query_failure = cause
@@ -1085,10 +1103,10 @@ def _native_stop_server(self) -> KillReport:
         except subprocess.TimeoutExpired:
             self._process.kill()
         report = KillReport("this machine", self._port, killed=(pid,))
-    elif self._process is None:
-        report = kill_local_server(self._port)
     else:
-        report = KillReport("this machine", self._port)
+        # None spawned here, or ours has exited: what listens on the port now
+        # is what the artist asks to stop.
+        report = kill_local_server(self._port)
     self._process = None
     return report
 

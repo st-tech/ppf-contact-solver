@@ -186,7 +186,7 @@ OPERATOR_ROUTES = {
     # JupyterLab, whose two buttons share their functions with the tools.
     "solver.jupyter_export": "export_jupyter_notebook",
     "solver.jupyter_delete": "delete_jupyter_notebook",
-    "solver.jupyter_open": "export_jupyter_notebook",  # its result carries the url
+    "solver.jupyter_open": "get_connection_info",  # jupyter.url
     # Examples panel.
     "examples.populate": "populate_example",
     "examples.refresh": "list_examples",  # reads the scripts fresh every call
@@ -260,7 +260,6 @@ FACADE_EXCLUDED = {
     "set_applying": "the frame pump's bookkeeping: a frame taken from the queue and not fully written; get_fetch_status reports what landed",
     "return_animation_frame": "the frame pump's own: a frame an undo cut short goes back to its queue; get_fetch_status reports what landed",
     "dismiss_violations": "taken by the resolve tools themselves once they move the geometry the violations point at",
-    "session_id": "the identifier stamped on this connection's artifacts, for the reconnect logic",
     "last_saved_session_id": "the reconnect logic's record of the session a file was saved in",
 }
 

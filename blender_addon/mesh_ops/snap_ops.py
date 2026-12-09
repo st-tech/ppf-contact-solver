@@ -412,6 +412,28 @@ def _snap_pair(operator, context, obj_a, obj_b):
         operator.report({"ERROR"}, iface_("One or both objects not found"))
         return {"CANCELLED"}
 
+    # A capture or a bake walks the current frame, so where the two objects
+    # are now is a pose nobody chose.
+    from ..ui.dynamics.static_deform_ops import scene_job_refusal
+
+    refusal = scene_job_refusal()
+    if refusal:
+        operator.report({"ERROR"}, refusal)
+        return {"CANCELLED"}
+
+    # Blender does not evaluate an object disabled in viewports or excluded
+    # from the view layer: its world matrix stays where it was, so the snap
+    # moved it and built the stitch from where it had been, with no stitch
+    # point left.
+    depsgraph = context.evaluated_depsgraph_get()
+    for obj in (obj_a, obj_b):
+        if not obj.evaluated_get(depsgraph).is_evaluated:
+            operator.report({"ERROR"}, iface_(
+                "'{name}' is disabled in viewports or excluded from the view "
+                "layer, so where it is cannot be read. Enable it first."
+            ).format(name=obj.name))
+            return {"CANCELLED"}
+
     try:
         points_a = _get_snap_points(context.scene, obj_a)
         points_b = _get_snap_points(context.scene, obj_b)
@@ -546,6 +568,16 @@ def _snap_pair(operator, context, obj_a, obj_b):
     return {"FINISHED"}
 
 
+def _frame_job_running(cls) -> bool:
+    """Grey a snap button, with the reason, while a job walks the frame."""
+    from ..ui.dynamics.static_deform_ops import scene_job_refusal
+
+    refusal = scene_job_refusal()
+    if refusal:
+        cls.poll_message_set(refusal)
+    return bool(refusal)
+
+
 @refuse_when_unavailable
 class OBJECT_OT_SnapToVertices(Operator):
     """Snap object A to object B based on nearest vertices"""
@@ -556,6 +588,8 @@ class OBJECT_OT_SnapToVertices(Operator):
 
     @classmethod
     def poll(cls, context):
+        if _frame_job_running(cls):
+            return False
         state = get_addon_data(context.scene).state
         return (
             state.snap_object_a != "NONE"
@@ -585,6 +619,8 @@ class OBJECT_OT_ResnapMergePair(Operator):
 
     @classmethod
     def poll(cls, context):
+        if _frame_job_running(cls):
+            return False
         state = get_addon_data(context.scene).state
         idx = state.merge_pairs_index
         if not (0 <= idx < len(state.merge_pairs)):

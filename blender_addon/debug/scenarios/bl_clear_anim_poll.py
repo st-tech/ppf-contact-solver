@@ -253,7 +253,7 @@ try:
     # K: the orphan is NAMED rather than silently ignored. The assigned
     #    object's own cache is never an orphan.
     p1.modifiers.new(pc2.MODIFIER_NAME, "MESH_CACHE")
-    orphans = pc2.find_orphan_solver_caches(ctx.scene)
+    orphans = pc2.find_orphan_solver_caches()
     record("K_orphan_cache_is_named",
            [o.name for o in orphans] == [dup.name],
            {"orphans": [o.name for o in orphans], "assigned": p1.name})
@@ -261,7 +261,7 @@ try:
     # L: a DEACTIVATED group's cache is not an orphan. Holding a second
     #    setup aside must not offer to strip its caches.
     grp_pg.active = False
-    l_orphans = [o.name for o in pc2.find_orphan_solver_caches(ctx.scene)]
+    l_orphans = [o.name for o in pc2.find_orphan_solver_caches()]
     grp_pg.active = True
     record("L_inactive_group_cache_is_not_an_orphan",
            l_orphans == [dup.name],
@@ -280,7 +280,7 @@ try:
            dup.modifiers.get(pc2.MODIFIER_NAME) is None
            and p1.modifiers.get(pc2.MODIFIER_NAME) is not None
            and os.path.exists(kept_pc2)
-           and pc2.find_orphan_solver_caches(ctx.scene) == [],
+           and pc2.find_orphan_solver_caches() == [],
            {"op": str(op_result),
             "copy_modifier": dup.modifiers.get(pc2.MODIFIER_NAME) is not None,
             "assigned_modifier": p1.modifiers.get(pc2.MODIFIER_NAME) is not None,

@@ -512,6 +512,18 @@ def _resolve_owner(kind: str, group_uuid: str | None):
     return addon_data.ssh_state, None
 
 
+def _refuse_locked_connection_profile(kind: str, done: str) -> None:
+    """Refuse a CONNECTION Save or Clear where the panel greys its profile
+    row: while a connection is up or being made."""
+    if kind != "CONNECTION":
+        return
+    from .connection import _connection_setting_lock
+
+    reason = _connection_setting_lock("server_type")
+    if reason is not None:
+        raise MCPError(f"A CONNECTION profile cannot be {done} now: {reason}")
+
+
 def _resolve_pin_item(group, vertex_group_identifier: str):
     """(pin item, row index) for a pin of `group`, matched by object UUID.
 
@@ -841,6 +853,9 @@ def save_profile(
     what the panel's Save button does with a file it was just given. The file
     and the entry become the selection the panel shows.
 
+    A CONNECTION save is refused while a connection is up or being made, as
+    the panel greys its profile row then.
+
     Args:
         kind: SCENE, MATERIAL, PIN or CONNECTION.
         name: Entry name to write. An entry named NONE is refused, since that
@@ -854,6 +869,7 @@ def save_profile(
             '//' relative to a saved .blend.
     """
     kind = _check_kind(kind)
+    _refuse_locked_connection_profile(kind, "saved")
     spec = _PROFILE_KINDS[kind]
     entry_name = _check_entry_name(name)
     owner, group = _resolve_owner(kind, group_uuid)
@@ -1076,6 +1092,8 @@ def clear_profile_path(kind: str, group_uuid: str | None = None):
     and the dropdown for that kind goes empty. Nothing on disk changes, and
     the settings the last load applied stay as they are. Removing an entry
     from a profile file has no path in the addon, so no tool here does it.
+    CONNECTION is refused while a connection is up or being made, as the panel
+    greys its profile row then.
 
     Args:
         kind: SCENE, MATERIAL, PIN or CONNECTION.
@@ -1083,6 +1101,7 @@ def clear_profile_path(kind: str, group_uuid: str | None = None):
             PIN.
     """
     kind = _check_kind(kind)
+    _refuse_locked_connection_profile(kind, "cleared")
     spec = _PROFILE_KINDS[kind]
     owner, _group = _resolve_owner(kind, group_uuid)
     previous = getattr(owner, spec["path_prop"])

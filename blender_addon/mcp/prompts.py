@@ -217,6 +217,20 @@ _CHOICES = {
 }
 
 
+# The last frame a Blender timeline can hold.
+_MAX_FRAMES = 1_048_574
+
+
+def _is_frame_count(value: str) -> bool:
+    # The length is checked first: int() raises on thousands of digits.
+    return (
+        value.isascii()
+        and value.isdigit()
+        and len(value.lstrip("0")) <= len(str(_MAX_FRAMES))
+        and 0 < int(value.lstrip("0") or "0") <= _MAX_FRAMES
+    )
+
+
 def _check_value(name: str, value: str) -> None:
     """Refuse an argument value the prompt's own description does not offer."""
     choices = _CHOICES.get(name)
@@ -226,10 +240,11 @@ def _check_value(name: str, value: str) -> None:
             f"Prompt argument {name!r} must be one of {', '.join(choices)}, "
             f"got {value!r}",
         )
-    if name == "frames" and not (value.isascii() and value.isdigit() and int(value) > 0):
+    if name == "frames" and not _is_frame_count(value):
         raise ProtocolError(
             INVALID_PARAMS,
-            f"Prompt argument 'frames' must be a whole number of frames, got {value!r}",
+            "Prompt argument 'frames' must be a whole number of frames from 1 "
+            f"to {_MAX_FRAMES}, got {value[:40]!r}",
         )
 
 

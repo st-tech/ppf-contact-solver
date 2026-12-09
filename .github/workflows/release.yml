@@ -230,8 +230,8 @@ env:
   # the one that needs it.)
   AWS_REGION: ${{ inputs.region }}
   # glibc 2.28, the floor the Linux bundles are built on and verified against.
-  BUILD_IMAGE: almalinux:8.10
-  FLOOR_IMAGE: almalinux:8.10
+  BUILD_IMAGE: almalinux:8.10@sha256:768bedc30fe0a536adb0a65d2eddb7caad364e514fbddd0ae9e026975f590342
+  FLOOR_IMAGE: almalinux:8.10@sha256:768bedc30fe0a536adb0a65d2eddb7caad364e514fbddd0ae9e026975f590342
   # The oldest NVIDIA driver branch the Linux verifications install.
   DRIVER_MIN_BRANCH: 580
   TUNNEL: .github/workflows/scripts/linux/tunnel.sh
@@ -365,7 +365,7 @@ jobs:
       # a tag object id). A sha that is not forty hex digits is refused too.
       - name: Checkout (for the release scripts)
         if: inputs.dry_run != true
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       # A NATIVE DISTRIBUTION WRITES ONLY INSIDE ITS OWN FOLDER, and this is
       # the first of three guards on that, the one over the SOURCES: every
@@ -380,7 +380,7 @@ jobs:
       # run of every fresh bundle below (bundle-confinement/run-confined.*).
       - name: Checkout (for the bundle path scan, in a dry run)
         if: inputs.dry_run == true
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       - name: Check that no bundle process names a location outside its folder
         run: |
@@ -462,7 +462,7 @@ jobs:
 
 
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
 
       - name: Assert this ref carries the Linux build scripts
@@ -476,7 +476,7 @@ jobs:
 
 
       - name: Configure AWS credentials via OIDC
-        uses: aws-actions/configure-aws-credentials@v6
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6
         with:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
           role-duration-seconds: 21600
@@ -643,7 +643,7 @@ jobs:
           remote "nvidia-smi"
 
       - name: Re-authenticate AWS credentials
-        uses: aws-actions/configure-aws-credentials@v6
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6
         with:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
           role-duration-seconds: 21600
@@ -663,7 +663,7 @@ jobs:
 
       - name: Re-authenticate AWS credentials
         if: env.BUILD_RC == ''
-        uses: aws-actions/configure-aws-credentials@v6
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6
         with:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
           role-duration-seconds: 21600
@@ -681,7 +681,7 @@ jobs:
       - name: Re-authenticate AWS credentials
         if: always() && env.BUILD_INSTANCE_ID != ''
         continue-on-error: true
-        uses: aws-actions/configure-aws-credentials@v6
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6
         with:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
           role-duration-seconds: 21600
@@ -706,7 +706,7 @@ jobs:
       - name: Upload build logs
         if: always()
         continue-on-error: true
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: linux-build-logs-${{ steps.version.outputs.VERSION }}
           path: ci-logs/*.log
@@ -809,7 +809,7 @@ jobs:
           ls -lh "$ARCHIVE"
 
       - name: Re-authenticate AWS credentials
-        uses: aws-actions/configure-aws-credentials@v6
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6
         with:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
           role-duration-seconds: 21600
@@ -822,7 +822,7 @@ jobs:
 
 
       - name: Upload distribution archive
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: linux-bundle-${{ steps.version.outputs.VERSION }}
           path: ${{ steps.archive.outputs.ARCHIVE }}
@@ -831,7 +831,7 @@ jobs:
           retention-days: 7
 
       - name: Re-authenticate AWS credentials
-        uses: aws-actions/configure-aws-credentials@v6
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6
         with:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
           role-duration-seconds: 21600
@@ -850,7 +850,7 @@ jobs:
 
       - name: Re-authenticate AWS credentials
         if: env.VERIFY_RC == ''
-        uses: aws-actions/configure-aws-credentials@v6
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6
         with:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
           role-duration-seconds: 21600
@@ -866,7 +866,7 @@ jobs:
 
       - name: Re-authenticate AWS credentials
         if: env.VERIFY_RC == ''
-        uses: aws-actions/configure-aws-credentials@v6
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6
         with:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
           role-duration-seconds: 21600
@@ -884,7 +884,7 @@ jobs:
       - name: Re-authenticate AWS credentials
         if: always() && env.VERIFY_INSTANCE_ID != ''
         continue-on-error: true
-        uses: aws-actions/configure-aws-credentials@v6
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6
         with:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
           role-duration-seconds: 21600
@@ -916,7 +916,7 @@ jobs:
       - name: Upload the verification report
         if: always() && env.VERIFY_INSTANCE_ID != ''
         continue-on-error: true
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: linux-verify-gpu-${{ steps.version.outputs.VERSION }}
           path: verify-report
@@ -939,7 +939,7 @@ jobs:
       - name: Re-authenticate for cleanup
         if: always()
         continue-on-error: true
-        uses: aws-actions/configure-aws-credentials@v6
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6
         with:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
           role-duration-seconds: 21600
@@ -1006,7 +1006,7 @@ jobs:
           echo "Distribution directory: $DIST_NAME"
 
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       - name: Assert this ref and this runner can build for aarch64
         run: |
@@ -1050,7 +1050,7 @@ jobs:
       - name: Upload build logs
         if: always()
         continue-on-error: true
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: linux-build-logs-arm64-${{ needs.version.outputs.VERSION }}
           path: ci-logs/*.log
@@ -1073,7 +1073,7 @@ jobs:
           echo "ARCHIVE=$ARCHIVE" >> "$GITHUB_OUTPUT"
 
       - name: Upload distribution archive
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: linux-bundle-arm64-${{ needs.version.outputs.VERSION }}
           path: ${{ steps.archive.outputs.ARCHIVE }}
@@ -1098,10 +1098,10 @@ jobs:
     steps:
       # For verify-distribution.sh only; nothing is built here.
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       - name: Download distribution archive
-        uses: actions/download-artifact@v6
+        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
         with:
           name: linux-bundle-${{ needs.build-linux.outputs.VERSION }}
 
@@ -1164,7 +1164,7 @@ jobs:
       - name: Upload the floor report
         if: always()
         continue-on-error: true
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: linux-verify-floor-${{ needs.build-linux.outputs.VERSION }}
           path: ${{ runner.temp }}/floor/report
@@ -1185,10 +1185,10 @@ jobs:
     steps:
       # For verify-distribution.sh only; nothing is built here.
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       - name: Download distribution archive
-        uses: actions/download-artifact@v6
+        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
         with:
           name: linux-bundle-arm64-${{ needs.version.outputs.VERSION }}
 
@@ -1248,7 +1248,7 @@ jobs:
       - name: Upload the floor report
         if: always()
         continue-on-error: true
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: linux-verify-floor-arm64-${{ needs.version.outputs.VERSION }}
           path: ${{ runner.temp }}/floor/report
@@ -1282,15 +1282,15 @@ jobs:
       CUDA_SCENES: ${{ inputs.cuda_scenes_arm64 }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       - name: Download distribution archive
-        uses: actions/download-artifact@v6
+        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
         with:
           name: linux-bundle-arm64-${{ needs.version.outputs.VERSION }}
 
       - name: Configure AWS credentials via OIDC
-        uses: aws-actions/configure-aws-credentials@v6
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6
         with:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
           role-duration-seconds: 21600
@@ -1400,7 +1400,7 @@ jobs:
           remote "uname -m; nvidia-smi"
 
       - name: Re-authenticate AWS credentials
-        uses: aws-actions/configure-aws-credentials@v6
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6
         with:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
           role-duration-seconds: 21600
@@ -1428,7 +1428,7 @@ jobs:
 
       - name: Re-authenticate AWS credentials
         if: env.VERIFY_RC == ''
-        uses: aws-actions/configure-aws-credentials@v6
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6
         with:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
           role-duration-seconds: 21600
@@ -1440,7 +1440,7 @@ jobs:
 
       - name: Re-authenticate AWS credentials
         if: env.VERIFY_RC == ''
-        uses: aws-actions/configure-aws-credentials@v6
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6
         with:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
           role-duration-seconds: 21600
@@ -1453,7 +1453,7 @@ jobs:
       - name: Re-authenticate AWS credentials
         if: always() && env.INSTANCE_ID != ''
         continue-on-error: true
-        uses: aws-actions/configure-aws-credentials@v6
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6
         with:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
           role-duration-seconds: 21600
@@ -1481,7 +1481,7 @@ jobs:
       - name: Upload the verification report
         if: always() && env.INSTANCE_ID != ''
         continue-on-error: true
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: linux-verify-gpu-arm64-${{ needs.version.outputs.VERSION }}
           path: verify-report
@@ -1502,7 +1502,7 @@ jobs:
       - name: Re-authenticate for cleanup
         if: always()
         continue-on-error: true
-        uses: aws-actions/configure-aws-credentials@v6
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6
         with:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
           role-duration-seconds: 21600
@@ -1570,10 +1570,10 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       - name: Configure AWS credentials via OIDC
-        uses: aws-actions/configure-aws-credentials@v6
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6
         with:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
           role-duration-seconds: 21600
@@ -1932,7 +1932,7 @@ jobs:
           kill $TUNNEL_PID 2>/dev/null || true
 
       - name: Re-authenticate AWS credentials
-        uses: aws-actions/configure-aws-credentials@v6
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6
         with:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
           role-duration-seconds: 21600
@@ -1977,7 +1977,7 @@ jobs:
       # opens its own tunnel after build.bat: without it, a build that fails
       # late loses the log that explains why.
       - name: Re-authenticate AWS credentials
-        uses: aws-actions/configure-aws-credentials@v6
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6
         with:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
           role-duration-seconds: 21600
@@ -2031,14 +2031,14 @@ jobs:
       - name: Upload build.log (on failure)
         if: failure()
         continue-on-error: true
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: windows-build-log
           path: /tmp/win-build.log
           retention-days: 7
 
       - name: Re-authenticate AWS credentials
-        uses: aws-actions/configure-aws-credentials@v6
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6
         with:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
           role-duration-seconds: 21600
@@ -2059,7 +2059,7 @@ jobs:
           kill $TUNNEL_PID 2>/dev/null || true
 
       - name: Re-authenticate AWS credentials
-        uses: aws-actions/configure-aws-credentials@v6
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6
         with:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
           role-duration-seconds: 21600
@@ -2080,7 +2080,7 @@ jobs:
           kill $TUNNEL_PID 2>/dev/null || true
 
       - name: Re-authenticate AWS credentials
-        uses: aws-actions/configure-aws-credentials@v6
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6
         with:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
           role-duration-seconds: 21600
@@ -2102,7 +2102,7 @@ jobs:
           kill $TUNNEL_PID 2>/dev/null || true
 
       - name: Re-authenticate AWS credentials
-        uses: aws-actions/configure-aws-credentials@v6
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6
         with:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
           role-duration-seconds: 21600
@@ -2209,7 +2209,7 @@ jobs:
           fi
           ls -lh "$ZIP"
       - name: Re-authenticate for build instance cleanup
-        uses: aws-actions/configure-aws-credentials@v6
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6
         with:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
           role-duration-seconds: 21600
@@ -2239,7 +2239,7 @@ jobs:
       # on a clean instance takes about twenty minutes, so the second window
       # exists for a slow instance and is normally skipped.
       - name: Re-authenticate AWS credentials
-        uses: aws-actions/configure-aws-credentials@v6
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6
         with:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
           role-duration-seconds: 21600
@@ -2257,7 +2257,7 @@ jobs:
 
       - name: Re-authenticate AWS credentials
         if: env.VERIFY_RC == ''
-        uses: aws-actions/configure-aws-credentials@v6
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6
         with:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
           role-duration-seconds: 21600
@@ -2279,7 +2279,7 @@ jobs:
       # per-example table fast-check-all.bat writes beside itself.
       - name: Re-authenticate AWS credentials
         if: always()
-        uses: aws-actions/configure-aws-credentials@v6
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6
         with:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
           role-duration-seconds: 21600
@@ -2313,7 +2313,7 @@ jobs:
       - name: Upload the verification logs
         if: always()
         continue-on-error: true
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: windows-verify-${{ needs.version.outputs.VERSION }}
           path: |
@@ -2365,7 +2365,7 @@ jobs:
       # handed over as an artifact and published by a short job that starts with
       # a token of its own.
       - name: Upload the verified bundle for the publish job
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: windows-bundle-zip
           path: ppf-contact-solver-${{ needs.version.outputs.VERSION }}-win64.zip
@@ -2375,7 +2375,7 @@ jobs:
       - name: Re-authenticate for cleanup
         if: always()
         continue-on-error: true
-        uses: aws-actions/configure-aws-credentials@v6
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6
         with:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
           role-duration-seconds: 21600
@@ -2494,7 +2494,7 @@ jobs:
     env:
       PPF_WIN_BACKENDS: ${{ matrix.backends }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       - name: Disk
         shell: pwsh
@@ -2555,7 +2555,7 @@ jobs:
           exit $LASTEXITCODE
 
       - name: Upload the archive for the publish job
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: windows-bundle-${{ matrix.suffix }}
           path: ppf-contact-solver-${{ matrix.suffix }}.zip
@@ -2567,7 +2567,7 @@ jobs:
       - name: Upload the build logs (on failure)
         if: failure()
         continue-on-error: true
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: windows-build-logs-${{ matrix.suffix }}
           path: build-win-native/*.log
@@ -2637,14 +2637,14 @@ jobs:
           echo "Distribution directory: $DIST_NAME"
 
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       # The runner's own python3 is externally managed, so a pip install against
       # it is refused, and macOS ships 3.9, which the frontend's PEP 604 unions
       # do not parse. warmup.sh needs an interpreter it may build a venv with,
       # and PPF_CTS_PYTHON below points it at this one rather than leaving it to
       # the PATH search.
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: '3.12'
 
@@ -2777,7 +2777,7 @@ jobs:
       - name: Upload build logs
         if: always()
         continue-on-error: true
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: mac-build-logs-${{ needs.version.outputs.VERSION }}
           path: ${{ runner.temp }}/*.log
@@ -2806,7 +2806,7 @@ jobs:
       # verify and release jobs address this upload by, and renaming it would
       # churn three call sites to no effect on what ships.
       - name: Upload distribution archive
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: macos-bundle-${{ needs.version.outputs.VERSION }}
           path: ${{ steps.archive.outputs.ARCHIVE }}
@@ -2839,7 +2839,7 @@ jobs:
       DIST_NAME: ${{ needs.build-macos.outputs.DIST_NAME }}
     steps:
       - name: Download distribution archive
-        uses: actions/download-artifact@v6
+        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
         with:
           name: macos-bundle-${{ needs.version.outputs.VERSION }}
 
@@ -3257,7 +3257,7 @@ jobs:
       # The harness comes from the repository, checked out beside the
       # extracted archive, so the clean-runner check above still holds.
       - name: Checkout the confinement harness
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           path: harness
           sparse-checkout: |
@@ -3308,27 +3308,27 @@ jobs:
           zip -q "ppf-contact-solver-windows-arm64.zip" PLACEHOLDER.txt
           zip -q "ppf-contact-solver-${VERSION}-macos-arm64.zip" PLACEHOLDER.txt
           ls -l
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: linux-bundle-${{ needs.version.outputs.VERSION }}
           path: work/ppf-contact-solver-${{ needs.version.outputs.VERSION }}-linux-x86_64.tar.gz
           retention-days: 1
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: linux-bundle-arm64-${{ needs.version.outputs.VERSION }}
           path: work/ppf-contact-solver-${{ needs.version.outputs.VERSION }}-linux-aarch64.tar.gz
           retention-days: 1
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: windows-bundle-zip
           path: work/ppf-contact-solver-${{ needs.version.outputs.VERSION }}-win64.zip
           retention-days: 1
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: windows-bundle-windows-arm64
           path: work/ppf-contact-solver-windows-arm64.zip
           retention-days: 1
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: macos-bundle-${{ needs.version.outputs.VERSION }}
           path: work/ppf-contact-solver-${{ needs.version.outputs.VERSION }}-macos-arm64.zip
@@ -3386,13 +3386,13 @@ jobs:
       # well and are not redundant: they state the intent at each call, and they
       # keep the step correct if this checkout is ever removed as an
       # optimization, which is exactly the reasoning that produced that bug.
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       # EVERY BUNDLE ARTIFACT, WHICHEVER PLATFORMS RAN. A platform that was not
       # selected uploaded nothing, so its archives are simply absent here, which
       # is what lets a single-platform run publish that platform alone.
       - name: Download the archives the selected platforms produced
-        uses: actions/download-artifact@v6
+        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
         with:
           pattern: '*-bundle-*'
           merge-multiple: true
@@ -3540,7 +3540,7 @@ jobs:
       contents: read
     steps:
       - name: Configure AWS credentials via OIDC
-        uses: aws-actions/configure-aws-credentials@v6
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6
         with:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}

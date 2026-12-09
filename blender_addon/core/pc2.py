@@ -310,6 +310,8 @@ def object_pc2_key(obj) -> str:
     """
     from .uuid_registry import get_or_create_object_uuid
     uid = get_or_create_object_uuid(obj)
+    if not uid:
+        return ""  # a linked object or override: it owns no cache
     target = get_pc2_path(uid)
     if not os.path.exists(target):
         legacy = get_pc2_path(obj.name)
@@ -680,6 +682,12 @@ def remove_mesh_cache_modifier(obj):
         obj.modifiers.remove(mod)
 
 
+# Set on an object while its solver cache is hidden from a cache that was
+# shown. It is saved in the same copy of the file as the hidden flag (an undo
+# step), so one brought back later says the cache is to be shown again.
+HIDDEN_CACHE_MARK = "_solver_cache_hidden_by_capture"
+
+
 def suspend_mesh_cache_display(obj):
     """Disable the ContactSolverCache modifier's viewport evaluation and
     return its prior ``show_viewport`` flag (``None`` if absent).
@@ -704,6 +712,8 @@ def suspend_mesh_cache_display(obj):
     prior = bool(mod.show_viewport)
     try:
         mod.show_viewport = False
+        if prior:
+            obj[HIDDEN_CACHE_MARK] = True
     except (AttributeError, RuntimeError):
         # Restricted context (e.g. a UI draw() handler): Blender forbids
         # writing to ID data. Callers that might run there gate the heavy
@@ -722,6 +732,10 @@ def resume_mesh_cache_display(obj, prior):
     mod = obj.modifiers.get(MODIFIER_NAME)
     if mod is not None:
         mod.show_viewport = bool(prior)
+    # A cache that was already hidden stays so, and leaves the mark of
+    # whoever hid it.
+    if prior and HIDDEN_CACHE_MARK in obj:
+        del obj[HIDDEN_CACHE_MARK]
 
 
 def modifiers_above_cache(obj) -> list:
@@ -796,16 +810,20 @@ def assigned_uuids_in_active_groups(scene) -> "set[str]":
     return _assigned_uuids(scene, iterate_active_object_groups)
 
 
-def assigned_uuids_in_any_group(scene) -> "set[str]":
-    """UUIDs assigned to ANY object group, active or not.
+def assigned_uuids_in_any_group() -> "set[str]":
+    """UUIDs assigned to ANY object group of ANY scene, active or not.
 
     The complement of this set is what :func:`find_orphan_solver_caches`
     calls an orphan. Deactivating a group must not turn its objects into
-    orphans: the user is holding a second setup aside, not abandoning it.
+    orphans: the user is holding a second setup aside, not abandoning it. A
+    setup held by another scene of the file is the same case.
     """
     from ..models.groups import iterate_object_groups
 
-    return _assigned_uuids(scene, iterate_object_groups)
+    uids: set[str] = set()
+    for scene in bpy.data.scenes:
+        uids |= _assigned_uuids(scene, iterate_object_groups)
+    return uids
 
 
 def _assigned_uuids(scene, iterate_groups) -> "set[str]":
@@ -820,8 +838,9 @@ def _assigned_uuids(scene, iterate_groups) -> "set[str]":
     return uids
 
 
-def find_orphan_solver_caches(scene=None) -> list:
-    """Objects carrying a ``ContactSolverCache`` that no group claims.
+def find_orphan_solver_caches() -> list:
+    """Objects carrying a ``ContactSolverCache`` that no group of any scene
+    claims.
 
     Duplicating a simulated object copies the modifier, and the depsgraph
     handler strips the copy's inherited UUID, so the copy ends up owning a
@@ -834,23 +853,22 @@ def find_orphan_solver_caches(scene=None) -> list:
     this finds and offers to remove it, so the state is visible and
     fixable rather than invisible and permanent.
 
-    Membership is tested against EVERY group, not the active ones, so a
-    deactivated setup's caches are never called orphans. An object with no
+    Membership is tested against EVERY group of every scene, not the active
+    ones, so neither a deactivated setup's caches nor another scene's are
+    ever called orphans. An object with no
     UUID at all cannot be assigned to anything, so it is an orphan as soon
     as it carries the modifier.
 
     Read-only, and called from panel draw: no UUID is stamped, no file is
     touched, and the group set is built only once a modifier is found.
     """
-    if scene is None:
-        scene = bpy.context.scene
     uids = None
     orphans = []
     for obj in bpy.data.objects:
         if obj.modifiers.get(MODIFIER_NAME) is None:
             continue
         if uids is None:
-            uids = assigned_uuids_in_any_group(scene)
+            uids = assigned_uuids_in_any_group()
         if object_pc2_key_readonly(obj) not in uids:
             orphans.append(obj)
     return orphans
@@ -963,8 +981,14 @@ def remove_pc2_file(key):
     clear_gap_tracking(key)
 
 
-def cleanup_mesh_cache(obj, *, keep_baked_pose: bool = False):
+def cleanup_mesh_cache(obj, *, keep_baked_pose: bool = False,
+                       strip_above: bool = False):
     """Remove modifier/cache and delete PC2 file for *obj*.
+
+    The file is deleted first: that is the step the file system can refuse
+    (a read-only folder, a file another program holds), and the ``OSError``
+    then leaves *obj* as it was, still playing its solve. ``strip_above``
+    also removes the modifiers above the cache, as a bake of a mesh does.
 
     For curves, restores rest-pose CVs (frame 0 from PC2) before deleting,
     since the handler modifies curve data directly. Pass
@@ -973,11 +997,19 @@ def cleanup_mesh_cache(obj, *, keep_baked_pose: bool = False):
     bezier handle_type restore (AUTO handles would silently overwrite
     the baked handle positions).
     """
+    key = object_pc2_key(obj)
+    had_cache = os.path.exists(get_pc2_path(key))
+    remove_pc2_file(key)
+    if had_cache:
+        _note_dropped_cache(key)
+    if strip_above:
+        strip_modifiers_above_cache(obj)
     # Before the modifier goes: these keys name it by data path, so they would
     # otherwise linger as broken channels on the object.
     remove_cache_visibility_keys(obj)
     remove_mesh_cache_modifier(obj)
-    key = object_pc2_key(obj)
+    if CACHE_FOLDER_KEY in obj:
+        del obj[CACHE_FOLDER_KEY]
     if obj.type == "CURVE":
         if not keep_baked_pose:
             cache = _curve_cache.get(key)
@@ -1002,10 +1034,6 @@ def cleanup_mesh_cache(obj, *, keep_baked_pose: bool = False):
         from .hair_curves import clear_playback
         clear_playback(obj)
         unload_curve_cache(key)
-    had_cache = os.path.exists(get_pc2_path(key))
-    remove_pc2_file(key)
-    if had_cache:
-        _note_dropped_cache(key)
 
 
 def _note_dropped_cache(uuid: str) -> None:
@@ -1124,6 +1152,10 @@ def _apply_curve_cvs(obj, frame_idx, key=None):
     ``cleanup_mesh_cache`` operator path), fall back to the side-effecting
     :func:`object_pc2_key` so the legacy ``<name>.pc2`` migration still
     runs in that write-permitted context.
+
+    A frame recorded with another point count is not written, by playback or
+    by the rest-pose restore of a clear: the curve was edited since the solve,
+    and the points it names are no longer these.
     """
     if key is None:
         key = object_pc2_key(obj)
@@ -1133,6 +1165,14 @@ def _apply_curve_cvs(obj, frame_idx, key=None):
     n_frames = cache.shape[0]
     idx = max(0, min(frame_idx, n_frames - 1))
     cv_data = cache[idx]
+    from .curve_rod import get_curve_cv_count
+    count = get_curve_cv_count(obj)
+    if len(cv_data) != count:
+        _log_curve_handler_error(
+            f"'{obj.name}' has {count} points but its solve was recorded "
+            f"with {len(cv_data)}; clear the animation and run again"
+        )
+        return
     # Set handle types to FREE once (writing properties triggers updates)
     if key not in _handles_freed:
         snapshot = []
@@ -1799,8 +1839,29 @@ def _same_path(a: str, b: str) -> bool:
 
 @bpy.app.handlers.persistent
 def note_save_target(filepath="", *_args):
-    """``save_pre`` handler: remember where the file is and where it goes."""
+    """``save_pre`` handler: remember where the file is and where it goes,
+    and record on each curve the data folder its solve cache is in."""
     _capture_carry[:] = [(bpy.data.filepath, filepath)] if filepath else []
+    if bpy.data.filepath:
+        _record_cache_folders()
+
+
+# A mesh names its cache file in its modifier, so a renamed .blend can say
+# where the frames were left. A Curve has no modifier and a Hair Curves
+# modifier holds no path; this property on the object is their record.
+CACHE_FOLDER_KEY = "_solver_cache_folder"
+
+
+def _record_cache_folders() -> None:
+    from .uuid_registry import get_object_uuid
+
+    folder = os.path.basename(get_pc2_dir())
+    for obj in bpy.data.objects:
+        if obj.type not in _HANDLER_PLAYED_TYPES or obj.library is not None:
+            continue
+        uid = get_object_uuid(obj)
+        if uid and os.path.isfile(get_pc2_path(uid)):
+            obj[CACHE_FOLDER_KEY] = folder
 
 
 @bpy.app.handlers.persistent

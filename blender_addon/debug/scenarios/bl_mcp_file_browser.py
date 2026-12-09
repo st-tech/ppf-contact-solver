@@ -29,6 +29,11 @@ BACKENDS = ("real",)
 # rig does not select this scenario there.
 PLATFORMS = ("linux", "win32")
 
+# Its driver hands the main thread back to Blender's event loop (DEFERRED), so
+# it is left out where Blender runs without one (PPF_BLENDER_HEADLESS=1, the
+# Windows CI leg).
+NEEDS_EVENT_LOOP = True
+
 
 _DRIVER_BODY = r"""
 import traceback

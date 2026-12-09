@@ -88,11 +88,11 @@ jobs:
       EXTRA_REGIONS: ${{ inputs.extra_regions }}
       CAPACITY_PY: .github/workflows/scripts/aws/capacity.py
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       - name: Configure AWS credentials via OIDC
         if: ${{ inputs.capacity == '' }}
-        uses: aws-actions/configure-aws-credentials@v6
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6
         with:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
@@ -117,7 +117,7 @@ jobs:
             CAPACITY="$GIVEN"
           elif [ -n "$WORKFLOWS" ]; then
             # Reading the workflow files takes PyYAML.
-            python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --user --break-system-packages --quiet pyyaml
+            python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --user --break-system-packages --quiet pyyaml==6.0.4
             # shellcheck disable=SC2086 # one file name per word
             CAPACITY=$(python3 "$CAPACITY_PY" reserve --inputs "$INPUTS" \
               --workflows $(printf '.github/workflows/%s ' $WORKFLOWS))

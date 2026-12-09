@@ -340,7 +340,7 @@ try:
     air_before = state.air_friction
     h_set = call("set_scene_parameters", {"gravity": [0, 0, -1], "air_friction": 0.7})
     h_add = call("add_dynamic_param", {"param_type": "GRAVITY"})
-    h_keyed = call("get_scene_parameters")["parameters"]["keyframed"]
+    h_keyed = call("get_scene_parameters")["keyframed"]
     h_free = call("set_scene_parameters", {"air_friction": 0.7})
     call("add_dynamic_param", {"param_type": "AIR_DENSITY"})
     call("add_dynamic_param_keyframe", {"param_type": "AIR_DENSITY", "frame": 10, "value": 0.002})
@@ -583,6 +583,23 @@ try:
     call("add_pin_vertex_group", dict(end, indices=[0]))
     call("add_pin_vertex_group", dict(end, indices=[2, 3]))
     hashes = [p.vg_hash for p in rna(rod).pin_vertex_groups]
+    # An index past the last control point would be dropped at Transfer, so
+    # the tool and the Python API refuse it and keep the stored points.
+    api = __import__(pkg + ".ops.api", fromlist=["solver"]).solver
+    beyond = [call("add_pin_vertex_group", dict(end, indices=bad))
+              for bad in ([2, 99], [-1])]
+    try:
+        api.get_group(rod).create_pin("Wire", "end", indices=[4])
+        api_error = None
+    except ValueError as exc:
+        api_error = str(exc)
+    mcp_check(result, "R_curve_pin_refuses_a_point_it_lacks",
+              all(refused(p) and "does not exist" in p["message"]
+                  for p in beyond)
+              and api_error is not None and "does not exist" in api_error
+              and wire["_pin_end"] == "[2, 3]",
+              {"replies": [p.get("message") for p in beyond], "api": api_error,
+               "stored": wire["_pin_end"]})
     mcp_check(result, "R_pin_coverage_is_checked_on_request",
               ok(part) and part["full_pin"] is False and ok(whole)
               and whole["full_pin"] is True and refused(off)

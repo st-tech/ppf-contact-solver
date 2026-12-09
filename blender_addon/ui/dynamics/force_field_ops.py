@@ -143,6 +143,12 @@ class SOLVER_OT_ForceFieldCheck(AsyncOperator):
 
         return not ff.check_state()["running"]
 
+    def on_timeout(self, context):
+        from ...core import force_field as ff
+
+        ff.abandon_check("the server did not answer the check in time")
+        super().on_timeout(context)
+
     def on_complete(self, context):
         from ...core import force_field as ff
 
@@ -197,7 +203,11 @@ class SCENE_OT_ForceFieldChooseGroups(Operator):
         if source == targets.SCRIPT:
             state.force_field_script_all = False
         else:
-            targets.ensure_entry(state, source).apply_all = False
+            try:
+                targets.ensure_entry(state, source).apply_all = False
+            except ValueError as e:
+                self.report({"ERROR"}, str(e))
+                return {"CANCELLED"}
         redraw_all_areas(context)
         return {"FINISHED"}
 

@@ -97,7 +97,7 @@ a row of notebook buttons, a row of build buttons, and a **Port** field.
 
 | Build button               | What it does | Enabled when |
 | -------------------------- | ------------ | ------------ |
-| **Transfer without Build** | Uploads the scene and parameters and stops there. While the status line reads *Ready to Run* or *Resumable*, it first deletes the project's data on the host, cached results and simulated frames included, and reports *Remote data already exists. Deleting first.* In other states it uploads over what is there. Afterward the status line reads *Waiting for Build* and **Run** is grayed out. | The server is running, an active group of a dynamic type holds an object, and nothing is in progress. |
+| **Transfer without Build** | Uploads the scene and parameters and stops there. While the status line reads *Ready to Run* or *Resumable*, it first deletes the project's data on the host, cached results and simulated frames included, and reports *Remote data already exists. Deleting first.* In other states it uploads over what is there. The scene is encoded, and refused as **Transfer** refuses it, before anything is deleted. Afterward the status line reads *Waiting for Build* and **Run** is grayed out. | The server is running, an active group of a dynamic type holds an object, and nothing is in progress. |
 | **Build**                  | Builds the uploaded scene on the host without uploading again. | The server is running, the status line reads *Waiting for Build*, *Ready to Run* or *Resumable*, and nothing is in progress. |
 
 The two build buttons are the halves of what **Transfer** does in one click.

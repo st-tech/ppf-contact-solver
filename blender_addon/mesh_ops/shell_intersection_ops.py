@@ -80,6 +80,7 @@ from .intersection_ops import (
     clear_abort,
     clear_last_report as clear_rigid_report,
     clearance_note,
+    _no_scene_job,
     get_busy,
     push_undo_before,
     request_abort,
@@ -453,13 +454,17 @@ def _changed_target(scene: Scene) -> str | None:
 
     The interface is free while a run goes, so the artist can move or edit an
     object under it, or undo past it, and the result would be written over that.
-    A mesh counts as edited when its stored coordinates or its world matrix are
-    no longer the ones the run was given; an object that an undo freed counts
+    A mesh counts as edited when it is in Edit Mode, or its stored coordinates
+    or its world matrix are no longer the ones the run was given; an object that an undo freed counts
     too.
     """
     for name, target in scene.targets.items():
         try:
             mesh = target.obj.data
+            # In Edit Mode the vertices read here are the ones from before the
+            # session, and a write into them is overwritten when it ends.
+            if mesh.is_editmode:
+                return name
             co = np.empty(len(mesh.vertices) * 3, dtype=np.float32)
             mesh.vertices.foreach_get("co", co)
             matrix = np.array(target.obj.matrix_world, dtype=np.float64)
@@ -553,7 +558,8 @@ class OBJECT_OT_ResolveAllIntersections(Operator):
 
     @classmethod
     def poll(cls, context):
-        return context.mode == "OBJECT" and get_busy() is None
+        return (context.mode == "OBJECT" and get_busy() is None
+                and _no_scene_job())
 
     # -- Setup ---------------------------------------------------------------
 

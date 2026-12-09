@@ -285,6 +285,13 @@ def validate_selection(index: int, uuid: str = "") -> None:
     """
     if index == AUTOMATIC and not uuid:
         return
+    # No host has a device below zero, so no device list is needed to say so;
+    # -1 is the one negative number that is a choice (automatic).
+    if index < AUTOMATIC:
+        raise ValueError(iface_(
+            "GPU {index} is not a device index; indices start at 0, and "
+            "{automatic} selects automatically."
+        ).format(index=index, automatic=AUTOMATIC))
     devices = cached_gpu_devices()
     if not devices:
         return

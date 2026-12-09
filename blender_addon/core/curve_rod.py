@@ -6,11 +6,43 @@
 # Curve-to-Rod encode/decode. Single source of truth for
 # curve sampling, parameterization, and least-squares fitting.
 
+import json
+import operator
+
 from math import comb
 
 import numpy as np
 
 from mathutils import Vector  # pyright: ignore
+
+
+def store_pin_indices(obj, name, indices) -> None:
+    """Store the CURVE pin *name* as the control points *indices*, refusing by
+    name an index the curve does not have.
+
+    Control points are numbered across the splines in order, as
+    :func:`map_cp_pins_to_sampled` reads them. It drops an index past the last
+    point, so a pin naming one would hold less than it says.
+    """
+    n_points = sum(
+        len(s.bezier_points) if s.type == "BEZIER" else len(s.points)
+        for s in obj.data.splines
+        if s.type in ("BEZIER", "NURBS", "POLY")
+    )
+    try:
+        held = [operator.index(i) for i in indices]
+    except TypeError:
+        raise ValueError(
+            f"Curve '{obj.name}': control-point indices must be integers, got "
+            f"{list(indices)}"
+        ) from None
+    beyond = [i for i in held if not 0 <= i < n_points]
+    if beyond:
+        raise ValueError(
+            f"Curve '{obj.name}' has {n_points} control points, so point "
+            f"{beyond[0]} does not exist and cannot be pinned."
+        )
+    obj[f"_pin_{name}"] = json.dumps(held)
 
 
 def map_cp_pins_to_sampled(obj, cp_indices):

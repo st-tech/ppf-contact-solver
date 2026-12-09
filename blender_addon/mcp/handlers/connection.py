@@ -7,9 +7,9 @@ from typing import Optional
 
 import bpy  # pyright: ignore
 
-from ...core.client import communicator as com
+from ...core.client import RemoteStatus, communicator as com
 from ...core import services
-from ...core.connection import NATIVE_BACKENDS
+from ...core.connection import NATIVE_BACKENDS, trim_root
 from ...core.ssh_command import parse_ssh_command
 from ...models.defaults import DEFAULT_SERVER_PORT
 from ...models.groups import get_addon_data
@@ -462,7 +462,8 @@ def get_remote_status():
     `session_folder` is where the run's solver logs and status record are,
     on the machine the server runs on (the folder the panel's Open Session
     Folder button opens after a failure), or null. `kill_report` is what
-    the latest stop_remote_server or force_terminate_server found and did.
+    the latest stop_remote_server or force_terminate_server on the open
+    connection found and did (disconnect drops it).
     `other_solvers` is how many solvers run on the server that are not this
     project's (a run left behind by an earlier session, or one started
     outside the server) and `other_solver_projects` the projects they belong
@@ -525,14 +526,18 @@ def get_remote_status():
 def update_remote_status():
     """Update remote server status.
 
-    Refused while no server runs, as the panel's Update Status button is:
-    the add-on sends a status query only to a running server.
+    Refused while no server runs, and while another operation is in flight,
+    as the panel's Update Status button is. During a build the status is
+    refreshed several times a second by itself, so nothing is sent then (the
+    button only redraws) and get_remote_status already has the latest.
     """
     if not com.is_server_running():
         raise MCPError(
             "Cannot update the status: the server is not running "
             "(start_remote_server first)"
         )
+    if com.info.status == RemoteStatus.BUILDING:
+        return "A build is going on, which refreshes the status by itself"
     services.update_status()
     return "Status update initiated"
 
@@ -540,6 +545,10 @@ def update_remote_status():
 @mcp_handler
 def get_connection_info():
     """Get detailed connection information.
+
+    `jupyter` is the JupyterLab section: its Port, the notebook last exported
+    from this scene (`last_export`) and where the Open URL button would open
+    it (`url`), both null before an export. Reading it writes no notebook.
 
     `connection_status.type` names the connection in play: "ssh",
     "docker_over_ssh", "docker_local", "linux_native", "win_native" or
@@ -642,11 +651,18 @@ def get_connection_info():
         "status": info.status.value,
     }
 
+    from ...ui.jupyter_ops import notebook_url
+
     return {
         "ssh_config": ssh_config,
         "docker_config": docker_config,
         "project_info": project_info,
         "connection_status": connection_status,
+        "jupyter": {
+            "port": state.jupyter_port,
+            "last_export": state.jupyter_last_export.strip() or None,
+            "url": notebook_url(bpy.context) or None,
+        },
     }
 
 
@@ -711,7 +727,10 @@ def set_solver_gpu(uuid: Optional[str] = None, index: Optional[int] = None):
     reports a selected_index of -1.
 
     The choice is read at Start Server, so it is refused while a server is
-    running or starting, as the panel disables the picker then.
+    running or starting, as the panel disables the picker then. Picking a
+    device is also refused where the panel shows no picker because no run
+    would use it: Compute Device CPU, and the macOS Native type, which runs on
+    the system's Metal device. Clearing to automatic stays open there.
 
     The selection is validated against the cached device list when one has
     been probed; with no list there is no evidence to contradict the request,
@@ -722,6 +741,7 @@ def set_solver_gpu(uuid: Optional[str] = None, index: Optional[int] = None):
         index: CUDA device index, used when no uuid is given
     """
     from ...core import gpu_devices
+    from ...core.connection import DEVICE_CPU
 
     _, props = _get_connection_state()
 
@@ -744,6 +764,15 @@ def set_solver_gpu(uuid: Optional[str] = None, index: Optional[int] = None):
         props.solver_gpu_index = gpu_devices.AUTOMATIC
         props.solver_gpu_uuid = ""
         return {"message": "Solver GPU selection cleared to automatic"}
+
+    if props.server_type == "MAC_NATIVE" or props.native_device == DEVICE_CPU:
+        raise MCPError(
+            "No run would use a chosen GPU: "
+            + ("the macOS Native solver runs on the system's Metal device"
+               if props.server_type == "MAC_NATIVE" else
+               "Compute Device is CPU (set_connection_settings native_device "
+               "GPU first)")
+        )
 
     if uuid is not None:
         device = gpu_devices.find_device_by_uuid(uuid)
@@ -837,6 +866,32 @@ def _connection_setting_lock(name: str) -> str | None:
     return None
 
 
+def _setting_warnings(props) -> list[str]:
+    """What the panel warns about the connection settings as they stand."""
+    from ...core.connection import ping_outlasts_idle_stop
+    from ...core import utils
+
+    warnings = []
+    if ping_outlasts_idle_stop(props.server_idle_timeout, props.ping_interval):
+        warnings.append(
+            f"ping_interval ({props.ping_interval} s) is not shorter than "
+            f"server_idle_timeout ({props.server_idle_timeout} s): a server "
+            "would stop while Blender is connected, and Start Server refuses "
+            "this pair"
+        )
+    if props.server_type == "WIN_NATIVE" and not utils.windows_long_paths_enabled():
+        name = get_addon_data(bpy.context.scene).state.project_name
+        reached = utils.windows_path_too_long(
+            utils.resolve_local_path(props.win_native_path), name)
+        if reached is not None:
+            warnings.append(
+                f"win_native_path is too long: cache files reach {reached} "
+                f"characters (Windows limit {utils.WINDOWS_MAX_PATH}). Use a "
+                "shorter solver path, or enable Windows long paths"
+            )
+    return warnings
+
+
 @mcp_handler
 def get_connection_settings():
     """Report every connection setting the panel holds, with its value.
@@ -851,6 +906,10 @@ def get_connection_settings():
     would not let it change now (most settings while connected, Compute
     Device and GPU Backend while a server runs or a native connection is
     up).
+
+    `warnings` are the warning lines the panel draws about the settings as
+    they stand: a Ping Interval not shorter than the idle stop, and on Windows
+    a Windows Native solver path too long for the cache files of this project.
 
     The solver GPU is set with set_solver_gpu, and a connection profile with
     the profile tools; neither is listed here.
@@ -868,7 +927,11 @@ def get_connection_settings():
         if reason is not None:
             report["locked_because"] = reason
         settings[name] = report
-    return {"settings": settings, "setting_count": len(settings)}
+    return {
+        "settings": settings,
+        "setting_count": len(settings),
+        "warnings": _setting_warnings(props),
+    }
 
 
 @mcp_handler
@@ -888,9 +951,9 @@ def set_connection_settings(settings: dict):
     identifier the enum does not offer, or changes a setting the panel would
     not let change now: the connection fields while connected or connecting,
     Compute Device and GPU Backend while a server runs or a native
-    connection is up. A ping interval not
-    shorter than the idle stop is written and reported under "warnings", as
-    the panel warns, and Start Server refuses it.
+    connection is up. A value the panel warns about (get_connection_settings
+    `warnings`) is written and reported under "warnings": a ping interval not
+    shorter than the idle stop is one, which Start Server refuses.
 
     Args:
         settings: Dict of setting name -> value.
@@ -944,16 +1007,7 @@ def set_connection_settings(settings: dict):
     for name in sorted(settings, key=lambda n: n != "server_type"):
         setattr(props, name, settings[name])
 
-    from ...core.connection import ping_outlasts_idle_stop
-
-    warnings = []
-    if ping_outlasts_idle_stop(props.server_idle_timeout, props.ping_interval):
-        warnings.append(
-            f"ping_interval ({props.ping_interval} s) is not shorter than "
-            f"server_idle_timeout ({props.server_idle_timeout} s): a server "
-            "would stop while Blender is connected, and Start Server refuses "
-            "this pair"
-        )
+    warnings = _setting_warnings(props)
     return {
         "message": f"Updated {len(settings)} connection settings",
         "settings": {name: getattr(props, name) for name in sorted(settings)},
@@ -1033,7 +1087,7 @@ def list_solver_builds():
         backend_type = SERVER_TYPE_BACKENDS[server_type]
         resolver, _, builds, resolve_root = native_resolvers(backend_type)
         path = resolve_local_path(getattr(props, NATIVE_PATH_FIELDS[server_type]) or "")
-        path = path.rstrip("/\\")
+        path = trim_root(path)
         root = (resolve_root(path) or path) if path else ""
         if not root:
             raise MCPError(
@@ -1090,7 +1144,9 @@ def force_terminate_server():
     still holds the port; the result carries `kill_report`. Connected, with
     any server type, the kill goes through the connection as Stop Server's
     does and the connection stays up; it returns once the kill has started,
-    and get_remote_status reports `server_running` and the `kill_report`.
+    and get_remote_status reports `server_running`, the `kill_report` and,
+    when the kill could not tell or left the server running, `error`. Not
+    connected, such a kill fails this call.
 
     Only the server is ended: as with stop_remote_server, a simulation running
     on a Linux or macOS solver host goes on, and the next server started
@@ -1119,6 +1175,13 @@ def force_terminate_server():
             "connected": True,
         }
     report = terminate_local_server(bpy.context)
+    # What the connected kill reports as an error: the port could not be
+    # inspected, or the server is still there.
+    if not report.checked or report.survivors or report.error:
+        raise MCPError(
+            f"The server was not ended: {report.describe()} (the connection "
+            "state was reset, as disconnect resets it)"
+        )
     return {
         "message": report.describe(),
         "connected": False,

@@ -134,10 +134,10 @@ jobs:
           echo "Examples: {examples_list}"
 
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       - name: Configure AWS credentials via OIDC
-        uses: aws-actions/configure-aws-credentials@v6
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6
         with:
           role-to-assume: ${{{{ secrets.AWS_ROLE_ARN }}}}
           aws-region: ${{{{ env.AWS_REGION }}}}
@@ -556,7 +556,7 @@ jobs:
         # well into the hour, and a batch of examples runs for hours more.
         for example in chunk:
             workflow += f"""      - name: Re-authenticate AWS credentials
-        uses: aws-actions/configure-aws-credentials@v6
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6
         with:
           role-to-assume: ${{{{ secrets.AWS_ROLE_ARN }}}}
           aws-region: ${{{{ env.AWS_REGION }}}}
@@ -604,7 +604,7 @@ jobs:
         workflow += f"""
       - name: Re-authenticate AWS credentials
         if: success() || failure()
-        uses: aws-actions/configure-aws-credentials@v6
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6
         with:
           role-to-assume: ${{{{ secrets.AWS_ROLE_ARN }}}}
           aws-region: ${{{{ env.AWS_REGION }}}}
@@ -642,7 +642,7 @@ jobs:
 
       - name: Upload artifact
         if: success() || failure()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: ci-batch-{idx}
           path: ci
@@ -650,7 +650,7 @@ jobs:
 
       - name: Re-authenticate AWS credentials
         if: success() || failure()
-        uses: aws-actions/configure-aws-credentials@v6
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6
         with:
           role-to-assume: ${{{{ secrets.AWS_ROLE_ARN }}}}
           aws-region: ${{{{ env.AWS_REGION }}}}
@@ -674,7 +674,7 @@ jobs:
       - name: Re-authenticate for cleanup
         if: always()
         continue-on-error: true
-        uses: aws-actions/configure-aws-credentials@v6
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6
         with:
           role-to-assume: ${{{{ secrets.AWS_ROLE_ARN }}}}
           aws-region: ${{{{ env.AWS_REGION }}}}

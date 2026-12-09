@@ -128,8 +128,9 @@ release build on the connected host. `install_paramiko`, `install_docker` and
 `install_cbor2` run `pip` with Blender's Python. `delete_log_file` deletes
 whatever file its `log_file_path` argument names. `force_terminate_server`,
 with no connection, ends whatever process listens on the configured port of
-this machine. `render_animation` with `overwrite` deletes the frame files at
-the scene's output paths before it renders. `migrate_pc2_cache` copies or
+this machine. `render_animation` with `overwrite` renders over the frame files
+at the scene's output paths and deletes the rest of them once its first frame
+has rendered. `migrate_pc2_cache` copies or
 moves the `.blend` file's `data/` folder. `populate_example` runs one of the
 add-on's example scripts as Python. `save_profile` with a `path`,
 `export_usd`, `export_alembic`, `export_jupyter_notebook` and

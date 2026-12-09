@@ -1919,3 +1919,138 @@ def test_a_stopped_listener_opens_nothing(mcp_module):
         with pytest.raises(Exception) as refused:
             call()
         assert refused.value.http_status == 503
+
+
+# ------------------------------------------------------------ header fields
+
+
+def _lines(port: int, fields: list, *, verb: str = "POST") -> tuple:
+    """Send *fields* one header line each, so a name can repeat. (status, text)."""
+    body = b""
+    if verb == "POST":
+        body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "prompts/list",
+                           "params": {"_meta": _meta()}}).encode()
+    head = f"{verb} /mcp HTTP/1.1\r\n" + "".join(f"{k}: {v}\r\n" for k, v in fields)
+    client = socket.create_connection(("127.0.0.1", port), timeout=10)
+    try:
+        client.sendall(f"{head}Content-Length: {len(body)}\r\n\r\n".encode() + body)
+        data = b""
+        while chunk := client.recv(65536):
+            data += chunk
+    finally:
+        client.close()
+    return int(data.split()[1]), data.split(b"\r\n\r\n", 1)[1].decode()
+
+
+_STANDARD = [("Host", "127.0.0.1"), ("Accept", "application/json"),
+             ("MCP-Protocol-Version", MODERN), ("Mcp-Method", "prompts/list")]
+
+
+def test_space_around_a_header_value_is_not_part_of_it(server):
+    padded = [(name, f" \t{value} \t") for name, value in _STANDARD]
+    padded.append(("Origin", "http://localhost \t"))
+    status, text = _lines(server, padded)
+    assert status == 200, text
+
+
+@pytest.mark.parametrize("name, good, second, status, code", [
+    ("Mcp-Method", "prompts/list", "tools/list", 400, HEADER_MISMATCH),
+    ("mcp-method", "prompts/list", "prompts/list", 400, HEADER_MISMATCH),
+    ("Mcp-Name", "x", "y", 400, HEADER_MISMATCH),
+    ("MCP-Protocol-Version", MODERN, "2025-11-25", 400, INVALID_REQUEST),
+    ("Mcp-Session-Id", "x", "y", 400, INVALID_REQUEST),
+    ("Host", "127.0.0.1", "localhost", 400, INVALID_REQUEST),
+    ("Host", "127.0.0.1", "evil.example", 403, INVALID_REQUEST),
+    ("Origin", "http://localhost", "http://evil.example", 403, INVALID_REQUEST),
+])
+def test_a_repeated_header_is_refused_in_either_order(
+        server, name, good, second, status, code):
+    """One line is served; a second is refused wherever it stands."""
+    others = [f for f in _STANDARD if f[0].lower() != name.lower()]
+    got, text = _lines(server, others + [(name, good)])
+    assert got == 200, text
+    for lines in ([good, second], [second, good]):
+        got, text = _lines(server, others + [(name, value) for value in lines])
+        assert got == status, text
+        assert json.loads(text)["error"]["code"] == code, text
+
+
+@pytest.mark.parametrize("verb", ["GET", "DELETE", "OPTIONS"])
+def test_every_verb_refuses_a_repeated_header(server, verb):
+    status, text = _lines(
+        server, [("Host", "127.0.0.1"), ("Host", "localhost")], verb=verb)
+    assert status == 400 and "more than once" in text, (status, text)
+
+
+def test_the_lines_of_a_list_header_are_one_value(server):
+    for accept in (["text/event-stream", "application/json"],
+                   ["application/json", "text/event-stream"]):
+        fields = [f for f in _STANDARD if f[0] != "Accept"]
+        status, text = _lines(server, fields + [("Accept", a) for a in accept])
+        assert status == 200, text
+
+
+def test_bytes_after_a_request_do_not_hide_that_its_client_left(
+        server, blocking_tool):
+    """A modern client's close cancels its queued call, whatever it sent last."""
+    from blender_addon.mcp import task_system  # noqa: PLC0415
+
+    ran = []
+    from blender_addon.mcp.decorators import _handler_registry  # noqa: PLC0415
+
+    _handler_registry["_gate_queued"] = {
+        "func": lambda args: ran.append(1) or {"status": "success"},
+        "schema": {"name": "_gate_queued"},
+    }
+
+    def send(name, request_id):
+        body = json.dumps({"jsonrpc": "2.0", "id": request_id, "method": "tools/call",
+                           "params": {"_meta": _meta(), "name": name,
+                                      "arguments": {}}}).encode()
+        client = socket.create_connection(("127.0.0.1", server), timeout=10)
+        client.sendall((
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nAccept: application/json\r\n"
+            f"MCP-Protocol-Version: {MODERN}\r\nMcp-Method: tools/call\r\n"
+            f"Mcp-Name: {name}\r\nContent-Length: {len(body)}\r\n\r\n"
+        ).encode() + body)
+        return client
+
+    def wait_for(condition):
+        deadline = time.monotonic() + 10
+        while not condition():
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+
+    _GATE_RELEASE.clear()
+    try:
+        holder = send(blocking_tool, 1)
+        wait_for(lambda: task_system._mcp_running and not task_system._mcp_task_queue)
+        queued = send("_gate_queued", 2)
+        wait_for(lambda: len(task_system._mcp_task_queue) == 1)
+        queued.sendall(b"\r\n")
+        time.sleep(0.2)
+        # Still connected: the extra bytes alone cancel nothing.
+        assert len(task_system._mcp_task_queue) == 1
+        queued.close()
+        wait_for(lambda: not task_system._mcp_task_queue)
+        _GATE_RELEASE.set()
+        assert holder.recv(4096)
+        holder.close()
+        time.sleep(0.2)
+        assert not ran
+    finally:
+        _GATE_RELEASE.set()
+        _handler_registry.pop("_gate_queued", None)
+
+
+@pytest.mark.parametrize("frames, status", [
+    ("1", 200), ("0001", 200), ("1048574", 200),
+    ("0", 400), ("000", 400), ("1048575", 400), ("9" * 5000, 400),
+])
+def test_prompt_frame_count_is_bounded(server, frames, status):
+    reply = post_modern(server, {"jsonrpc": "2.0", "id": 1, "method": "prompts/get",
+                                 "params": {"name": "run_simulation",
+                                            "arguments": {"frames": frames}}})
+    assert reply.status == status, reply.raw[:300]
+    if status == 400:
+        assert reply.error["code"] == INVALID_PARAMS

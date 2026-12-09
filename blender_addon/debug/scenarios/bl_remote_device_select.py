@@ -56,6 +56,7 @@ BACKENDS = ("real",)
 
 _DRIVER_BODY = r'''
 import posixpath
+import shlex
 import traceback
 
 result.setdefault("errors", [])
@@ -94,8 +95,9 @@ class _Recorder:
 
     def exec_command(self, command, shell=False, cwd=None, timeout=None):
         self.commands.append(command)
-        if "start_server.sh\n" in command:
-            self.script = command
+        if command.startswith("bash -c "):
+            # The launch hands the script over as one quoted shell word.
+            self.script = shlex.split(command)[2]
         return {"exit_code": 1, "stdout": [], "stderr": []}
 
 

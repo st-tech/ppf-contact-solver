@@ -275,6 +275,17 @@ where
     // meanwhile, the files are read again.
     let (effects, answered, launch) = loop {
         let (s, version) = engine.state_and_version();
+        // A request acts on the project's files, which are going away. A
+        // Delete accepted after this check changes the version, and the loop
+        // looks again.
+        if event.is_some() && engine.is_deleting(&root) {
+            let why = format!("The project {name} is still being deleted; send it again.");
+            let mut resp = ServerError::BadRequest(why).into_response();
+            if let Value::Object(ref mut obj) = resp {
+                crate::response::insert_identity(obj, engine.config());
+            }
+            return write_response(writer, &resp).await;
+        }
         // Ending the other solvers includes the run this server still tracks
         // for another project (the artist quit that session and opened this
         // one). It ends as a Terminate from its own project would, which
@@ -958,6 +969,30 @@ mod tests {
         let peer = "127.0.0.1:1".parse().unwrap();
         handle_tcmd(&mut reader, &mut out, engine, &Inert, peer).await.unwrap();
         serde_json::from_slice(&out).unwrap()
+    }
+
+    // A request that would act on a project whose folder is still being
+    // removed is refused; its status poll still answers.
+    #[tokio::test]
+    async fn a_request_waits_for_the_delete_to_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = ServerEngine::new(crate::EngineConfig {
+            data_root: Some(dir.path().to_path_buf()),
+            ..Default::default()
+        });
+        let root = dir.path().join("p");
+        ppf_cts_disk::create_dir_all(&root).unwrap();
+        ppf_cts_disk::write(root.join(DATA_PICKLE), b"x").unwrap();
+        ppf_cts_disk::write(root.join(PARAM_PICKLE), b"x").unwrap();
+        // Accepted, and not carried out: the folder is being removed.
+        tcmd(&engine, "--name p --request delete").await;
+        let refused = tcmd(&engine, "--name p --request build").await;
+        assert!(refused.to_string().contains("still being deleted"), "{refused}");
+        assert_ne!(engine.state().build, ppf_cts_core::state::Build::Building);
+        assert!(!tcmd(&engine, "--name p").await.to_string().contains("still being deleted"));
+        engine.delete_done(&root.to_string_lossy());
+        let taken = tcmd(&engine, "--name p --request build").await;
+        assert!(!taken.to_string().contains("still being deleted"), "{taken}");
     }
 
     // While project p runs, a request naming q neither moves the server nor

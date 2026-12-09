@@ -115,7 +115,6 @@ class DoUploadAtomic(Effect):
     # The request's id, and whether it is a Transfer's: the report of the
     # upload carries both (``UploadPipelineComplete``).
     upload_id: int = 0
-    pipeline: bool = False
 
 
 @dataclass(frozen=True)
@@ -235,7 +234,8 @@ class DoRunTakenUp(Effect):
 
 @dataclass(frozen=True)
 class DoUploadLanded(Effect):
-    """The upload of a Transfer's pipeline reached the server and landed:
+    """A scene upload (a Transfer's, or one with no build after it) reached
+    the server and landed:
     run the facade's ``on_landed`` hook of the request ``upload_id`` names
     (the scene records the transfer and clears its fetched animation there).
     The hook runs whether or not an Abort or a Terminate gave the upload up

@@ -732,11 +732,11 @@ if errorlevel 1 (
     REM has no win_arm64 wheel either and IS imported, so it is built from its
     REM pinned upstream source below rather than dropped. Read on PyPI on
     REM 2026-09-15: every pinned native package that remains publishes a cp312 or
-    REM abi3 win_arm64 wheel at its pinned version, pillow 12.3.0 included.
+    REM abi3 win_arm64 wheel at its pinned version, pillow 13.0.0 included (read 2026-12-09).
     if "!PPF_WIN_ARCH!"=="arm64" (
-        set PACKAGES=numpy==2.4.4 scipy==1.17.1 pillow==12.3.0 plyfile requests certifi gdown trimesh==4.12.2 pywavefront tqdm pythreejs ipywidgets tabulate cbor2==6.0.1 psutil==7.2.2
+        set PACKAGES=numpy==2.4.4 scipy==1.17.1 pillow==13.0.0 plyfile requests certifi gdown trimesh==4.12.2 pywavefront tqdm pythreejs ipywidgets tabulate cbor2==6.0.1 psutil==7.2.2
     ) else (
-        set PACKAGES=numpy==2.4.4 scipy==1.17.1 pillow==12.3.0 numba==0.65.1 plyfile requests certifi gdown trimesh==4.12.2 pywavefront matplotlib tqdm pythreejs ipywidgets fast-simplification==0.1.13 tabulate triangle==20250106 cbor2==6.0.1 psutil==7.2.2
+        set PACKAGES=numpy==2.4.4 scipy==1.17.1 pillow==13.0.0 numba==0.65.1 plyfile requests certifi gdown trimesh==4.12.2 pywavefront matplotlib tqdm pythreejs ipywidgets fast-simplification==0.1.13 tabulate triangle==20250106 cbor2==6.0.1 psutil==7.2.2
     )
 
     REM Development tools

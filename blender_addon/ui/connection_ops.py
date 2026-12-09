@@ -65,9 +65,9 @@ _CONNECT_REQUIREMENTS = {
     ),
 }
 
-# The operator in the connection panel that installs each module a transport
-# imports, which is what a refusal for a missing one tells the caller to run.
-_MODULE_INSTALLERS = {"paramiko": "ssh.install_paramiko", "docker": "ssh.install_docker"}
+# The MCP tool that installs each module a transport imports, which is what a
+# refusal for a missing one tells the caller to run.
+_MODULE_INSTALLERS = {"paramiko": "install_paramiko", "docker": "install_docker"}
 
 
 def _names_windows_path(rule: str, kind: str) -> bool:
@@ -281,7 +281,7 @@ class REMOTE_OT_Connect(Operator):
             # is the only source here.
             if not self._connect_ssh(
                 host=parsed.host,
-                port=parsed.port or 22,
+                port=parsed.port,
                 username=parsed.username,
                 key_path=parsed.key_path,
                 path=self.get_remote_path(props),
@@ -296,7 +296,8 @@ class REMOTE_OT_Connect(Operator):
             container = props.container if "DOCKER" in props.server_type else None
             if not self._connect_ssh(
                 host=props.host,
-                port=props.port,
+                # The field's default is unset, so ~/.ssh/config decides.
+                port=None if props.port == 22 else props.port,
                 username=props.username,
                 key_path=props.key_path,
                 path=self.get_remote_path(props),

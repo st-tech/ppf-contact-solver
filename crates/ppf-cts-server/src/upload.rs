@@ -84,6 +84,12 @@ pub fn make_root(name: &str, config: &crate::EngineConfig) -> Result<PathBuf, St
         compose_data_dir(&repo_root, home_dir.as_deref(), &branch)
     };
     let root = data_dir.join(name);
+    if let Some(other) = other_casing(&data_dir, name)? {
+        return Err(format!(
+            "Invalid project name '{name}': it differs from the project '{other}' only in \
+             letter case, and this filesystem keeps one folder for both."
+        ));
+    }
     // A packaged tree's projects stay inside it, whichever override named
     // their parent.
     if let Some(tree) = ppf_cts_core::datamodel::app::current_packaged_root() {
@@ -120,6 +126,30 @@ fn aliasing_name(name: &str) -> Option<&'static str> {
         return Some("is not a Windows device name");
     }
     None
+}
+
+/// The folder `name` reaches under `data_dir` while being spelled otherwise,
+/// which a filesystem that ignores letter case allows; none when there is no
+/// folder yet or it is spelled as asked.
+fn other_casing(data_dir: &Path, name: &str) -> Result<Option<String>, String> {
+    let root = data_dir.join(name);
+    let unread = |e: io::Error| format!("{}: {e}", data_dir.display());
+    if !ppf_cts_disk::try_exists(&root).map_err(unread)? {
+        return Ok(None);
+    }
+    let mut entries = Vec::new();
+    for entry in ppf_cts_disk::read_dir(data_dir).map_err(unread)? {
+        entries.push(entry.map_err(unread)?.file_name().to_string_lossy().into_owned());
+    }
+    Ok(spelled_otherwise(&entries, name))
+}
+
+fn spelled_otherwise(entries: &[String], name: &str) -> Option<String> {
+    if entries.iter().any(|e| e == name) {
+        return None;
+    }
+    let lower = name.to_lowercase();
+    entries.iter().find(|e| e.to_lowercase() == lower).cloned()
 }
 
 /// Resolve the repo root from the running binary, or `None` when it
@@ -520,7 +550,7 @@ mod tests {
 
 #[cfg(test)]
 mod aliasing_name_tests {
-    use super::aliasing_name;
+    use super::{aliasing_name, spelled_otherwise};
 
     #[test]
     fn refuses_names_that_reach_another_folder() {
@@ -530,5 +560,13 @@ mod aliasing_name_tests {
         for good in ["a", "drape_test-01.v2", ".hidden", "a..b", "console", "com10", "-x"] {
             assert!(aliasing_name(good).is_none(), "{good:?} was refused");
         }
+    }
+
+    #[test]
+    fn a_name_in_other_letter_case_is_found() {
+        let entries = vec!["Proj".to_string(), "other".to_string()];
+        assert_eq!(spelled_otherwise(&entries, "proj").as_deref(), Some("Proj"));
+        assert_eq!(spelled_otherwise(&entries, "Proj"), None);
+        assert_eq!(spelled_otherwise(&entries, "new"), None);
     }
 }

@@ -301,6 +301,12 @@ def particle_mesh_refusal(obj):
     """
     if obj.data.is_editmode:
         return iface_("Leave Edit Mode before converting")
+    depsgraph = bpy.context.evaluated_depsgraph_get()
+    if not obj.evaluated_get(depsgraph).is_evaluated:
+        return iface_(
+            "The object is disabled in viewports or excluded from the view "
+            "layer, so its shape cannot be read. Enable it first"
+        )
     if obj.matrix_world.determinant() == 0.0:
         return iface_("The object's scale is zero, so it encloses no volume")
     bm = bmesh.new()

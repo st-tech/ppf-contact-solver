@@ -16,6 +16,7 @@ import bpy  # pyright: ignore
 from ..decorators import MCPError, mcp_handler
 from ..undo_steps import mark_written
 from ._helpers import refuse_cancelled as _refuse_cancelled
+from ._helpers import refuse_unshown as _refuse_unshown
 from ...core import mutation
 
 
@@ -30,7 +31,13 @@ def _call(fn, *args, **kwargs):
 @mcp_handler
 def clear_solver():
     """Reset the entire solver state to defaults, the keyframes of scene
-    settings and material parameters included."""
+    settings and material parameters included.
+
+    The groups and settings reset are the active scene's. Playback is cleared
+    across the whole .blend, other scenes included: every mesh object loses
+    its solver cache (modifier and PC2 file) and every mesh data-block its
+    animation.
+    """
     from ...ops.api import solver as solver_api
 
     solver_api.clear()
@@ -191,19 +198,17 @@ def add_merge_pair(object_a: str, object_b: str):
 def remove_merge_pair(object_a: str, object_b: str):
     """Remove a merge pair by the two object names.
 
+    A pair naming a deleted object is removed by the names list_merge_pairs
+    reports for it.
+
     Args:
         object_a: Name of the source object.
         object_b: Name of the target object.
     """
-    name_a, uuid_a = _resolve_name_to_uuid(object_a)
-    name_b, uuid_b = _resolve_name_to_uuid(object_b)
-    _call(mutation.remove_merge_pair, name_a, name_b)
+    removed = _call(mutation.remove_merge_pair, object_a, object_b)
     return {
-        "message": f"Merge pair removed: {name_a} <-> {name_b}",
-        "object_a": name_a,
-        "object_b": name_b,
-        "object_a_uuid": uuid_a,
-        "object_b_uuid": uuid_b,
+        "message": f"Merge pair removed: {object_a} <-> {object_b}",
+        **removed,
     }
 
 
@@ -260,7 +265,10 @@ def snap_to_vertices(object_a: str, object_b: str):
     Object A moves (object B instead when A is in a STATIC group) until the
     closest point pair is a small gap apart, sized from their contact
     offsets, and the two become a merge pair whose stitch is built from the
-    points near the seam. Group types that cannot be stitched are refused.
+    points near the seam. Group types that cannot be stitched are refused,
+    and so is an object disabled in viewports or excluded from the view
+    layer, which Blender does not place. Refused while a deformation capture
+    or a bake is running, since those step the current frame.
 
     Args:
         object_a: Name of the object that moves (see above).
@@ -283,14 +291,32 @@ def snap_to_vertices(object_a: str, object_b: str):
 # ---------------------------------------------------------------------------
 
 
+def _refuse_nothing_to_bake() -> None:
+    """Say that there is nothing to bake, where the button is only greyed and
+    the operator's poll would answer with no reason. A running job is left to
+    the poll, which names it."""
+    from ...ui.dynamics.bake_ops import _has_animated_objects
+    from ...ui.dynamics.static_deform_ops import capture_refusal
+
+    if not capture_refusal("BAKE") and not _has_animated_objects(bpy.context):
+        raise MCPError(
+            "Nothing was baked: no object in an active group carries simulated "
+            "animation that can be baked (a Hair Curves object keeps its "
+            "solver cache). Run and fetch the simulation first."
+        )
+
+
 @mcp_handler
 def bake_all_animation():
     """Bake simulated animation for every dynamic group to Blender keyframes.
 
     As the Bake All button: every assigned mesh and curve then leaves its
     group, colliders and objects with no simulated animation included. It is
-    refused when no object has any.
+    refused when no object has any, and, with nothing changed, when one
+    object's cache does not fit its mesh or curve or cannot be read. Poll
+    get_modal_job_status for how the bake ended.
     """
+    _refuse_nothing_to_bake()
     # Call via bpy.ops so the operator's modal/confirm flow runs in the
     # correct context; the operator itself skips the confirm dialog when
     # invoked programmatically ('EXEC_DEFAULT').
@@ -311,7 +337,8 @@ def bake_all_single_frame():
     frame, without the modifiers below its simulation cache, which stay on
     it; before the Starting Frame it takes the pose its own animation shows.
     Refused, with nothing changed, if any such mesh has shape keys besides
-    Basis, or is disabled in viewports before the Starting Frame.
+    Basis, or is disabled in viewports before the Starting Frame, or if any
+    object's cache does not fit it or cannot be read.
     """
     from ...models.groups import iterate_active_object_groups
 
@@ -321,6 +348,7 @@ def bake_all_single_frame():
             for group in iterate_active_object_groups(bpy.context.scene)
         )
 
+    _refuse_nothing_to_bake()
     before = listed()
     try:
         status = bpy.ops.solver.bake_all_single_frame("EXEC_DEFAULT")
@@ -377,6 +405,9 @@ def get_scene_info():
     dynamics group, so the caller can tell setup work that remains from work
     already done.
 
+    A group's "missing_object_names" are the members whose object has been
+    deleted, which remove_object_from_group takes out.
+
     Returns the scene's frame range as Blender holds it, alongside the
     simulation frame count and fps the solver will actually use, which are
     separate values and are resolved differently. `blend_file` is the path of
@@ -385,7 +416,9 @@ def get_scene_info():
     '//' profile paths are relative to it.
     """
     from ...core.encoder import resolve_fps
+    from ...core.uuid_registry import get_object_uuid
     from ...models.groups import get_addon_data, iterate_active_object_groups
+    from .group import assigned_object_name, assigned_object_of
 
     scene = bpy.context.scene
     if scene is None:
@@ -393,17 +426,22 @@ def get_scene_info():
 
     state = get_addon_data(scene).state
 
-    assigned_names: set[str] = set()
+    assigned_uuids: set[str] = set()
     groups = []
     for group in iterate_active_object_groups(scene):
-        members = [assigned.name for assigned in group.assigned_objects]
-        assigned_names.update(members)
+        assigned_uuids.update(a.uuid for a in group.assigned_objects if a.uuid)
         groups.append(
             {
                 "name": group.name,
                 "uuid": group.uuid or "",
                 "object_type": group.object_type,
-                "object_names": members,
+                "object_names": [
+                    assigned_object_name(a) for a in group.assigned_objects
+                ],
+                "missing_object_names": [
+                    a.name for a in group.assigned_objects
+                    if assigned_object_of(a) is None
+                ],
             }
         )
 
@@ -413,7 +451,7 @@ def get_scene_info():
             "name": obj.name,
             "type": obj.type,
             "visible": bool(obj.visible_get()),
-            "in_group": obj.name in assigned_names,
+            "in_group": get_object_uuid(obj) in assigned_uuids,
         }
         entry.update(_geometry_counts(obj))
         objects.append(entry)
@@ -478,6 +516,25 @@ def _checked_stitch_stiffness(value) -> float:
     return number
 
 
+def _require_stitchable_types(pair) -> None:
+    """Stitch Stiffness is drawn only for a pair whose two groups' types can
+    be stitched, which a change of type can end after the pair was added."""
+    from ...models.groups import iterate_active_object_groups, pair_supports_cross_stitch
+
+    types = {}
+    for group in iterate_active_object_groups(bpy.context.scene):
+        for assigned in group.assigned_objects:
+            types[assigned.uuid] = group.object_type
+    type_a = types.get(pair.object_a_uuid, "")
+    type_b = types.get(pair.object_b_uuid, "")
+    if not pair_supports_cross_stitch(type_a, type_b):
+        _refuse_unshown(
+            ["stitch_stiffness"],
+            "for a pair whose two groups can be stitched",
+            f"this pair is {type_a or 'unassigned'} and {type_b or 'unassigned'}",
+        )
+
+
 @mcp_handler
 def set_merge_pair_properties(
     object_a: str,
@@ -498,6 +555,9 @@ def set_merge_pair_properties(
     list_merge_pairs) is 0; call resnap_merge_pair to build the anchors. An
     argument left out is not written.
 
+    stitch_stiffness is refused on a pair whose two group types cannot be
+    stitched.
+
     Args:
         object_a: Name of one object in the pair.
         object_b: Name of the other object in the pair, in either order.
@@ -515,6 +575,8 @@ def set_merge_pair_properties(
     )
 
     pair = _resolve_merge_pair(object_a, object_b)
+    if stiffness is not None:
+        _require_stitchable_types(pair)
     updates = {}
     if stiffness is not None:
         pair.stitch_stiffness = stiffness
@@ -570,7 +632,8 @@ def resnap_merge_pair(object_a: str, object_b: str):
     This is what makes a pair's stitch anchors current after either mesh was
     edited, and what gives a pair anchors at all when it was created without
     a snap. A pair whose ``stitch_row_count`` stays 0 forms no stitch at
-    solve time.
+    solve time. Refused while a deformation capture or a bake is running,
+    since those step the current frame.
 
     Args:
         object_a: Name of one object in the pair.

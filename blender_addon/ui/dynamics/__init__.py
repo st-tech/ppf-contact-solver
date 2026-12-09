@@ -12,6 +12,7 @@ from . import (
     group_ops,
     intersection_allowance_ops,
     invisible_collider_ops,
+    job_outcomes,
     overlay,
     panels,
     pin_capture_ops,
@@ -255,6 +256,7 @@ __all__ = [
 
 def register():
     """Register all classes and handlers"""
+    job_outcomes.register()
     group_ops.register()
     intersection_allowance_ops.register()
     bake_ops.register()
@@ -301,3 +303,4 @@ def unregister():
     bake_ops.unregister()
     invisible_collider_ops.unregister()
     group_ops.unregister()
+    job_outcomes.unregister()

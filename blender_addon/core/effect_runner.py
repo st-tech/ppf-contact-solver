@@ -19,6 +19,7 @@ from __future__ import annotations
 import os
 import pickle
 import posixpath
+import shlex
 import threading
 import time
 from typing import TYPE_CHECKING
@@ -28,7 +29,8 @@ from bpy.app.translations import pgettext_iface as iface_
 
 from ..models.console import console
 from . import remote_shell
-from .backends import ConnectionBackend, create_backend, last_query_unreachable
+from .backends import (
+    ConnectionBackend, create_backend, last_query_closed, last_query_unreachable)
 from .connection import NATIVE_BACKENDS, remote_target_dir
 from .derived import is_sim_running_from_response
 from .gpu_devices import AUTOMATIC, describe_launch, shell_prefix
@@ -80,7 +82,7 @@ from .events import (
     UploadPipelineComplete,
 )
 from .protocol import DEFAULT_CHUNK_SIZE
-from .state import Phase, Server
+from .state import Activity, Phase, Server
 from ..models.defaults import DEFAULT_PING_INTERVAL_S
 from .server_kill import KillReport, kill_remote_server
 from .session import new_session_id
@@ -245,9 +247,9 @@ class EffectRunner:
         # main thread, read and dropped there.
         self.on_run_taken_up = None
 
-        # What each Transfer's pipeline does to the scene once its upload has
-        # landed on the server (``DoUploadLanded``), by the request's upload
-        # id: set by ``facade.build_pipeline`` on the main thread, read and
+        # What each scene upload does to the scene once it has landed on the
+        # server (``DoUploadLanded``), by the request's upload id: set by
+        # ``facade.build_pipeline`` or ``upload_only`` on the main thread, read and
         # dropped there. One per request, so a request after an Abort leaves
         # the hook of the upload the Abort gave up in place for its report.
         self.upload_hooks: dict = {}
@@ -500,10 +502,8 @@ class EffectRunner:
                 self._submit_cmd(self._do_send_data, p, d, c)
 
             case DoUploadAtomic(project_root=pr, data=d, param=pm,
-                                 data_hash=dh, param_hash=ph, upload_id=ui,
-                                 pipeline=pl):
-                self._submit_cmd(self._do_upload_atomic, pr, d, pm, dh, ph,
-                                 ui, pl)
+                                 data_hash=dh, param_hash=ph, upload_id=ui):
+                self._submit_cmd(self._do_upload_atomic, pr, d, pm, dh, ph, ui)
 
             case DoReceiveData(remote_path=p, command_id=c):
                 self._submit_cmd(self._do_receive_data, p, c)
@@ -899,12 +899,22 @@ class EffectRunner:
                     console.write(f"[{fn.__name__}] after its connection ended: {e}")
                 elif self._backend and not self._backend.is_alive():
                     from .events import ConnectionLost
+                    from . import force_field
+                    force_field.abandon_check("the connection was lost")
                     console.write(f"Connection lost: {e}")
                     self._report(ConnectionLost(
                         cause=str(e), unsent=self.withdraw_queued_start()))
                     with self._io_lock:
                         self._cmd_queue.clear()
                         self._poll_slot = None
+                elif (fn in (self._do_upload_atomic, self._do_send_data,
+                             self._do_receive_data)
+                        and self._job_interrupted()
+                        and self._engine.state.activity != Activity.ABORTING):
+                    # An aborted transfer ending after its Abort was done: what
+                    # is shown now is another request's, which an error with no
+                    # name would end.
+                    console.write(f"[{fn.__name__}] aborted: {e}")
                 else:
                     self._report(ErrorOccurred(
                         error=str(e), source=fn.__name__,
@@ -1314,6 +1324,9 @@ class EffectRunner:
         # the answer of the next connection's host.
         with self._data_lock:
             self._exec_output = None
+        # Likewise what a stop found there: the report names no host, so the
+        # next connection's status would give it as its own.
+        self.last_kill_report = None
         # The project_name is bound to the connection, not to the
         # Blender scene; clearing it here makes load-time disconnect
         # truly idempotent so a new scene's first ``set_project_name``
@@ -1461,7 +1474,7 @@ class EffectRunner:
                 answers_start=(request or {}).get("request") in ("start", "resume"),
                 answers_build=(request or {}).get("request") == "build",
             ), response=response)
-        elif request and not last_query_unreachable():
+        elif request and not (last_query_unreachable() or last_query_closed()):
             # A user-initiated query (a non-empty request payload) reached a
             # server that accepted the connection and gave no usable answer,
             # typically a stall past the channel timeout while it finalizes a
@@ -1478,7 +1491,7 @@ class EffectRunner:
                 answers_build=request.get("request") == "build",
             ))
         elif request or (self._engine.state.server == Server.RUNNING
-                         and last_query_unreachable()):
+                         and (last_query_unreachable() or last_query_closed())):
             # The server could not be reached. A user-initiated query always
             # reports it: without that, ``Activity.EXECUTING`` never clears
             # and the modal hangs on its status message ("Deleting Remote
@@ -1621,7 +1634,6 @@ class EffectRunner:
         # the shell commands.
         server_log = posixpath.join(directory, "server.log")
         progress_file = posixpath.join(directory, "progress.log")
-        script_path = "/tmp/start_server.sh"
 
         # Clear progress.log
         backend.exec_command(remote_shell.remove_file(progress_file), shell=True)
@@ -1707,9 +1719,10 @@ class EffectRunner:
             activate_clause=activate_clause,
             server_log=server_log,
         )
-        backend.exec_command(f"cat <<'EOF' > {script_path}\n{script}EOF\n", shell=True)
-        backend.exec_command(f"chmod +x {script_path}", shell=True)
-        result = backend.exec_command(script_path, shell=True)
+        # Passed to the shell, not written to a file: one path in /tmp is every
+        # user's and every client's on the solver host, and what ran from it
+        # could be another's.
+        result = backend.exec_command(f"bash -c {shlex.quote(script)}", shell=True)
         if result["exit_code"] != 0:
             raise FileNotFoundError("Failed to launch server")
         console.write(describe_launch(gpu_index, True, gpu_uuid))
@@ -1896,10 +1909,15 @@ class EffectRunner:
             "Check server.log."
         )
 
-    def _report_failed_kill(self) -> bool:
+    def _keep_kill_report(self, report: KillReport | None) -> None:
+        """Hold what a stop or kill found, unless a disconnect overtook it."""
+        with self._io_lock:
+            if self._running_job.gen in (None, self._conn_gen):
+                self.last_kill_report = report
+
+    def _report_failed_kill(self, report: KillReport | None) -> bool:
         """Report a kill that could not tell, or left the server running, and
         say so: the stop is then not claimed, and the next poll finds out."""
-        report = self.last_kill_report
         if report is None or (report.checked and not report.survivors
                               and not report.error):
             return False
@@ -1941,9 +1959,10 @@ class EffectRunner:
         # Force Terminate Process operator reads once the stop settles; Stop Server on
         # Remote ignores it.
         if backend.backend_type in NATIVE_BACKENDS:
-            self.last_kill_report = backend.stop_server()
+            report = backend.stop_server()
+            self._keep_kill_report(report)
             self._response_cache.clear()
-            if not self._report_failed_kill():
+            if not self._report_failed_kill(report):
                 self._report(ServerStopped())
             return
         # SSH / Docker remote: ``kill_remote_server`` ends the Rust server
@@ -1952,12 +1971,13 @@ class EffectRunner:
         # rather than to the process name because a solver host can be
         # shared, and a name-wide sweep would end other people's servers.
         container = getattr(backend, "container", "") or ""
-        self.last_kill_report = kill_remote_server(
+        report = kill_remote_server(
             backend.exec_command,
             where=f"container {container}" if container else "the solver host",
             port=backend.server_port,
         )
-        if self._report_failed_kill():
+        self._keep_kill_report(report)
+        if self._report_failed_kill(report):
             # An unanswered query is no proof the server died: the link may
             # be what failed.
             self._response_cache.clear()
@@ -2007,8 +2027,8 @@ class EffectRunner:
         self._report(SendDataComplete(command_id=command_id))
 
     def _do_upload_atomic(self, project_root: str, data: bytes, param: bytes,
-                          data_hash: str, param_hash: str, upload_id: int = 0,
-                          pipeline: bool = False) -> None:
+                          data_hash: str, param_hash: str,
+                          upload_id: int = 0) -> None:
         """Atomic combined upload of (data.pickle, param.pickle).
 
         On success dispatches ``UploadPipelineComplete`` so the transition
@@ -2033,7 +2053,7 @@ class EffectRunner:
             chunk_size=self._chunk_size,
             progress_cb=progress_cb, interrupt_cb=interrupt_cb,
         )
-        self._report(UploadPipelineComplete(upload_id=upload_id, pipeline=pipeline))
+        self._report(UploadPipelineComplete(upload_id=upload_id))
 
     def _do_receive_data(self, remote_path: str, command_id: int = 0) -> None:
         if not self._backend or not self._project_name:

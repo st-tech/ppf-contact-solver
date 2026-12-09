@@ -22,6 +22,10 @@
 #      parameters changed, the operator does not resume.
 #   C. unchanged_scene_resumes: the dialog opened and confirmed on an
 #      unchanged scene resumes the chosen checkpoint, as before.
+#   D. ok_after_checkpoints_changed_refused: the server lists other
+#      checkpoints by the OK (a project or connection change, or a new run,
+#      while the dialog was open); the row chosen from the old list is not
+#      resumed.
 #
 # The OK is driven as Blender drives it: the poll, then execute. No server, no
 # solver: the real reducer and facade with a stub backend; the scene's
@@ -161,6 +165,17 @@ try:
         result["checks"]["C_unchanged_scene_resumes"] = {
             "ok": invoked == ["RUNNING_MODAL"] and confirmed == ["RUNNING_MODAL"]
             and resumed == SAVED,
+            "details": {"invoked": invoked, "confirmed": confirmed,
+                        "resumed": resumed[:]},
+        }
+
+        connect()
+        invoked = run_op("INVOKE_DEFAULT")
+        runner._response_cache.record({"saved_states": [7, 9]})
+        confirmed = run_op("EXEC_DEFAULT")
+        result["checks"]["D_ok_after_checkpoints_changed_refused"] = {
+            "ok": invoked == ["RUNNING_MODAL"] and resumed == []
+            and confirmed != ["RUNNING_MODAL"],
             "details": {"invoked": invoked, "confirmed": confirmed,
                         "resumed": resumed[:]},
         }

@@ -42,7 +42,9 @@ from ..decorators import (
     integer_argument,
     refuse_long_name,
 )
+from ..undo_steps import mark_written
 from ._helpers import refuse_cancelled as _refuse_cancelled
+from ._helpers import refuse_unshown as _refuse_unshown
 
 
 def get_active_group_by_uuid_helper(group_uuid: str):
@@ -95,6 +97,25 @@ def resolve_assigned_with_index(group_uuid: str, object_name: str):
     raise MCPError(f"Object '{object_name}' not in group {group_uuid}")
 
 
+def assigned_object_of(assigned):
+    """The object an assigned row names now, or None when it is in the file
+    no longer: the row the panel draws as "(Missing)".
+
+    Read from the UUID, writing nothing. The stored name follows a rename or
+    a removal only at the next edit of the scene that holds the group, so
+    one made while another scene was shown is still behind.
+    """
+    from ...core.uuid_registry import get_object_by_uuid
+
+    return get_object_by_uuid(assigned.uuid) if assigned.uuid else None
+
+
+def assigned_object_name(assigned) -> str:
+    """The row's present object name, or the stored one for a missing row."""
+    obj = assigned_object_of(assigned)
+    return assigned.name if obj is None else obj.name
+
+
 def _serialize_group(group) -> dict:
     """Return a stable MCP-facing representation of an active group."""
     return {
@@ -104,11 +125,12 @@ def _serialize_group(group) -> dict:
         "active": group.active,
         "assigned_objects": [
             {
-                "name": obj.name,
-                "uuid": obj.uuid,
-                "included": bool(obj.included),
+                "name": assigned_object_name(assigned),
+                "uuid": assigned.uuid,
+                "included": bool(assigned.included),
+                "missing": assigned_object_of(assigned) is None,
             }
-            for obj in group.assigned_objects
+            for assigned in group.assigned_objects
         ],
         "object_count": len(group.assigned_objects),
         "pin_count": len(group.pin_vertex_groups),
@@ -172,8 +194,6 @@ def _add_pin_vertex_group_impl(
                 "group that already holds the vertices: create it with "
                 "create_vertex_group, then pin it by name."
             )
-        import json
-
         try:
             encoded_indices = [
                 integer_argument("indices", index) for index in indices
@@ -203,7 +223,12 @@ def _add_pin_vertex_group_impl(
             except ValueError as exc:
                 raise ValidationError(str(exc)) from exc
         else:
-            obj[f"_pin_{vg_name}"] = json.dumps(encoded_indices)
+            from ...core.curve_rod import store_pin_indices as store_curve_pin
+
+            try:
+                store_curve_pin(obj, vg_name, encoded_indices)
+            except ValueError as exc:
+                raise ValidationError(str(exc)) from exc
 
     from ...core import mutation
 
@@ -306,9 +331,6 @@ def delete_group(group_uuid: str):
     if not group:
         raise MCPError(f"Group with UUID {group_uuid} not found or not active")
 
-    # Set the group UUID in scene state for the operator
-    get_addon_data(scene).state.current_group_uuid = group_uuid
-
     # Use UI operator for group deletion. It addresses a group by its
     # object_group_N slot, so resolve the slot rather than passing the UUID
     # (which it has no property for) or ObjectGroup.index (which counts only
@@ -326,10 +348,15 @@ def delete_group(group_uuid: str):
 
 @group_handler
 def delete_all_groups():
-    """Delete all active groups, with their material keyframes."""
+    """Delete all active groups, with their material keyframes.
+
+    Refused when there is no group, where the button is greyed.
+    """
     # Count active groups before deletion
     scene = bpy.context.scene
     deleted_count = len([g for g in iterate_object_groups(scene) if g.active])
+    if not deleted_count:
+        raise MCPError("There is no group to delete.")
 
     # Use UI operator for group deletion
     bpy.ops.object.delete_all_groups()
@@ -436,8 +463,13 @@ def rename_group(group_uuid: str, name: str):
 def bake_group_animation(group_uuid: str, object_name: str):
     """Bake simulated animation for one object in a group to Blender keyframes.
 
-    The object is removed from the group and keeps its baked animation. An
-    object with no simulated animation is refused, as the greyed-out button is.
+    The call starts the bake, which runs after it returns: poll
+    get_modal_job_status until ``bake`` is no longer running, and read how it
+    ended in its last_outcomes. When it completes the object is removed from
+    the group and keeps its baked animation. An object with no simulated
+    animation is refused, as the greyed-out button is.
+    So is one whose cache does not fit its mesh or curve (edited since the
+    fetch) or cannot be read, with nothing changed.
 
     Args:
         group_uuid: UUID of group containing the object
@@ -455,7 +487,10 @@ def bake_group_animation(group_uuid: str, object_name: str):
             "keyframes).",
         )
     return {
-        "message": f"Baked animation for '{object_name}'",
+        "message": (
+            f"Started baking the animation of '{object_name}'; poll "
+            "get_modal_job_status until the bake ends"
+        ),
         "group_uuid": group_uuid,
         "object_name": object_name,
         "object_uuid": obj_uuid,
@@ -470,7 +505,8 @@ def bake_group_single_frame(group_uuid: str, object_name: str):
     below its simulation cache, which stay on it; before the Starting Frame it
     takes the pose its own animation shows. Refused, with nothing changed, for
     a mesh with shape keys besides Basis, and before the Starting Frame for
-    one disabled in viewports.
+    one disabled in viewports. Refused too for a cache that does not fit the
+    object or cannot be read.
 
     Args:
         group_uuid: UUID of group containing the object
@@ -529,6 +565,10 @@ def set_object_included(group_uuid: str, object_name: str, included: bool):
 def get_group(group_uuid: str):
     """Get one active group by UUID.
 
+    An assigned object flagged "missing" is one whose object has been deleted,
+    which the panel draws as "(Missing)"; remove_object_from_group takes the
+    row out by the name given here.
+
     Args:
         group_uuid: UUID of group
     """
@@ -538,7 +578,11 @@ def get_group(group_uuid: str):
 
 @group_handler
 def get_active_groups():
-    """Get list of all active groups with their properties."""
+    """Get list of all active groups with their properties.
+
+    An assigned object flagged "missing" is one whose object has been deleted,
+    as get_group describes.
+    """
     groups = _list_groups()
     return {"groups": groups, "group_count": len(groups)}
 
@@ -607,6 +651,8 @@ def add_objects_to_group(group_uuid: str, object_names: list[str]):
     refuses the whole call, and nothing is added. So does an object the panel
     cannot select: one outside the active view layer, hidden in the viewport
     or carrying Disable Selection. The viewport selection is left as it is.
+    An object linked from another .blend, or a library override, refuses the
+    call too: Blender would not keep what the add-on records on it.
 
     A Hair Curves point is a rod vertex, so point i of the object is vertex
     i everywhere a pin or a result names one. Every curve needs at least two
@@ -673,10 +719,13 @@ def add_objects_to_group(group_uuid: str, object_names: list[str]):
             continue
 
         obj_uuid = get_or_create_object_uuid(obj)
-        if not obj_uuid:
+        if obj.library is not None or not obj_uuid:
             raise MCPError(
-                f"Object '{obj_name}' has no UUID and one could not be created; "
-                "the object may be library-linked or read-only"
+                f"Object '{obj_name}' is linked from another .blend (or is a "
+                "library override), so what the add-on records on it would be "
+                "lost when the file is reopened. Make it local first (Object > "
+                "Relations > Make Local > Selected Objects and Data). Nothing "
+                "was added."
             )
         # Re-resolve via UUID so subsequent ops don't rely on name identity.
         obj = get_object_by_uuid(obj_uuid) or obj
@@ -750,6 +799,8 @@ def remove_object_from_group(group_uuid: str, object_name: str):
 
     The object's pins, intersection allowance entries and merge pairs in the
     scene go with it, and so does its playback cache of simulated frames.
+    A row whose object has been deleted ("missing" in get_group) is removed
+    by the name that row reports.
 
     Args:
         group_uuid: UUID of group
@@ -759,27 +810,41 @@ def remove_object_from_group(group_uuid: str, object_name: str):
     group = get_active_group_by_uuid_helper(group_uuid)
     from ...core.uuid_registry import get_object_uuid, get_object_by_uuid
     obj = bpy.data.objects.get(object_name)
-    if not obj:
-        raise MCPError(f"Object '{object_name}' not found in scene")
-    obj_uuid = get_object_uuid(obj)
-    if not obj_uuid:
-        raise MCPError(
-            f"Object '{object_name}' has no UUID; "
-            "save and reload the .blend to trigger auto-migration"
-        )
-    # Re-resolve via UUID so we work off UUID identity from here on.
-    obj = get_object_by_uuid(obj_uuid) or obj
+    obj_uuid = get_object_uuid(obj) if obj else ""
 
-    object_index = -1
-    for i, assigned_obj in enumerate(group.assigned_objects):
-        if assigned_obj.uuid == obj_uuid:
-            object_index = i
-            break
-
-    if object_index == -1:
-        raise MCPError(
-            f"Object '{obj.name}' (uuid={obj_uuid}) not found in group {group_uuid}"
+    object_index = next(
+        (
+            i for i, assigned in enumerate(group.assigned_objects)
+            if obj_uuid and assigned.uuid == obj_uuid
+        ),
+        None,
+    )
+    if object_index is None:
+        # A deleted object has no data-block to look up: its row is named by
+        # what the group stored, whoever has taken the name since.
+        object_index = next(
+            (
+                i for i, assigned in enumerate(group.assigned_objects)
+                if assigned.name == object_name
+                and assigned_object_of(assigned) is None
+            ),
+            None,
         )
+    if object_index is None:
+        if not obj:
+            raise MCPError(f"Object '{object_name}' not found in scene")
+        if not obj_uuid:
+            raise MCPError(
+                f"Object '{object_name}' has no UUID, so it is not in group "
+                f"{group_uuid}"
+            )
+        raise MCPError(
+            f"Object '{object_name}' (uuid={obj_uuid}) not found in group {group_uuid}"
+        )
+
+    obj_uuid = group.assigned_objects[object_index].uuid
+    live = get_object_by_uuid(obj_uuid) if obj_uuid else None
+    name = group.assigned_objects[object_index].name if live is None else live.name
 
     from ...ui.dynamics import apply_object_overlays
     from ...ui.dynamics.group_ops import remove_assigned_object
@@ -788,8 +853,8 @@ def remove_object_from_group(group_uuid: str, object_name: str):
     apply_object_overlays()
 
     return {
-        "message": f"Removed object '{obj.name}' from group {group_uuid}",
-        "object_name": obj.name,
+        "message": f"Removed object '{name}' from group {group_uuid}",
+        "object_name": name,
         "object_uuid": obj_uuid,
         "group_uuid": group_uuid,
     }
@@ -822,9 +887,15 @@ def remove_all_objects_from_group(group_uuid: str):
     from ...ui.dynamics import apply_object_overlays
     from ...ui.dynamics.group_ops import remove_assigned_object
 
-    while group.assigned_objects:
-        remove_assigned_object(group, len(group.assigned_objects) - 1)
-    apply_object_overlays()
+    try:
+        while group.assigned_objects:
+            remove_assigned_object(group, len(group.assigned_objects) - 1)
+    finally:
+        # A cache file that cannot be deleted stops here, after the objects
+        # before it have left; their removal keeps its undo step.
+        if len(group.assigned_objects) != object_count:
+            mark_written()
+        apply_object_overlays()
 
     return {
         "message": f"Removed all {object_count} objects from group {group_uuid}",
@@ -925,6 +996,7 @@ def _serialize_assigned_object(group, assigned, obj) -> dict:
         "vertex_count": len(obj.data.vertices) if obj.type == "MESH" else 0,
         "face_count": len(obj.data.polygons) if obj.type == "MESH" else 0,
         "included": bool(assigned.included),
+        "missing": False,
         "locks": {
             "lock_translation_enable": bool(assigned.lock_translation_enable),
             "lock_translation_all": bool(assigned.lock_translation_all),
@@ -968,6 +1040,10 @@ def get_group_objects(group_uuid: str):
     rest shape and bending reference; one of level "error" names what the
     transfer or build will refuse.
 
+    A row whose object has been deleted, which the panel draws as
+    "(Missing)", reports "missing" true with its stored "name", "uuid" and
+    "included" and nothing else; remove_object_from_group takes it out.
+
     Material parameters are per GROUP, not per object, and are reported by
     get_group_material_properties instead.
 
@@ -992,16 +1068,17 @@ def get_group_objects(group_uuid: str):
     group = get_active_group_by_uuid_helper(group_uuid)
     objects = []
 
-    from ...core.uuid_registry import resolve_assigned
-    for assigned_obj in group.assigned_objects:
-        obj = resolve_assigned(assigned_obj)
+    for assigned in group.assigned_objects:
+        obj = assigned_object_of(assigned)
         if obj is None:
-            raise MCPError(
-                f"Cannot resolve object with UUID '{assigned_obj.uuid}' "
-                f"in group {group_uuid}; the object may have been deleted "
-                "or the .blend needs re-migration"
-            )
-        objects.append(_serialize_assigned_object(group, assigned_obj, obj))
+            objects.append({
+                "name": assigned.name,
+                "uuid": assigned.uuid,
+                "included": bool(assigned.included),
+                "missing": True,
+            })
+            continue
+        objects.append(_serialize_assigned_object(group, assigned, obj))
 
     return {
         "group_uuid": group_uuid,
@@ -1029,9 +1106,8 @@ def set_intersection_allowance_objects(
     nothing; turn "..._all_objects" back on with
     set_group_material_properties to go back to covering the whole group.
 
-    The subset is stored whether or not the allowance itself is enabled, and
-    the allowance is not enabled as a side effect: an allowance that is off
-    reports every intersection whatever this list holds.
+    The list is refused while the allowance itself is off, as the panel draws
+    none then; set_group_material_properties turns it on.
     get_group_objects reports, per object, whether an allowance reaches it
     and by which of the two routes.
 
@@ -1059,6 +1135,12 @@ def set_intersection_allowance_objects(
         raise ValidationError(
             f"{spec.label} cannot be narrowed on a {group.object_type} group: "
             f"{STATIC_SELF_ALWAYS_ALLOWED}."
+        )
+
+    if not getattr(group, spec.enable_prop):
+        _refuse_unshown(
+            [f"the {spec.key} object list"], f"while {spec.enable_prop} is on",
+            "turn it on with set_group_material_properties first",
         )
 
     if not isinstance(object_names, list):
@@ -1614,7 +1696,9 @@ def add_pin_vertex_group(
 
     For a CURVE, which has no vertex groups, 'indices' is how the pinned
     control points are defined: they are written onto the curve as
-    "_pin_<vertex_group_name>" and pinned in the same call.
+    "_pin_<vertex_group_name>" and pinned in the same call. Points are
+    numbered across the splines in order, and an index the curve does not
+    have is refused.
 
     For Hair Curves (object type CURVES), which has no vertex groups either,
     a pin is a point attribute of that name: a boolean one holds the points
@@ -1648,6 +1732,19 @@ def add_pin_vertex_group(
     return _add_pin_vertex_group_impl(
         group_uuid, vertex_group_identifier, indices, weights,
     )
+
+
+def _find_deleted_pin(group, obj_name: str, vg_name: str):
+    """(index, item) of the pin whose object has been deleted and whose stored
+    name is ``obj_name``/``vg_name``, or None."""
+    from ...core.uuid_registry import get_object_by_uuid
+
+    for index, item in enumerate(group.pin_vertex_groups):
+        if decode_vertex_group_identifier(item.name) != (obj_name, vg_name):
+            continue
+        if not item.object_uuid or get_object_by_uuid(item.object_uuid) is None:
+            return index, item
+    return None
 
 
 def _find_pin(group, group_uuid: str, vertex_group_identifier: str):
@@ -1694,14 +1791,26 @@ def _pin_order(group) -> list[str]:
 def remove_pin_vertex_group(group_uuid: str, vertex_group_identifier: str):
     """Remove a vertex group from the pin list of a dynamics group.
 
+    A pin whose object has been deleted is removed by the identifier
+    list_pins reports for it.
+
     Args:
         group_uuid: UUID of group
         vertex_group_identifier: Identifier in format "object_name::vertex_group_name"
     """
     group = get_active_group_by_uuid_helper(group_uuid)
-    pin_index, _pin_item, obj_name, obj_uuid, vg_name = _find_pin(
-        group, group_uuid, vertex_group_identifier
-    )
+    try:
+        pin_index, _pin_item, obj_name, obj_uuid, vg_name = _find_pin(
+            group, group_uuid, vertex_group_identifier
+        )
+    except ValidationError:
+        # No live object's pin goes by the identifier, so it may name the pin
+        # of a deleted one, whoever has taken that object's name since.
+        obj_name, vg_name = _parse_pin_identifier(vertex_group_identifier)
+        deleted = _find_deleted_pin(group, obj_name, vg_name)
+        if deleted is None:
+            raise
+        pin_index, obj_uuid = deleted[0], deleted[1].object_uuid
 
     group.pin_vertex_groups.remove(pin_index)
     group.pin_vertex_groups_index = safe_update_index(
@@ -2455,12 +2564,12 @@ def get_group_material_properties(group_uuid: str):
         report["fixed"] = True
         report["description"] = _SAND_GRAIN_RADIUS_FIXED
     from ...ui.dynamics import status_notes
-    from ...ui.dynamics.panels import _group_has_stitch
+    from ...ui.dynamics.panels import group_has_stitch
 
     notes = [status_notes.note_dict(n) for n in status_notes.group_notes(group)]
     has_stitches = None
     if group.object_type in ("SHELL", "SOLID"):
-        has_stitches = _group_has_stitch(group)
+        has_stitches = group_has_stitch(group)
     return {
         "notes": notes,
         "has_loose_edge_stitches": has_stitches,
@@ -2470,6 +2579,97 @@ def get_group_material_properties(group_uuid: str):
         "properties": properties,
         "property_count": len(properties),
     }
+
+
+# The material fields the panel draws only while a checkbox of the group is on.
+_FIELDS_BEHIND_SWITCH = {
+    "enable_strain_limit": ("strain_limit_percent",),
+    "enable_inflate": ("inflate_pressure",),
+    "enable_plasticity": ("plasticity", "plasticity_threshold"),
+    "enable_skin": ("skin_young_modulus", "skin_poisson_ratio"),
+    "enable_bend_plasticity": ("bend_plasticity", "bend_plasticity_threshold"),
+    "enable_soft_constraint": ("soft_constraint_stiffness",),
+    "allow_rest_proximity": ("rest_proximity_distance",),
+}
+
+
+def refuse_unshown_material(group, props: dict, *, stored_ok: bool = False) -> None:
+    """Refuse a material value the group panel does not offer.
+
+    *props* are the values one call writes, so a switch it turns on opens the
+    fields behind it in the same call. Whole-group operations (a preset, a
+    paste, a profile) are not asked: they write a group's values whether or
+    not each one is shown, as their buttons do.
+
+    *stored_ok* lets a value the group already holds through, since writing
+    it changes nothing: the report of get_group_material_properties lists
+    the parameters the panel hides beside the ones it shows, and a client
+    that writes the report back is not asking for a change.
+    """
+    def resulting(name):
+        return props[name] if name in props else getattr(group, name)
+
+    def given(names):
+        return [
+            name for name in names
+            if name in props
+            and not (stored_ok and props[name] == getattr(group, name))
+        ]
+
+    switches = dict(_FIELDS_BEHIND_SWITCH)
+    for spec in INTERSECTION_ALLOWANCES:
+        if allowance_offered(group, spec) and not allowance_fixed_on(group, spec):
+            switches[spec.enable_prop] = (spec.all_objects_prop,)
+        elif given([spec.all_objects_prop]):
+            _refuse_unshown(
+                [spec.all_objects_prop],
+                f"where {spec.label} is a checkbox",
+                f"a {group.object_type} group draws none",
+            )
+    offered = _MATERIAL_PROPERTIES_BY_TYPE.get(group.object_type, set())
+    # Under From Reference Geometry the reference owns the rest angle, and
+    # the Bend Plasticity box is not drawn at all.
+    if "enable_bend_plasticity" in offered:
+        written = given((
+            "enable_bend_plasticity", "bend_plasticity",
+            "bend_plasticity_threshold",
+        ))
+        if written and resulting("bend_rest_angle_source") == "FROM_REFERENCE":
+            _refuse_unshown(
+                written,
+                "while bend_rest_angle_source is not FROM_REFERENCE",
+                "pass another bend_rest_angle_source, which the same call may",
+            )
+    for switch, fields in switches.items():
+        written = given(fields)
+        if written and not resulting(switch):
+            _refuse_unshown(
+                written,
+                f"while {switch} is on",
+                f"pass {switch} true, which the same call may",
+            )
+    # The contact box draws one pair of distances, picked by its switch.
+    if _CONTACT_MODE_SWITCH in offered:
+        relative = resulting(_CONTACT_MODE_SWITCH)
+        written = given(
+            ("contact_gap", "contact_offset") if relative
+            else ("contact_gap_rat", "contact_offset_rat")
+        )
+        _refuse_unshown(
+            written,
+            f"while {_CONTACT_MODE_SWITCH} is {'off' if relative else 'on'}",
+            "set_group_material_properties switches it when given these distances",
+        )
+    # Stitch Stiffness is greyed out on a group with nothing it would act on.
+    if given(["stitch_stiffness"]):
+        from ...ui.dynamics.panels import group_has_stitch
+
+        if not group_has_stitch(group):
+            _refuse_unshown(
+                ["stitch_stiffness"],
+                "on a group with loose-edge stitches, and this one has none",
+                "give an included object of the group a loose edge first",
+            )
 
 
 @group_handler
@@ -2484,6 +2684,23 @@ def set_group_material_properties(group_uuid: str, properties: dict):
     other than what was asked for while this call reported success.
     get_group_material_properties reports the range and the accepted
     identifiers of every parameter this tool takes.
+
+    A value the panel hides or greys out is refused, judged on the state the
+    call results in, so its switch can go in the same call: for example
+    strain_limit_percent while enable_strain_limit is off, contact_gap while
+    the bounding-box-diagonal ratio is used (and the ratio fields while it
+    is not), bend plasticity under FROM_REFERENCE, and stitch_stiffness on a
+    group with no stitches.
+
+    The value a parameter already holds is not a change, so the whole
+    "properties" report of get_group_material_properties can be written back
+    as it is: a hidden parameter and the idle contact pair are taken at the
+    value they hold, and so are sand_grain_radius on a SAND group and
+    allow_self_intersection on a STATIC group, which are fixed. With both
+    contact pairs in one call, use_group_bounding_box_diagonal names the pair
+    that is read, and the other has to hold what it holds. Only a parameter
+    that is locked or keyframed (reported as "locked" and "animated") is
+    refused, as a change; its own value is taken like any other.
 
     Args:
         group_uuid: UUID of target group
@@ -2597,10 +2814,13 @@ def set_group_material_properties(group_uuid: str, properties: dict):
       does not enter.
     - A ROD group takes absolute mode only, and carries no switch: the box
       around a strand says nothing about how thick it is.
+    - A use_group_bounding_box_diagonal passed beside the distances must be
+      the mode that reads them; the other value is refused.
 
     A parameter whose padlock is on (set_group_material_locks), and one that
-    carries keyframes (set_group_material_keyframe), is refused by name and
-    nothing from the call is written; get_group_material_properties reports
+    carries keyframes (set_group_material_keyframe), is refused by name when
+    the call would change it, and nothing from the call is written;
+    get_group_material_properties reports
     both as "locked" and "animated".
 
     contact_gap_limit_percent (every type but SAND; 1 to 50, default 25)
@@ -2628,6 +2848,21 @@ def set_group_material_properties(group_uuid: str, properties: dict):
         has_absolute = any(prop in props for prop in absolute_props)
         has_relative = any(prop in props for prop in relative_props)
 
+        # Both pairs come in one call when a client writes the report back,
+        # which lists both. The switch then says which pair is the one asked
+        # for, and the other has to hold what it holds already.
+        offered_switch = _CONTACT_MODE_SWITCH in _MATERIAL_PROPERTIES_BY_TYPE.get(
+            group.object_type, set())
+        if has_absolute and has_relative and offered_switch and _CONTACT_MODE_SWITCH in props:
+            idle = absolute_props if props[_CONTACT_MODE_SWITCH] else relative_props
+            moved = sorted(
+                n for n in idle if n in props and props[n] != getattr(group, n))
+            if not moved:
+                for name in idle:
+                    props.pop(name, None)
+                has_absolute = any(prop in props for prop in absolute_props)
+                has_relative = any(prop in props for prop in relative_props)
+
         if has_absolute and has_relative:
             raise ValidationError(
                 "Cannot set both absolute (contact_gap/contact_offset) and "
@@ -2642,14 +2877,33 @@ def set_group_material_properties(group_uuid: str, properties: dict):
         offered = _MATERIAL_PROPERTIES_BY_TYPE.get(group.object_type, set())
         if _CONTACT_MODE_SWITCH not in offered:
             return
-        if has_absolute:
-            props[_CONTACT_MODE_SWITCH] = False
-        elif has_relative:
-            props[_CONTACT_MODE_SWITCH] = True
+        if not (has_absolute or has_relative):
+            return
+        # A switch the call states has to be the one its distances are read
+        # under: overriding it would report success for the other mode.
+        if _CONTACT_MODE_SWITCH in props and bool(props[_CONTACT_MODE_SWITCH]) != has_relative:
+            raise ValidationError(
+                f"{_CONTACT_MODE_SWITCH} {bool(props[_CONTACT_MODE_SWITCH])} does "
+                "not read "
+                + ("contact_gap/contact_offset" if has_absolute
+                   else "contact_gap_rat/contact_offset_rat")
+                + ": pass the pair that mode reads, or leave the switch out. "
+                "Nothing was written."
+            )
+        props[_CONTACT_MODE_SWITCH] = has_relative
 
     def validate_properties_for_group_type(props: dict, object_type: str):
         """Validate that properties are appropriate for the group type."""
         valid_props = _MATERIAL_PROPERTIES_BY_TYPE.get(object_type, set())
+        # A parameter reported "fixed" is refused as a change; its own value,
+        # as the report gives it, is not one.
+        if object_type == "STATIC" and props.get(SELF_ALLOWANCE.enable_prop) is True:
+            del props[SELF_ALLOWANCE.enable_prop]
+        if object_type == "SAND" and _SAND_GRAIN_RADIUS in props:
+            from ...models.groups import sand_seeded_radius
+
+            if props[_SAND_GRAIN_RADIUS] == float(sand_seeded_radius(group)):
+                del props[_SAND_GRAIN_RADIUS]
         if object_type == "STATIC" and SELF_ALLOWANCE.enable_prop in props:
             raise ValidationError(
                 f"{SELF_ALLOWANCE.enable_prop} cannot be set on a STATIC "
@@ -2701,7 +2955,12 @@ def set_group_material_properties(group_uuid: str, properties: dict):
     # takes its value from its keyframes, which overwrite a static value at
     # the next frame and are what the solve samples. Either write would be
     # reported as done and reach nothing, so both are refused by name.
-    locked = sorted(name for name in props_to_set if is_locked(group, name))
+    # The value the parameter holds is no change to it, so a report written
+    # back whole is not refused for the padlock or the keyframes it names.
+    locked = sorted(
+        name for name, value in props_to_set.items()
+        if is_locked(group, name) and value != getattr(group, name)
+    )
     if locked:
         raise ValidationError(
             f"Locked on group {group_uuid}: {', '.join(locked)}. The padlock "
@@ -2709,7 +2968,8 @@ def set_group_material_properties(group_uuid: str, properties: dict):
             "with set_group_material_locks first."
         )
     keyed = sorted(
-        name for name in props_to_set if _material_fcurve(group, name) is not None
+        name for name, value in props_to_set.items()
+        if value != getattr(group, name) and _material_fcurve(group, name) is not None
     )
     if keyed:
         raise ValidationError(
@@ -2718,6 +2978,9 @@ def set_group_material_properties(group_uuid: str, properties: dict):
             "frame; change them with set_group_material_keyframe and "
             "remove_group_material_keyframe instead."
         )
+    # The switch the contact distances turn on their own is in props_to_set,
+    # and a name the caller never gave is not one to refuse.
+    refuse_unshown_material(group, props_to_set, stored_ok=True)
 
     # Apply properties atomically. A value of a type its property cannot
     # take is refused by the assignment itself, after the parameters named

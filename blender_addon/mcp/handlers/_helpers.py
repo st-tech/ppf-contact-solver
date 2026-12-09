@@ -44,3 +44,36 @@ def output_path(filepath: str) -> str:
             "save it first, or pass an absolute path"
         )
     return os.path.abspath(bpy.path.abspath(filepath))
+
+
+def refuse_unshown(written, shown: str, remedy: str) -> None:
+    """Refuse values for fields the panel does not offer as things stand.
+
+    *written* names the fields the call gave, *shown* says when the panel
+    draws them and *remedy* what brings them up. A value stored behind a
+    switch that is off is read by nothing, so the call would report a change
+    that changes nothing.
+    """
+    from ..decorators import ValidationError
+
+    if not written:
+        return
+    raise ValidationError(
+        f"{', '.join(written)}: the panel offers this only {shown}; {remedy}. "
+        "Nothing was written."
+    )
+
+
+def holds(owner, name: str, value) -> bool:
+    """Whether *owner* already holds *value* in its property *name*.
+
+    A tool that reports a field the panel hides, beside the ones it shows,
+    is handed the whole report back by a client that writes it. Writing a
+    value the field holds already is not a change to it, so a refusal that
+    exists for a hidden or greyed field leaves it out: the field stays as it
+    is and the call asks for nothing the panel withholds.
+    """
+    held = getattr(owner, name)
+    if isinstance(value, list | tuple):
+        return tuple(held) == tuple(value)
+    return held == value

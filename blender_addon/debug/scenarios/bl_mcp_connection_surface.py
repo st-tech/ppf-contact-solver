@@ -32,6 +32,8 @@
 #   F. ``connect_docker_accepts_a_port`` -- the tool's inputSchema carries an
 #      integer "port" property with a default, so a caller can place the
 #      container's solver port, and container and path stay required.
+#   G. ``no_gpu_pick_where_no_run_would_use_it`` -- the macOS Native type and
+#      Compute Device CPU refuse a pick and keep clearing open.
 
 from __future__ import annotations
 
@@ -165,6 +167,29 @@ try:
             "listed_uuid": after_pick.get("selected_uuid"),
             "scene_index": props.solver_gpu_index,
         },
+    )
+
+    # ----- G. no pick where no run would use it --------------------
+    kept_type, kept_device = props.server_type, props.native_device
+    answers = []
+    for number, (server_type, device) in enumerate(
+            (("MAC_NATIVE", "GPU"), (kept_type, "CPU"))):
+        props.server_type, props.native_device = server_type, device
+        pick, _ = mcp_tool(pkg, url, "set_solver_gpu", {"index": 0},
+                           request_id=20 + number * 2)
+        held = props.solver_gpu_index
+        clear, _ = mcp_tool(pkg, url, "set_solver_gpu", {},
+                            request_id=21 + number * 2)
+        props.solver_gpu_index = 1
+        answers.append((pick, held, clear))
+    props.server_type, props.native_device = kept_type, kept_device
+    mcp_check(
+        result, "G_no_gpu_pick_where_no_run_would_use_it",
+        all(pick.get("status") == "error" and held == 1
+            and clear.get("status") == "success"
+            for pick, held, clear in answers)
+        and "Metal" in str(answers[0][0]) and "CPU" in str(answers[1][0]),
+        {"answers": answers},
     )
 
     # ----- F. the container port is reachable from the tool -------

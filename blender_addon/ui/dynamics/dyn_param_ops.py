@@ -5,6 +5,7 @@
 import bpy  # pyright: ignore
 from bpy.types import Operator  # pyright: ignore
 
+from ...core.availability import refuse_when_unavailable
 from ...models.enum_props import EnumProperty
 from bpy.app.translations import pgettext_iface as iface_  # pyright: ignore
 
@@ -68,12 +69,21 @@ class SCENE_OT_RemoveDynParam(Operator):
         return {"FINISHED"}
 
 
+@refuse_when_unavailable
 class SCENE_OT_AddDynParamKeyframe(Operator):
     """Add a keyframe to the selected dynamic parameter at the current frame"""
 
     bl_idname = "scene.add_dyn_param_keyframe"
     bl_label = "Add Keyframe"
     bl_options = {"REGISTER", "UNDO"}
+
+    @classmethod
+    def poll(cls, context):
+        # Reads the timeline's current frame, which a bake, a capture or
+        # Render Animation is stepping.
+        from .static_deform_ops import poll_timeline_idle
+
+        return poll_timeline_idle(cls)
 
     def execute(self, context):
         state = get_addon_data(context.scene).state

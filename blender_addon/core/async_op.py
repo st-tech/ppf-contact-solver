@@ -82,6 +82,7 @@ class AsyncOperator(Operator):
         """
         self._stages = list(stages)
         self._stage_index = 0
+        self._stage_scene = context.scene.session_uid
         first_label = self._stages[0][0] if self._stages else ""
         encode_progress.begin(len(self._stages), first_label)
         if at_once:
@@ -112,6 +113,11 @@ class AsyncOperator(Operator):
         completion poll)."""
         _label, fn = self._stages[self._stage_index]
         try:
+            # The stages read the shown scene: one switched between two of
+            # them would send one scene's geometry with another's parameters.
+            if context.scene.session_uid != self._stage_scene:
+                raise StageAbort(iface_(
+                    "The scene was switched while preparing; run it again"))
             fn(context)
         except StageAbort as exc:
             self._end_stages()

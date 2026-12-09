@@ -40,8 +40,13 @@
 #      started over.
 #   L. ``abort_bake_stops_a_running_bake`` -- abort_bake ends the job on its
 #      next tick and get_modal_job_status says it was aborted.
-#   M. ``render_reports_what_it_deleted`` -- render_animation counts only the
-#      frame files that went, and names one it could not delete.
+#   M. ``render_reports_what_it_deleted`` -- after the first frame, a Debug
+#      Render's status counts only the earlier frame files that went, and
+#      names one it could not delete.
+#   P. ``render_writes_the_names_render_animation_does`` -- with File
+#      Extensions off, a Debug Render writes the names with no extension, as
+#      Blender's Render Animation does, and counts those as the existing
+#      frame files.
 #   N. ``failed_git_pull_start_is_an_error`` -- git_pull_local with no git to
 #      run answers an error.
 #   O. ``install_is_in_flight_at_once`` -- an install is reported running from
@@ -385,14 +390,53 @@ try:
         first, second = first + ".png", second + ".png"
     open(first, "wb").close()
     os.mkdir(second)  # a path that exists and cannot be removed as a file
+    third = second.replace("0002", "0003")
+    open(third, "wb").close()
+    if scene.camera is None:
+        viewer = bpy.data.objects.new("RigCamera", bpy.data.cameras.new("RigCamera"))
+        scene.collection.objects.link(viewer)
+        scene.camera = viewer
+    render.engine = "CYCLES"
+    scene.cycles.samples = 1
+    scene.cycles.device = "CPU"
+    render.resolution_x = render.resolution_y = 8
     rendered = tool("render_animation", {"overwrite": True})
+    debug_ui = __import__(pkg + ".ui.debug_ops", fromlist=["_render_anim_tick"])
+    debug_ui._render_anim_tick()
     tool("stop_render_animation")
+    debug_ui._render_anim_tick()
+    ended = tool("get_render_animation_status").get("last_run") or {}
+    plain = tempfile.mkdtemp(prefix="render-plain-")
+    kept_range = (scene.frame_start, scene.frame_end, render.use_file_extension)
+    scene.frame_end = scene.frame_start + 1
+    render.filepath = plain + "/frame_"
+    render.use_file_extension = False
+    names = sorted(os.path.basename(render.frame_path(frame=f))
+                   for f in range(scene.frame_start, scene.frame_end + 1))
+    open(os.path.join(plain, names[1]), "wb").close()
+    unasked = tool("render_animation", {})
+    asked = tool("render_animation", {"overwrite": True})
+    for _ in range(3):
+        debug_ui._render_anim_tick()
+    last = tool("get_render_animation_status").get("last_run") or {}
+    written = sorted(os.listdir(plain))
+    scene.frame_start, scene.frame_end, render.use_file_extension = kept_range
+    dh.record(
+        "P_render_writes_the_names_render_animation_does",
+        refused(unasked) and asked.get("existing_frame_files") == 1
+        and last.get("outcome") == "finished" and written == names
+        and not any(name.endswith(".png") for name in names),
+        {"unasked": unasked.get("message"), "asked": asked.get("message"),
+         "last": last, "written": written, "names": names},
+    )
     dh.record(
         "M_render_reports_what_it_deleted",
-        rendered.get("deleted_frame_files") == 1
-        and rendered.get("undeleted_frame_files") == [second]
-        and not os.path.exists(first),
-        {"rendered": rendered},
+        rendered.get("existing_frame_files") == 3
+        and ended.get("deleted_frame_files") == 1
+        and ended.get("undeleted_frame_files") == [second]
+        and os.path.getsize(first) > 0
+        and not os.path.exists(third),
+        {"rendered": rendered, "ended": ended},
     )
 
     # ----- N --------------------------------------------------------

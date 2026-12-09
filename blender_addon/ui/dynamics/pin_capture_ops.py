@@ -42,6 +42,7 @@ from ...core.utils import (
     redraw_all_areas,
 )
 from .utils import get_group_from_index, unregister_classes
+from . import job_scene
 from .job_outcomes import (
     PIN_CAPTURE,
     clear_outcome,
@@ -71,6 +72,8 @@ _capture_job: dict = {
     "total_frames_processed": 0,
     "total_frames": 0,
     "saved_frame": 1,
+    # session_uid of the scene the job started on (see job_scene).
+    "scene_uid": 0,
     "status": "",
     "error": "",
     # {obj_uuid: prior show_viewport} for ContactSolverCache modifiers
@@ -88,10 +91,21 @@ def _reset_job() -> None:
         "total_frames_processed": 0,
         "total_frames": 0,
         "saved_frame": 1,
+        "scene_uid": 0,
         "status": "",
         "error": "",
         "suspended_caches": {},
     })
+
+
+def interrupt_pin_capture_for_undo() -> None:
+    """An undo or redo rewinds the scene a running capture is reading (the
+    frame, and the rows it records), so the job ends and writes nothing."""
+    if _capture_job.get("active") and not _capture_job.get("aborted"):
+        _capture_job["aborted"] = True
+        _capture_job["error"] = iface_(
+            "The capture was stopped by an undo or redo; nothing was written."
+        )
 
 
 def is_pin_capture_running() -> bool:
@@ -153,6 +167,32 @@ def _effective_frame_range(scene, obj) -> tuple[int, int, str]:
 # ---------------------------------------------------------------------------
 
 
+def _torque_refusal(pin_item, vg_name: str, obj_name: str) -> str:
+    """Why a pin carrying these operations cannot hold a capture; empty if it can."""
+    if not any(op.op_type == "TORQUE" for op in pin_item.operations):
+        return ""
+    return iface_(
+        "Pin '{pin}' on '{object}': torque cannot be combined with "
+        "captured embedded animation"
+    ).format(pin=vg_name, object=obj_name)
+
+
+def _live_pin(scene, entry):
+    """The pin *entry* captures, as the scene holds it now; None once removed."""
+    from ...models.groups import (
+        decode_vertex_group_identifier,
+        get_active_group_by_uuid,
+    )
+
+    group = get_active_group_by_uuid(scene, entry["group_uuid"])
+    return None if group is None else next(
+        (item for item in group.pin_vertex_groups
+         if item.object_uuid == entry["obj_uuid"]
+         and decode_vertex_group_identifier(item.name)[1] == entry["vg_name"]),
+        None,
+    )
+
+
 def _build_entry(scene, group_index, pin_index, error_collector: list):
     """Validate a single pin and return a ready-to-capture entry."""
     from ...core.encoder.pin import _get_pin_indices
@@ -179,13 +219,9 @@ def _build_entry(scene, group_index, pin_index, error_collector: list):
     if not vg_name:
         error_collector.append(iface_("Pin capture: pin identifier is missing the vertex group"))
         return None
-    if any(op.op_type == "TORQUE" for op in pin_item.operations):
-        error_collector.append(
-            iface_(
-                "Pin '{pin}' on '{object}': torque cannot be combined with "
-                "captured embedded animation"
-            ).format(pin=vg_name, object=obj.name)
-        )
+    torque = _torque_refusal(pin_item, vg_name, obj.name)
+    if torque:
+        error_collector.append(torque)
         return None
     pin_indices = _get_pin_indices(obj, vg_name)
     if not pin_indices:
@@ -334,6 +370,7 @@ def _start_job(context, entries: list) -> tuple[bool, str]:
         "total_frames_processed": 0,
         "total_frames": total,
         "saved_frame": int(scene.frame_current),
+        "scene_uid": scene.session_uid,
         "status": iface_("Capturing pin..."),
         "error": "",
         "suspended_caches": suspended,
@@ -345,7 +382,34 @@ def _tick_job(context, *, budget_ms: int = 40) -> bool:
     """Capture frames until the per-tick budget expires."""
     deadline = time.perf_counter() + budget_ms / 1000.0
     entries = _capture_job["entries"]
+    # The scene change first: the pin check below reads the active scene.
+    reason = job_scene.changed(
+        _capture_job["scene_uid"],
+        iface_(
+            "The active scene changed while the pin capture ran, so it "
+            "was stopped; run it again on the scene it was started on"
+        ),
+    )
+    if reason:
+        _capture_job["error"] = reason
+        _capture_job["aborted"] = True
+        return False
+    # The panel stays live while the job runs, so what was refused at the
+    # start can be added since.
+    for entry in _capture_job["entries"]:
+        pin_item = _live_pin(context.scene, entry)
+        torque = "" if pin_item is None else _torque_refusal(
+            pin_item, entry["vg_name"], entry["obj_name"])
+        if torque:
+            _capture_job["error"] = torque
+            _capture_job["aborted"] = True
+            return False
     scene = context.scene
+    refusal = removed_pin_refusal(scene, entries)
+    if refusal:
+        _capture_job["error"] = refusal
+        _capture_job["aborted"] = True
+        return False
     while time.perf_counter() < deadline:
         if _capture_job["aborted"]:
             return False
@@ -380,13 +444,38 @@ def _tick_job(context, *, budget_ms: int = 40) -> bool:
     return _capture_job["entry_cursor"] < len(entries)
 
 
-def _finalize_job(context) -> tuple[int, int]:
-    """Write completed entries to PC2 and restore the saved frame."""
-    from ...core.uuid_registry import get_object_by_uuid
+def removed_pin_refusal(scene, entries: list) -> str:
+    """Why a running capture must stop because a pin it records is gone, or "".
+
+    The panel and the MCP tools stay live while a capture runs, so a pin can
+    be removed, its group deleted, switched off or turned into a STATIC
+    collider, which holds no pins. The job ends with this reason and writes
+    nothing, rather than finishing and reporting zero pins.
+    """
     from ...models.groups import (
         decode_vertex_group_identifier,
         get_active_group_by_uuid,
     )
+
+    for entry in entries:
+        group = get_active_group_by_uuid(scene, entry["group_uuid"])
+        found = group is not None and group.object_type != "STATIC" and any(
+            item.object_uuid == entry["obj_uuid"]
+            and decode_vertex_group_identifier(item.name)[1] == entry["vg_name"]
+            for item in group.pin_vertex_groups
+        )
+        if not found:
+            return iface_(
+                "Pin '{pin}' on '{object}' is gone or its group is no longer "
+                "an active non-STATIC group, so its capture was stopped and "
+                "nothing was written."
+            ).format(pin=entry["vg_name"], object=entry["obj_name"])
+    return ""
+
+
+def _finalize_job(context) -> tuple[int, int]:
+    """Write completed entries to PC2 and restore the saved frame."""
+    from ...core.uuid_registry import get_object_by_uuid
     from .pin_ops import _ensure_embedded_move_op
 
     pins_written = 0
@@ -400,13 +489,7 @@ def _finalize_job(context) -> tuple[int, int]:
         # Re-resolve the live pin item by identity, not by its row: the
         # panel stays live while the job runs, so a pin moved or removed in
         # the meantime leaves another pin in the row the job started from.
-        group = get_active_group_by_uuid(context.scene, entry["group_uuid"])
-        pin_item = None if group is None else next(
-            (item for item in group.pin_vertex_groups
-             if item.object_uuid == entry["obj_uuid"]
-             and decode_vertex_group_identifier(item.name)[1] == entry["vg_name"]),
-            None,
-        )
+        pin_item = _live_pin(context.scene, entry)
         if pin_item is None:
             continue
         write_pin_anim_pc2(obj, entry["vg_name"], entry["frames"])
@@ -419,8 +502,11 @@ def _finalize_job(context) -> tuple[int, int]:
 
 def _restore_frame(context) -> None:
     saved = _capture_job.get("saved_frame")
-    if saved is not None:
-        context.scene.frame_set(int(saved))
+    # The frame goes back on the scene the capture stepped, which is not the
+    # active one when the capture stopped for a scene change.
+    scene = job_scene.scene_with_uid(_capture_job.get("scene_uid"))
+    if saved is not None and scene is not None:
+        scene.frame_set(int(saved))
 
 
 def _cleanup_after_job(context) -> None:
@@ -498,8 +584,9 @@ class OBJECT_OT_CapturePinDeformation(Operator):
                 self.report(
                     {"WARNING"},
                     iface_(
-                        "Pin object has no deforming modifier stack "
-                        "(Armature, Lattice, Mesh Deform, Shape Keys, ...), "
+                        "Pin object has no deforming modifier "
+                        "(Armature, Lattice, Mesh Deform, ...; shape keys or "
+                        "drivers alone do not count), "
                         "and a Hair Curves object nothing that moves it "
                         "either; Capture Deformation has nothing to record"
                     ),
@@ -698,10 +785,8 @@ def pin_object_supports_capture(obj) -> bool:
     Cheap declarative check (matches the STATIC predicate's tier 1).
     The deeper depsgraph-sampling tiers in ``is_deforming_static_object``
     would force per-redraw frame_set calls, which is too expensive for
-    a panel poll. Users with driver-only motion can still trigger the
-    capture; the predicate exists only to grey-out the button when
-    nothing in the modifier stack will produce different positions
-    between frames.
+    a panel poll. The button, the operator and the MCP tool all gate on it,
+    so a mesh moved by shape keys or drivers alone cannot be captured.
 
     A Hair Curves object also qualifies when anything can move it as a
     whole (``utils._may_move``). Blender parents hair to the surface it is

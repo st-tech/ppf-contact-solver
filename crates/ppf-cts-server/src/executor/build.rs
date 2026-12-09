@@ -453,6 +453,16 @@ async fn run_build_pipeline(
 /// Spawn the worker process and translate its stdout protocol into
 /// engine events. Factored out of `run_build_pipeline` so unit tests
 /// can drive a mock worker without going through the GPU check.
+/// Kill the worker, for a build that ends without its exit: a worker left
+/// running beside a state that has moved on would write the project's files
+/// under the next build. Empty when it was told to stop, else why it was not.
+fn stop_worker_note(child: &mut Child) -> String {
+    match child.start_kill() {
+        Ok(()) => String::new(),
+        Err(k) => format!("; the worker could not be stopped: {k}"),
+    }
+}
+
 pub(super) async fn drive_build_worker(
     engine: &ServerEngine,
     cancel: CancelHandle,
@@ -534,7 +544,10 @@ pub(super) async fn drive_build_worker(
 
     let stdout = match child.stdout.take() {
         Some(s) => s,
-        None => return BuildOutcome::Failed("worker stdout not captured".into()),
+        None => {
+            let stopped = stop_worker_note(&mut child);
+            return BuildOutcome::Failed(format!("worker stdout not captured{stopped}"));
+        }
     };
     let stderr = child.stderr.take();
 
@@ -643,8 +656,9 @@ pub(super) async fn drive_build_worker(
                     "[BUILD] {name}: cancel observed; signaling worker pid={pid:?}",
                 );
                 if let Err(reason) = send_cancel_signal(&mut child).await {
+                    let stopped = stop_worker_note(&mut child);
                     return BuildOutcome::Failed(format!(
-                        "the cancel could not be delivered to the build worker: {reason}"
+                        "the cancel could not be delivered to the build worker: {reason}{stopped}"
                     ));
                 }
                 sigterm_sent = true;
@@ -656,10 +670,7 @@ pub(super) async fn drive_build_worker(
                 if let Err(e) = read {
                     // Markers the worker wrote are lost: its exit status
                     // alone cannot say the build is complete.
-                    let stopped = match child.start_kill() {
-                        Ok(()) => String::new(),
-                        Err(k) => format!("; the worker could not be stopped: {k}"),
-                    };
+                    let stopped = stop_worker_note(&mut child);
                     return BuildOutcome::Failed(format!(
                         "reading the build worker's output failed: {e}{stopped}"
                     ));
@@ -730,8 +741,9 @@ pub(super) async fn drive_build_worker(
                         Ok(Some(status)) => worker_exit = Some(status),
                         Ok(None) => {}
                         Err(e) => {
+                            let stopped = stop_worker_note(&mut child);
                             return BuildOutcome::Failed(format!(
-                                "could not poll the build worker's exit: {e}"
+                                "could not poll the build worker's exit: {e}{stopped}"
                             ));
                         }
                     }
@@ -1368,6 +1380,20 @@ async fn send_cancel_signal(child: &mut Child) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn a_build_that_ends_without_its_exit_stops_its_worker() {
+        let mut child = tokio::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        assert_eq!(stop_worker_note(&mut child), "");
+        let status = tokio::time::timeout(std::time::Duration::from_secs(5), child.wait())
+            .await
+            .expect("the worker was left running")
+            .unwrap();
+        assert!(!status.success());
+    }
+
     /// A Cancel must not wait for a slow step before the worker exists, on any
     /// host: the step here outlasts the whole test unless it is abandoned.
     #[tokio::test(flavor = "multi_thread", worker_threads = 1)]

@@ -33,6 +33,14 @@
 #      material keyframes, so the next group made in its slot is not animated;
 #      another group's keyframes stay; delete_all_groups takes theirs, and
 #      clear_solver takes the scene settings' keyframes too.
+#   J. ``deleted_and_renamed_members`` -- before the deferred cleanup has run
+#      (it acts only on the scene shown, so a change made from another scene
+#      waits for the next edit), a deleted member reads as "missing" next to
+#      the live ones, a renamed one reads by its present name, and
+#      remove_object_from_group takes the missing row out by its name, as the
+#      panel's Remove button does on its "(Missing)" row. The deleted object's
+#      pin and merge pair are removed by the names their listings report, as
+#      the panel's Remove buttons take out those rows.
 
 from __future__ import annotations
 
@@ -245,6 +253,76 @@ try:
               {"both": both, "after_delete": after_delete,
                "after_all": after_all, "before_clear": before_clear,
                "after_clear": after_clear})
+
+    # ----- J --------------------------------------------------------
+    # The driver holds the main thread, so the cleanup timer a depsgraph
+    # update schedules has not run when these calls are answered.
+    for name in ("Gone", "Stays", "Old"):
+        bpy.ops.mesh.primitive_grid_add(x_subdivisions=2, y_subdivisions=2)
+        bpy.context.object.name = name
+    member_group = call("create_group", {"type": "SHELL"})["group_uuid"]
+    call("add_objects_to_group",
+         {"group_uuid": member_group, "object_names": ["Gone", "Stays", "Old"]})
+    gone_object = bpy.data.objects["Gone"]
+    gone_object.vertex_groups.new(name="hold").add([0], 1.0, "ADD")
+    call("add_pin_vertex_group",
+         {"group_uuid": member_group, "vertex_group_identifier": "Gone::hold"})
+    call("add_merge_pair", {"object_a": "Gone", "object_b": "Stays"})
+    bpy.data.objects.remove(gone_object)
+    bpy.data.objects["Old"].name = "New"
+    listed = call("get_group", {"group_uuid": member_group}).get("group") or {}
+    rows = [(o.get("name"), o.get("missing"))
+            for o in (listed.get("assigned_objects") or [])]
+    detail = call("get_group_objects", {"group_uuid": member_group})
+    detail_rows = [(o.get("name"), o.get("missing"), o.get("vertex_count"))
+                   for o in (detail.get("objects") or [])]
+    info = call("get_scene_info")
+    info_group = [g for g in (info.get("groups") or [])
+                  if g.get("uuid") == member_group]
+    in_group = {o.get("name"): o.get("in_group") for o in (info.get("objects") or [])}
+    no_pin = call("remove_pin_vertex_group",
+                  {"group_uuid": member_group,
+                   "vertex_group_identifier": "Gone::other"})
+    no_pair = call("remove_merge_pair", {"object_a": "Gone", "object_b": "New"})
+    pin_gone = call("remove_pin_vertex_group",
+                    {"group_uuid": member_group,
+                     "vertex_group_identifier": "Gone::hold"})
+    pair_gone = call("remove_merge_pair",
+                     {"object_a": "Stays", "object_b": "Gone"})
+    dependents = (
+        call("list_pins", {"group_uuid": member_group}).get("pins"),
+        call("list_merge_pairs").get("pairs"),
+    )
+    not_there = call("remove_object_from_group",
+                     {"group_uuid": member_group, "object_name": "Never"})
+    gone = call("remove_object_from_group",
+                {"group_uuid": member_group, "object_name": "Gone"})
+    left = [o.get("name") for o in (call(
+        "get_group", {"group_uuid": member_group}
+    ).get("group") or {}).get("assigned_objects") or []]
+    mcp_check(result, "J_deleted_and_renamed_members",
+              rows == [("Gone", True), ("Stays", False), ("New", False)]
+              and detail.get("status") == "success"
+              and detail_rows == [("Gone", True, None), ("Stays", False, 9),
+                                  ("New", False, 9)]
+              and info_group
+              and info_group[0].get("object_names") == ["Gone", "Stays", "New"]
+              and info_group[0].get("missing_object_names") == ["Gone"]
+              and in_group.get("New") is True and in_group.get("Stays") is True
+              and not_there.get("status") == "error"
+              and "Never" in not_there.get("message", "")
+              and gone.get("status") == "success"
+              and left == ["Stays", "New"]
+              and no_pin.get("status") == "error"
+              and no_pair.get("status") == "error"
+              and pin_gone.get("status") == "success"
+              and pair_gone.get("status") == "success"
+              and dependents == ([], []),
+              {"rows": rows, "detail": detail_rows or detail,
+               "info": info_group, "in_group": in_group,
+               "not_there": not_there, "gone": gone, "left": left,
+               "no_pin": no_pin, "no_pair": no_pair, "pin_gone": pin_gone,
+               "pair_gone": pair_gone, "dependents": dependents})
 
     mcp_mod.stop_mcp_server()
 

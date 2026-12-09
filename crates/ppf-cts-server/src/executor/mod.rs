@@ -77,8 +77,7 @@ impl EffectExecutor for DefaultExecutor {
                     return;
                 }
                 let removed = ppf_cts_disk::remove_dir_all(std::path::Path::new(&root));
-                engine.delete_done(&root);
-                match removed {
+                match &removed {
                     Ok(()) => log::info!(target: "ppf::executor", "Deleted project data at {root}"),
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                         log::debug!(target: "ppf::executor", "Project dir already absent: {root}");
@@ -86,7 +85,10 @@ impl EffectExecutor for DefaultExecutor {
                     Err(e) => {
                         // What remains is read back by the next selection, so
                         // the answer says so. The delete emptied the state's
-                        // root, which is the state this is about.
+                        // root, which is the state this is about. Told before
+                        // the project is open to requests again: a selection
+                        // landing first would move the root, and the error
+                        // would be dropped as another project's.
                         dispatch_re_entrant_on_root(
                             engine,
                             Event::ErrorOccurred {
@@ -100,6 +102,7 @@ impl EffectExecutor for DefaultExecutor {
                         .await;
                     }
                 }
+                engine.delete_done(&root);
             }
             Effect::DoCancelBuild => {
                 engine.cancel_active_build();

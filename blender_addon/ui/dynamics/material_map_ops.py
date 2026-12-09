@@ -10,6 +10,7 @@ from bpy.props import IntProperty  # pyright: ignore
 from bpy.types import Operator  # pyright: ignore
 from bpy.app.translations import pgettext_iface as iface_  # pyright: ignore
 
+from ...core.availability import refuse_when_unavailable
 from ...models.collection_utils import (
     safe_update_index,
     sort_keyframes_by_frame,
@@ -99,6 +100,7 @@ def _selected_map(context, slot: int):
     return group.material_maps[i]
 
 
+@refuse_when_unavailable
 class OBJECT_OT_AddMaterialMapSample(Operator):
     """Add a later weight source to the selected material map"""
 
@@ -107,6 +109,14 @@ class OBJECT_OT_AddMaterialMapSample(Operator):
     bl_options = {"REGISTER", "UNDO"}
 
     slot: IntProperty(default=0, options={"HIDDEN"})  # pyright: ignore
+
+    @classmethod
+    def poll(cls, context):
+        # Reads the timeline's current frame, which a bake, a capture or
+        # Render Animation is stepping.
+        from .static_deform_ops import poll_timeline_idle
+
+        return poll_timeline_idle(cls)
 
     def execute(self, context):
         entry = _selected_map(context, self.slot)

@@ -35,6 +35,11 @@ NEEDS_BLENDER = True
 # in-process MCP server.
 PLATFORMS = ("linux", "win32")
 
+# Its driver hands the main thread back to Blender's event loop (DEFERRED), so
+# it is left out where Blender runs without one (PPF_BLENDER_HEADLESS=1, the
+# Windows CI leg).
+NEEDS_EVENT_LOOP = True
+
 
 _DRIVER_BODY = r"""
 import os
@@ -160,6 +165,17 @@ try:
                   and outcome.get("level") == "ERROR"
                   and "Canceled by Blender" in outcome.get("message", ""),
                   {"replies": replies, "status": status})
+
+        thread, box = send("run_python_script", {"code": load}, 40)
+        waited = 0.0
+        while thread.is_alive() and waited < 30.0:
+            waited += 0.2
+            yield 0.2
+        reply = payload(box)
+        status = yield from settled()
+        mcp_check(result, "E_a_load_drops_the_outcomes_of_the_file_left",
+                  reply.get("status") == "success" and status["last_outcomes"] == {},
+                  {"reply": reply, "status": status})
 
         # Last: it takes the add-on down and up, as the reload button does.
         import importlib

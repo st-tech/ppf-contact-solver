@@ -139,5 +139,6 @@ These were closed without review. The code has since changed in the places they 
 - [blendertree9](https://github.com/blendertree9) ([#9](https://github.com/st-tech/ppf-contact-solver/issues/9)): Documented where an old GPU stops working.
 - [cgmatter](https://github.com/cgmatter) ([#39](https://github.com/st-tech/ppf-contact-solver/issues/39)): Showed that pins following modifiers needed to be explained better.
 - [TheWanderer45](https://github.com/TheWanderer45) ([D119](https://github.com/st-tech/ppf-contact-solver/discussions/119) [D121](https://github.com/st-tech/ppf-contact-solver/discussions/121)): Asked how to use a rented GPU from Blender.
+- [thomasboni](https://github.com/thomasboni) ([#173](https://github.com/st-tech/ppf-contact-solver/issues/173)): Proposed locking the GitHub workflow actions to exact commits, and sent a reference implementation. Earlier, security patch support was reported by email.
 
 And thank you to everyone whose request is still open, among them mesh tearing ([#58](https://github.com/st-tech/ppf-contact-solver/issues/58)), keyframeable pin activation ([#95](https://github.com/st-tech/ppf-contact-solver/issues/95)), squish limits ([#101](https://github.com/st-tech/ppf-contact-solver/issues/101)) and mixed object types in one mesh ([#118](https://github.com/st-tech/ppf-contact-solver/issues/118)).

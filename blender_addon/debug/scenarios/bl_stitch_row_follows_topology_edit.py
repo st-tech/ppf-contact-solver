@@ -39,7 +39,7 @@ try:
     groups_mod = __import__(pkg + ".models.groups", fromlist=["get_addon_data"])
     api_mod = __import__(pkg + ".ops.api", fromlist=["solver"])
     panels_mod = __import__(pkg + ".ui.dynamics.panels",
-                            fromlist=["_group_has_stitch"])
+                            fromlist=["group_has_stitch"])
 
     if bpy.context.mode != "OBJECT":
         bpy.ops.object.mode_set(mode="OBJECT")
@@ -71,7 +71,7 @@ try:
         return (len(me.vertices), len(me.edges), len(me.polygons), len(me.loops))
 
     bpy.context.view_layer.update()
-    before = (bool(panels_mod._group_has_stitch(group)), loose_on_disk(), counts())
+    before = (bool(panels_mod.group_has_stitch(group)), loose_on_disk(), counts())
 
     # Fill the hole and delete a corner face, keeping every count.
     bpy.context.view_layer.objects.active = grid
@@ -87,7 +87,7 @@ try:
     bmesh.update_edit_mesh(grid.data)
     bpy.ops.object.mode_set(mode="OBJECT")
     bpy.context.view_layer.update()
-    after = (bool(panels_mod._group_has_stitch(group)), loose_on_disk(), counts())
+    after = (bool(panels_mod.group_has_stitch(group)), loose_on_disk(), counts())
 
     result["checks"]["A_stitch_row_follows_count_preserving_edit"] = {
         "ok": before[:2] == (False, False) and after[:2] == (True, True)

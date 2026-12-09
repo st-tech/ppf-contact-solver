@@ -30,6 +30,22 @@
 #   D. ``remote_status_reports_the_connection`` -- get_remote_status, connected
 #      and built, reports the session folder under the connection's root, no
 #      crash kind, and no violations for a scene that built.
+#   E. ``refused_upload_deletes_nothing`` -- with a scene that does not encode
+#      (a deforming collider with no capture), with a project name the server
+#      cannot hold, and while a Transfer or Run is encoding the scene (when
+#      build_remote_scene is refused too), debug_transfer_without_build is
+#      refused and the server keeps the built scene.
+#   F. ``upload_without_build_records_the_scene`` -- after the sheet is moved,
+#      Transfer without Build deletes the server's data and uploads the new
+#      scene, and the scene records the world matrix it sent, which a fetch
+#      places frames by. The operator is driven by hand, since its modal,
+#      which uploads once the delete has answered, does not run while the
+#      driver holds the main thread.
+#   G. ``aborted_upload_is_not_reported_as_done`` -- a Transfer without Build
+#      stopped by abort_operation ends with an error, not "Transfer completed".
+#   H. ``a_later_connection_receives_nothing`` -- when the connection goes
+#      while Transfer without Build waits for its delete, the operator ends,
+#      and the next connection's server gets no upload from it.
 
 from __future__ import annotations
 
@@ -132,6 +148,146 @@ try:
               {"session_folder": folder, "crash_kind": status.get("crash_kind"),
                "violations": status.get("violations"),
                "remote_root": dh.com.normalized_remote_root()})
+
+    # ----- E. a refused upload leaves the server's data ------------------------
+    state = dh.groups.get_addon_data(bpy.context.scene).state
+
+    def kept():
+        wait(lambda: False, 3.0)
+        return (dh.facade.engine.state.solver.name,
+                dh.com.info.response.get("data"))
+
+    encoding = __import__(pkg + ".core.encode_progress", fromlist=["begin"])
+    encoding.begin(2, "Encoding scene geometry...")
+    try:
+        during = [tool("debug_transfer_without_build"), tool("build_remote_scene")]
+    finally:
+        encoding.end()
+    after_during = kept()
+    mesh = bpy.data.meshes.new("Wall")
+    mesh.from_pydata([(0, 0, -3), (1, 0, -3), (0, 1, -3)], [], [(0, 1, 2)])
+    wall = bpy.data.objects.new("Wall", mesh)
+    bpy.context.collection.objects.link(wall)
+    walls = dh.api.solver.create_group("Walls", "STATIC")
+    walls.add(wall.name)
+    wall.shape_key_add(name="Basis")
+    key = wall.shape_key_add(name="Moved")
+    key.data[0].co.z = -2.0
+    key.value = 0.0
+    key.keyframe_insert("value", frame=1)
+    key.value = 1.0
+    key.keyframe_insert("value", frame=4)
+    unencoded = tool("debug_transfer_without_build")
+    after_unencoded = kept()
+    wall.shape_key_clear()
+    state.project_name = "bad name"
+    misnamed = tool("debug_transfer_without_build")
+    after_misnamed = kept()
+    state.project_name = PROJECT
+    dh.record("E_refused_upload_deletes_nothing",
+              all(a.get("status") == "error" for a in during)
+              and after_during == ("READY", "READY")
+              and unencoded.get("status") == "error" and misnamed.get("status") == "error"
+              and after_unencoded == ("READY", "READY")
+              and after_misnamed == ("READY", "READY"),
+              {"during": during, "after_during": after_during,
+               "unencoded": unencoded, "after_unencoded": after_unencoded,
+               "misnamed": misnamed, "after_misnamed": after_misnamed})
+
+    # ----- F. an upload without a build records what it sent ------------------
+    before = dict(state.get_transfer_world())
+    plane.location.x += 1.0
+    bpy.context.view_layer.update()
+    debug_ui = __import__(pkg + ".ui.debug_ops",
+                          fromlist=["DEBUG_OT_TransferWithoutBuild"])
+    operator = debug_ui.DEBUG_OT_TransferWithoutBuild
+
+    class _WindowManager:
+        def event_timer_add(self, *a, **kw):
+            return object()
+
+        def event_timer_remove(self, timer):
+            pass
+
+        def modal_handler_add(self, op):
+            pass
+
+    class _Context:
+        window_manager = _WindowManager()
+
+        def __getattr__(self, name):
+            return getattr(bpy.context, name)
+
+    class _Timer:
+        type = "TIMER"
+
+    class _Operator:
+        reports = []
+
+        def __getattr__(self, name):
+            for klass in operator.__mro__:
+                if name in klass.__dict__:
+                    attr = klass.__dict__[name]
+                    return (attr.__get__(self, type(self))
+                            if hasattr(attr, "__get__") else attr)
+            raise AttributeError(name)
+
+        def report(self, kind, message):
+            self.reports.append((sorted(kind), message))
+
+    press = _Operator()
+    answers = [press.execute(_Context())]
+
+    def step():
+        if answers[-1] in ({"RUNNING_MODAL"}, {"PASS_THROUGH"}):
+            answers.append(press.modal(_Context(), _Timer()))
+        return answers[-1] in ({"FINISHED"}, {"CANCELLED"})
+
+    ended = wait(step, 60.0)
+    landed = ended and wait(lambda: not dh.com.busy()
+                            and dh.facade.engine.state.solver.name == "NO_BUILD", 60.0)
+    record = state.get_transfer_world()
+    shifted = [uuid for uuid, matrix in record.items()
+               if uuid in before and matrix != before[uuid]]
+    dh.record("F_upload_without_build_records_the_scene",
+              answers[-1] == {"FINISHED"} and landed and bool(shifted),
+              {"answer": sorted(answers[-1]), "reports": press.reports,
+               "landed": landed, "before": before, "after": record})
+
+    # ----- G. an upload aborted ----------------------------------------------
+    press = _Operator()
+    press.reports = []
+    answers = [press.execute(_Context())]
+    aborted = tool("abort_operation")
+    ended = wait(step, 60.0)
+    dh.record("G_aborted_upload_is_not_reported_as_done",
+              aborted.get("status") == "success" and ended
+              and press.reports[-1][0] == ["ERROR"],
+              {"aborted": aborted, "answer": sorted(answers[-1]),
+               "reports": press.reports})
+
+    # ----- H. the connection goes during the delete ----------------------------
+    wait(lambda: not dh.com.busy(), 60.0)
+    tool("build_remote_scene")
+    built_again = wait(lambda: not dh.com.busy()
+                       and dh.facade.engine.state.solver.name == "READY", 120.0)
+    press = _Operator()
+    press.reports = []
+    answers = [press.execute(_Context())]
+    deleting = getattr(press, "_mode", None)
+    deleted = wait(lambda: dh.com.info.response.get("data") == "NO_DATA", 30.0)
+    tool("disconnect")
+    wait(lambda: not dh.com.is_connected(), 30.0)
+    dh.connect(local_path=LOCAL_PATH, server_port=SERVER_PORT, project_name=PROJECT)
+    ended = wait(step, 30.0)
+    wait(lambda: False, 5.0)
+    dh.record("H_a_later_connection_receives_nothing",
+              built_again and deleting == "delete" and deleted and ended
+              and answers[-1] == {"CANCELLED"}
+              and dh.com.info.response.get("data") == "NO_DATA",
+              {"mode": deleting, "answer": sorted(answers[-1]),
+               "reports": press.reports,
+               "data": dh.com.info.response.get("data")})
 
 except Exception as exc:
     result["errors"].append("%s: %s" % (type(exc).__name__, exc))

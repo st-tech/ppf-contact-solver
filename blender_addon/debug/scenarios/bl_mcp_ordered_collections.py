@@ -742,6 +742,8 @@ try:
     )
 
     # ================= collision windows ==========================
+    must("set_use_collision_windows",
+         {"group_uuid": sheet_args({})["group_uuid"], "enable": True})
     for start, end in ((10, 20), (30, 40), (50, 60)):
         must(
             "add_collision_window",

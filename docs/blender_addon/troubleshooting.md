@@ -1160,9 +1160,11 @@ applied first.
 
 The files go to the paths Blender's own animation render would use, one file
 per frame, from the scene's output settings. If files that match those paths
-already exist, a dialog states how many, and they are deleted before the
-render starts: cancel the dialog if they matter. When the run ends or is
-stopped, the current frame and the output path return to what they were.
+already exist, a dialog states how many, and they are deleted once the first
+frame has rendered: cancel the dialog if they matter. A run that renders no
+frame, such as one in a scene with no camera, leaves them all. When the run
+ends or is stopped, the current frame and the output path return to what they
+were. Making another scene active during a run ends it.
 
 ### GitHub Repo on Remote and Local
 

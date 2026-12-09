@@ -9,7 +9,7 @@ to UUID up front so later lookups are rename-safe).
 
 import math
 
-from typing import Optional
+from typing import Literal, Optional
 
 import bpy  # pyright: ignore
 
@@ -147,6 +147,7 @@ def _check_center_vertices(vertex_group_identifier: str, **indices) -> None:
 
 from ._helpers import check_vec3_validation as _check_vec3
 from ._helpers import refuse_cancelled as _refuse_cancelled
+from ._helpers import holds, refuse_unshown as _refuse_unshown
 
 
 # ---------------------------------------------------------------------------
@@ -260,6 +261,12 @@ def set_pin_settings(
     pin, obj_uuid, vg_name = _resolve_pin(group, vertex_group_identifier)
     _refuse_static_pin(group)
 
+    # list_pins reports every field of a pin whatever the group's type, so a
+    # client that writes the report back names the ones this pin cannot use.
+    # A value the pin holds already is not a change.
+    if fix_weight_threshold is not None and holds(
+            pin, "fix_weight_threshold", fix_weight_threshold):
+        fix_weight_threshold = None
     if fix_weight_threshold is not None:
         if group.object_type != "SOLID":
             raise MCPError(
@@ -273,21 +280,25 @@ def set_pin_settings(
                 "fix_weight_threshold must be between 0.0 and 1.0, got "
                 f"{fix_weight_threshold!r}"
             )
-    if track_rest_pose_deformation:
+    if track_rest_pose_deformation and not pin.track_rest_pose_deformation:
         _check_rest_pose_tracking(group, pin, vertex_group_identifier)
     # Turning pull off is taken, to tidy what a group carried before it became
     # rigid.
-    if use_pull or pull_strength is not None:
+    if use_pull or (
+        pull_strength is not None and not holds(pin, "pull_strength", pull_strength)
+    ):
         _refuse_rigid_pin(group, "pull force")
 
     releases = pin.use_pin_duration if use_pin_duration is None else use_pin_duration
     pulls = pin.use_pull if use_pull is None else use_pull
-    if pin_duration is not None and not releases:
+    if pin_duration is not None and not releases and not holds(
+            pin, "pin_duration", pin_duration):
         raise MCPError(
             "pin_duration is greyed out while use_pin_duration is off; pass "
             "use_pin_duration true, which the same call may. Nothing was written."
         )
-    if pull_strength is not None and not pulls:
+    if pull_strength is not None and not pulls and not holds(
+            pin, "pull_strength", pull_strength):
         raise MCPError(
             "pull_strength is greyed out while use_pull is off; pass use_pull "
             "true, which the same call may. Nothing was written."
@@ -461,6 +472,50 @@ def _checked_op_fields(op, allowed: set, kwargs: dict, type_label: str) -> dict:
     return checked
 
 
+# The field each center mode of a spin or a scale reads, by suffix.
+_CENTER_FIELD_MODES = {
+    "center": "ABSOLUTE",
+    "center_direction": "MAX_TOWARDS",
+    "center_vertex": "VERTEX",
+}
+
+
+def _center_mode_given(prefix: str, center, direction, vertex):
+    """The mode the one center argument given calls for, or None for none."""
+    given = [
+        (suffix, mode)
+        for (suffix, mode), value in zip(
+            _CENTER_FIELD_MODES.items(), (center, direction, vertex))
+        if value is not None
+    ]
+    if len(given) > 1:
+        names = ", ".join(f"{prefix}_{suffix}" for suffix, _ in given)
+        raise ValidationError(
+            f"{names}: each belongs to a different {prefix}_center_mode, so "
+            "give one of them. Nothing was written."
+        )
+    return given[0][1] if given else None
+
+
+def _check_center_fields(prefix: str, mode: str, fields: dict, held=None) -> None:
+    """Refuse a center value the operation's center mode does not read.
+
+    *held* is the operation being edited: a center it already holds is not a
+    change, which is what list_pin_operations reports for the centers its
+    mode does not read.
+    """
+    for suffix, wanted in _CENTER_FIELD_MODES.items():
+        name = f"{prefix}_{suffix}"
+        if held is not None and fields.get(name) is not None and holds(
+                held, name, fields[name]):
+            continue
+        if fields.get(name) is not None and mode != wanted:
+            _refuse_unshown(
+                [name], f"while {prefix}_center_mode is {wanted}",
+                f"pass {prefix}_center_mode {wanted}, which the same call may",
+            )
+
+
 def _apply_pin_op_fields(op, op_type: str, kwargs: dict):
     """Write op-type-specific fields from kwargs onto the operation.
 
@@ -507,7 +562,7 @@ def _apply_pin_op_fields(op, op_type: str, kwargs: dict):
 def add_pin_operation(
     group_uuid: str,
     vertex_group_identifier: str,
-    op_type: str,
+    op_type: Literal["MOVE_BY", "SPIN", "SCALE", "TORQUE"],
     frame_start: Optional[int] = None,
     frame_end: Optional[int] = None,
     transition: Optional[str] = None,
@@ -528,12 +583,23 @@ def add_pin_operation(
     torque_magnitude: Optional[float] = None,
     torque_flip: Optional[bool] = None,
 ):
-    """Append an operation to a pin's operation list.
+    """Add an operation at the top of a pin's operation list.
+
+    The new operation becomes operation 0, as the panel's Add button places
+    it, and the ones before it move down one place; the reply's
+    operation_index says so. list_pin_operations reports the list in that
+    order.
 
     TORQUE cannot coexist with other op types on the same pin.
 
     A pin of a PDRD group takes MOVE_BY and SPIN only, with a CENTROID or
     VERTEX spin center, as its Pins & Motion section offers.
+
+    A center is read by one center mode: spin_center by ABSOLUTE,
+    spin_center_vertex by VERTEX, spin_center_direction by MAX_TOWARDS, and
+    the scale_ fields likewise. With no mode given, the one center argument
+    selects it (the default is CENTROID); two arguments of different modes,
+    or one the given mode does not read, are refused.
 
     Args:
         group_uuid: UUID of group
@@ -585,6 +651,29 @@ def add_pin_operation(
         raise MCPError("Torque cannot be mixed with Move/Spin/Scale ops")
     if op_type != "TORQUE" and "TORQUE" in existing_types:
         raise MCPError("Cannot add Move/Spin/Scale to a pin that has Torque")
+
+    # A center given without its mode picks the mode that reads it, as
+    # Pin.spin and Pin.scale do.
+    if op_type == "SPIN" and spin_center_mode is None:
+        spin_center_mode = _center_mode_given(
+            "spin", spin_center, spin_center_direction, spin_center_vertex)
+    if op_type == "SCALE" and scale_center_mode is None:
+        scale_center_mode = _center_mode_given(
+            "scale", scale_center, scale_center_direction, scale_center_vertex)
+    if op_type in ("SPIN", "SCALE"):
+        _check_center_fields(
+            op_type.lower(),
+            (spin_center_mode if op_type == "SPIN" else scale_center_mode)
+            or "CENTROID",
+            {
+                "spin_center": spin_center,
+                "spin_center_direction": spin_center_direction,
+                "spin_center_vertex": spin_center_vertex,
+                "scale_center": scale_center,
+                "scale_center_direction": scale_center_direction,
+                "scale_center_vertex": scale_center_vertex,
+            },
+        )
 
     op = pin.operations.add()
     op.op_type = op_type
@@ -736,6 +825,10 @@ def set_pin_operation(
     as are an ABSOLUTE or MAX_TOWARDS spin center and its position and
     direction.
 
+    A center position, vertex or direction is refused unless the entry's
+    resulting center mode reads it, so pass the mode in the same call to
+    switch.
+
     Args:
         group_uuid: UUID of group
         vertex_group_identifier: Pin id in 'object::vertex_group' form
@@ -805,13 +898,30 @@ def set_pin_operation(
             f"{op.op_type}, or use remove_pin_operation to drop the entry."
         )
     _refuse_static_pin(group)
+    # list_pin_operations reports every center of a spin whatever its mode, so
+    # a client that writes the report back names the ones a rigid body's panel
+    # does not draw. A center the operation holds already is not a change.
     _check_rigid_pin_op(
-        group, op.op_type, spin_center_mode, spin_center, spin_center_direction)
+        group, op.op_type, spin_center_mode,
+        None if spin_center is not None and op.op_type == "SPIN"
+        and holds(op, "spin_center", spin_center) else spin_center,
+        None if spin_center_direction is not None and op.op_type == "SPIN"
+        and holds(op, "spin_center_direction", spin_center_direction)
+        else spin_center_direction)
     _check_center_vertices(
         vertex_group_identifier,
         spin_center_vertex=spin_center_vertex,
         scale_center_vertex=scale_center_vertex,
     )
+    if op.op_type in ("SPIN", "SCALE"):
+        prefix = op.op_type.lower()
+        mode = updates[f"{prefix}_center_mode"]
+        _check_center_fields(
+            prefix,
+            getattr(op, f"{prefix}_center_mode") if mode is None else mode,
+            updates,
+            held=op,
+        )
     _apply_pin_op_fields(op, op.op_type, updates)
 
     from ...models.groups import invalidate_overlays
@@ -1007,6 +1117,9 @@ def add_pin_keyframe(group_uuid: str, vertex_group_identifier: str):
     deformation is refused too: the capture wins at encode time, so keys
     written on top of it would never be read. A pin of a PDRD group is refused,
     since its panel offers no Make Keyframe.
+
+    Refused, as the button is greyed, while a deformation capture or a bake is
+    running: those step the current frame themselves.
 
     Args:
         group_uuid: UUID of the group containing the pin
@@ -1223,6 +1336,10 @@ def add_static_op(
     scale_factor: Optional[float] = None,
 ):
     """Add a move/spin/scale op to a static-moving object.
+
+    The new op is placed first in the object's list, as the panel's Add
+    button places it, and the ones before it move down one place.
+    list_static_ops reports the list in that order.
 
     Only valid on groups of type STATIC.
 
@@ -1537,7 +1654,13 @@ def set_pdrd_hinge(
         raise ValidationError("set_pdrd_hinge requires a PDRD group")
     if pca_axis is not None and pca_axis not in (0, 1, 2):
         raise ValidationError("pca_axis must be 0, 1 or 2")
-    if pca_axis is not None and not enable:
+    # get_group_objects reports the axle of a released body too, so a client
+    # that writes the report back names it; the axle it holds is not a change.
+    if (
+        pca_axis is not None
+        and not enable
+        and str(pca_axis) != assigned.pdrd_hinge_axis
+    ):
         raise ValidationError(
             "pca_axis is greyed out on a released body; pass it with enable "
             "true, or leave it out to keep the axle. Nothing was written."
@@ -1639,6 +1762,10 @@ def set_object_locks(
     zero axis is refused. Both are decided on the state the call results in,
     so an axis and its mode can be set together in one call.
 
+    While a lock is off the panel draws none of its settings, so
+    lock_translation_all, lock_translation_axis and the rotation fields are
+    refused unless the call leaves their lock enabled.
+
     Args:
         group_uuid: UUID of the group containing the object
         object_name: Name of the assigned object in the group
@@ -1691,12 +1818,30 @@ def set_object_locks(
         value = updates.get(field)
         return getattr(assigned, field) if value is None else value
 
+    def _asked(field):
+        """Whether the call asks for a change to *field*: the report lists a
+        field the panel greys out beside the rest, and a client that writes
+        it back names it with the value it already holds."""
+        value = updates.get(field)
+        return value is not None and not holds(assigned, field, value)
+
+    for _label, enable_field, all_field, axis_field in _LOCK_TRIPLES:
+        behind = [all_field, axis_field]
+        if enable_field == "lock_rotation_enable":
+            behind.append("lock_rotation_prohibit_axis")
+        if not _resulting(enable_field):
+            _refuse_unshown(
+                [f for f in behind if _asked(f)],
+                f"while {enable_field} is on",
+                f"pass {enable_field} true, which the same call may",
+            )
+
     for all_field, greyed in (
         ("lock_translation_all", ("lock_translation_axis",)),
         ("lock_rotation_all",
          ("lock_rotation_axis", "lock_rotation_prohibit_axis")),
     ):
-        written = [f for f in greyed if updates.get(f) is not None]
+        written = [f for f in greyed if _asked(f)]
         if written and _resulting(all_field):
             raise MCPError(
                 f"{', '.join(written)} is greyed out while {all_field} is on; "
@@ -1992,7 +2137,7 @@ _REST_SHAPE_SOURCES = ("INITIAL", "SHAPE_KEY_MIX")
 def set_rest_shape_source(
     group_uuid: str,
     object_name: str,
-    source: str,
+    source: Literal[_REST_SHAPE_SOURCES],
 ):
     """Choose where one assigned object's elastic rest shape comes from.
 
@@ -2077,6 +2222,16 @@ def _require_motion_group(group, what: str) -> None:
             f"A STATIC group takes no {what}: the solver never receives one "
             "for a collider. Move a collider with add_static_op or its own "
             "animation."
+        )
+
+
+def _require_collision_windows_on(group) -> None:
+    """The window list is drawn only while the group's switch is on, and the
+    encoder sends no window while it is off."""
+    if not group.use_collision_windows:
+        _refuse_unshown(
+            ["collision window"], "while use_collision_windows is on",
+            "turn it on with set_use_collision_windows first",
         )
 
 
@@ -2189,6 +2344,10 @@ def add_velocity_keyframe(
 ):
     """Add a velocity keyframe at the given frame for an assigned object.
 
+    angular_axis_custom is refused unless angular_axis is CUSTOM, since
+    the panel draws it only then. angular_speed is refused beside
+    enable_angular false.
+
     Args:
         group_uuid: UUID of group
         object_name: Name of the assigned object
@@ -2216,6 +2375,16 @@ def add_velocity_keyframe(
     direction = _check_vec3("direction", direction)
     speed = _check_velocity_speed(speed)
     angular_axis = _resolve_angular_axis(angular_axis)
+    if angular_axis_custom is not None and angular_axis != "CUSTOM":
+        _refuse_unshown(
+            ["angular_axis_custom"], "while angular_axis is CUSTOM",
+            "pass angular_axis CUSTOM",
+        )
+    if enable_angular is False and float(angular_speed) != 0.0:
+        _refuse_unshown(
+            ["angular_speed"], "while enable_angular is on",
+            "pass enable_angular true, or leave it out",
+        )
     if angular_axis_custom is None:
         angular_axis_custom = [0.0, 0.0, 1.0]
     angular_axis_custom = _check_vec3("angular_axis_custom", angular_axis_custom)
@@ -2302,6 +2471,12 @@ def set_velocity_keyframe(
     keyframe on the same object already occupies is refused, since a frame
     carries at most one velocity keyframe.
 
+    A value the panel greys out or hides is refused, judged on the state
+    the call results in, so its switch can go in the same call:
+    direction and speed while enable_translational is off, the angular
+    fields while enable_angular is off, and angular_axis_custom unless
+    angular_axis is CUSTOM.
+
     Args:
         group_uuid: UUID of group
         object_name: Name of the assigned object
@@ -2365,6 +2540,31 @@ def set_velocity_keyframe(
         )
 
     keyframe = keyframes[index]
+
+    def resulting(field):
+        return updates[field] if field in updates else getattr(keyframe, field)
+
+    for switch, behind in (
+        ("enable_translational", ("direction", "speed")),
+        ("enable_angular",
+         ("angular_axis", "angular_speed", "angular_axis_custom")),
+    ):
+        if not resulting(switch):
+            _refuse_unshown(
+                [name for name in behind
+                 if name in updates and not holds(keyframe, name, updates[name])],
+                f"while {switch} is on",
+                f"pass {switch} true, which the same call may",
+            )
+    if (
+        "angular_axis_custom" in updates
+        and not holds(keyframe, "angular_axis_custom", updates["angular_axis_custom"])
+        and resulting("angular_axis") != "CUSTOM"
+    ):
+        _refuse_unshown(
+            ["angular_axis_custom"], "while angular_axis is CUSTOM",
+            "pass angular_axis CUSTOM, which the same call may",
+        )
     for field, value in updates.items():
         setattr(keyframe, field, value)
     # A collection item reference addresses a SLOT, not the entry that was in
@@ -2483,6 +2683,9 @@ def add_collision_window(
 ):
     """Add a collision-active window on an assigned object.
 
+    A window is added or edited only while the group's collision windows
+    are on (set_use_collision_windows), as the panel offers them.
+
     Args:
         group_uuid: UUID of group
         object_name: Name of the assigned object
@@ -2500,6 +2703,7 @@ def add_collision_window(
         )
     group, assigned, obj_uuid = _resolve_listed(group_uuid, object_name)
     _require_motion_group(group, "collision window")
+    _require_collision_windows_on(group)
     if len(assigned.collision_windows) >= MAX_COLLISION_WINDOWS:
         raise MCPError(
             f"Maximum {MAX_COLLISION_WINDOWS} collision windows per object"
@@ -2562,6 +2766,9 @@ def set_collision_window(
     Editing in place also keeps the window at its index, which is how
     list_collision_windows and remove_collision_window address it.
 
+    A window is added or edited only while the group's collision windows
+    are on (set_use_collision_windows), as the panel offers them.
+
     Args:
         group_uuid: UUID of group
         object_name: Name of the assigned object
@@ -2571,6 +2778,7 @@ def set_collision_window(
     """
     group, assigned, obj_uuid = _resolve_listed(group_uuid, object_name)
     _require_motion_group(group, "collision window")
+    _require_collision_windows_on(group)
     windows = assigned.collision_windows
     if index < 0 or index >= len(windows):
         raise ValidationError(
@@ -2841,10 +3049,12 @@ def _resolve_pin_index(group, pin_item) -> int:
 def capture_pin_deformation(group_uuid: str, vertex_group_identifier: str):
     """Record the per-frame shape of a deformable pin onto the cloth mesh.
 
-    Use this for pins whose vertices ride along with an Armature, Lattice,
-    Mesh Deform cage, animated Shape Keys, or a driver. The recording
-    runs as a modal operator and continues after this call returns; poll
-    ``get_pin_deformation_status`` until ``frame_count`` is non-zero.
+    Use this for pins whose vertices ride along with a deforming modifier
+    enabled on the mesh, such as an Armature, a Lattice, a Mesh Deform cage,
+    a Hook or a position-writing Geometry Nodes setup. A mesh moved by shape
+    keys or drivers alone is refused, as the panel's button is greyed. The
+    recording runs as a modal operator and continues after this call returns;
+    poll ``get_pin_deformation_status`` until ``frame_count`` is non-zero.
 
     It applies to a Hair Curves pin as well, and there it also records
     motion of the whole object: hair is parented to the surface it is
@@ -2885,11 +3095,12 @@ def capture_pin_deformation(group_uuid: str, vertex_group_identifier: str):
     from ...ui.dynamics.pin_capture_ops import pin_object_supports_capture
     if not pin_object_supports_capture(obj):
         raise MCPError(
-            f"Object '{obj.name}' has no deforming modifier stack. "
-            "Capture Deformation applies to pins whose vertices move "
-            "(Armature, Lattice, Mesh Deform, Shape Keys, or drivers), and "
-            "to a Hair Curves pin whose object anything moves (its parent, "
-            "its own keyframes, a constraint or a driver)."
+            f"Object '{obj.name}' has no deforming modifier. Capture "
+            "Deformation applies to a mesh pin whose object carries an "
+            "enabled one (Armature, Lattice, Mesh Deform, Hook, ...; shape "
+            "keys or drivers alone do not count), and to a Hair Curves pin "
+            "whose object anything moves (its parent, its own keyframes, a "
+            "constraint or a driver)."
         )
 
     pin_index = _resolve_pin_index(group, pin_item)
@@ -3077,6 +3288,9 @@ def set_object_tet_settings(
     given a value in the same call is refused rather than resolved by
     argument order.
 
+    The panel draws the settings of the selected backend only, so a value of
+    the other backend is refused; tet_backend can go in the same call.
+
     Args:
         group_uuid: UUID of the group containing the object.
         object_name: Name of the assigned object in the group.
@@ -3151,6 +3365,16 @@ def set_object_tet_settings(
             f"{group.object_type}, so a tetrahedralizer backend or value "
             "would have no effect"
         )
+
+    resulting_backend = backend or assigned.tet_backend
+    other = "tetgen_" if resulting_backend == "FTETWILD" else "ftetwild_"
+    _refuse_unshown(
+        [name for name, value in values.items()
+         if value is not None and name.startswith(other)],
+        f"under its own backend, and this object is tetrahedralized by "
+        f"{resulting_backend}",
+        "pass that backend as tet_backend, which the same call may",
+    )
 
     if backend is not None:
         assigned.tet_backend = backend

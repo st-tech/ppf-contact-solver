@@ -20,7 +20,8 @@
 #   D. scene_sources: frame_start, frame_rate, gravity and world_scaling are
 #      refused while the scene supplies them.
 #   E. auto_save_fields: the interval and retention are refused while Auto
-#      Save is off, 0 included.
+#      Save is off, 0 included, at a value they do not hold; the value they
+#      do hold is taken.
 #   F. inactive_momentum: refused with no SHELL group, taken with one.
 #   G. project_name: a new name is refused while a fetch is in flight; the
 #      name the field already holds, and a new one once idle, are taken.
@@ -226,10 +227,17 @@ try:
     mcp_check(result, "D_scene_sources", good, details)
 
     # ----- E --------------------------------------------------------
+    # The retention holds a number, so that writing 0 is a change to it.
+    state.keep_states = 4
     held = (state.auto_save_interval, state.keep_states)
     e_int = call("set_scene_parameters", {"auto_save_interval": 3})
     e_keep = call("set_scene_parameters", {"keep_states": 0})
     e_kept = (state.auto_save_interval, state.keep_states)
+    # The value a greyed field holds is no change to it: the report of
+    # get_scene_parameters lists the field, and a client writes it back.
+    e_same = call("set_scene_parameters", {
+        "auto_save_interval": held[0], "keep_states": held[1]})
+    e_same_kept = (state.auto_save_interval, state.keep_states)
     e_take = call("set_scene_parameters", {
         "auto_save": True, "auto_save_interval": 3, "keep_states": 2})
     e_off = call("set_scene_parameters",
@@ -237,10 +245,14 @@ try:
     mcp_check(result, "E_auto_save_fields",
               refused(e_int, "auto_save_interval")
               and refused(e_keep, "keep_states") and e_kept == held
+              and ok(e_same) and e_same_kept == held
               and ok(e_take)
               and (state.auto_save_interval, state.keep_states) == (3, 2)
               and refused(e_off, "keep_states") and state.auto_save,
               {"interval": e_int.get("message"), "keep": e_keep.get("message"),
+               "same": e_same.get("message"), "held": list(held),
+               "kept": list(e_kept),
+               "now": [state.auto_save_interval, state.keep_states],
                "taken": e_take.get("message"), "off": e_off.get("message")})
 
     # ----- G --------------------------------------------------------
