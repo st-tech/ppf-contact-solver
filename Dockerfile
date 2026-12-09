@@ -12,10 +12,17 @@ ENV PROJ_NAME=ppf-contact-solver
 COPY . /root/${PROJ_NAME}
 WORKDIR /root/${PROJ_NAME}
 
+# Optional apt mirror for the security pocket during this build only (warmup.py
+# reads PPF_APT_MIRROR), because security.ubuntu.com can serve an index that names
+# a .deb it then 404s. The image keeps its original sources: they are restored
+# after the build, so nothing about the mirror ships.
+ARG PPF_APT_MIRROR=
 RUN apt-get update && \
   apt-get install -y python3 python3-venv && \
+  cp -a /etc/apt/sources.list.d /tmp/apt-sources.orig && \
   python3 warmup.py --skip-confirmation && \
   /root/.cargo/bin/cargo build && \
+  rm -rf /etc/apt/sources.list.d && mv /tmp/apt-sources.orig /etc/apt/sources.list.d && \
   rm -rf /root/${PROJ_NAME}
 
 WORKDIR /root

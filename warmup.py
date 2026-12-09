@@ -22,6 +22,50 @@ def run(command, cwd="/tmp", use_sudo=False, check=True):
     return result
 
 
+def use_regional_security_mirror():
+    """Serve the Ubuntu security pocket from the mirror the rest of apt uses.
+
+    security.ubuntu.com is a pool of servers that do not always agree: one can
+    list a package whose file another has not got (a 404 on a .deb the index
+    names), which fails the whole install. On an EC2 box the distribution
+    pocket already comes from the regional mirror
+    (<region>.ec2.archive.ubuntu.com), which holds the security pocket too, so
+    point the security source there. PPF_APT_MIRROR names the mirror outright
+    (the Docker build passes it, since a container's own sources name
+    archive.ubuntu.com). Where there is neither, nothing changes.
+    """
+    import glob
+    import re
+
+    files = ["/etc/apt/sources.list"]
+    files += sorted(glob.glob("/etc/apt/sources.list.d/*.sources"))
+    files += sorted(glob.glob("/etc/apt/sources.list.d/*.list"))
+    texts = {}
+    for f in files:
+        try:
+            with open(f) as fh:
+                texts[f] = fh.read()
+        except OSError:
+            pass
+    mirror = os.environ.get("PPF_APT_MIRROR", "").strip().rstrip("/")
+    if not mirror:
+        for text in texts.values():
+            m = re.search(r"https?://[a-z0-9.-]+\.ec2\.archive\.ubuntu\.com/ubuntu", text)
+            if m:
+                mirror = m.group(0)
+                break
+    if not mirror:
+        return
+    pattern = re.compile(r"https?://security\.ubuntu\.com/ubuntu/?")
+    for f, text in texts.items():
+        if not pattern.search(text):
+            continue
+        new_text = pattern.sub(mirror + "/", text)
+        print(f"Security pocket of {f} now served from {mirror}")
+        cmd = ["sudo", "tee", f] if shutil.which("sudo") else ["tee", f]
+        subprocess.run(cmd, input=new_text, text=True, check=True, stdout=subprocess.DEVNULL)
+
+
 def get_venv_path():
     venv_dir = os.path.expanduser("~/.local/share/ppf-cts")
     os.makedirs(venv_dir, exist_ok=True)
@@ -457,6 +501,7 @@ def setup():
         # NVIDIA CUDA repo does this mid mirror-sync). That is transient and
         # unrelated to the packages below, which all come from the
         # distribution archive, so retry before giving up on it.
+        use_regional_security_mirror()
         attempts = 3
         print("Running: apt update")
         for attempt in range(1, attempts + 1):

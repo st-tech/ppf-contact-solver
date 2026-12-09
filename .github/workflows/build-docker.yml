@@ -383,7 +383,7 @@ jobs:
             -o ServerAliveInterval=60 \
             -o ServerAliveCountMax=30 \
             ubuntu@localhost \
-            "cd ${REMOTE_SRC} && sudo -n docker build -t ${IMAGE} ."
+            "cd ${REMOTE_SRC} && MIRROR=\$(grep -ohE 'https?://[a-z0-9.-]+\.ec2\.archive\.ubuntu\.com/ubuntu' /etc/apt/sources.list.d/ubuntu.sources | head -n1) && sudo -n docker build --build-arg PPF_APT_MIRROR=\"\$MIRROR\" -t ${IMAGE} ."
 
           kill $TUNNEL_PID 2>/dev/null || true
 
