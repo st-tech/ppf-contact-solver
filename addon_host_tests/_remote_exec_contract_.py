@@ -23,6 +23,8 @@ launch is attempted) is the same class of property, and it is checked where the
 launch is actually driven: `bl_remote_device_select` check J.
 """
 
+import threading
+
 import pytest
 
 from conftest import load_addon_module
@@ -36,6 +38,10 @@ def backends():
 class _Chan:
     def __init__(self, code):
         self._code = code
+        self.input_ended = False
+
+    def shutdown_write(self):
+        self.input_ended = True
 
     def recv_exit_status(self):
         return self._code
@@ -145,3 +151,64 @@ def test_the_plain_docker_backend_wraps_too(backends):
     sent = be._instance.commands[-1]
     assert "/bin/sh -c " in sent, sent
     assert "if [ -f x ]" in sent
+
+
+class _Windowed:
+    """A command whose two streams must both be read before it exits, as a
+    paramiko channel behaves once output passes its window: it stops writing
+    until someone reads, and has no exit status until it has written all."""
+
+    def __init__(self):
+        self.drained = {"out": threading.Event(), "err": threading.Event()}
+
+    def exec_command(self, command, timeout=None):
+        proc = self
+
+        class _Chan:
+            def shutdown_write(self):
+                pass
+
+            def recv_exit_status(self):
+                for event in proc.drained.values():
+                    if not event.wait(5.0):
+                        raise AssertionError("waited for the status of a blocked command")
+                return 0
+
+        class _Out:
+            def __init__(self, name, other):
+                self.name, self.other = name, other
+                self.channel = _Chan()
+
+            def read(self):
+                # stdout ends only once stderr is being read, since the
+                # command is blocked writing stderr until then.
+                if self.other and not proc.drained[self.other].wait(5.0):
+                    raise AssertionError(f"{self.other} was not read beside {self.name}")
+                proc.drained[self.name].set()
+                return b"\xff" + self.name.encode()
+
+        return None, _Out("out", "err"), _Out("err", None)
+
+
+def test_ssh_output_is_read_before_the_exit_status_is_waited_for(backends):
+    be = _ssh_backend(backends)
+    be._instance = _Windowed()
+    result = be.exec_command("yes", shell=True)
+    # Bytes that are not UTF-8 are output of a command that ran, not a failure.
+    assert result == {"exit_code": 0, "stdout": ["\ufffdout"], "stderr": ["\ufffderr"]}
+
+
+def test_ssh_command_is_given_no_input(backends):
+    """A command that reads its input must find it ended, or it never exits."""
+    be = _ssh_backend(backends)
+    asked = []
+
+    class _Input(_Instance):
+        def exec_command(self, command, timeout=None):
+            answer = super().exec_command(command, timeout=timeout)
+            asked.append(answer[1].channel)
+            return answer
+
+    be._instance = _Input()
+    assert be.exec_command("cat")["exit_code"] == 0
+    assert asked[-1].input_ended

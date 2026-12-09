@@ -10,8 +10,10 @@
 # linked one first in the selection the local mesh was left untouched while
 # the report counted its object.
 #
-#   A. same_named_local_mesh_is_poked: a local quad and a linked quad, both
-#      named alike, are selected; the local quad comes back as four triangles.
+#   A. linked_mesh_refuses_the_selection: a local quad and a linked quad, both
+#      named alike, are selected; Symmetric Triangulate and Triangulate refuse
+#      naming the linked one and touch neither, in either selection order, and
+#      the local quad alone comes back as four triangles.
 #   B. shared_mesh_is_poked_once: two objects sharing one local quad come back
 #      with four triangles, not sixteen.
 #
@@ -57,23 +59,40 @@ try:
     with bpy.data.libraries.load(lib_path, link=True) as (src, dst):
         dst.meshes = ["SymTriQuad"]
     linked_me = dst.meshes[0]
-    # The linked object goes first in the view layer, so first in the
-    # selection.
-    linked_ob = bpy.data.objects.new("SymTriLinked", linked_me)
-    bpy.context.collection.objects.link(linked_ob)
+    def refusal(op):
+        try:
+            op()
+        except RuntimeError as exc:
+            return str(exc)
+        return ""
+
+    replies = {}
+    # Either way round, so neither mesh of the shared name hides the other.
+    for index, names in enumerate((("SymTriA", "SymTriB"), ("SymTriC", "SymTriD"))):
+        meshes = (linked_me, local_me) if index == 0 else (local_me, linked_me)
+        pair = [bpy.data.objects.new(n, m) for n, m in zip(names, meshes)]
+        for ob in pair:
+            bpy.context.collection.objects.link(ob)
+        select_only(pair)
+        replies["symmetric_%d" % index] = refusal(
+            bpy.ops.object.symmetric_triangulate)
+        replies["triangulate_%d" % index] = refusal(
+            bpy.ops.object.triangulate_for_solver)
+        for ob in pair:
+            bpy.data.objects.remove(ob)
+    untouched = (len(local_me.polygons), len(linked_me.polygons))
     local_ob = bpy.data.objects.new("SymTriLocal", local_me)
     bpy.context.collection.objects.link(local_ob)
-    select_only([linked_ob, local_ob])
-    order = [o.name for o in bpy.context.selected_objects]
+    select_only([local_ob])
     op_a = bpy.ops.object.symmetric_triangulate()
-    result["checks"]["A_same_named_local_mesh_is_poked"] = {
-        "ok": op_a == {"FINISHED"}
-        and linked_me.library is not None and local_me.library is None
+    result["checks"]["A_linked_mesh_refuses_the_selection"] = {
+        "ok": linked_me.library is not None and local_me.library is None
         and linked_me.name == local_me.name
-        and len(local_me.polygons) == 4,
-        "details": {"op": list(op_a), "order": order,
-                    "local_faces": len(local_me.polygons),
-                    "linked_faces": len(linked_me.polygons)},
+        and all("linked from another .blend" in t for t in replies.values())
+        and untouched == (1, 1)
+        and op_a == {"FINISHED"} and len(local_me.polygons) == 4,
+        "details": {"replies": replies, "untouched": list(untouched),
+                    "local_faces": len(local_me.polygons)},
     }
 
     # ----- B --------------------------------------------------------------

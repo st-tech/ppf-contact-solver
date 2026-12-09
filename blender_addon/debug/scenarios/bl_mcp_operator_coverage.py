@@ -111,7 +111,6 @@ OPERATOR_ROUTES = {
     "solver.save_quit": "save_and_quit_simulation",
     "solver.show_console": "show_console",
     "solver.force_field_check": "check_force_field_script",
-    "solver.export_statistics_csv": "get_object_statistics_series",  # the CSV's rows
     "scene.select_statistics_object": "get_object_statistics",  # names the object
     # Groups and their objects.
     "object.remove_object_from_group": "remove_object_from_group",
@@ -130,14 +129,16 @@ OPERATOR_ROUTES = {
     "ppf.convert_to_particle_mesh": "convert_to_particle_mesh",
     # Pins.
     "object.add_pin_vertex_group": "add_pin_vertex_group",
+    # get_object_vertices(selected=True) reads what Create pins; a curve or
+    # Hair Curves object takes it through add_pin_vertex_group instead.
     "object.create_pin_vertex_group": "create_vertex_group",  # then add_pin_vertex_group
     "object.remove_pin_vertex_group": "remove_pin_vertex_group",
     "object.add_pin_operation": "add_pin_operation",
     "object.remove_pin_operation": "remove_pin_operation",
     "object.move_pin_operation": "move_pin_operation",
+    # get_object_vertices(selected=True) reads what the pickers read.
     "object.pick_center_from_selected": "set_pin_operation",  # spin/scale center
     "object.pick_vertex_center": "set_pin_operation",  # spin/scale center vertex
-    "object.refresh_full_pin_state": "set_pin_settings",  # rechecks a full pin itself
     # Materials, maps and profiles.
     "object.ppf_add_material_map": "add_material_map",
     "object.ppf_remove_material_map": "remove_material_map",
@@ -169,7 +170,6 @@ OPERATOR_ROUTES = {
     "scene.force_field_add_group": "set_force_field_targets",
     "scene.force_field_remove_group": "set_force_field_targets",
     "scene.force_field_choose_groups": "set_force_field_targets",
-    "scene.force_field_new_script": "set_force_field_settings",  # script_source
     "scene.force_field_builtins": "get_force_field_settings",  # script_reference
     # Mesh repair and snapping.
     "object.snap_to_vertices": "snap_to_vertices",
@@ -181,6 +181,8 @@ OPERATOR_ROUTES = {
     "debug.git_pull": "git_pull_remote",
     "debug.compile": "compile_project",
     "debug.delete_log": "delete_log_file",
+    "debug.browse_log_path": "set_console_log_path",  # the path as an argument
+    "debug.clear_log_path": "set_console_log_path",  # with an empty path
     # JupyterLab, whose two buttons share their functions with the tools.
     "solver.jupyter_export": "export_jupyter_notebook",
     "solver.jupyter_delete": "delete_jupyter_notebook",
@@ -203,14 +205,9 @@ OPERATOR_EXCLUDED = {
     "addon.trigger_full_reload": "developer hot-reload tooling: reloading the add-on unloads the MCP server serving the call",
     "wm.open_github_link": "opens a web browser on the project page",
     "solver.open_session_folder": "opens a desktop file browser; get_remote_status reports the folder as session_folder",
-    "debug.browse_log_path": "a file browser; delete_log_file takes the path as an argument",
-    "debug.clear_log_path": "empties the panel's log path field; delete_log_file takes the path as an argument",
-    "object.select_pin_vertices": "edit-mode viewport selection; list_vertex_groups and list_pins report the membership",
-    "object.deselect_pin_vertices": "edit-mode viewport selection; list_vertex_groups and list_pins report the membership",
     "examples.reset_params": "resets the panel's parameter fields; populate_example takes the parameters per call and an omitted one takes the script's default",
     "ssh.degenerate_tessellation_dialog": "the dialog a refused Transfer opens; its repair is triangulate_degenerate_faces",
     "ppf.frame_pump": "internal modal that drains fetched frames; no panel draws it",
-    "object.resolve_all_intersections_abort": "stops the background run only the panel's button starts; an MCP or script call runs in line and has returned when it ends, and both tools refuse while a panel run goes",
     "zozo_contact_solver.set": "the Python API's generic property setter behind solver.param and group.param; the set_* tools write the same properties",
 }
 
@@ -218,7 +215,6 @@ OPERATOR_EXCLUDED = {
 # operators and panels call) that no tool reaches through ``communicator`` or
 # ``core.services``, mapped to the tool that reports or does the same.
 FACADE_ROUTES = {
-    "project_name": "get_connection_info",  # project_info
     # Writing project_name runs the field's update, which names a connection
     # still coming up.
     "set_project_name": "set_scene_parameters",
@@ -262,6 +258,7 @@ FACADE_EXCLUDED = {
     "animation_epoch": "the frame pump's bookkeeping: whether the frame it is part way through writing is still wanted",
     "applying": "the frame pump's bookkeeping: a frame taken from the queue and not fully written; get_fetch_status reports what landed",
     "set_applying": "the frame pump's bookkeeping: a frame taken from the queue and not fully written; get_fetch_status reports what landed",
+    "return_animation_frame": "the frame pump's own: a frame an undo cut short goes back to its queue; get_fetch_status reports what landed",
     "dismiss_violations": "taken by the resolve tools themselves once they move the geometry the violations point at",
     "session_id": "the identifier stamped on this connection's artifacts, for the reconnect logic",
     "last_saved_session_id": "the reconnect logic's record of the session a file was saved in",

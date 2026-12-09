@@ -114,7 +114,11 @@ def _run_simulation(args: dict[str, str]) -> list[dict[str, Any]]:
         if "backend" in args
         else "this machine's native backend"
     )
-    frames = args.get("frames", "the scene's configured frame range")
+    frames = (
+        f"{args['frames']} frames"
+        if "frames" in args
+        else "the scene's configured frame range"
+    )
     return [
         _text(
             "user",
@@ -206,6 +210,29 @@ _BUILDERS = {
 }
 
 
+# The arguments whose description names the values they take.
+_CHOICES = {
+    "backend": ("ssh", "docker", "linux_native", "win_native", "mac_native"),
+    "intent": ("hold", "drive", "stitch", "collide"),
+}
+
+
+def _check_value(name: str, value: str) -> None:
+    """Refuse an argument value the prompt's own description does not offer."""
+    choices = _CHOICES.get(name)
+    if choices is not None and value not in choices:
+        raise ProtocolError(
+            INVALID_PARAMS,
+            f"Prompt argument {name!r} must be one of {', '.join(choices)}, "
+            f"got {value!r}",
+        )
+    if name == "frames" and not (value.isascii() and value.isdigit() and int(value) > 0):
+        raise ProtocolError(
+            INVALID_PARAMS,
+            f"Prompt argument 'frames' must be a whole number of frames, got {value!r}",
+        )
+
+
 def list_prompts() -> list[dict[str, Any]]:
     """Every prompt this server offers, in a deterministic order."""
     return [
@@ -222,9 +249,11 @@ def list_prompts() -> list[dict[str, Any]]:
 def get_prompt(name: Any, arguments: Any) -> dict[str, Any]:
     """Render the prompt *name* with *arguments*.
 
-    Raises ProtocolError with INVALID_PARAMS when the name is unknown or a
-    required argument is absent, so an unusable prompt fails at the call
-    rather than producing a message with a hole in it.
+    Raises ProtocolError with INVALID_PARAMS when the name is unknown, an
+    argument is not one the prompt takes or is not a string, or a required
+    argument is absent, so an unusable prompt fails at the call rather than
+    producing a message with a hole in it or without what the caller asked
+    for. An empty string is an argument left unfilled.
     """
     if not isinstance(name, str) or name not in _PROMPTS:
         raise ProtocolError(INVALID_PARAMS, f"Unknown prompt: {name!r}")
@@ -234,7 +263,22 @@ def get_prompt(name: Any, arguments: Any) -> dict[str, Any]:
         raise ProtocolError(INVALID_PARAMS, "'arguments' must be an object")
 
     spec = _PROMPTS[name]
-    supplied = {k: str(v) for k, v in arguments.items() if v is not None}
+    declared = [arg["name"] for arg in spec["arguments"]]
+    unknown = sorted(set(arguments) - set(declared))
+    if unknown:
+        raise ProtocolError(
+            INVALID_PARAMS,
+            f"Prompt {name!r} takes no argument {', '.join(unknown)}; its "
+            f"arguments are: {', '.join(declared)}",
+        )
+    for key, value in arguments.items():
+        if not isinstance(value, str):
+            raise ProtocolError(
+                INVALID_PARAMS, f"Prompt argument {key!r} must be a string"
+            )
+    supplied = {k: v for k, v in arguments.items() if v}
+    for key, value in supplied.items():
+        _check_value(key, value)
     missing = [
         arg["name"]
         for arg in spec["arguments"]

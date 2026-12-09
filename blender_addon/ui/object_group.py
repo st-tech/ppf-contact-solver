@@ -141,7 +141,11 @@ def _on_pin_profile_selected(self, context):
     Apply to the currently selected pin item via
     ``apply_pin_operations``, matching ``ReloadPinProfile``.
     """
-    from ..core.profile import apply_pin_operations, load_profiles
+    from ..core.profile import (
+        PinMotionRefusal,
+        apply_pin_operations,
+        load_profiles,
+    )
     from ..core.utils import redraw_all_areas
     from ..models.groups import invalidate_overlays
 
@@ -157,7 +161,15 @@ def _on_pin_profile_selected(self, context):
     idx = self.pin_vertex_groups_index
     if idx < 0 or idx >= len(self.pin_vertex_groups):
         return
-    apply_pin_operations(profile, self.pin_vertex_groups[idx])
+    try:
+        apply_pin_operations(profile, self.pin_vertex_groups[idx])
+    except PinMotionRefusal as e:
+        # An update callback has no operator to report through.
+        message = iface_(str(e))
+        context.window_manager.popup_menu(
+            lambda menu, _context: menu.layout.label(text=message), icon="ERROR",
+        )
+        return
     invalidate_overlays()
     redraw_all_areas(context)
 
@@ -272,6 +284,12 @@ class ObjectGroup(PropertyGroup):
         This method uses the centralized OBJECT_GROUP_DEFAULTS dictionary
         to ensure single source of truth for all default values.
         """
+        # The material sliders' keyframes are addressed by slot, not by group,
+        # so they go with the group: a curve left behind would animate the next
+        # group made in this slot.
+        from ..core.utils import remove_id_curves
+        remove_id_curves(self.id_data, self.path_from_id() + ".")
+
         # Reset all properties using the centralized defaults
         for property_name, default_value in OBJECT_GROUP_DEFAULTS.items():
             if hasattr(self, property_name):

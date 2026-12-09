@@ -103,7 +103,8 @@ motion:
   remove its ops or stop the other motion.
 - A captured deformation takes priority over both. While an object has a
   recording, its Static ops and transform animation are ignored, because the
-  recording already includes any rigid parent motion.
+  recording already includes any rigid parent motion. The **Transform** box
+  then says the ops will be ignored.
 :::
 
 :::{note}
@@ -222,6 +223,7 @@ yet, the line is the first of the other rows that matches the object:
 | ---------------------- | ---------- | ---------- |
 | *Deformable object(s) detected; select one from the list above to enable capture* | No row is selected in the group's object list, and an assigned mesh has a deforming modifier. | Click the object's row. Both buttons stay grayed out until you do. |
 | *Deforming modifier detected; capture to encode* | Its mesh changes shape. | Click **Capture Deformation**. **Transfer** refuses the object until you do. |
+| *Animated mesh data detected; capture if it moves the mesh* | Drivers or keyframes act on the mesh, its Shape Keys or a modifier setting, which may or may not change its shape. | Click **Capture Deformation**. If the mesh does change shape, the capture records it and **Transfer** refuses the object until you do; if it does not, nothing is recorded. |
 | *Parent or constraint motion transfers automatically; capture is optional* | It moves as a whole through a parent, a constraint, a driver or an NLA strip. | Nothing. The motion is sampled at every frame at **Transfer**. **Capture Deformation** stays available, and a recording, if you take one, is used instead of the samples. |
 | *Keyframe animation transfers automatically; capture is for deformers* | It has Location, Rotation or Scale keyframes of its own. | Nothing. The keyframed motion is sampled at **Transfer**, and **Capture Deformation** stays grayed out. |
 

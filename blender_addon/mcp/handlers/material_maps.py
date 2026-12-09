@@ -309,9 +309,11 @@ def set_material_map(
 ):
     """Edit fields of an existing spatial material map.
 
-    Every field left out keeps its current value. The whole resulting row is
-    validated before anything is written, so a refusal leaves the map exactly
-    as it was. That means changing 'parameter' alone can be refused because the
+    Every field left out keeps its current value. A resulting row that is
+    enabled is validated whole before anything is written, so a refusal leaves
+    the map exactly as it was; a row that stays disabled may be incomplete,
+    and only the fields named are judged, so enabled=false is always taken.
+    That means changing 'parameter' alone can be refused because the
     target already stored is below the new parameter's own minimum; pass both
     in one call.
 
@@ -337,19 +339,23 @@ def set_material_map(
             "enabled."
         )
 
-    new_parameter = _check_parameter(
-        group, entry.parameter if parameter is None else parameter
-    )
-    new_source_type, new_source_name = _check_source(
-        entry.source_type if source_type is None else source_type,
-        entry.source_name if source_name is None else source_name,
-    )
-    new_target = _check_target(
-        group,
-        new_parameter,
-        entry.target_value if target_value is None else target_value,
-    )
     new_enabled = bool(entry.enabled) if enabled is None else enabled
+    new_parameter = entry.parameter if parameter is None else parameter
+    new_source_type = entry.source_type if source_type is None else source_type
+    new_source_name = entry.source_name if source_name is None else source_name
+    new_target = entry.target_value if target_value is None else target_value
+    # A row that stays out of the simulation may be incomplete, as the panel's
+    # Add button leaves it, so only what this call names is judged there: the
+    # whole row is judged once it is, or stays, enabled.
+    # (A target is judged by its parameter's slider, so it needs one.)
+    if new_enabled or parameter is not None or target_value is not None:
+        new_parameter = _check_parameter(group, new_parameter)
+    if new_enabled or source_type is not None or source_name is not None:
+        new_source_type, new_source_name = _check_source(
+            new_source_type, new_source_name
+        )
+    if new_enabled or target_value is not None:
+        new_target = _check_target(group, new_parameter, new_target)
     _check_one_map_per_parameter(group, new_parameter, new_enabled, skip=index)
 
     entry.parameter = new_parameter

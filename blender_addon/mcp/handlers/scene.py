@@ -14,6 +14,7 @@ from typing import Optional
 import bpy  # pyright: ignore
 
 from ..decorators import MCPError, mcp_handler
+from ..undo_steps import mark_written
 from ._helpers import refuse_cancelled as _refuse_cancelled
 from ...core import mutation
 
@@ -28,7 +29,8 @@ def _call(fn, *args, **kwargs):
 
 @mcp_handler
 def clear_solver():
-    """Reset the entire solver state to defaults."""
+    """Reset the entire solver state to defaults, the keyframes of scene
+    settings and material parameters included."""
     from ...ops.api import solver as solver_api
 
     solver_api.clear()
@@ -151,7 +153,18 @@ def _resolve_name_to_uuid(object_name: str) -> tuple[str, str]:
 
 @mcp_handler
 def add_merge_pair(object_a: str, object_b: str):
-    """Stitch two objects together along their nearest overlapping vertices.
+    """Register a merge pair between two objects, without moving anything or
+    computing a stitch.
+
+    A new pair carries no stitch points, and Transfer refuses it until
+    resnap_merge_pair builds them (which moves one object). snap_to_vertices
+    does both in one step, as the panel's Snap button does, and is the tool
+    for stitching two objects. list_merge_pairs reports each pair's
+    ``problem``.
+
+    Two objects whose group types cannot be stitched (a SAND or PDRD object,
+    two STATIC ones) are refused, as the Snap button refuses them. An object
+    in no group yet is taken.
 
     Args:
         object_a: Name of the source object.
@@ -159,9 +172,14 @@ def add_merge_pair(object_a: str, object_b: str):
     """
     name_a, uuid_a = _resolve_name_to_uuid(object_a)
     name_b, uuid_b = _resolve_name_to_uuid(object_b)
-    _call(mutation.add_merge_pair, name_a, name_b)
+    added = _call(mutation.add_merge_pair, name_a, name_b)["added"]
     return {
-        "message": f"Merge pair added: {name_a} <-> {name_b}",
+        "message": (
+            f"Merge pair added: {name_a} <-> {name_b}; resnap_merge_pair "
+            "builds its stitch" if added else
+            f"{name_a} and {name_b} are already a merge pair; nothing was added"
+        ),
+        "added": added,
         "object_a": name_a,
         "object_b": name_b,
         "object_a_uuid": uuid_a,
@@ -198,9 +216,11 @@ def list_merge_pairs():
     its ``stitch_stiffness``, and resnap_merge_pair rebuilds the anchors.
     Anchors invalidated by a later mesh edit are dropped when the scene is
     encoded, so a nonzero count reports what is stored rather than a fresh
-    check against the current topology.
+    check against the current topology. ``problem`` is the line the panel
+    draws under a pair whose stitch cannot reach the solver, which is also
+    what the transfer refuses it with, or null.
     """
-    from ...mesh_ops.merge_ops import pair_stitch_row_count
+    from ...mesh_ops.merge_ops import merge_pair_problem, pair_stitch_row_count
     from ...models.groups import get_addon_data
 
     state = get_addon_data(bpy.context.scene).state
@@ -213,6 +233,7 @@ def list_merge_pairs():
             "stitch_stiffness": float(p.stitch_stiffness),
             "show_stitch": bool(p.show_stitch),
             "stitch_row_count": pair_stitch_row_count(p),
+            "problem": merge_pair_problem(bpy.context.scene, p),
         }
         for p in state.merge_pairs
     ]
@@ -233,11 +254,17 @@ def clear_merge_pairs():
 
 @mcp_handler
 def snap_to_vertices(object_a: str, object_b: str):
-    """Move object A so its nearest vertex matches object B's nearest vertex.
+    """Snap object A to object B and stitch them, as the panel's Snap button
+    does.
+
+    Object A moves (object B instead when A is in a STATIC group) until the
+    closest point pair is a small gap apart, sized from their contact
+    offsets, and the two become a merge pair whose stitch is built from the
+    points near the seam. Group types that cannot be stitched are refused.
 
     Args:
-        object_a: Name of the object that will move.
-        object_b: Name of the target object (stays put).
+        object_a: Name of the object that moves (see above).
+        object_b: Name of the object it is snapped to.
     """
     name_a, uuid_a = _resolve_name_to_uuid(object_a)
     name_b, uuid_b = _resolve_name_to_uuid(object_b)
@@ -258,7 +285,12 @@ def snap_to_vertices(object_a: str, object_b: str):
 
 @mcp_handler
 def bake_all_animation():
-    """Bake simulated animation for every dynamic group to Blender keyframes."""
+    """Bake simulated animation for every dynamic group to Blender keyframes.
+
+    As the Bake All button: every assigned mesh and curve then leaves its
+    group, colliders and objects with no simulated animation included. It is
+    refused when no object has any.
+    """
     # Call via bpy.ops so the operator's modal/confirm flow runs in the
     # correct context; the operator itself skips the confirm dialog when
     # invoked programmatically ('EXEC_DEFAULT').
@@ -272,9 +304,33 @@ def bake_all_animation():
 
 @mcp_handler
 def bake_all_single_frame():
-    """Bake the current frame as frame 1 for every dynamic group."""
+    """Bake the current frame as frame 1 for every dynamic group.
+
+    Each object with simulated animation takes that pose as its own and leaves
+    its group; the others stay. A mesh takes the solve's pose at the current
+    frame, without the modifiers below its simulation cache, which stay on
+    it; before the Starting Frame it takes the pose its own animation shows.
+    Refused, with nothing changed, if any such mesh has shape keys besides
+    Basis, or is disabled in viewports before the Starting Frame.
+    """
+    from ...models.groups import iterate_active_object_groups
+
+    def listed():
+        return sum(
+            len(group.assigned_objects)
+            for group in iterate_active_object_groups(bpy.context.scene)
+        )
+
+    before = listed()
+    try:
+        status = bpy.ops.solver.bake_all_single_frame("EXEC_DEFAULT")
+    finally:
+        # An entry that names no object any more is reported as an error
+        # after the others have baked and left their groups.
+        if listed() != before:
+            mark_written()
     _refuse_cancelled(
-        bpy.ops.solver.bake_all_single_frame("EXEC_DEFAULT"),
+        status,
         "Nothing was baked: no object in an active group carries simulated "
         "animation that can be baked (a Hair Curves object keeps its solver "
         "cache).",
@@ -323,7 +379,10 @@ def get_scene_info():
 
     Returns the scene's frame range as Blender holds it, alongside the
     simulation frame count and fps the solver will actually use, which are
-    separate values and are resolved differently.
+    separate values and are resolved differently. `blend_file` is the path of
+    the open .blend, empty while it has never been saved: its name without the
+    extension is what the panel's project-name-from-file button writes, and
+    '//' profile paths are relative to it.
     """
     from ...core.encoder import resolve_fps
     from ...models.groups import get_addon_data, iterate_active_object_groups
@@ -361,6 +420,7 @@ def get_scene_info():
     objects.sort(key=lambda item: item["name"])
 
     return {
+        "blend_file": bpy.data.filepath,
         "scene": {
             "name": scene.name,
             "frame_start": scene.frame_start,

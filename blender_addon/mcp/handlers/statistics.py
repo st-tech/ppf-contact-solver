@@ -7,8 +7,8 @@
 # measured for each simulated object, frame by frame.  Thin adapters over
 # ``core.statistics_cache``: resolve the caller's object name to the UUID the
 # cache is keyed by, turn a Blender frame into a solver frame with
-# ``resolve_start_frame``, and read.  Every handler here only reads; the cache
-# is written by the frame-fetch path.
+# ``resolve_start_frame``, and read.  The cache is written by the frame-fetch
+# path; the CSV export runs the panel's operator.
 
 import bpy  # pyright: ignore
 
@@ -24,6 +24,7 @@ from ...core.statistics_cache import (
 )
 from ...models.groups import get_addon_data
 from ..decorators import MCPError, mcp_handler
+from ._helpers import output_path
 
 # The panel's wording for a manifest that carries no entry, so an agent and an
 # artist are told the same thing about the same state.
@@ -285,4 +286,64 @@ def get_object_statistics_series(
         "start_frame": start_frame,
         "samples": samples,
         "sample_count": len(samples),
+    }
+
+
+@mcp_handler
+def export_statistics_csv(object_name: str, value: str, filepath: str):
+    """Save one statistics value of one object, frame by frame, to a CSV file,
+    as the Object Statistics panel's Export CSV does.
+
+    The columns are frame, time_s and value, over every recorded frame. A
+    vector value (LOCATION, VELOCITY, ACCELERATION, ANGULAR_VELOCITY,
+    ANGULAR_AXIS) is written as "[x,y,z]". An existing file is overwritten.
+
+    Args:
+        object_name: Blender object name, or the object_uuid from
+            list_statistics_objects when the object is gone from the scene.
+        value: Which value: LOCATION, VOLUME, SURFACE_AREA, ROD_LENGTH,
+            VELOCITY, SPEED, ACCELERATION, ACCELERATION_MAGNITUDE,
+            ANGULAR_VELOCITY, ANGULAR_SPEED, ANGULAR_AXIS or CONTACT_COUNT,
+            of those the object measures.
+        filepath: Destination ending in .csv, its folder already there; a
+            leading "//" is relative to the .blend.
+    """
+    import os
+
+    from ...ui.dynamics.statistics import _EXPORT_METRICS
+
+    manifest = _manifest()
+    object_uuid, entry = _resolve_object(object_name, manifest)
+    supported = entry["supported_channels"]
+    offered = [
+        identifier
+        for identifier, _label, channels in _EXPORT_METRICS
+        if all(supported & (1 << CHANNEL_BY_ID[channel][3]) for channel in channels)
+    ]
+    identifier = value.strip().upper()
+    if identifier not in offered:
+        raise MCPError(
+            f"'{value}' is not a value '{object_name}' can export; "
+            f"it offers {', '.join(offered) or 'none'}"
+        )
+    if os.path.splitext(filepath)[1].lower() != ".csv":
+        raise MCPError(f"filepath must end in .csv, got {filepath!r}")
+    resolved = output_path(filepath)
+    if not os.path.isdir(os.path.dirname(resolved)):
+        raise MCPError(
+            f"Destination directory does not exist: {os.path.dirname(resolved)}"
+        )
+    try:
+        status = bpy.ops.solver.export_statistics_csv(
+            "EXEC_DEFAULT", filepath=resolved,
+            object_uuid=object_uuid, channel=identifier,
+        )
+    except RuntimeError as exc:
+        raise MCPError(str(exc).strip()) from None
+    if "FINISHED" not in status:
+        raise MCPError("The CSV export did not complete")
+    return {
+        "message": f"Exported {identifier} of '{object_name}' to {resolved}",
+        "filepath": resolved,
+        "value": identifier,
     }

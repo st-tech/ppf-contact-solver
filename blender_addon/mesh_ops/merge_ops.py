@@ -8,7 +8,7 @@ from bpy.types import Operator  # pyright: ignore
 
 from ..models.collection_utils import safe_update_index
 from ..models.groups import get_addon_data
-from ..models.groups import iterate_active_object_groups
+from ..models.groups import iterate_active_object_groups, unstitchable_pair_refusal
 
 
 def _member_types(scene) -> dict:
@@ -81,6 +81,13 @@ def merge_pair_problem(scene, pair, member_types=None):
                 f"'{name}' is in no active dynamics group; add it back or "
                 "remove the pair"
             )
+    # A group's Type can change after its object was snapped, and the stored
+    # rows then name a pair no snap would build.
+    refusal = unstitchable_pair_refusal(
+        member_types[pair.object_a_uuid], member_types[pair.object_b_uuid]
+    )
+    if refusal is not None:
+        return f"{refusal}; remove the pair"
     if not pair.cross_stitch_json:
         return "it has no stitch points; click Re-snap or remove the pair"
     try:

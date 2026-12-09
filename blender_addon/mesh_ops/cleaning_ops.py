@@ -42,6 +42,7 @@ from mathutils.kdtree import KDTree  # pyright: ignore
 
 from ..core.utils import count_duplicate_faces, find_linked_duplicate_siblings
 from ..core.availability import refuse_when_unavailable
+from ..core.linked_data import linked_data_refusal
 
 
 #: Default weld / degeneracy distance in LOCAL mesh units. Matches Blender's
@@ -546,11 +547,13 @@ def vertex_count_dependents(obj) -> list[str]:
     The panel names these before such a repair runs, rather than letting the
     mismatch surface at the next Transfer.
     """
-    from ..core.pc2 import get_static_deform_cache
+    from ..core.pc2 import get_static_deform_cache, has_mesh_cache
 
     dependents: list[str] = []
 
-    if any(m.type == "MESH_CACHE" for m in obj.modifiers):
+    # The add-on's own cache only: a Mesh Cache modifier the artist added is
+    # theirs, and nothing here removes it.
+    if has_mesh_cache(obj):
         dependents.append(iface_("Display cache (PC2)"))
 
     if get_static_deform_cache(obj) is not None:
@@ -595,14 +598,28 @@ def _unique_mesh_targets(objects) -> list:
     Objects sharing one datablock (linked duplicates) would otherwise be
     repaired once per user, compounding the edit.
     """
-    seen: set[str] = set()
+    # Keyed by the data-block, not its name: a local mesh and one linked from
+    # a library can share a name.
+    seen: set = set()
     targets = []
     for obj in objects:
-        if obj.data.name in seen:
+        if obj.data in seen:
             continue
-        seen.add(obj.data.name)
+        seen.add(obj.data)
         targets.append(obj)
     return targets
+
+
+def mesh_users(obj) -> list:
+    """Every mesh object that shares *obj*'s datablock, *obj* included.
+
+    A repair rewrites the datablock once, which changes the vertex count of
+    all of them, so what that invalidates is theirs as much as *obj*'s.
+    """
+    return [
+        other for other in bpy.data.objects
+        if other.type == "MESH" and other.data == obj.data
+    ]
 
 
 def edit_mode_refusal(objects) -> str:
@@ -613,7 +630,11 @@ def edit_mode_refusal(objects) -> str:
     stays in Edit Mode when another one becomes active, so a repair relying on
     them alone fails on that mesh partway through, after rewriting the meshes
     before it. Checking every target first refuses the whole repair instead.
+    A mesh linked from another .blend is refused the same way.
     """
+    linked = linked_data_refusal(objects)
+    if linked:
+        return linked
     held = [obj.name for obj in objects if obj.data.is_editmode]
     if not held:
         return ""
@@ -672,11 +693,12 @@ class _RepairBase(Operator):
 
     def _dependents(self, context) -> list[str]:
         names: list[str] = []
-        for obj in _unique_mesh_targets(selected_meshes(context)):
-            for dep in vertex_count_dependents(obj):
-                entry = f"{obj.name}: {dep}"
-                if entry not in names:
-                    names.append(entry)
+        for target in _unique_mesh_targets(selected_meshes(context)):
+            for obj in mesh_users(target):
+                for dep in vertex_count_dependents(obj):
+                    entry = f"{obj.name}: {dep}"
+                    if entry not in names:
+                        names.append(entry)
         return names
 
     def invoke(self, context, event):
@@ -753,17 +775,20 @@ class _RepairBase(Operator):
             # Only clear when this object's count actually moved: a repair can
             # legitimately affect nothing on one of several selected objects,
             # and that object's caches are still valid.
-            if self.changes_vertex_count and len(obj.data.vertices) != before_verts:
-                # Always re-stamp the pin hashes, regardless of the cache
-                # opt-out: a mismatched hash is a per-redraw cost, not user
-                # data, so there is nothing to opt out of.
-                refresh_pin_vg_hashes(obj)
-                if getattr(self, "clear_stale_caches", False):
-                    for name in clear_stale_vertex_caches(obj):
-                        entry = f"{obj.name}: {name}"
-                        if entry not in cleared:
-                            cleared.append(entry)
-            clear_scan_report(obj.name)
+            moved = (self.changes_vertex_count
+                     and len(obj.data.vertices) != before_verts)
+            for user in mesh_users(obj):
+                if moved:
+                    # Always re-stamp the pin hashes, regardless of the cache
+                    # opt-out: a mismatched hash is a per-redraw cost, not
+                    # user data, so there is nothing to opt out of.
+                    refresh_pin_vg_hashes(user)
+                    if getattr(self, "clear_stale_caches", False):
+                        for name in clear_stale_vertex_caches(user):
+                            entry = f"{user.name}: {name}"
+                            if entry not in cleared:
+                                cleared.append(entry)
+                clear_scan_report(user.name)
 
         if total == 0:
             self.report(
@@ -855,12 +880,13 @@ def clear_stale_vertex_caches(obj) -> list[str]:
     from ..core.pc2 import (
         cleanup_mesh_cache,
         get_static_deform_cache,
+        has_mesh_cache,
         remove_static_deform_pc2,
     )
 
     cleared: list[str] = []
 
-    if any(m.type == "MESH_CACHE" for m in obj.modifiers):
+    if has_mesh_cache(obj):
         cleanup_mesh_cache(obj)
         cleared.append(iface_("Display cache (PC2)"))
 

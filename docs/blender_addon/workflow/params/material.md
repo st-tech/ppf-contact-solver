@@ -656,8 +656,9 @@ and `get_group_objects` reports them under `locks`. Its arguments are
 Rotations**), `lock_rotation_axis` (**Rotation Axis**) and
 `lock_rotation_prohibit_axis` (**Prohibit Rotation on Axis**). An axis is an
 `[x, y, z]` direction. An omitted argument keeps its value. The tool refuses a
-**Static** group and a call that leaves an enabled per-axis lock with a zero
-axis. A lock reaches the solver only for an object whose **Include** checkbox
+**Static** group, a call that leaves an enabled per-axis lock with a zero
+axis, and a call that writes an axis or `lock_rotation_prohibit_axis` while
+the lock covers all axes, where the panel greys it out. A lock reaches the solver only for an object whose **Include** checkbox
 is on.
 
 ## Rayleigh Damping
@@ -909,8 +910,15 @@ built with.
 - the group has **Plasticity** on, which also rewrites the rest shape;
 - any object of the scene has **Plasticity** or a keyframed **Shrink**;
 - a pin tracks the object's rest shape (**Track Rest-Pose Deformation**);
-- a frame of the mix collapses a triangle or tetrahedron, or turns a
-  tetrahedron inside out.
+- a frame of the mix collapses a triangle (**Shell**);
+- a frame of the mix collapses or turns inside out tetrahedra that hold more
+  than 5% of a **Solid**'s volume, as when the mix squashes or mirrors it.
+
+A **Solid** may have a few tetrahedra that turn flat or inside out, as along
+the edges of a cube whose mix rounds it into a sphere. The solver holds each
+one at a minimum thickness instead of letting it go flat, so the shape follows
+the mix a little less exactly there, and the build log says how many there
+are.
 
 Over MCP, `set_rest_shape_source(group_uuid, object_name, source)` sets it,
 with `source` `INITIAL` or `SHAPE_KEY_MIX`, and `get_group_objects` reports
@@ -1646,7 +1654,8 @@ A script sets a hinge per object with
 `Group.set_hinge(object_name, pca_axis=2, enable=True)`. `pca_axis` `0`, `1`
 and `2` select **Principal Axis 1**, **2** and **3**, and `enable=False` clears
 the hinge so the body moves freely again. The MCP tool `set_pdrd_hinge` does
-the same.
+the same. Both refuse a `pca_axis` given with `enable=False`, where the panel
+greys the axis out.
 
 The import below works when the add-on is in the **User Default** repository.
 For an add-on installed from a remote repository, import `solver` with the
@@ -2306,7 +2315,7 @@ These names are examples. They are unrelated to the bundled
 
 Choosing an entry sets every key it holds. A saved entry holds the group's
 **Type** and overlay color, so the group changes **Type** when the entry's
-differs. Padlocks do not protect rows from a profile.
+differs. A row with a closed padlock keeps its value.
 
 :::{note}
 A profile stores group-level material values only. It does not carry object

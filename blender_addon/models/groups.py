@@ -529,6 +529,71 @@ def multigrid_refusal(scene, state):
     )
 
 
+def static_pin_refusal(group):
+    """Why *group* takes no pin, or None when it takes pins.
+
+    A STATIC collider's panel draws Transform ops in place of pins and the
+    encoder sends it no pin, so a pin there would hold nothing.
+    """
+    if group.object_type != "STATIC":
+        return None
+    return (
+        "A STATIC group takes no pins: the solver is sent none for a collider. "
+        "Move it with its Transform ops (add_static_op) or its own animation."
+    )
+
+
+def new_pin_refusal(group, obj):
+    """Why *group* takes no pin on *obj*, or None when it does.
+
+    The panel offers pins of the group's own objects only, and the encoder
+    sends the pins of those alone, so a pin on any other object would hold
+    nothing. *obj* is None for a name nothing answers to, which the caller
+    reports itself.
+    """
+    refusal = static_pin_refusal(group)
+    if refusal is not None or obj is None:
+        return refusal
+    from ..core.uuid_registry import get_object_uuid
+
+    uid = get_object_uuid(obj)
+    if uid and any(a.uuid == uid for a in group.assigned_objects):
+        return None
+    return (
+        f"'{obj.name}' is not in this group, so a pin on it would hold nothing; "
+        "add the object to the group first."
+    )
+
+
+# What a pin of a rigid (PDRD) group can be given: Pins & Motion draws these and
+# leaves out the cloth controls, so the MCP tools, the Python API and the
+# capture buttons refuse the rest through ``rigid_pin_refusal``.
+RIGID_PIN_OP_TYPES = ("MOVE_BY", "SPIN")
+RIGID_PIN_SPIN_CENTERS = ("CENTROID", "VERTEX")
+
+
+def rigid_pin_refusal(group, what: str):
+    """Why a pin of *group* cannot take *what*, or None when it can."""
+    if group.object_type != "PDRD":
+        return None
+    return (
+        f"A pin of a PDRD group takes no {what}: the body moves as one rigid "
+        "transform, and its Pins & Motion section offers Release, Allow "
+        "Intersections Here, and Translate and Rotate steps about the "
+        "Centroid or a Vertex."
+    )
+
+
+def unsent_spin_refusal(group):
+    """Why *group* takes no angular velocity, or None when it takes one."""
+    if group.object_type not in ("ROD", "SAND"):
+        return None
+    return (
+        f"A {group.object_type} group takes no angular velocity: the solver "
+        "receives a spin for SOLID, SHELL and PDRD objects only."
+    )
+
+
 def has_simulatable_dynamics(scene) -> bool:
     """Return True if any active group holds a dynamic object with assignments."""
     return any(
@@ -603,6 +668,13 @@ def pair_supports_cross_stitch(type_a, type_b):
         or pair == {"SHELL", "STATIC"}
         or pair == {"ROD", "STATIC"}
     )
+
+
+def unstitchable_pair_refusal(type_a, type_b):
+    """Why objects of these two group types cannot form a stitch, or None."""
+    if pair_supports_cross_stitch(type_a, type_b):
+        return None
+    return f"a {type_a} object and a {type_b} object cannot be stitched"
 
 
 def assign_display_indices(scene):

@@ -5,9 +5,12 @@
 #
 # Connection profile loading from TOML files.
 
+import io
 import os
 import sys
 import tomllib
+
+from .replace_file import replacing
 
 # TOML "type" string → SSHState.server_type enum value
 PROFILE_TYPE_MAP = {
@@ -306,12 +309,14 @@ def apply_scene_profile(profile: dict, state) -> bool:
     return True
 
 
-def apply_material_profile(profile: dict, object_group) -> bool:
+def apply_material_profile(profile: dict, object_group) -> list[str]:
     """Apply a material param profile dict to ObjectGroup properties.
 
     A parameter the group has padlocked keeps its value, as it does against a
     preset and a paste. Every load of a material profile comes through here:
     the panel's dropdown and Reload button, and MCP load_profile.
+
+    Returns the embedded pins left alone (apply_pin_profiles).
     """
     from ..models.material_locks import locked_props
 
@@ -324,8 +329,8 @@ def apply_material_profile(profile: dict, object_group) -> bool:
             setattr(object_group, prop_name, value)
     # Restore embedded pin profiles when present (UUID-keyed apply).
     if "pins" in profile:
-        apply_pin_profiles(profile, object_group)
-    return True
+        return apply_pin_profiles(profile, object_group)
+    return []
 
 
 _TOML_STRING_ESCAPES = {
@@ -359,10 +364,10 @@ def _toml_escape_string(s: str) -> str:
 
 
 def _toml_is_bare_key(s: str) -> bool:
-    """TOML bare keys: [A-Za-z0-9_-]+."""
+    """TOML bare keys: [A-Za-z0-9_-]+, ASCII only."""
     if not s:
         return False
-    return all(c.isalnum() or c in "_-" for c in s)
+    return all((c.isascii() and c.isalnum()) or c in "_-" for c in s)
 
 
 def _toml_key(s: str) -> str:
@@ -384,6 +389,13 @@ def _toml_value(val) -> str:
     elif isinstance(val, (list, tuple)):
         items = ", ".join(_toml_value(x) for x in val)
         return f"[{items}]"
+    elif isinstance(val, dict):
+        # A table another entry of the file holds, such as embedded pins,
+        # kept as an inline table.
+        items = ", ".join(
+            f"{_toml_key(k)} = {_toml_value(v)}" for k, v in val.items()
+        )
+        return f"{{{items}}}"
     elif isinstance(val, float):
         return str(val)
     elif isinstance(val, int):
@@ -552,10 +564,66 @@ def read_pin_operations(pin_item) -> dict:
     return {"operations": ops}
 
 
+PIN_HAS_OWN_MOTION = (
+    "Pin is keyframed or captured; delete its keyframes or clear its captured "
+    "deformation before replacing its operations"
+)
+OPS_CARRY_PIN_MOTION = (
+    "These operations come from a keyframed or captured pin, whose motion "
+    "stays with that pin"
+)
+
+
+CAPTURED_ROW_KEPT = (
+    "This row is the pin's captured motion; remove it with Clear Deformation "
+    "Cache"
+)
+
+
+def captured_row_refusal(pin_item, removed_types) -> str | None:
+    """Why rows of *removed_types* cannot be removed from *pin_item*, or None.
+
+    A capture is encoded only through the pin's EMBEDDED_MOVE row, so removing
+    that row would keep the capture on the pin and stop it driving anything.
+    """
+    if pin_item.has_captured_anim and "EMBEDDED_MOVE" in removed_types:
+        return CAPTURED_ROW_KEPT
+    return None
+
+
+class PinMotionRefusal(ValueError):
+    """A set of operations that cannot replace a pin's."""
+
+
+def pin_motion_refusal(pin_item, op_types) -> str | None:
+    """Why operations of *op_types* cannot replace *pin_item*'s, or None.
+
+    A keyframed or captured pin moves through its EMBEDDED_MOVE row, which
+    points at keyframes or a capture of that pin only. Replacing the rows
+    would drop the pin's motion, and copying the row would give another pin a
+    motion it has no data for.
+    """
+    if pin_item.has_captured_anim or any(
+        op.op_type == "EMBEDDED_MOVE" for op in pin_item.operations
+    ):
+        return PIN_HAS_OWN_MOTION
+    if "EMBEDDED_MOVE" in op_types:
+        return OPS_CARRY_PIN_MOTION
+    return None
+
+
 def apply_pin_operations(profile: dict, pin_item):
-    """Apply operations from a profile dict to a PinVertexGroupItem."""
+    """Apply operations from a profile dict to a PinVertexGroupItem.
+
+    Raises PinMotionRefusal, writing nothing, when pin_motion_refusal does.
+    """
     if "operations" not in profile:
         return
+    refusal = pin_motion_refusal(
+        pin_item, [op.get("op_type") for op in profile["operations"]]
+    )
+    if refusal is not None:
+        raise PinMotionRefusal(refusal)
     pin_item.operations.clear()
     for op_data in profile["operations"]:
         op = pin_item.operations.add()
@@ -593,19 +661,22 @@ def read_pin_profiles(object_group) -> dict:
     return {"pins": result} if result else {}
 
 
-def apply_pin_profiles(profile: dict, object_group):
+def apply_pin_profiles(profile: dict, object_group) -> list[str]:
     """Apply all pin profiles back to *object_group*'s pin_vertex_groups.
 
     Match by ``(object_uuid, vg_name)`` — NEVER by display name —
     so renames never break profile apply. Falls back to display-name
     match only when the profile entry lacks a stored UUID (legacy
     profiles written before UUID embedding).
+
+    Returns the pins left alone because pin_motion_refusal refused them.
     """
     from ..models.groups import decode_vertex_group_identifier
 
+    kept: list[str] = []
     pins = profile.get("pins")
     if not pins:
-        return
+        return kept
     # Build UUID-keyed index: (object_uuid, vg_name) -> pin_item.
     # vg_name is decoded from the display identifier; object_uuid is
     # the stable identity we trust.
@@ -627,19 +698,55 @@ def apply_pin_profiles(profile: dict, object_group):
             target = name_index.get(pin_key)
         if target is None:
             continue
-        apply_pin_operations(pin_data, target)
+        try:
+            apply_pin_operations(pin_data, target)
+        except PinMotionRefusal:
+            # The pin keeps its own motion, as a padlocked parameter keeps
+            # its value.
+            kept.append(target.name)
+    return kept
 
 
 def save_profile_entry(path: str, entry_name: str, data: dict):
     """Save a profile entry to a TOML file, preserving other entries.
 
     If the file exists, updates/adds the entry. Otherwise creates a new file.
+    The whole file is rendered and parsed back before anything is written,
+    so a file this cannot rewrite raises ProfileFileError and stays as it is.
+    It replaces the old one only once written (``replacing``): a write that
+    fails raises OSError and leaves every entry that was there.
     """
     path = os.path.expanduser(path)
     profiles = load_profiles(path) if os.path.exists(path) else {}
     profiles[entry_name] = data
+    outside = sorted(k for k, v in profiles.items() if not isinstance(v, dict))
+    if outside:
+        raise ProfileFileError(
+            f"{path} carries {', '.join(outside)} outside any [entry] table, "
+            "which saving cannot keep; nothing was written"
+        )
+    text = _render_profiles(profiles)
+    try:
+        text.encode("utf-8")
+        written = tomllib.loads(text)
+    except (tomllib.TOMLDecodeError, UnicodeEncodeError) as e:
+        raise ProfileFileError(
+            f"profile '{entry_name}' cannot be written to {path} as TOML "
+            f"that reads back ({e}); nothing was written"
+        ) from e
+    if set(written) != set(profiles):
+        raise ProfileFileError(
+            f"profile '{entry_name}' would not read back from {path}; "
+            "nothing was written"
+        )
+    with replacing(path) as staged:
+        with open(staged, "w", encoding="utf-8") as f:
+            f.write(text)
 
-    with open(path, "w", encoding="utf-8") as f:
+
+def _render_profiles(profiles: dict) -> str:
+    """The TOML text of *profiles*, one [entry] table each."""
+    with io.StringIO() as f:
         for name, profile in profiles.items():
             name_tok = _toml_key(name)
             f.write(f"[{name_tok}]\n")
@@ -666,3 +773,4 @@ def save_profile_entry(path: str, entry_name: str, data: dict):
                                     for sk, sv in sub_item.items():
                                         f.write(f"{_toml_key(sk)} = {_toml_value(sv)}\n")
             f.write("\n")
+        return f.getvalue()

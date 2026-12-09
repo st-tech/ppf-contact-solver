@@ -5,6 +5,8 @@ import bpy  # pyright: ignore
 
 from ...core.client import communicator as com
 from ...core import services
+from ...core.selected_row import selected_row
+from ._helpers import output_path
 from ..decorators import (
     MCPError,
     mcp_handler,
@@ -44,6 +46,29 @@ def _require_operator_poll(op_cls, action: str) -> None:
         )
 
 
+def _refuse_scene_job(action: str) -> None:
+    """Name the bake or capture that keeps the scene from being encoded."""
+    from ...ui.dynamics.static_deform_ops import scene_job_refusal
+
+    reason = scene_job_refusal()
+    if reason:
+        raise MCPError(f"Cannot {action}: {reason}")
+
+
+def _press_staged(op, action: str) -> None:
+    """Press Transfer or Run, its stages run inside this call.
+
+    The panel runs them one per timer tick to paint a progress bar, and a
+    stage that refuses (a scene that does not encode, one changed since the
+    last transfer, a request the add-on turns down) then says so only in the
+    status bar, after the call returned. Run here, the refusal is this call's.
+    """
+    try:
+        op("EXEC_DEFAULT", at_once=True)
+    except RuntimeError as exc:
+        raise MCPError(f"Cannot {action}: {str(exc).strip()}") from None
+
+
 @simulation_handler
 def transfer_data():
     """Transfer data to the solver.
@@ -53,12 +78,18 @@ def transfer_data():
     animates, and every Fluid Flow, is sampled at every solve frame, so the
     encode steps the timeline through them, and a Fluid Flow's volume
     travels for every one (get_force_field_settings bounds its size).
+
+    The encode happens inside this call, which is refused with the reason
+    when the scene does not encode or the upload cannot start, and while a
+    bake or a deformation capture is running (get_modal_job_status). The upload and
+    the build go on after it returns; poll get_remote_status, and read
+    `error` and `violations` there for a refusal by the server.
     """
     from ...ui.solver import SOLVER_OT_Transfer
 
+    _refuse_scene_job("transfer data")
     _require_operator_poll(SOLVER_OT_Transfer, "transfer data")
-    # Use bpy.ops for the modal timer loop
-    bpy.ops.solver.transfer()
+    _press_staged(bpy.ops.solver.transfer, "transfer data")
     return {
         "message": "Data transfer initiated",
         "current_status": com.info.status.value,
@@ -67,12 +98,17 @@ def transfer_data():
 
 @simulation_handler
 def run_simulation():
-    """Start simulation."""
+    """Start simulation.
+
+    Refused, as the Run button refuses it, when the geometry or the
+    parameters changed since the last transfer. The run goes on after this
+    returns; poll get_remote_status, where `start_refusal` and `error` report
+    a start the server turned down.
+    """
     from ...ui.solver import SOLVER_OT_Run
 
     _require_operator_poll(SOLVER_OT_Run, "start simulation")
-    # Use bpy.ops for the modal timer loop
-    bpy.ops.solver.run()
+    _press_staged(bpy.ops.solver.run, "start simulation")
     return {
         "message": "Simulation started",
         "current_status": com.info.status.value,
@@ -97,12 +133,22 @@ def resume_simulation():
 def terminate_simulation():
     """Force terminate simulation.
 
-    Refused with no connection: the add-on takes up no Terminate then, since
-    nothing could carry it to the server.
+    Accepted where the panel draws Terminate: while a run is simulating, and
+    after the server refused a build because the solver of an ended run still
+    holds the session (`exiting_refusal` in get_remote_status). Refused
+    otherwise; abort_operation cancels a Transfer or a build.
     """
+    from ...ui.solver_control_ops import SOLVER_OT_Terminate
+
     if not com.is_connected():
         raise MCPError(
             f"Cannot terminate the simulation: not connected ({_status_detail()})"
+        )
+    if not SOLVER_OT_Terminate.poll(bpy.context):
+        raise MCPError(
+            "Cannot terminate: no run is simulating, and no refusal asks for "
+            "Terminate (abort_operation cancels a Transfer or a build) "
+            f"({_status_detail()})"
         )
     services.terminate()
     return {
@@ -134,9 +180,9 @@ def kill_other_solvers():
 def save_and_quit_simulation():
     """Save and quit simulation gracefully.
 
-    Refused when the panel's Save and Quit button is greyed out: with no
-    connection or no server running, nothing would carry the request, and
-    while another operation is in flight it would cut across it.
+    Refused where the panel offers no Save and Quit: unless a run is
+    simulating on the connected server, and while another operation is in
+    flight, which the request would cut across.
     """
     from ...ui.solver_control_ops import SOLVER_OT_SaveAndQuit
 
@@ -154,10 +200,12 @@ def update_params():
 
     The parameters are encoded again and uploaded, the force fields
     included, so a Fluid Flow's volume is sent again, as at Transfer, and
-    read again at every solve frame when its source changed.
+    read again at every solve frame when its source changed. Refused while a
+    bake or a deformation capture is running (get_modal_job_status).
     """
     from ...ui.solver import SOLVER_OT_UpdateParams
 
+    _refuse_scene_job("update parameters")
     _require_operator_poll(SOLVER_OT_UpdateParams, "update parameters")
     # Use bpy.ops for the modal timer loop
     bpy.ops.solver.update_params()
@@ -296,15 +344,15 @@ def resume_simulation_from(frame: int):
         item.frame = saved_frame
         if saved_frame == target:
             target_index = i
-    state.checkpoint_frames_index = target_index
-    bpy.ops.solver.resume_from("EXEC_DEFAULT")
+    with selected_row(state, "checkpoint_frames_index", target_index):
+        bpy.ops.solver.resume_from("EXEC_DEFAULT")
     return {
         "message": f"Resuming simulation from checkpoint frame {target}",
         "current_status": com.info.status.value,
     }
 
 
-def _export_sim_cache(op, filepath: str, kind: str) -> dict:
+def _export_sim_cache(op, filepath: str, kind: str, suffixes: tuple) -> dict:
     """Shared body for the two cache exporters.
 
     The preconditions are checked here rather than left to the operator
@@ -324,8 +372,14 @@ def _export_sim_cache(op, filepath: str, kind: str) -> dict:
 
     if not filepath:
         raise MCPError("filepath is required")
-    resolved = bpy.path.abspath(filepath)
-    parent = os.path.dirname(resolved) or "."
+    # The panel's file browser rewrites a suffix its format does not use; a
+    # call that names one is refused rather than writing it under that name.
+    if os.path.splitext(filepath)[1].lower() not in suffixes:
+        raise MCPError(
+            f"filepath for {kind} must end in {', '.join(suffixes)}, got {filepath!r}"
+        )
+    resolved = output_path(filepath)
+    parent = os.path.dirname(resolved)
     if not os.path.isdir(parent):
         raise MCPError(f"Destination directory does not exist: {parent}")
 
@@ -373,9 +427,14 @@ def export_usd(filepath: str):
             blend-relative prefix is resolved. The suffix is what picks the
             USD flavor and it is never rewritten, so pass one of .usdc
             (crate), .usda (ASCII), .usd or .usdz (package). The parent
-            directory must already exist.
+            directory must already exist. A file already there is replaced only
+            by a whole export; a failed one leaves it as it was, and a
+            read-only file or a folder there is refused.
     """
-    return _export_sim_cache(bpy.ops.solver.export_usd, filepath, "USD")
+    return _export_sim_cache(
+        bpy.ops.solver.export_usd, filepath, "USD",
+        (".usdc", ".usda", ".usd", ".usdz"),
+    )
 
 
 @mcp_handler
@@ -390,9 +449,12 @@ def export_alembic(filepath: str):
     Args:
         filepath: Destination .abc path, used as given once a leading "//"
             blend-relative prefix is resolved. The parent directory must
-            already exist.
+            already exist. A file already there is replaced only by a whole
+            export; a failed one leaves it as it was, and a read-only file or
+            a folder there is refused.
     """
-    return _export_sim_cache(bpy.ops.solver.export_alembic, filepath, "Alembic")
+    return _export_sim_cache(
+        bpy.ops.solver.export_alembic, filepath, "Alembic", (".abc",))
 
 
 @mcp_handler
@@ -411,11 +473,20 @@ def get_fetch_status():
     `get_modal_job_status` (whether a bake or a deformation capture is still
     running inside Blender).
 
+    `unfetched_count` is the count in the panel's "frames unfetched" warning
+    (0 while a run is going). `modifiers_bake_removes` maps each object to
+    the modifiers above its simulation cache that baking it deletes, the
+    list the bake dialog shows before it runs; check it before a bake.
+
     `unexportable_curves` names the simulated rod and curve objects that
     export_usd and export_alembic leave out, since those formats carry no
     curve cache; bake_all_animation is the route that carries them.
     """
     from ...models.groups import get_addon_data
+    from ...ui.dynamics.bake_ops import (
+        bake_removed_modifiers,
+        unfetched_frame_count,
+    )
     from ...ui.dynamics.export_ops import _excluded_sim_curves, preflight_error
 
     scene = bpy.context.scene
@@ -430,6 +501,8 @@ def get_fetch_status():
         "fetched_frames": fetched,
         "fetched_count": len(fetched),
         "expected_frame_count": state.frame_count,
+        "unfetched_count": unfetched_frame_count(scene),
+        "modifiers_bake_removes": bake_removed_modifiers(bpy.context),
         "export_ready": blocker is None,
         "export_blocked_reason": blocker,
         "unexportable_curves": list(_excluded_sim_curves(bpy.context)),
@@ -459,6 +532,7 @@ def get_fetch_status():
 _BAKE_JOB = "bake"
 _STATIC_CAPTURE_JOB = "static_deformation_capture"
 _PIN_CAPTURE_JOB = "pin_deformation_capture"
+_RESOLVE_JOB = "resolve_intersections"
 
 
 def _job_state(key: str, abort_tool: str, is_running, snapshot, abort_cls) -> dict:
@@ -547,6 +621,30 @@ def _pin_capture_job_state() -> dict:
     )
 
 
+def _resolve_job_state() -> dict:
+    """State of the panel's background Resolve All Intersections run.
+
+    It counts passes over the overlaps, not frames, so the frame counters
+    stay null and ``status_line`` says where it is.
+    """
+    from ...mesh_ops.intersection_ops import get_busy
+
+    busy = get_busy()
+    return {
+        "job": _RESOLVE_JOB,
+        "running": busy is not None,
+        "abort_requested": bool(busy and busy["canceling"]),
+        "abort_tool": "abort_resolve_intersections",
+        "frames_done": None,
+        "frames_total": None,
+        "item_count": None,
+        "status_line": None if busy is None else (
+            f"{busy['stage'] or 'setting up'}: iteration {busy['iteration']}, "
+            f"{busy['pairs']} pair(s) inside their margin"
+        ),
+    }
+
+
 def _request_abort(state: dict, operator, label: str) -> dict:
     """Raise a running job's abort flag, or refuse and name the reason.
 
@@ -565,9 +663,8 @@ def _request_abort(state: dict, operator, label: str) -> dict:
             f"The {label} is already unwinding: its abort flag is raised, "
             "either by an earlier abort call or by the job itself on a frame "
             "it could not sample. The job stops on its next timer tick; poll "
-            "get_modal_job_status until it reports running false. A job that "
-            "raised the flag on its own reports the reason through Blender's "
-            "own operator report, which this tool cannot read back."
+            "get_modal_job_status until it reports running false; its "
+            "last_outcomes then says why it ended."
         )
     result = operator("EXEC_DEFAULT")
     if "FINISHED" not in result:
@@ -673,14 +770,35 @@ def abort_pin_deformation_capture():
 
 
 @mcp_handler
-def get_modal_job_status():
-    """Report which long-running bake or capture job is running right now.
+def abort_resolve_intersections():
+    """Stop the Resolve All Intersections run started from the panel.
 
-    Three jobs run on a timer inside Blender and outlive the tool call that
-    started them, so a caller that starts one has no other way to tell whether
-    it is still going: the keyframe bake, the STATIC collider deformation
-    capture, and the pin deformation capture. This reports all three in one
-    call, each with the frames it has processed and the tool that stops it.
+    The panel's button solves the shells in a background process while the
+    interface stays usable; this is its Abort button. A run stopped while it
+    sets up leaves the shells as they were, and one stopped later keeps the
+    state reached so far. resolve_all_intersections and resolve_intersections
+    solve in line and have finished when they return, so there is never
+    anything of theirs to abort.
+
+    Refused when no panel run is going, and refused again while an abort of it
+    is already in flight. Poll get_modal_job_status until the job reports
+    running false.
+    """
+    return _request_abort(
+        _resolve_job_state(),
+        bpy.ops.object.resolve_all_intersections_abort,
+        "Resolve All Intersections run",
+    )
+
+
+@mcp_handler
+def get_modal_job_status():
+    """Report which long-running bake, capture or resolve job is running now.
+
+    Four jobs run on a timer inside Blender: the keyframe bake, the STATIC
+    collider deformation capture, the pin deformation capture, and the Resolve
+    All Intersections run the panel's button starts. This reports all four in
+    one call, each with how far it is and the tool that stops it.
 
     ``jobs`` carries one entry per job. ``bake`` is started by
     bake_group_animation or bake_all_animation and stopped by abort_bake.
@@ -688,12 +806,19 @@ def get_modal_job_status():
     recapture_all_deformations and stopped by
     abort_static_deformation_capture. ``pin_deformation_capture`` is started by
     capture_pin_deformation or recapture_all_deformations and stopped by
-    abort_pin_deformation_capture.
+    abort_pin_deformation_capture. ``resolve_intersections`` is started only
+    from the panel and stopped by abort_resolve_intersections; its frame
+    counters are always null.
 
     bake_group_single_frame and bake_all_single_frame start none of the three.
     Each bakes its one frame inline and is complete when its own tool call
     returns, so ``bake`` stays running false throughout and there is nothing to
     poll for after one of them.
+
+    ``last_outcomes`` holds how the latest bake, capture and Re-capture All
+    ended (``level`` INFO or ERROR, and the message the status bar showed),
+    keyed by job name; a job that starts again drops its entry. A job Blender
+    canceled, as loading a file does, is held as an ERROR that says so.
 
     ``abort_requested`` is true once the job is unwinding, whether an abort tool
     asked for it or the job hit an internal failure: the two deformation
@@ -707,16 +832,20 @@ def get_modal_job_status():
     much of a solve has been fetched back into Blender and whether an export
     would be accepted, and get_remote_status reports the run on the server.
     """
+    from ...ui.dynamics.job_outcomes import last_outcomes
+
     jobs = [
         _bake_job_state(),
         _static_capture_job_state(),
         _pin_capture_job_state(),
+        _resolve_job_state(),
     ]
     running = [job["job"] for job in jobs if job["running"]]
     return {
         "jobs": jobs,
         "running_jobs": running,
         "any_running": bool(running),
+        "last_outcomes": dict(last_outcomes),
     }
 
 
@@ -802,7 +931,8 @@ def migrate_pc2_cache(keep_copy: bool = True):
     folder is copied (or moved) to data/<new name>/ and every
     ContactSolverCache modifier path is rewritten to it in the same step.
     Refused when get_cache_status reports no `migration`, and when the new
-    folder already exists with something in it.
+    folder already holds something other than captured deformations. Those
+    are the file's own (a Save As carries them) and stay.
 
     Args:
         keep_copy: Keep data/<old name>/ as a backup and copy it; false

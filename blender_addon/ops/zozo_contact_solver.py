@@ -76,6 +76,8 @@ def _is_json_property(python_type):
 
 def _build_operator_class(name: str, handler_info: dict[str, Any]) -> type:
     """Build a bpy.types.Operator subclass for a single MCP handler."""
+    from ..mcp.undo_steps import operator_pushes_undo
+
     wrapper = handler_info["func"]
     schema = handler_info["schema"]
     original_func = getattr(wrapper, "_original_func", None)
@@ -108,7 +110,12 @@ def _build_operator_class(name: str, handler_info: dict[str, Any]) -> type:
         "bl_idname": f"zozo_contact_solver.{name}",
         "bl_label": name.replace("_", " ").title(),
         "bl_description": schema.get("description", ""),
-        "bl_options": {"REGISTER"},
+        # As the panel operator of the same job declares it, so one invoked
+        # from Blender is undoable. A script calling it pushes nothing, as for
+        # any operator a script calls.
+        "bl_options": (
+            {"REGISTER", "UNDO"} if operator_pushes_undo(name) else {"REGISTER"}
+        ),
     }
 
     # Add properties. Blender takes property descriptors from __annotations__,

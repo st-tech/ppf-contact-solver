@@ -8,7 +8,7 @@ from bpy.types import Operator  # pyright: ignore
 from bpy.app.translations import pgettext_iface as iface_
 
 from . import encode_progress
-from .utils import get_timer_wait_time, redraw_all_areas
+from .utils import attach_modal, get_timer_wait_time, redraw_all_areas
 
 
 class StageAbort(Exception):
@@ -60,12 +60,9 @@ class AsyncOperator(Operator):
 
     def setup_modal(self, context):
         self._start_time = time.time()
-        self._timer = context.window_manager.event_timer_add(
-            get_timer_wait_time(), window=context.window
-        )
-        context.window_manager.modal_handler_add(self)
+        self._timer = attach_modal(self, context, get_timer_wait_time())
 
-    def start_stages(self, context, stages):
+    def start_stages(self, context, stages, at_once=False):
         """Begin a staged modal: run each ``(label, fn)`` in *stages* one per
         timer tick, publishing an ``encode_progress`` snapshot between them so
         the panel paints a labeled bar from the moment the operator returns
@@ -74,18 +71,31 @@ class AsyncOperator(Operator):
         stage typically dispatches the async request; once every stage has
         run, the modal proceeds to the normal ``is_complete()`` wait.
 
-        Call this from ``execute`` instead of ``setup_modal`` and return
-        ``{"RUNNING_MODAL"}``.
+        With ``at_once`` every stage runs inside this call, for a caller that
+        has no panel to paint and needs the answer: a stage that refuses
+        reports it from ``execute``, so ``bpy.ops`` raises it to the caller.
+        Staged on the timer, the refusal goes only to the status bar, after
+        the call has already returned. The completion wait stays modal.
+
+        Call this from ``execute`` instead of ``setup_modal`` and return its
+        result.
         """
         self._stages = list(stages)
         self._stage_index = 0
         first_label = self._stages[0][0] if self._stages else ""
         encode_progress.begin(len(self._stages), first_label)
+        if at_once:
+            while self._stages is not None:
+                if self._run_stage_tick(context) == {"CANCELLED"}:
+                    return {"CANCELLED"}
+            self.setup_modal(context)
+            return {"RUNNING_MODAL"}
         # Paint the bar with the first stage's label now, during the ~one-tick
         # gap before the first timer fires, so that label is on screen while
         # the first (blocking) stage runs rather than appearing only after it.
         redraw_all_areas(context)
         self.setup_modal(context)
+        return {"RUNNING_MODAL"}
 
     def _end_stages(self):
         # Only clear the shared snapshot when THIS operator owns an active

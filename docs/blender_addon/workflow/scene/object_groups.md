@@ -473,6 +473,11 @@ group's `group_uuid`. A script finds the new group with `solver.get_groups()`.
   settings, and how many collision windows, static operations and velocity
   keyframes it holds.
 
+The settings the panel edits through an object pulldown (velocity keyframes,
+collision windows, locks, hinge, bending reference, rest shape and
+tetrahedralizer) are refused for an object whose **Include** box is off, since
+the pulldown does not list it. Reading them stays available.
+
 The [collision windows](#active-collision-windows) are reached the same way:
 
 - `set_use_collision_windows(group_uuid, enable)` is the **Collision Active

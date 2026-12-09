@@ -31,11 +31,13 @@ code out to one place that maps it to an HTTP status for the request's era.
 No failure is returned as a successful result.
 """
 
-import contextlib
+import io
 import json
+import selectors
+import socket
 import time
 
-from http.server import BaseHTTPRequestHandler
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse
 
 from . import prompts as prompt_registry
@@ -60,7 +62,9 @@ from .protocol import (
     http_status_for_error,
     is_loopback_authority,
     is_loopback_origin,
+    is_request_id,
     negotiate_legacy_version,
+    parse_message,
     reject_unknown_cursor,
     request_meta,
     resource_not_found,
@@ -73,17 +77,17 @@ from .protocol import (
     validate_legacy_version_header,
     validate_listen_filter,
     validate_modern_meta,
+    validate_progress_token,
     validate_request_headers,
 )
 from .sessions import create_session, delete_session, get_session
 from .subscriptions import close_subscription, open_subscription
 from .task_system import (
     cancel_mcp_task,
-    get_mcp_result,
+    orphan_mcp_task,
     post_mcp_task,
     try_get_mcp_result,
 )
-from .tool_schemas import get_tools_list
 
 # Kept as module attributes because the add-on's own tooling reads them.
 PROTOCOL_VERSION = LATEST_PROTOCOL_VERSION
@@ -91,6 +95,13 @@ SERVER_NAME = server_info()["name"]
 SERVER_VERSION = server_info()["version"]
 
 _MAX_POST_BYTES = 10 * 1024 * 1024
+
+# How long a client may take to send one whole request, and how long one write
+# to it may block. Each bounds only the client's side of the socket, so a call
+# that runs for minutes and a stream that stays open for hours are not touched,
+# while a client that stalls cannot hold a request thread for good.
+_REQUEST_READ_SECONDS = 60.0
+_WRITE_SECONDS = 60.0
 _SSE_KEEPALIVE_SECONDS = 15.0
 
 # A tool call that finishes inside this window is answered with a single JSON
@@ -174,6 +185,45 @@ class _ClientGoneError(Exception):
     """The client closed the connection, which cancels its request."""
 
 
+class _RequestReader(io.RawIOBase):
+    """The receiving side of one connection, all of it under one deadline.
+
+    One deadline for the request, not one per read: a client that sends a byte
+    now and then would otherwise never run out. Between reads the socket holds
+    the bound of a write.
+    """
+
+    def __init__(self, connection, seconds: float):
+        super().__init__()
+        self._connection = connection
+        self._deadline = time.monotonic() + seconds
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, buffer) -> int:
+        left = self._deadline - time.monotonic()
+        if left <= 0:
+            raise TimeoutError("the request was not received in time")
+        self._connection.settimeout(left)
+        try:
+            return self._connection.recv_into(buffer)
+        finally:
+            self._connection.settimeout(_WRITE_SECONDS)
+
+
+class MCPHTTPServer(ThreadingHTTPServer):
+    """The listening socket of one run of the MCP server.
+
+    *listener* is that run: every request thread registers what it opens
+    against it, so Stop leaves nothing behind (see ``mcp.listener``).
+    """
+
+    def __init__(self, address, listener):
+        self.listener = listener
+        super().__init__(address, MCPRequestHandler)
+
+
 class MCPRequestHandler(BaseHTTPRequestHandler):
     """Request handler for the MCP Streamable HTTP transport."""
 
@@ -188,8 +238,25 @@ class MCPRequestHandler(BaseHTTPRequestHandler):
     # failure; after it, the era decides the HTTP status of a JSON-RPC error.
     _era = None
 
+    def setup(self):
+        super().setup()
+        self.connection.settimeout(_WRITE_SECONDS)
+        self.rfile.close()
+        self.rfile = io.BufferedReader(
+            _RequestReader(self.connection, _REQUEST_READ_SECONDS)
+        )
+
     def log_message(self, format, *args):
         return
+
+    def handle_one_request(self):
+        # A client may leave at any moment, so any write can fail, the write
+        # of an error reply included. There is then nobody to answer and
+        # nothing to report: left to the server, each one prints a traceback.
+        try:
+            super().handle_one_request()
+        except ConnectionError:
+            self.close_connection = True
 
     def _server_info(self):
         return server_info()
@@ -205,7 +272,7 @@ class MCPRequestHandler(BaseHTTPRequestHandler):
         self.send_header("Access-Control-Expose-Headers", "Mcp-Session-Id")
 
     def _send_json(self, data, *, status=200, session_id=None):
-        body = json.dumps(data).encode("utf-8")
+        body = json.dumps(data, allow_nan=False).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
@@ -296,6 +363,8 @@ class MCPRequestHandler(BaseHTTPRequestHandler):
             return
 
         session_id = self.headers.get("Mcp-Session-Id", "")
+        if session_id and self._reject_unserved_version():
+            return
         session = get_session(session_id)
         if session is None and session_id:
             # The id names a session that has ended, which its revision
@@ -325,18 +394,10 @@ class MCPRequestHandler(BaseHTTPRequestHandler):
         self._cors_headers()
         self.end_headers()
 
-        # The server never pushes events, so this stream only emits keep-alive
-        # comments. event_queue carries a single None sentinel from close() to
-        # unblock get() promptly when the session ends.
-        while not session.closed:
-            # The queue only ever carries the close() sentinel, so a timeout
-            # here is the normal case: it paces the keep-alive comments.
-            with contextlib.suppress(Exception):
-                session.event_queue.get(timeout=_SSE_KEEPALIVE_SECONDS)
-            try:
-                self.wfile.write(b": keep-alive\n\n")
-                self.wfile.flush()
-            except (BrokenPipeError, ConnectionResetError):
+        # The server never pushes events, so this stream carries only keep-alive
+        # comments, and ends as soon as its session does.
+        while not session.ended.wait(_SSE_KEEPALIVE_SECONDS):
+            if not self._write_keepalive():
                 return
 
     def do_DELETE(self):
@@ -344,6 +405,8 @@ class MCPRequestHandler(BaseHTTPRequestHandler):
         if self._reject_non_local_origin() or self._reject_non_mcp_path():
             return
         session_id = self.headers.get("Mcp-Session-Id", "")
+        if session_id and self._reject_unserved_version():
+            return
         if session_id and delete_session(session_id):
             self._send_status(204)
             return
@@ -358,46 +421,85 @@ class MCPRequestHandler(BaseHTTPRequestHandler):
             allow="POST, OPTIONS",
         )
 
+    def _reject_unserved_version(self) -> bool:
+        """Answer 400 for a session request naming a version no session speaks."""
+        try:
+            validate_legacy_version_header(self._headers_dict())
+        except ProtocolError as exc:
+            self._send_json(
+                rpc_error(None, exc.code, exc.message, exc.data), status=400
+            )
+            return True
+        return False
+
     def _read_body(self) -> bytes:
-        """Read the request body, honoring chunked transfer encoding.
+        """The request body, whole, honoring chunked transfer encoding.
 
         A client that streams the body sends no Content-Length. Reading only
         Content-Length would take such a request as empty and answer a parse
-        error for a body that was in fact sent.
+        error for a body that was in fact sent. A body that ends before its
+        framing says it does is refused: its first part can read as a complete
+        message, which the client had not finished sending.
         """
-        encoding = (self.headers.get("Transfer-Encoding") or "").lower()
-        if "chunked" in encoding:
-            chunks = bytearray()
-            while True:
-                line = self.rfile.readline(65_536).strip()
-                if not line:
-                    break
-                try:
-                    size = int(line.split(b";", 1)[0], 16)
-                except ValueError as exc:
-                    raise ProtocolError(PARSE_ERROR, "Malformed chunked body") from exc
-                if size == 0:
-                    self.rfile.readline(65_536)
-                    break
-                chunks += self.rfile.read(size)
-                self.rfile.readline(65_536)
-                if len(chunks) > _MAX_POST_BYTES:
-                    raise ProtocolError(
-                        INVALID_REQUEST,
-                        f"Request body too large (limit: {_MAX_POST_BYTES} bytes)",
-                    )
-            return bytes(chunks)
-
         try:
-            length = int(self.headers.get("Content-Length", 0))
-        except ValueError as exc:
-            raise ProtocolError(PARSE_ERROR, "Invalid Content-Length") from exc
-        if length < 0 or length > _MAX_POST_BYTES:
+            encoding = (self.headers.get("Transfer-Encoding") or "").lower()
+            if "chunked" in encoding:
+                return self._read_chunks()
+            try:
+                length = int(self.headers.get("Content-Length", 0))
+            except ValueError as exc:
+                raise ProtocolError(PARSE_ERROR, "Invalid Content-Length") from exc
+            if length < 0 or length > _MAX_POST_BYTES:
+                raise ProtocolError(
+                    INVALID_REQUEST,
+                    f"Request body too large (limit: {_MAX_POST_BYTES} bytes)",
+                )
+            body = self.rfile.read(length)
+            if len(body) < length:
+                raise ProtocolError(
+                    PARSE_ERROR,
+                    f"Truncated body: Content-Length says {length} bytes and "
+                    f"{len(body)} arrived",
+                )
+            return body
+        except TimeoutError as exc:
             raise ProtocolError(
                 INVALID_REQUEST,
-                f"Request body too large (limit: {_MAX_POST_BYTES} bytes)",
-            )
-        return self.rfile.read(length)
+                "The request body did not arrive within "
+                f"{_REQUEST_READ_SECONDS:.0f} seconds",
+                http_status=408,
+            ) from exc
+
+    def _read_chunks(self) -> bytes:
+        chunks = bytearray()
+        while True:
+            line = self.rfile.readline(65_536)
+            if not line.endswith(b"\n"):
+                raise ProtocolError(PARSE_ERROR, "Truncated chunked body")
+            try:
+                size = int(line.split(b";", 1)[0].strip(), 16)
+            except ValueError as exc:
+                raise ProtocolError(PARSE_ERROR, "Malformed chunked body") from exc
+            # int() takes a sign, and read(-1) would wait for the client
+            # to close.
+            if size < 0:
+                raise ProtocolError(PARSE_ERROR, "Malformed chunked body")
+            if size == 0:
+                # The trailer section, which an empty line ends.
+                while self.rfile.readline(65_536).strip():
+                    pass
+                return bytes(chunks)
+            if len(chunks) + size > _MAX_POST_BYTES:
+                raise ProtocolError(
+                    INVALID_REQUEST,
+                    f"Request body too large (limit: {_MAX_POST_BYTES} bytes)",
+                )
+            chunk = self.rfile.read(size)
+            if len(chunk) < size:
+                raise ProtocolError(PARSE_ERROR, "Truncated chunked body")
+            chunks += chunk
+            if self.rfile.readline(65_536).strip():
+                raise ProtocolError(PARSE_ERROR, "Malformed chunked body")
 
     def do_POST(self):
         if self._reject_non_local_origin() or self._reject_non_mcp_path():
@@ -410,17 +512,11 @@ class MCPRequestHandler(BaseHTTPRequestHandler):
 
         request_id = None
         try:
-            raw = self._read_body()
-            try:
-                message = json.loads(raw.decode("utf-8"))
-            except (json.JSONDecodeError, UnicodeDecodeError) as exc:
-                raise ProtocolError(PARSE_ERROR, "Parse error") from exc
+            message = parse_message(self._read_body())
 
             # Read the id before validating, so a malformed envelope is still
             # answered against the request the client believes it sent.
-            if isinstance(message, dict) and isinstance(
-                message.get("id"), (str, int, float)
-            ) and not isinstance(message.get("id"), bool):
+            if isinstance(message, dict) and is_request_id(message.get("id")):
                 request_id = message["id"]
             validate_envelope(message)
 
@@ -445,10 +541,14 @@ class MCPRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(rpc_result(request_id, result), session_id=session_id)
                 return
 
+            if method == "resources/read":
+                self._serve_resource_read(message, era, session)
+                return
+
             result = self._call_method(method, params, era)
             self._send_json(rpc_result(request_id, result))
 
-        except _ClientGoneError:
+        except (_ClientGoneError, ConnectionError, TimeoutError):
             # Nothing to report and nowhere to report it. In 2026-07-28 the
             # dropped connection already cancelled the task; on a legacy
             # session it runs to the end, since a drop does not cancel there.
@@ -481,9 +581,11 @@ class MCPRequestHandler(BaseHTTPRequestHandler):
         if "id" not in message:
             # A notification. 2026-07-28 defines no `_meta` or header rule for
             # one (a notification's `_meta` carries no protocol version), so
-            # one is accepted as it stands. One naming a legacy session must
-            # still name a live one.
+            # one is accepted as it stands. An initialize-era one is a
+            # session request like any other: its version header must name a
+            # served version and a session it names must be live.
             if era == ERA_LEGACY:
+                validate_legacy_version_header(headers)
                 return era, self._legacy_session(required=False)
             return era, None
 
@@ -545,7 +647,7 @@ class MCPRequestHandler(BaseHTTPRequestHandler):
             return
         params = message.get("params") or {}
         target = params.get("requestId")
-        if isinstance(target, (str, int, float)) and not isinstance(target, bool):
+        if is_request_id(target):
             session.cancel_request(target)
 
     def _call_method(self, method: str, params: dict, era: str) -> dict:
@@ -557,15 +659,13 @@ class MCPRequestHandler(BaseHTTPRequestHandler):
             return {}
         if method == "tools/list":
             return self._tools_list(params, era)
-        # tools/call never reaches here: do_POST hands every one to
-        # _serve_tool_call, which owns the socket because it may answer on a
-        # stream.
+        # tools/call and resources/read never reach here: do_POST hands them
+        # to the methods that wait for Blender's main thread, which own the
+        # socket because a cancelled request is answered with nothing.
         if method == "resources/list":
             return self._resources_list(params, era)
         if method == "resources/templates/list":
             return self._resource_templates_list(params, era)
-        if method == "resources/read":
-            return self._resources_read(params, era)
         if method == "prompts/list":
             return self._prompts_list(params, era)
         if method == "prompts/get":
@@ -605,7 +705,7 @@ class MCPRequestHandler(BaseHTTPRequestHandler):
         """
         validate_initialize_params(params)
         version = negotiate_legacy_version(params["protocolVersion"])
-        session = create_session(version)
+        session = create_session(version, self.server.listener)
         return (
             {
                 "protocolVersion": version,
@@ -620,7 +720,9 @@ class MCPRequestHandler(BaseHTTPRequestHandler):
         reject_unknown_cursor(params)
         # A deterministic order lets a client cache the list and keeps a
         # model's prompt stable across calls.
-        tools = sorted(get_tools_list(), key=lambda tool: tool.get("name", ""))
+        tools = sorted(
+            self.server.listener.tools, key=lambda tool: tool.get("name", "")
+        )
         return cacheable(
             complete({"tools": tools}, era=era),
             era=era,
@@ -663,51 +765,65 @@ class MCPRequestHandler(BaseHTTPRequestHandler):
             raise ProtocolError(INVALID_PARAMS, "'arguments' must be an object")
         if era == ERA_MODERN:
             validate_input_response_params(params)
+        progress_token = validate_progress_token(meta)
 
-        task_id = post_mcp_task(tool_name, arguments)
-        cancelled = session.begin_request(request_id) if session is not None else None
+        def respond(result):
+            payload = rpc_result(request_id, self._tool_result(result, era))
+            if self._stream_committed:
+                self._write_event(payload)
+            else:
+                self._send_json(payload)
+
+        self._run_on_main_thread(
+            tool_name, arguments, era, session, request_id, respond,
+            stream=self._client_accepts_sse(), progress_token=progress_token,
+        )
+
+    def _run_on_main_thread(
+        self, task_type, arguments, era, session, request_id, respond, *,
+        stream, progress_token=None,
+    ) -> None:
+        """Queue a task for Blender's main thread and answer with its result.
+
+        *respond* writes the response from the result. It is not called for a
+        request that was cancelled, which is answered with nothing. On every
+        way out the task is either collected, cancelled or given up, so none
+        is left holding a result for a reader that is not coming.
+        """
+        entry = None if session is None else session.begin_request(request_id)
+        task_id = None
+        lost = False
         try:
-            deadline = time.monotonic() + _TOOL_CALL_INLINE_SECONDS
-            while time.monotonic() < deadline:
-                found, result = try_get_mcp_result(task_id)
-                if found:
-                    self._send_json(
-                        rpc_result(request_id, self._tool_result(result, era))
-                    )
-                    return
-                if cancelled is not None and cancelled.is_set():
-                    self._abandon_cancelled(task_id)
-                    return
-                time.sleep(0.01)
+            def post():
+                return post_mcp_task(task_type, arguments, self.server.listener)
 
-            if not self._client_accepts_sse():
-                # The client will not read a stream, so the only honest options
-                # are to keep waiting on this connection or to fail. Keep
-                # waiting: the call is running, and the bound below still
-                # applies.
-                result = self._await_task(
-                    task_id, None, tool_name, streaming=False, era=era,
-                    cancelled=cancelled,
-                )
-                if result is not None:
-                    self._send_json(
-                        rpc_result(request_id, self._tool_result(result, era))
-                    )
+            task_id = post() if entry is None else session.post_task(entry, post)
+            if task_id is None:
+                # Cancelled before it could be queued: it never runs.
+                self.close_connection = True
                 return
-
-            self._open_event_stream()
-            progress_token = meta.get("progressToken")
             result = self._await_task(
-                task_id, progress_token, tool_name, streaming=True, era=era,
-                cancelled=cancelled,
+                task_id, progress_token, task_type, stream=stream, era=era,
+                cancelled=None if entry is None else entry.cancelled,
             )
             if result is not None:
-                self._write_event(
-                    rpc_result(request_id, self._tool_result(result, era))
-                )
+                respond(result)
+        except _ClientGoneError:
+            lost = True
+            raise
         finally:
-            if session is not None:
-                session.end_request(request_id)
+            if task_id is not None:
+                # Does nothing to a task already collected or cancelled.
+                orphan_mcp_task(task_id)
+            # A session's call whose client dropped the connection is not
+            # cancelled by that, and stays in flight while its call is
+            # pending: the notification that does cancel it may come at any
+            # time until then.
+            if entry is not None:
+                if lost:
+                    session.drop_request(entry)
+                else:
+                    session.end_request(entry)
 
     def _abandon_cancelled(self, task_id) -> None:
         """Drop a call its client cancelled, and answer it with nothing.
@@ -720,22 +836,21 @@ class MCPRequestHandler(BaseHTTPRequestHandler):
         self.close_connection = True
 
     def _await_task(
-        self, task_id, progress_token, tool_name, *, streaming, era, cancelled=None
+        self, task_id, progress_token, tool_name, *, stream, era, cancelled=None
     ):
         """Wait for *task_id*, emitting progress if the client asked for it.
 
         Returns the handler's result, or None when the call was cancelled by a
         ``notifications/cancelled`` (*cancelled* is set), in which case nothing
         may be sent for it. In 2026-07-28 closing the connection cancels the
-        call: that is the transport's cancellation signal, and a cancelled task
-        must not leave a result behind for a reader that has gone. On a legacy
-        session a disconnect is not a cancellation, so the task runs on and its
-        unread result is reaped.
+        call: that is the transport's cancellation signal, so the connection is
+        watched for it, and a call that has not started then never runs. On a
+        legacy session a disconnect is not a cancellation, so the task runs on.
 
-        ``streaming`` says whether a response stream is already open. When it
-        is not, this writes nothing at all: no status line has been sent yet,
-        so any byte written here would arrive ahead of it and corrupt the
-        response. A disconnect on that path surfaces when the result is sent.
+        With ``stream`` true, a call still running after the inline window is
+        moved to an event stream. Until then, and with ``stream`` false,
+        nothing at all is written: no status line has been sent yet, so any
+        byte written here would arrive ahead of it and corrupt the response.
         """
         started = time.monotonic()
         next_progress = started + _TOOL_CALL_PROGRESS_SECONDS
@@ -746,51 +861,66 @@ class MCPRequestHandler(BaseHTTPRequestHandler):
             if cancelled is not None and cancelled.is_set():
                 self._abandon_cancelled(task_id)
                 return None
+            if era == ERA_MODERN and self._client_hung_up():
+                self._client_gone(task_id, era)
 
-            elapsed = time.monotonic() - started
+            now = time.monotonic()
+            elapsed = now - started
             if elapsed > _TOOL_CALL_MAX_SECONDS:
-                cancel_mcp_task(task_id)
+                if cancel_mcp_task(task_id):
+                    fate = (
+                        "It never started, behind a call that holds Blender's "
+                        "main thread, and will not run"
+                    )
+                else:
+                    fate = (
+                        "The call was abandoned and its result will be "
+                        "discarded; the handler itself may still be running "
+                        "on Blender's main thread, which this server cannot "
+                        "interrupt"
+                    )
                 return {
                     "status": "error",
                     "message": (
                         f"Tool {tool_name!r} did not finish within "
-                        f"{_TOOL_CALL_MAX_SECONDS:.0f} seconds. The call was "
-                        "abandoned and its result will be discarded; the "
-                        "handler itself may still be running on Blender's "
-                        "main thread, which this server cannot interrupt"
+                        f"{_TOOL_CALL_MAX_SECONDS:.0f} seconds. {fate}"
                     ),
                 }
 
-            now = time.monotonic()
-            if not streaming:
-                time.sleep(0.02)
+            if not stream or elapsed < _TOOL_CALL_INLINE_SECONDS:
+                time.sleep(0.01)
                 continue
-            if progress_token is not None and now >= next_progress:
-                next_progress = now + _TOOL_CALL_PROGRESS_SECONDS
-                if not self._write_event(
-                    {
-                        "jsonrpc": "2.0",
-                        "method": "notifications/progress",
-                        "params": {
-                            "progressToken": progress_token,
-                            "progress": round(elapsed, 1),
-                            "message": f"{tool_name} still running",
-                        },
-                    }
-                ):
+            if not self._stream_committed:
+                try:
+                    self._open_event_stream()
+                except OSError:
                     self._client_gone(task_id, era)
-            elif now >= next_progress:
+            if now >= next_progress:
                 next_progress = now + _TOOL_CALL_PROGRESS_SECONDS
-                if not self._write_keepalive():
+                if progress_token is None:
+                    written = self._write_keepalive()
+                else:
+                    written = self._write_event(
+                        {
+                            "jsonrpc": "2.0",
+                            "method": "notifications/progress",
+                            "params": {
+                                "progressToken": progress_token,
+                                "progress": round(elapsed, 1),
+                                "message": f"{tool_name} still running",
+                            },
+                        }
+                    )
+                if not written:
                     self._client_gone(task_id, era)
-            time.sleep(0.02)
+            time.sleep(0.01)
 
     def _client_gone(self, task_id, era: str) -> None:
         """End the wait for a call whose client disconnected.
 
         Only 2026-07-28 reads the disconnect as cancellation. The initialize
         era says it SHOULD NOT be, so there the handler finishes and its
-        result, which nobody can now receive, is reaped.
+        result, which nobody can now receive, is discarded.
         """
         if era == ERA_MODERN:
             cancel_mcp_task(task_id)
@@ -799,7 +929,7 @@ class MCPRequestHandler(BaseHTTPRequestHandler):
     def _tool_result(self, result, era: str) -> dict:
         """The CallToolResult envelope for a handler's return value."""
         tool_result = {
-            "content": [{"type": "text", "text": json.dumps(result, indent=2)}]
+            "content": [{"type": "text", "text": self._encode_result(result)}]
         }
         if isinstance(result, dict):
             # The same payload, parsed. A client that wants fields reads them
@@ -810,6 +940,35 @@ class MCPRequestHandler(BaseHTTPRequestHandler):
             if result.get("status") == "error":
                 tool_result["isError"] = True
         return complete(tool_result, era=era)
+
+    def _encode_result(self, value) -> str:
+        """*value* as JSON text, or an internal error saying the call ran.
+
+        NaN and infinity are not JSON, so a result holding one cannot be sent.
+        """
+        try:
+            return json.dumps(value, indent=2, allow_nan=False)
+        except (TypeError, ValueError) as exc:
+            raise ProtocolError(
+                INTERNAL_ERROR,
+                "Internal error: the call ran, but its result cannot be "
+                f"written as JSON: {exc}",
+            ) from exc
+
+    def _client_hung_up(self) -> bool:
+        """Whether the client has closed this connection.
+
+        The socket is looked at without taking anything from it: it reads as
+        ready with nothing to read only once the other side has closed.
+        """
+        with selectors.DefaultSelector() as selector:
+            selector.register(self.connection, selectors.EVENT_READ)
+            if not selector.select(timeout=0):
+                return False
+        try:
+            return self.connection.recv(1, socket.MSG_PEEK) == b""
+        except OSError:
+            return True
 
     def _client_accepts_sse(self) -> bool:
         accept = self.headers.get("Accept", "")
@@ -828,7 +987,8 @@ class MCPRequestHandler(BaseHTTPRequestHandler):
     def _write_event(self, payload: dict) -> bool:
         """Write one SSE event. False means the client is gone."""
         try:
-            self.wfile.write(f"data: {json.dumps(payload)}\n\n".encode())
+            data = json.dumps(payload, allow_nan=False)
+            self.wfile.write(f"data: {data}\n\n".encode())
             self.wfile.flush()
             return True
         except (BrokenPipeError, ConnectionResetError, OSError):
@@ -878,7 +1038,14 @@ class MCPRequestHandler(BaseHTTPRequestHandler):
             scope="public",
         )
 
-    def _resources_read(self, params: dict, era: str) -> dict:
+    def _serve_resource_read(self, message: dict, era: str, session) -> None:
+        """Answer ``resources/read``.
+
+        The scene is read on Blender's main thread, so the read waits its turn
+        behind whatever is running there, as a tool call does.
+        """
+        request_id = message["id"]
+        params = message.get("params") or {}
         uri = params.get("uri")
         if not isinstance(uri, str) or not uri:
             raise ProtocolError(
@@ -887,9 +1054,12 @@ class MCPRequestHandler(BaseHTTPRequestHandler):
         if era == ERA_MODERN:
             validate_input_response_params(params)
 
-        if uri == _SCENE_RESOURCE_URI:
-            task_id = post_mcp_task("get_scene_info", {})
-            scene_info = get_mcp_result(task_id)
+        if uri != _SCENE_RESOURCE_URI:
+            # A URI this server does not serve, under the code the client's
+            # revision defines for it.
+            raise resource_not_found(uri, era=era)
+
+        def respond(scene_info):
             if isinstance(scene_info, dict) and scene_info.get("status") == "error":
                 # The scene could not be read. Reporting it as content would
                 # hand the client an error message dressed as scene data.
@@ -897,14 +1067,14 @@ class MCPRequestHandler(BaseHTTPRequestHandler):
                     INTERNAL_ERROR,
                     f"Could not read {uri}: {scene_info.get('message', 'unknown error')}",
                 )
-            return cacheable(
+            result = cacheable(
                 complete(
                     {
                         "contents": [
                             {
                                 "uri": uri,
                                 "mimeType": "application/json",
-                                "text": json.dumps(scene_info, indent=2),
+                                "text": self._encode_result(scene_info),
                             }
                         ]
                     },
@@ -914,10 +1084,11 @@ class MCPRequestHandler(BaseHTTPRequestHandler):
                 ttl_ms=_TTL_SCENE_MS,
                 scope="private",
             )
+            self._send_json(rpc_result(request_id, result))
 
-        # A URI this server does not serve, under the code the client's
-        # revision defines for it.
-        raise resource_not_found(uri, era=era)
+        self._run_on_main_thread(
+            "get_scene_info", {}, era, session, request_id, respond, stream=False
+        )
 
     def _prompts_list(self, params: dict, era: str) -> dict:
         reject_unknown_cursor(params)
@@ -959,7 +1130,7 @@ class MCPRequestHandler(BaseHTTPRequestHandler):
                 "request's Accept must include text/event-stream",
                 http_status=406,
             )
-        subscription = open_subscription(request_id)
+        subscription = open_subscription(request_id, self.server.listener)
         try:
             self._open_event_stream()
             acknowledged = {

@@ -43,7 +43,7 @@ import struct
 # the struct (a group uuid, an index) bind to nothing.
 #
 # The struct is the class name of one of the add-on's registered
-# PropertyGroups.
+# PropertyGroups, or "bpy.types.<Name>" for one of Blender's own.
 TOOL_PROPERTY_BINDINGS: dict[str, tuple[str, dict[str, str | None]]] = {
     "set_scene_parameters": (
         "State",
@@ -61,6 +61,16 @@ TOOL_PROPERTY_BINDINGS: dict[str, tuple[str, dict[str, str | None]]] = {
         },
     ),
     "set_visualization_settings": ("State", {}),
+    "set_viewport_preview": (
+        "ObjectGroup",
+        {
+            "velocity": "preview_velocity",
+            "lock_translation": "preview_lock_translation",
+            "pdrd_hinge": "pdrd_hinge_visualize",
+            "pin_size": "pin_overlay_size",
+        },
+    ),
+    "create_curve": ("bpy.types.Curve", {"name": None, "dimensions": None}),
     "resolve_intersections": (
         "State",
         {
@@ -156,7 +166,21 @@ TOOL_PROPERTY_BINDINGS: dict[str, tuple[str, dict[str, str | None]]] = {
     "execute_server_command": ("State", {}),
     "execute_shell_command": ("State", {}),
     "debug_data_send": ("State", {"data_size_mb": "data_size"}),
-    "delete_log_file": ("State", {}),
+    "set_console_log_path": ("State", {}),
+}
+
+# Arguments whose value lands in a property Blender itself or one of the
+# add-on's operators declares: "type:<bpy.types name>" or
+# "operator:<module>.<name>". Blender clamps those writes as silently, so the
+# schema states their limits and a call past one is refused the same way.
+TOOL_NATIVE_BINDINGS: dict[str, tuple[str, dict[str, str | None]]] = {
+    "create_curve": ("type:Curve", {}),
+    "convert_to_particle_mesh": (
+        "operator:ppf.convert_to_particle_mesh", {"rng_seed": "rng"},
+    ),
+    "scan_meshes": ("operator:object.scan_mesh_defects", {}),
+    "merge_by_distance": ("operator:object.merge_by_distance", {}),
+    "dissolve_degenerate_faces": ("operator:object.dissolve_degenerate", {}),
 }
 
 # Properties reached over MCP other than as an argument carrying their value:
@@ -185,6 +209,15 @@ PROPERTY_ROUTES: dict[tuple[str, str], str] = {
     ("State", "invisible_colliders"): "list_invisible_colliders",
     ("State", "snap_object_a"): "snap_to_vertices.object_a",
     ("State", "snap_object_b"): "snap_to_vertices.object_b",
+    # ----- viewport previews
+    ("PinVertexGroupItem", "show_overlay"): "set_viewport_preview.show",
+    ("PinOperation", "show_overlay"): "set_viewport_preview.show",
+    ("PinOperation", "show_vertex_spin"): "set_viewport_preview.show_center",
+    ("PinOperation", "show_max_towards_spin"): "set_viewport_preview.show_center",
+    ("PinOperation", "show_vertex_scale"): "set_viewport_preview.show_center",
+    ("PinOperation", "show_max_towards_scale"): "set_viewport_preview.show_center",
+    ("StaticOpItem", "show_overlay"): "set_viewport_preview.show",
+    ("InvisibleColliderItem", "show_preview"): "set_viewport_preview.show",
     # ----- dynamics groups
     ("ObjectGroup", "color"): "set_group_overlay_color.r",
     ("ObjectGroup", "assigned_objects"): "add_objects_to_group.object_names",
@@ -281,6 +314,8 @@ def _rna_struct(name: str):
     """
     import bpy  # pyright: ignore
 
+    if name.startswith("bpy.types."):
+        return getattr(bpy.types, name.removeprefix("bpy.types.")).bl_rna
     pending = list(bpy.types.PropertyGroup.__subclasses__())
     while pending:
         cls = pending.pop()
@@ -294,17 +329,31 @@ def _rna_struct(name: str):
     raise LookupError(f"the add-on registers no PropertyGroup named {name!r}")
 
 
+def _native_struct(name: str):
+    """The RNA a ``TOOL_NATIVE_BINDINGS`` entry names."""
+    import bpy  # pyright: ignore
+
+    kind, _, target = name.partition(":")
+    if kind == "type":
+        return getattr(bpy.types, target).bl_rna
+    module, _, function = target.partition(".")
+    return getattr(getattr(bpy.ops, module), function).get_rna_type()
+
+
 def tool_bindings(tool_name: str, func) -> dict:
     """``{argument: RNA property}`` for every bound argument of a tool.
 
     Empty for a tool the table does not name. *func* is the handler itself,
     whose signature gives the arguments.
     """
-    entry = TOOL_PROPERTY_BINDINGS.get(tool_name)
-    if entry is None:
+    if tool_name in TOOL_PROPERTY_BINDINGS:
+        struct_name, renamed = TOOL_PROPERTY_BINDINGS[tool_name]
+        properties = _rna_struct(struct_name).properties
+    elif tool_name in TOOL_NATIVE_BINDINGS:
+        struct_name, renamed = TOOL_NATIVE_BINDINGS[tool_name]
+        properties = _native_struct(struct_name).properties
+    else:
         return {}
-    struct_name, renamed = entry
-    properties = _rna_struct(struct_name).properties
     bound = {}
     for name in inspect.signature(func).parameters:
         target = renamed.get(name, name)
@@ -590,7 +639,8 @@ def check_arguments(tool_name: str, func, passed: dict) -> None:
     the handler's own default and is not judged. Raises the handler
     ValidationError naming the argument and the limits.
     """
-    if tool_name not in TOOL_PROPERTY_BINDINGS:
+    if (tool_name not in TOOL_PROPERTY_BINDINGS
+            and tool_name not in TOOL_NATIVE_BINDINGS):
         return
     from .decorators import ValidationError
 

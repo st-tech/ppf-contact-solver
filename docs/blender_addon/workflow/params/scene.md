@@ -103,20 +103,11 @@ yourself.
 5. The status bar reports `Saved to '<Entry Name>'`. The dropdown shows the
    new entry.
 
-:::{warning}
-Use an ASCII **Entry Name**: letters, digits, `_` and `-`. A name such as
-`Büro`, with a non-ASCII letter and no space or punctuation, is written
-without quotes, which TOML does not allow. The add-on then cannot read the
-file, and the next save replaces the file with the one new entry. A name
-with a space or punctuation is quoted and is safe.
-:::
-
 With a file open and an entry selected, the **Save Scene Profile** icon
 overwrites that entry at once, with no file browser. The other entries of
 the file stay in it. Saving rewrites the whole file, so it removes
-comments and formatting. If the file cannot be parsed, the add-on reads it
-as empty and saving replaces it with the one entry, so keep a backup of a
-file you edit by hand.
+comments and formatting, so keep a backup of a file you edit by hand. A
+file that cannot be parsed is refused and left as it is.
 
 ### What a Profile Holds
 
@@ -548,7 +539,12 @@ Over [MCP](../../integrations/mcp.md), `set_scene_parameters` and
 Direction** toggles and the **Save Checkpoints** list. They also carry
 **Post Snap Exactly** (see
 [Post Snap Exactly](../constraints/snap_merge.md#post-snap-exactly)) and the
-**Project Name** of the **Backend Communicator**. The **Save Checkpoints**
+**Project Name** of the **Backend Communicator**. `set_scene_parameters`
+refuses a field the panel greys out or replaces: a value the scene supplies
+(**Take Gravity from Scene** and its siblings), the **Auto Save** interval and
+retention while **Auto Save** is off, **Inactive Momentum Frames** with no
+**Shell** group, and a new **Project Name** while work is in progress. One call
+may set a switch and its field together. The **Save Checkpoints**
 list has its own tools, `set_save_checkpoint_frames`,
 `list_save_checkpoint_frames` and `clear_save_checkpoint_frames`;
 `solver.param` cannot set it. See [Dynamic Parameters](dynamic.md) for

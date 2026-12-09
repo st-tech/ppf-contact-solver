@@ -13,7 +13,9 @@ from bpy.app.translations import pgettext_iface as iface_  # pyright: ignore
 
 from ...core.client import communicator as com
 from ...core.derived import is_server_busy_from_response as is_running
+from ...core.linked_data import linked_data_refusal
 from ...core.pc2 import (
+    MODIFIER_NAME,
     _curve_cache,
     cleanup_mesh_cache,
     get_pc2_path,
@@ -26,9 +28,21 @@ from ...core.pc2 import (
     read_pc2_n_verts,
     strip_modifiers_above_cache,
 )
-from ...core.utils import _get_fcurves, redraw_all_areas, set_linear_interpolation
+from ...core.utils import (
+    _get_fcurves,
+    attach_modal,
+    redraw_all_areas,
+    set_linear_interpolation,
+)
 from ...models.collection_utils import safe_update_index
 from ..state import iterate_active_object_groups
+from .job_outcomes import (
+    BAKE,
+    clear_outcome,
+    last_outcomes,
+    record_canceled,
+    report_outcome,
+)
 from .utils import (
     cleanup_group_references_for_object,
     get_group_from_index,
@@ -65,6 +79,14 @@ def _reset_job() -> None:
         "total_frames": 0,
         "status": "",
     })
+
+
+def interrupt_bake_for_undo() -> None:
+    """An undo or redo takes back shape keys the running bake has made, so
+    the bake cannot go on to delete the caches they were made from."""
+    if _bake_job["active"]:
+        _bake_job["aborted"] = True
+        _bake_job["undone"] = True
 
 
 def is_bake_running() -> bool:
@@ -157,13 +179,36 @@ def _has_animated_objects(context) -> bool:
     modifier on an unassigned copy neither enables nor disables the button.
     Recomputed every call, so it never goes stale.
     """
-    if com.busy() or com.animation.frame:
-        return False
-    response = com.info.response
-    if is_running(response):
+    if _solver_active():
         return False
     from ...core.pc2 import scene_has_solver_cache
     return scene_has_solver_cache(context.scene)
+
+
+def unfetched_frame_count(scene) -> int:
+    """How many of the finished run's frames are not fetched yet, the count
+    the Solver panel warns about; 0 while a run is going."""
+    response = com.info.response
+    remote_frames = int(response.get("frame", 0)) if response else 0
+    if remote_frames <= 0 or is_running(response):
+        return 0
+    from ...models.groups import get_addon_data
+    fetched = get_addon_data(scene).state.convert_fetched_frames_to_list()
+    return max(0, remote_frames - len(fetched))
+
+
+def bake_removed_modifiers(context) -> dict:
+    """``{object name: [modifier names]}`` that baking every group would
+    delete, the list the bake dialog shows before it runs."""
+    from ...core.uuid_registry import resolve_assigned
+
+    objects = [
+        resolve_assigned(assigned)
+        for group in iterate_active_object_groups(context.scene)
+        for assigned in group.assigned_objects
+    ]
+    return dict(_removable_modifiers_for_objs(
+        [obj for obj in objects if obj is not None and obj.type == "MESH"]))
 
 
 def _has_unfetched_frames(scene) -> bool:
@@ -173,13 +218,7 @@ def _has_unfetched_frames(scene) -> bool:
     ask the user to fetch first. Mirrors the render-time and panel
     warnings (see ``warn_missing_frames_on_render`` in ``core/pc2.py``).
     """
-    response = com.info.response
-    remote_frames = int(response.get("frame", 0)) if response else 0
-    if remote_frames <= 0 or is_running(response):
-        return False
-    from ...models.groups import get_addon_data
-    fetched = get_addon_data(scene).state.convert_fetched_frames_to_list()
-    return (remote_frames - len(fetched)) > 0
+    return unfetched_frame_count(scene) > 0
 
 
 def _refuse_unfetched_frames(op, context) -> bool:
@@ -408,9 +447,102 @@ def _build_queue(context, *, group_index: int | None = None) -> list:
     return queue
 
 
+def _single_frame_pose(context, obj) -> tuple:
+    """The vertex positions a single-frame bake gives mesh *obj*:
+    ``(positions, "")``, or ``(None, why it cannot be baked)``.
+
+    A solve is read from its PC2 file, at the row the timeline is on, rather
+    than off the evaluated object. The evaluated object runs every modifier
+    below the cache as well (a Subdivision Surface changes the vertex count,
+    a Displace was baked in and then applied a second time), and it is the
+    unsimulated mesh for an object disabled in viewports or with the cache
+    switched off. Baking either one then deleted the solve.
+
+    Before the Starting Frame the cache is keyed off and the object shows its
+    own animation, which is evaluated, as is an object whose cache file holds
+    nothing to read.
+    """
+    scene = context.scene
+    mod = obj.modifiers.get(MODIFIER_NAME)
+    path = get_pc2_path(object_pc2_key(obj))
+    n_verts = len(obj.data.vertices)
+    n_frames = read_pc2_frame_count(path) if os.path.exists(path) else 0
+    solved = n_frames > 0 and read_pc2_n_verts(path) == n_verts
+    lead_in = False
+    if solved:
+        keys = obj.data.shape_keys
+        if keys is not None and len(keys.key_blocks) > 1:
+            return None, _shape_key_refusal(
+                [_shape_key_blocker(obj.name, keys)])
+        start = mod.frame_start if mod is not None else _resolve_bake_start_frame()
+        lead_in = start > 1 and scene.frame_current < start
+        if not lead_in:
+            at = min(max(scene.frame_current_final - start, 0.0), n_frames - 1.0)
+            row = int(at)
+            positions = read_pc2_frame(path, row, n_verts)
+            if at > row:
+                after = read_pc2_frame(path, row + 1, n_verts)
+                positions += (after - positions) * (at - row)
+            return numpy.ascontiguousarray(positions, dtype=numpy.float32), ""
+
+    below = []
+    if mod is not None:
+        below = list(obj.modifiers)[obj.modifiers.find(MODIFIER_NAME) + 1:]
+    shown = [(m, m.show_viewport) for m in below]
+    try:
+        for m, _ in shown:
+            m.show_viewport = False
+        eval_obj = obj.evaluated_get(context.evaluated_depsgraph_get())
+        if lead_in and not eval_obj.is_evaluated:
+            return None, iface_(
+                "'{name}' is disabled in viewports, so its pose before the "
+                "Starting Frame cannot be read. Enable it first."
+            ).format(name=obj.name)
+        vertices = eval_obj.data.vertices
+        if len(vertices) != n_verts:
+            return None, iface_(
+                "'{name}' evaluates to {shown} vertices where its mesh has "
+                "{count}, so its pose cannot be baked onto it."
+            ).format(name=obj.name, shown=len(vertices), count=n_verts)
+        positions = numpy.empty(n_verts * 3, dtype=numpy.float32)
+        vertices.foreach_get("co", positions)
+    finally:
+        for m, visible in shown:
+            m.show_viewport = visible
+    return positions.reshape(n_verts, 3), ""
+
+
+def _write_pose(obj, positions) -> None:
+    """Make *positions* the mesh's own. A shape key block shows its Basis, not
+    the vertices written to the mesh, so the Basis takes them too."""
+    flat = positions.ravel()
+    keys = obj.data.shape_keys
+    if keys is not None:
+        keys.reference_key.data.foreach_set("co", flat)
+    obj.data.vertices.foreach_set("co", flat)
+    obj.data.update()
+
+
 # ---------------------------------------------------------------------------
 # Pre-bake validation
 # ---------------------------------------------------------------------------
+
+
+def _shape_key_blocker(name: str, keys) -> str:
+    """One object's line in the refusal over its non-Basis shape keys."""
+    # Index 0 is always the Basis (reference_key) in Blender.
+    extras = [kb.name for kb in list(keys.key_blocks)[1:]]
+    preview = ", ".join(extras[:3])
+    if len(extras) > 3:
+        preview += iface_(" (+{count} more)").format(count=len(extras) - 3)
+    return f"{name} [{preview}]"
+
+
+def _shape_key_refusal(blockers: list) -> str:
+    return iface_(
+        "Remove all shape keys except Basis before baking — "
+        "conflicts on: {conflicts}"
+    ).format(conflicts="; ".join(blockers))
 
 
 def _check_mesh_shape_keys(queue: list) -> list[str]:
@@ -434,13 +566,8 @@ def _check_mesh_shape_keys(queue: list) -> list[str]:
         sk_block = obj.data.shape_keys
         if sk_block is None:
             continue
-        # Index 0 is always the Basis (reference_key) in Blender.
-        extras = [kb.name for kb in list(sk_block.key_blocks)[1:]]
-        if extras:
-            preview = ", ".join(extras[:3])
-            if len(extras) > 3:
-                preview += iface_(" (+{count} more)").format(count=len(extras) - 3)
-            blockers.append(f"{entry['obj_name']} [{preview}]")
+        if len(sk_block.key_blocks) > 1:
+            blockers.append(_shape_key_blocker(entry["obj_name"], sk_block))
     return blockers
 
 
@@ -449,11 +576,22 @@ def _check_mesh_shape_keys(queue: list) -> list[str]:
 # ---------------------------------------------------------------------------
 
 
+def _solver_active() -> bool:
+    """True while a run, a fetch or a server operation is changing what a bake
+    would read."""
+    return bool(com.busy() or com.animation.frame or is_running(com.info.response))
+
+
 def _bake_refusal() -> str:
-    """Why a bake cannot start because a bake or a capture is running, or
-    "" when none is. Shared by the bake buttons' polls and ``_start_job``."""
+    """Why no bake can start now, or "". Shared by every bake button's poll,
+    per object or for all, and by ``_start_job``."""
     from .static_deform_ops import capture_refusal
-    return capture_refusal("BAKE")
+    refusal = capture_refusal("BAKE")
+    if refusal:
+        return refusal
+    if _solver_active():
+        return iface_("Wait for the solver to finish, or stop it, before baking")
+    return ""
 
 
 def _bake_poll_refused(cls) -> bool:
@@ -805,16 +943,29 @@ class _ModalBakeBase:
             self.report({"ERROR"}, _hair_curves_cannot_bake(self._hair_left[0]))
             return {"CANCELLED"}
         queue = self._build_queue_for(context)
+        if self._kind == "single":
+            # A bake removes the object from its group, so one that carries
+            # no solve is refused rather than evicted with nothing baked.
+            from ...core.uuid_registry import get_object_by_uuid
+            for entry in queue:
+                if not _is_bakeable(get_object_by_uuid(entry["obj_uuid"])):
+                    self.report({"WARNING"}, iface_("No animation data on '{name}'").format(name=entry["obj_name"]))
+                    return {"CANCELLED"}
+        # Before anything is baked: an entry with frames writes into the
+        # object's data, and finishing it deletes the solve cache.
+        from ...core.uuid_registry import get_object_by_uuid
+        linked = linked_data_refusal([
+            obj for obj in (
+                get_object_by_uuid(entry["obj_uuid"])
+                for entry in queue if entry.get("n_frames", 0) > 0
+            ) if obj is not None
+        ])
+        if linked:
+            self.report({"ERROR"}, linked)
+            return {"CANCELLED"}
         blockers = _check_mesh_shape_keys(queue)
         if blockers:
-            joined = "; ".join(blockers)
-            self.report(
-                {"ERROR"},
-                iface_(
-                    "Remove all shape keys except Basis before baking — "
-                    "conflicts on: {conflicts}"
-                ).format(conflicts=joined),
-            )
+            self.report({"ERROR"}, _shape_key_refusal(blockers))
             return {"CANCELLED"}
         ok, err = _start_job(queue, kind=self._kind)
         if not ok:
@@ -823,9 +974,8 @@ class _ModalBakeBase:
             # start, and the hair is the reason.
             _report_hair_curves_left_on_cache(self, self._hair_left)
             return {"CANCELLED"}
-        wm = context.window_manager
-        self._timer = wm.event_timer_add(0.01, window=context.window)
-        wm.modal_handler_add(self)
+        clear_outcome(BAKE)
+        self._timer = attach_modal(self, context, 0.01)
         redraw_all_areas(context)
         return {"RUNNING_MODAL"}
 
@@ -833,12 +983,28 @@ class _ModalBakeBase:
         if event.type != "TIMER":
             return {"PASS_THROUGH"}
         if _bake_job["aborted"]:
+            undone = _bake_job.get("undone", False)
             _abort_job()
             self._teardown(context)
             redraw_all_areas(context)
-            self.report({"INFO"}, iface_("Bake aborted"))
+            if undone:
+                report_outcome(self, BAKE, "ERROR", iface_(
+                    "Bake stopped by undo; the animation caches are kept"))
+            else:
+                report_outcome(self, BAKE, "INFO", iface_("Bake aborted"))
             return {"CANCELLED"}
-        more = _tick_job()
+        # A frame that raises must still end the job: Blender drops the modal
+        # on an exception without calling cancel(), and the job flag would
+        # stay set, greying every action out.
+        try:
+            more = _tick_job()
+        except Exception as exc:  # noqa: BLE001 - must restore state
+            _abort_job()
+            self._teardown(context)
+            redraw_all_areas(context)
+            report_outcome(
+                self, BAKE, "ERROR", f"{iface_('Bake aborted')}: {exc}")
+            return {"CANCELLED"}
         redraw_all_areas(context)
         if not more and not _bake_job["aborted"]:
             n_objs, n_frames = _finalize_job(context)
@@ -846,21 +1012,23 @@ class _ModalBakeBase:
             from .overlay import apply_object_overlays
             apply_object_overlays()
             redraw_all_areas(context)
-            self.report(
-                {"INFO"},
+            report_outcome(
+                self, BAKE, "INFO",
                 iface_("Baked {frame_count} frame(s) for {object_count} object(s)").format(
                     frame_count=n_frames, object_count=n_objs
                 ),
             )
-            _report_hair_curves_left_on_cache(
-                self, getattr(self, "_hair_left", []),
-            )
+            hair_left = getattr(self, "_hair_left", [])
+            if hair_left:
+                last_outcomes[BAKE]["unbaked_hair_curves"] = list(hair_left)
+            _report_hair_curves_left_on_cache(self, hair_left)
             return {"FINISHED"}
         return {"RUNNING_MODAL"}
 
     def cancel(self, context):
         if _bake_job["active"]:
             _abort_job()
+        record_canceled(BAKE)
         self._teardown(context)
         redraw_all_areas(context)
 
@@ -990,26 +1158,31 @@ class OBJECT_OT_BakeSingleFrame(Operator):
             self.report({"WARNING"}, iface_("No animation data on '{name}'").format(name=obj_name))
             return {"CANCELLED"}
 
+        linked = linked_data_refusal([obj])
+        if linked:
+            self.report({"ERROR"}, linked)
+            return {"CANCELLED"}
+
         data = obj.data
-        depsgraph = context.evaluated_depsgraph_get()
-        eval_obj = obj.evaluated_get(depsgraph)
 
         if obj.type == "CURVE":
+            eval_obj = obj.evaluated_get(context.evaluated_depsgraph_get())
             snapshot = _capture_curve_pose(eval_obj.data)
             cleanup_mesh_cache(obj, keep_baked_pose=True)
             scene.frame_set(_resolve_bake_start_frame())
             _apply_curve_pose(data, snapshot)
         else:
-            # Capture eval positions FIRST (MESH_CACHE in stack means
-            # this is the simulator-overridden output). Then strip the
-            # Case-3 upstream deformers so they don't re-deform the
+            # Capture the pose FIRST, while the cache is there. Then strip
+            # the Case-3 upstream deformers so they don't re-deform the
             # captured positions once we drop MESH_CACHE.
-            current_positions = [v.co.copy() for v in eval_obj.data.vertices]
+            positions, refusal = _single_frame_pose(context, obj)
+            if refusal:
+                self.report({"ERROR"}, refusal)
+                return {"CANCELLED"}
             strip_modifiers_above_cache(obj)
             cleanup_mesh_cache(obj)
             scene.frame_set(_resolve_bake_start_frame())
-            for i, pos in enumerate(current_positions):
-                data.vertices[i].co = pos
+            _write_pose(obj, positions)
 
         reset_object_display(obj)
         group.assigned_objects.remove(index)
@@ -1111,9 +1284,9 @@ class SOLVER_OT_BakeAllSingleFrame(Operator):
         from .overlay import apply_object_overlays
 
         scene = context.scene
-        depsgraph = context.evaluated_depsgraph_get()
 
-        # Capture the current evaluated pose for every bakeable object.
+        # Capture the current pose for every bakeable object, and refuse
+        # before anything changes if one of them cannot be.
         # STATIC groups are included; UI-op motion produces PC2 caches
         # that must be cleaned up with the same teardown path.
         captured = {}
@@ -1133,16 +1306,32 @@ class SOLVER_OT_BakeAllSingleFrame(Operator):
                     continue
                 if not _is_bakeable(obj):
                     continue
-                eval_obj = obj.evaluated_get(depsgraph)
                 if obj.type == "MESH":
-                    captured[uid] = ("MESH", [v.co.copy() for v in eval_obj.data.vertices])
+                    positions, refusal = _single_frame_pose(context, obj)
+                    if refusal:
+                        self.report({"ERROR"}, refusal)
+                        return {"CANCELLED"}
+                    captured[uid] = ("MESH", positions)
                 else:
+                    eval_obj = obj.evaluated_get(context.evaluated_depsgraph_get())
                     captured[uid] = ("CURVE", _capture_curve_pose(eval_obj.data))
+
+        # Refused whole, before any object loses its cache.
+        from ...core.uuid_registry import get_object_by_uuid
+        linked = linked_data_refusal(
+            [get_object_by_uuid(uid) for uid in captured]
+        )
+        if linked:
+            self.report({"ERROR"}, linked)
+            return {"CANCELLED"}
 
         # With nothing but hair carrying a solve there is nothing to bake, and
         # the hair is the reason: refused as Bake Animation refuses it, before
         # the timeline moves.
-        if not captured and not failed:
+        if failed:
+            self.report({"ERROR"}, iface_("UUID resolve failed for: {names}").format(names=', '.join(failed)))
+            return {"CANCELLED"}
+        if not captured:
             self.report({"WARNING"}, iface_("No bakeable objects"))
             _report_hair_curves_left_on_cache(
                 self, _hair_curves_left_on_cache(context),
@@ -1161,15 +1350,13 @@ class SOLVER_OT_BakeAllSingleFrame(Operator):
                 uid = assigned_item.uuid
                 if obj and uid and uid in captured:
                     cap_type, cap_data = captured[uid]
-                    data = obj.data
                     if cap_type == "MESH":
                         strip_modifiers_above_cache(obj)
                         cleanup_mesh_cache(obj)
-                        for vi, pos in enumerate(cap_data):
-                            data.vertices[vi].co = pos
+                        _write_pose(obj, cap_data)
                     else:
                         cleanup_mesh_cache(obj, keep_baked_pose=True)
-                        _apply_curve_pose(data, cap_data)
+                        _apply_curve_pose(obj.data, cap_data)
                     reset_object_display(obj)
                     group.assigned_objects.remove(i)
                     cleanup_group_references_for_object(group, assigned_item.uuid)
@@ -1180,9 +1367,6 @@ class SOLVER_OT_BakeAllSingleFrame(Operator):
             )
 
         apply_object_overlays()
-        if failed:
-            self.report({"ERROR"}, iface_("UUID resolve failed for: {names}").format(names=', '.join(failed)))
-            return {"CANCELLED"}
         self.report({"INFO"}, iface_("Baked single frame for {count} object(s)").format(count=count))
         _report_hair_curves_left_on_cache(
             self, _hair_curves_left_on_cache(context),

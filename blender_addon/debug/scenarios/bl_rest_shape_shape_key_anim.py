@@ -46,6 +46,10 @@
 #                                     GROW times its radius, evenly (a radius
 #                                     spread of under 5%), and is larger late
 #                                     than early.
+#   J. cube_rounds_into_a_sphere    - a Solid cube whose key rounds it into a
+#                                     sphere builds and ends round, though
+#                                     tetrahedra along its edges must flatten
+#                                     on the way (issue #172).
 
 from __future__ import annotations
 
@@ -285,6 +289,28 @@ try:
         )
     dh.record("F_solid_ships_schedule", ok_f, detail_f)
 
+    # A cube whose "Round" key puts every vertex on a sphere.
+    bpy.ops.mesh.primitive_cube_add(size=2.0 * RADIUS, location=(0.0, 2.5, 0.0))
+    box = bpy.context.active_object
+    box.name = "RoundBox"
+    bpy.ops.object.mode_set(mode="EDIT")
+    bpy.ops.mesh.subdivide(number_cuts=5)
+    bpy.ops.mesh.quads_convert_to_tris()
+    bpy.ops.object.mode_set(mode="OBJECT")
+    box.shape_key_add(name="Basis", from_mix=False)
+    rounded = box.shape_key_add(name="Round", from_mix=False)
+    for p in rounded.data:
+        p.co = p.co.normalized() * (1.2 * RADIUS)
+    rounded.value = 0.0
+    rounded.keyframe_insert("value", frame=1)
+    rounded.value = 1.0
+    rounded.keyframe_insert("value", frame=21)
+    rounded.value = 0.0
+    scene.frame_set(1)
+    solids.add(box.name)
+    for a in sgrp.assigned_objects:
+        a.rest_shape_source = "SHAPE_KEY_MIX"
+
     # --- G/H: run it, and read what the solver did ---
     data_bytes, param_bytes, _d2, _h2 = encoder_pkg.prepare_upload(bpy.context)
     dh.connect(local_path=LOCAL_PATH, server_port=SERVER_PORT,
@@ -328,6 +354,19 @@ try:
         and mean_final > r_early + 0.1 * RADIUS,
         {"early": r_early, "final": mean_final, "spread": spread,
          "target": GROW * RADIUS},
+    )
+
+    pj = dh.read_pc2(dh.find_pc2_for(box))
+    start_r = radii(pj[0])
+    end_r = radii(pj[-1])
+    start_spread = float((start_r.max() - start_r.min()) / start_r.mean())
+    end_spread = float((end_r.max() - end_r.min()) / end_r.mean())
+    dh.record(
+        "J_cube_rounds_into_a_sphere",
+        start_spread > 0.4 and end_spread < 0.1
+        and abs(float(end_r.mean()) - 1.2 * RADIUS) < 0.05 * 1.2 * RADIUS,
+        {"start_spread": start_spread, "end_spread": end_spread,
+         "mean": float(end_r.mean()), "target": 1.2 * RADIUS},
     )
 
 except Exception as exc:

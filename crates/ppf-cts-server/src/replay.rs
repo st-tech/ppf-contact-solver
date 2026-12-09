@@ -48,6 +48,17 @@ pub fn fork(engine: &ServerEngine) -> ServerEngine {
     engine.fork()
 }
 
+/// Tell `engine` the removals `effects` ask for have ended, which the
+/// executor does on the engine it runs on and the spec takes as done with the
+/// request: the replay runs the executor on a fork.
+pub fn deletes_done(engine: &ServerEngine, effects: &[Effect]) {
+    for effect in effects {
+        if let Effect::DoDeleteProjectData { root } = effect {
+            engine.delete_done(root);
+        }
+    }
+}
+
 /// Carry `effect` out on `engine` with the server's executor, as a request's
 /// handler does after the transition that made it.
 pub fn execute(engine: &ServerEngine, effect: Effect) {

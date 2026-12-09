@@ -90,6 +90,8 @@ try:
     mcp_check(result, "B_pair_is_added_once",
               first.get("status") == "success"
               and again.get("status") == "success"
+              and first.get("added") is True and again.get("added") is False
+              and "stitch" in (p.get("problem") or "")
               and len(pairs) == 1
               and p.get("object_a") == "Upper" and p.get("object_b") == "Lower"
               and bool(p.get("object_a_uuid")) and bool(p.get("object_b_uuid")),

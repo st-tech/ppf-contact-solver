@@ -255,6 +255,10 @@ class AppState:
     # Abort or the watchdog already ended is dropped, so it cannot fail a
     # fetch started since, or move that one on.
     fetch_id: int = 0
+    # The last Fetch All that got every frame it asked for and applied it.
+    # A fetch that failed, was aborted or lost its connection ends idle too,
+    # so idle alone does not say one finished.
+    completed_fetch: int = 0
     # The data send, data receive or shell command shown in flight: the id
     # its request carried (``ExecRequested.command_id`` and the like). Its
     # worker job reports with that id, and only that report ends it: a
@@ -291,6 +295,17 @@ class AppState:
             self.phase == Phase.ONLINE
             and self.server == Server.RUNNING
             and (bool(self.busy_project) or self.other_solvers > 0)
+        )
+
+    @property
+    def unheard(self) -> bool:
+        """True while connected with nothing in flight and no server known to
+        answer: only a poll can find it, after a lost request or a server
+        started from outside, so the timer keeps asking."""
+        return (
+            self.phase == Phase.ONLINE
+            and self.server == Server.UNKNOWN
+            and self.activity == Activity.IDLE
         )
 
     # -- backward compatibility --

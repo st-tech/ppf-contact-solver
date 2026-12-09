@@ -177,8 +177,9 @@ class _Solver:
         such as ``gravity`` and ``force_field_preview_resolution``
         included) to their property defaults, clears the force field
         Collection, Script and every force field target list, merge
-        pairs, invisible colliders, dynamic parameters, previously
-        fetched frames, saved pin keyframes, and any residual
+        pairs, invisible colliders, dynamic parameters, the Save
+        Checkpoints frames, previously fetched frames, the keyframes of the add-on's scene settings and
+        material sliders, saved pin keyframes, and any residual
         ``MESH_CACHE`` modifiers on mesh objects. The backend stays as
         it is: the connection and its state, the project name, the
         Backend Communicator, MCP and JupyterLab panels' own fields, and
@@ -212,6 +213,11 @@ class _Solver:
                 if member is not None:
                     reset_object_display(member)
             group.reset_to_defaults()
+
+        # A keyframe on a scene setting would drive it away from the default
+        # at the next frame.
+        from ...core.utils import remove_id_curves
+        remove_id_curves(bpy.context.scene, state.path_from_id() + ".")
 
         # Reset scene parameters to defaults. The backend's fields stay:
         # they say how the add-on reaches its servers, not how the scene
@@ -274,6 +280,8 @@ class _Solver:
         if hasattr(state, "dyn_params"):
             _safe_clear(state.dyn_params.clear)
             state.dyn_params_index = 0
+        _safe_clear(state.save_checkpoint_frames.clear)
+        state.save_checkpoint_frames_index = -1
 
         # Remove MESH_CACHE modifiers, PC2 files, and residual animation data
         from ...core.pc2 import cleanup_mesh_cache

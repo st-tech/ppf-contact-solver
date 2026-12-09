@@ -1,12 +1,16 @@
 # License: GPL-3.0-or-later
 """Connection management handlers (SSH, Docker, and the three natives)."""
 
+import contextlib
+
 from typing import Optional
 
 import bpy  # pyright: ignore
 
 from ...core.client import communicator as com
 from ...core import services
+from ...core.connection import NATIVE_BACKENDS
+from ...core.ssh_command import parse_ssh_command
 from ...models.defaults import DEFAULT_SERVER_PORT
 from ...models.groups import get_addon_data
 from ..decorators import (
@@ -17,12 +21,26 @@ from ..decorators import (
 
 
 def _get_connection_state():
-    """Get scene state and SSH properties for connection setup."""
-    scene = bpy.context.scene
-    addon_data = get_addon_data(scene)
-    state = addon_data.state
-    state.project_name = state.project_name or "default"
-    return state, addon_data.ssh_state
+    """The scene state and SSH properties, read without writing either."""
+    addon_data = get_addon_data(bpy.context.scene)
+    return addon_data.state, addon_data.ssh_state
+
+
+@contextlib.contextmanager
+def _settings_kept_unless_started(props, names):
+    """Write *props* for an action, and put *names* back if it is refused.
+
+    Connect and Start Server judge the settings the panel holds, so a tool
+    writes them before pressing; a refused press then leaves them as the
+    call found them.
+    """
+    before = {name: getattr(props, name) for name in names}
+    try:
+        yield
+    except Exception:
+        for name, value in before.items():
+            setattr(props, name, value)
+        raise
 
 
 def _press_connect():
@@ -105,7 +123,8 @@ def connect_ssh(
         host: SSH hostname or IP address
         username: SSH username
         key_path: Path to SSH private key
-        remote_path: Remote working directory path
+        remote_path: Solver directory on the host, or inside the container when
+            `container` is given (the panel's Remote Path and Container Path)
         port: SSH port
         container: Docker container name (optional)
         proxy_jump: Jump host(s) to tunnel through, as ssh -J takes them,
@@ -117,19 +136,24 @@ def connect_ssh(
     # Set connection parameters in scene state
     _, props = _get_connection_state()
 
-    # Configure SSH connection parameters
-    props.server_type = "CUSTOM"
-    props.host = host
-    props.username = username
-    props.key_path = key_path
-    props.ssh_remote_path = remote_path
-    props.port = port
-    props.proxy_jump = proxy_jump or ""
-    if container:
-        props.container = container
-        props.server_type = "DOCKER_SSH"
-
-    _press_connect()
+    with _settings_kept_unless_started(props, (
+        "server_type", "host", "username", "key_path", "ssh_remote_path",
+        "port", "proxy_jump", "container", "docker_path",
+    )):
+        props.server_type = "CUSTOM"
+        props.host = host
+        props.username = username
+        props.key_path = key_path
+        props.port = port
+        props.proxy_jump = proxy_jump or ""
+        # Docker over SSH reads Container Path, plain SSH reads Remote Path.
+        if container:
+            props.container = container
+            props.docker_path = remote_path
+            props.server_type = "DOCKER_SSH"
+        else:
+            props.ssh_remote_path = remote_path
+        _press_connect()
 
     return {
         "message": f"SSH connection initiated to {username}@{host}:{port}",
@@ -159,13 +183,14 @@ def connect_docker(container: str, path: str, port: int = DEFAULT_SERVER_PORT):
     # The port's own range is held by mcp.rna_bindings before this runs, as
     # Blender would clamp an assignment outside it without saying so.
 
-    # Configure Docker connection parameters
-    props.server_type = "DOCKER"
-    props.container = container
-    props.docker_path = path
-    props.docker_port = port
-
-    _press_connect()
+    with _settings_kept_unless_started(
+        props, ("server_type", "container", "docker_path", "docker_port")
+    ):
+        props.server_type = "DOCKER"
+        props.container = container
+        props.docker_path = path
+        props.docker_port = port
+        _press_connect()
 
     return {
         "message": f"Docker connection initiated to container '{container}'",
@@ -201,13 +226,15 @@ def connect_linux_native(
     _, props = _get_connection_state()
     device, gpu_backend = _checked_device(props, device, gpu_backend)
 
-    # Configure Linux native connection parameters
-    props.server_type = "LINUX_NATIVE"
-    props.linux_native_path = path
-    props.docker_port = port
-    _apply_device(props, device, gpu_backend)
-
-    _press_connect()
+    with _settings_kept_unless_started(props, (
+        "server_type", "linux_native_path", "docker_port", "native_device",
+        "native_gpu_backend",
+    )):
+        props.server_type = "LINUX_NATIVE"
+        props.linux_native_path = path
+        props.docker_port = port
+        _apply_device(props, device, gpu_backend)
+        _press_connect()
 
     return {
         "message": f"Linux native connection initiated to path '{path}'",
@@ -245,13 +272,15 @@ def connect_win_native(
     _, props = _get_connection_state()
     device, gpu_backend = _checked_device(props, device, gpu_backend)
 
-    # Configure Windows native connection parameters
-    props.server_type = "WIN_NATIVE"
-    props.win_native_path = path
-    props.docker_port = port
-    _apply_device(props, device, gpu_backend)
-
-    _press_connect()
+    with _settings_kept_unless_started(props, (
+        "server_type", "win_native_path", "docker_port", "native_device",
+        "native_gpu_backend",
+    )):
+        props.server_type = "WIN_NATIVE"
+        props.win_native_path = path
+        props.docker_port = port
+        _apply_device(props, device, gpu_backend)
+        _press_connect()
 
     return {
         "message": f"Windows native connection initiated to path '{path}'",
@@ -285,13 +314,14 @@ def connect_mac_native(path: str, port: int = DEFAULT_SERVER_PORT, device: str =
     _, props = _get_connection_state()
     device, _ = _checked_device(props, device, "")
 
-    # Configure macOS native connection parameters
-    props.server_type = "MAC_NATIVE"
-    props.mac_native_path = path
-    props.docker_port = port
-    _apply_device(props, device, "")
-
-    _press_connect()
+    with _settings_kept_unless_started(
+        props, ("server_type", "mac_native_path", "docker_port", "native_device")
+    ):
+        props.server_type = "MAC_NATIVE"
+        props.mac_native_path = path
+        props.docker_port = port
+        _apply_device(props, device, "")
+        _press_connect()
 
     return {
         "message": f"macOS native connection initiated to path '{path}'",
@@ -339,7 +369,9 @@ def start_remote_server(device: str = "", gpu_backend: str = ""):
     the solver host the server comes from, and list_solver_builds reports the
     builds the host holds. A selection the host cannot serve is refused by
     name when the server starts. To move a running server to another build,
-    stop it first.
+    stop it first. A native connection settled both when it was made, so a
+    value other than the one it holds is refused: disconnect, then connect
+    with the other.
 
     Args:
         device: Compute Device, "GPU" or "CPU". Empty keeps whatever the
@@ -354,9 +386,25 @@ def start_remote_server(device: str = "", gpu_backend: str = ""):
         raise MCPError("Cannot start remote server: operator conditions not met")
     _, props = _get_connection_state()
     device, gpu_backend = _checked_device(props, device, gpu_backend)
-    _apply_device(props, device, gpu_backend)
-    # Use bpy.ops for the modal timer loop
-    bpy.ops.ssh.start_server()
+    if _native_connection():
+        for name, value, held in (
+            ("device", device, props.native_device),
+            ("gpu_backend", gpu_backend, props.native_gpu_backend),
+        ):
+            if value and value != held:
+                raise MCPError(
+                    f"Cannot start remote server: a native connection settled "
+                    f"{name} ({held}) when it was made; disconnect, then "
+                    f"connect with {value}"
+                )
+    # The button refuses a GPU the host lacks and a ping interval longer than
+    # the idle stop, after the device choice is already written.
+    with _settings_kept_unless_started(
+        props, ("native_device", "native_gpu_backend")
+    ):
+        _apply_device(props, device, gpu_backend)
+        # Use bpy.ops for the modal timer loop
+        bpy.ops.ssh.start_server()
     return "Remote server start initiated"
 
 
@@ -367,6 +415,11 @@ def stop_remote_server():
     A start still launching is canceled as the Cancel button beside Start
     Server cancels it. force_terminate_server ends a server this add-on did
     not start, or one the engine no longer believes is running.
+
+    Stopping the server does not end a running simulation on a Linux or macOS
+    solver host: the solver is a process of its own and goes on. To end the
+    run, call terminate_simulation first; after the fact, start_remote_server
+    reports the run again (kill_other_solvers ends it for another project).
     """
     if com.is_server_launching():
         bpy.ops.ssh.cancel_start_server()
@@ -421,11 +474,25 @@ def get_remote_status():
     resume_simulation_from, or null; it stays after `server_error` has
     moved on, until another start, a build, a new run or upload, or the
     end of the connection.
+
+    `server_response` counts frames as the solver does. `statistics` is the
+    panel's Realtime or Average Statistics box (title and rows) and
+    `scene_info` its Scene Info box, their frames as Blender frames, or null
+    and empty when the panel draws none. `encode_progress` is the bar shown
+    while Transfer or Run prepares the scene in Blender, or null.
     """
+    from ...core import encode_progress
+    from ...ui.main_panel import displayed_scene_info, displayed_statistics
     from ...ui.solver_control_ops import SOLVER_OT_OpenSessionFolder
 
     response = com.response
     info = com.info
+    state = get_addon_data(bpy.context.scene).state
+    statistics = displayed_statistics(response, state)
+    encoding = None
+    if encode_progress.is_active():
+        done, total, label = encode_progress.snapshot()
+        encoding = {"done": done, "total": total, "label": label}
     return {
         "server_running": com.is_server_running(),
         "server_response": response,
@@ -445,6 +512,12 @@ def get_remote_status():
         "exemptions": list(info.exemptions),
         "session_folder": SOLVER_OT_OpenSessionFolder.session_path() or None,
         "kill_report": _kill_report(com.last_kill_report),
+        "statistics": (
+            None if statistics is None
+            else {"title": statistics[0], "rows": statistics[1]}
+        ),
+        "scene_info": displayed_scene_info(response, state),
+        "encode_progress": encoding,
     }
 
 
@@ -466,7 +539,20 @@ def update_remote_status():
 
 @mcp_handler
 def get_connection_info():
-    """Get detailed connection information."""
+    """Get detailed connection information.
+
+    `connection_status.type` names the connection in play: "ssh",
+    "docker_over_ssh", "docker_local", "linux_native", "win_native" or
+    "mac_native", and "unknown" while there is none. While connected,
+    `ssh_config` and `docker_config` describe that connection only, so both
+    are empty for a native one (get_connection_settings reports every stored
+    field). While disconnected they show what the scene holds.
+
+    For the two SSH Command types the connection is described by the command:
+    `ssh_config.host`, `port`, `username`, `key_path` and `proxy_jump` are
+    what it names, and one it does not name is left out. A command that does
+    not parse is reported as `ssh_config.ssh_command_error`.
+    """
     scene = bpy.context.scene
     ssh_state = get_addon_data(scene).ssh_state
     state = get_addon_data(scene).state
@@ -479,25 +565,41 @@ def get_connection_info():
         connection_type = "docker_over_ssh" if connection.container else "ssh"
     elif connection.type == "docker":
         connection_type = "docker_local"
+    elif connection.type:
+        connection_type = connection.type  # a native backend's own tag
+    # A connection in play is described by itself, not by whatever other
+    # kinds' fields the scene also holds.
+    in_play = connection.type
 
     # Build SSH configuration info - show if there's any SSH config set
     ssh_config = {}
-    if (
-        connection.type == "ssh"
-        or ssh_state.server_type in ["CUSTOM", "DOCKER_SSH", "DOCKER_SSH_COMMAND"]
-        or ssh_state.host
-    ):  # Show SSH config if host is set
+    show_ssh = in_play == "ssh" or (
+        not in_play
+        and (
+            ssh_state.server_type in ["CUSTOM", "DOCKER_SSH", "DOCKER_SSH_COMMAND"]
+            or bool(ssh_state.host)
+        )
+    )
+    if show_ssh:
+        # The command types connect with what the command names. The host,
+        # port, user, key and jump fields are not drawn for them, and hold
+        # whatever another type last left there.
+        command_type = ssh_state.server_type in ["COMMAND", "DOCKER_SSH_COMMAND"]
+        target = ssh_state
+        if command_type:
+            target = None
+            if ssh_state.command:
+                ssh_config["ssh_command"] = ssh_state.command
+                try:
+                    target = parse_ssh_command(ssh_state.command)
+                except ValueError as exc:
+                    ssh_config["ssh_command_error"] = str(exc)
         # Only include non-empty values
-        if ssh_state.host:
-            ssh_config["host"] = ssh_state.host
-        if ssh_state.port:
-            ssh_config["port"] = ssh_state.port
-        if ssh_state.username:
-            ssh_config["username"] = ssh_state.username
-        if ssh_state.key_path:
-            ssh_config["key_path"] = ssh_state.key_path
-        if ssh_state.proxy_jump:
-            ssh_config["proxy_jump"] = ssh_state.proxy_jump
+        if target is not None:
+            for key in ("host", "port", "username", "key_path", "proxy_jump"):
+                value = getattr(target, key)
+                if value:
+                    ssh_config[key] = value
 
         # Use the correct remote path based on server type
         if ssh_state.server_type in ["CUSTOM", "COMMAND"]:
@@ -509,30 +611,26 @@ def get_connection_info():
             if ssh_state.docker_path:
                 ssh_config["remote_path"] = ssh_state.docker_path
 
-        # Add SSH command if using command mode and command is set
-        if (
-            ssh_state.server_type in ["COMMAND", "DOCKER_SSH_COMMAND"]
-            and ssh_state.command
-        ):
-            ssh_config["ssh_command"] = ssh_state.command
-
     # Build Docker configuration info - show if there's any Docker config set
     docker_config = {}
-    if (
-        connection.container
-        or connection.type == "docker"
-        or ssh_state.server_type in ["DOCKER", "DOCKER_SSH", "DOCKER_SSH_COMMAND"]
-        or ssh_state.container
-    ):  # Show Docker config if container is set
+    show_docker = (
+        in_play == "docker" or bool(connection.container)
+        if in_play
+        else ssh_state.server_type in ["DOCKER", "DOCKER_SSH", "DOCKER_SSH_COMMAND"]
+        or bool(ssh_state.container)
+    )
+    if show_docker:
         container_name = connection.container or ssh_state.container
         if container_name:
             docker_config["container"] = container_name
         if ssh_state.docker_path:
             docker_config["docker_path"] = ssh_state.docker_path
 
-    # Build project info
+    # Build project info. The connection can still be on another project than
+    # the panel's name while that one has work in flight.
     project_info = {
         "project_name": state.project_name,
+        "connected_project_name": com.project_name if com.is_connected() else None,
     }
 
     # Build connection status
@@ -572,8 +670,6 @@ def list_solver_gpus():
     """
     from ...core import gpu_devices
 
-    # Read straight off the scene: _get_connection_state also defaults the
-    # project name, and a list_ tool is annotated read-only.
     props = get_addon_data(bpy.context.scene).ssh_state
     devices = gpu_devices.cached_gpu_devices()
     selected = gpu_devices.selected_device(
@@ -638,6 +734,10 @@ def set_solver_gpu(uuid: Optional[str] = None, index: Optional[int] = None):
             "read at Start Server. Stop the server, choose, then start it."
         )
 
+    if uuid is not None and not uuid.strip():
+        raise MCPError(
+            "uuid is empty; leave both uuid and index out to select automatically"
+        )
     if uuid is None and index is None:
         # AUTOMATIC (-1) sets no CUDA_VISIBLE_DEVICES. Index 0 is the first
         # GPU, a choice of one device rather than no choice.
@@ -696,8 +796,15 @@ _CONNECTION_SETTINGS_ELSEWHERE = {
 # interval at once, by the property's own update.
 _LIVE_CONNECTION_SETTINGS = ("server_idle_timeout", "ping_interval")
 
-# Read when the server is spawned, so editable until one is running.
+# Read when the server is spawned: editable offline, and on an SSH or Docker
+# connection until a server is running. A native connection settles them when
+# it is made, and its Start Server does not read them again.
 _SERVER_START_SETTINGS = ("native_device", "native_gpu_backend")
+
+
+def _native_connection() -> bool:
+    """Whether the connection up is one of the natives."""
+    return com.is_connected() and com.connection.type in NATIVE_BACKENDS
 
 
 def _connection_settings(props) -> dict:
@@ -721,7 +828,8 @@ def _connection_setting_lock(name: str) -> str | None:
                 "it is read when the server starts, and a server is running; "
                 "stop it first"
             )
-        return None
+        if com.is_connected() and not _native_connection():
+            return None
     if com.is_connected():
         return "the connection is up; disconnect first"
     if com.is_connecting():
@@ -741,7 +849,8 @@ def get_connection_settings():
     identifiers for an enum), the limits set_connection_settings holds a
     write to, and "editable", false with "locked_because" when the panel
     would not let it change now (most settings while connected, Compute
-    Device and GPU Backend while a server runs).
+    Device and GPU Backend while a server runs or a native connection is
+    up).
 
     The solver GPU is set with set_solver_gpu, and a connection profile with
     the profile tools; neither is listed here.
@@ -778,7 +887,8 @@ def set_connection_settings(settings: dict):
     exist, gives a value of the wrong type, a number outside its limits or an
     identifier the enum does not offer, or changes a setting the panel would
     not let change now: the connection fields while connected or connecting,
-    Compute Device and GPU Backend while a server runs. A ping interval not
+    Compute Device and GPU Backend while a server runs or a native
+    connection is up. A ping interval not
     shorter than the idle stop is written and reported under "warnings", as
     the panel warns, and Start Server refuses it.
 
@@ -911,8 +1021,6 @@ def list_solver_builds():
         SERVER_TYPE_BACKENDS,
     )
 
-    # Read straight off the scene, as list_solver_gpus does: a list_ tool is
-    # annotated read-only, and _get_connection_state defaults the project name.
     props = get_addon_data(bpy.context.scene).ssh_state
     server_type = props.server_type
     device, gpu_backend = props.native_device, props.native_gpu_backend
@@ -983,6 +1091,10 @@ def force_terminate_server():
     any server type, the kill goes through the connection as Stop Server's
     does and the connection stays up; it returns once the kill has started,
     and get_remote_status reports `server_running` and the `kill_report`.
+
+    Only the server is ended: as with stop_remote_server, a simulation running
+    on a Linux or macOS solver host goes on, and the next server started
+    there reports it again.
 
     Refused while a transfer, a connection attempt, a server start or stop,
     or another abortable operation is in progress, and for a remote server

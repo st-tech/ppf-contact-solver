@@ -27,8 +27,6 @@ import socket
 import threading
 import time
 
-from http.server import ThreadingHTTPServer
-
 import pytest
 
 MODERN = "2026-07-28"
@@ -62,7 +60,14 @@ def mcp_module(request):
     tests register their own handler rather than depending on the add-on's.
     """
     load_addon_module = request.getfixturevalue("load_addon_module_fn")
-    return load_addon_module("mcp.http_handler")
+    module = load_addon_module("mcp.http_handler")
+    # The test's own tools write nothing; a tool in no class is not run.
+    undo_steps = load_addon_module("mcp.undo_steps")
+    undo_steps.READS = undo_steps.READS | {
+        "_gate_block", "_gate_debug_client", "_gate_echo", "_gate_queued",
+        "_gate_slow", "_gate_slow_broken",
+    }
+    return module
 
 
 @pytest.fixture(scope="session")
@@ -73,7 +78,7 @@ def load_addon_module_fn():
 
 
 @pytest.fixture(scope="session")
-def server(mcp_module):
+def server(mcp_module, unsorted_tools):
     """A live endpoint, with the main-thread task pump standing in for Blender.
 
     Inside Blender a timer drains the task queue on the main thread, which is
@@ -83,7 +88,10 @@ def server(mcp_module):
     """
     from blender_addon.mcp.task_system import process_mcp_tasks  # noqa: PLC0415
 
-    httpd = ThreadingHTTPServer(("127.0.0.1", 0), mcp_module.MCPRequestHandler)
+    from blender_addon.mcp.listener import Listener  # noqa: PLC0415
+    from blender_addon.mcp.tool_schemas import get_tools_list  # noqa: PLC0415
+
+    httpd = mcp_module.MCPHTTPServer(("127.0.0.1", 0), Listener(get_tools_list()))
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
 
     pumping = True
@@ -1433,8 +1441,10 @@ def test_a_dropped_stream_cancels_only_in_the_modern_era(server, blocking_tool, 
                                                           monkeypatch, era):
     """2026-07-28: a closed stream IS the cancellation. 2025-x: it SHOULD NOT be one.
 
-    The tell is the handler's result once it finishes: a cancelled task's is
-    discarded, an uncancelled one's is stored for a reader that has gone.
+    The running task is marked cancelled in the one era and orphaned, which
+    leaves it to run, in the other. Neither keeps a result for the reader that
+    has gone. A call still queued tells the eras apart by whether it runs,
+    which test_a_queued_call_of_a_dropped_client holds.
     """
     from blender_addon.mcp import task_system as ts  # noqa: PLC0415
 
@@ -1460,14 +1470,55 @@ def test_a_dropped_stream_cancels_only_in_the_modern_era(server, blocking_tool, 
     time.sleep(1.5)  # long past the second failed keep-alive write
     with ts._mcp_lock:
         recorded = task_id in ts._cancelled_tasks
+        orphaned = task_id in ts._orphaned_tasks
     _GATE_RELEASE.set()
-    stored = _wait_for_result_entry(ts, task_id, 3.0)
     assert recorded == (era == "modern"), (
         f"{era}: cancellation recorded={recorded}; only 2026-07-28 cancels on a drop"
     )
-    assert stored == (era == "legacy"), (
-        f"{era}: result stored={stored}; a dropped stream must cancel only in 2026-07-28"
+    assert orphaned == (era == "legacy"), (
+        f"{era}: orphaned={orphaned}; a dropped stream must cancel only in 2026-07-28"
     )
+    assert not _wait_for_result_entry(ts, task_id, 1.0), (
+        f"{era}: a result was kept for a reader that has gone"
+    )
+
+
+@pytest.mark.parametrize("era", ["modern", "legacy"])
+def test_a_queued_call_of_a_dropped_client(server, blocking_tool, era):
+    """A call dropped while it waits behind another never runs in 2026-07-28,
+    and still runs on a session, which does not read a drop as a cancellation."""
+    from blender_addon.mcp.decorators import mcp_handler  # noqa: PLC0415
+
+    ran = threading.Event()
+
+    @mcp_handler
+    def _gate_queued():
+        """Record that it ran."""
+        ran.set()
+        return {}
+
+    _GATE_RELEASE.clear()
+    first = _call_block(server, 90, _tool_call_headers("_gate_block"), meta=True)
+    try:
+        time.sleep(0.3)  # the first call holds the pump
+        if era == "legacy":
+            _, session_id = _initialize_as(server, LEGACY_NEWEST)
+            headers = _tool_call_headers("_gate_queued", legacy_session=session_id,
+                                         accept="application/json")
+            payload = {"name": "_gate_queued", "arguments": {}}
+        else:
+            headers = _tool_call_headers("_gate_queued", accept="application/json")
+            payload = {"name": "_gate_queued", "arguments": {}, "_meta": _meta()}
+        conn = http.client.HTTPConnection("127.0.0.1", server, timeout=10)
+        conn.request("POST", "/mcp", json.dumps(
+            {"jsonrpc": "2.0", "id": 91, "method": "tools/call", "params": payload}), headers)
+        time.sleep(0.3)
+        conn.close()
+        time.sleep(0.5)
+    finally:
+        _GATE_RELEASE.set()
+        first.close()
+    assert ran.wait(2.0) == (era == "legacy"), f"{era}: ran={ran.is_set()}"
 
 
 # ------------------------------------------- schema conformance, every era
@@ -1733,3 +1784,138 @@ def test_refusals_without_an_id_validate(server, schema_check):
                          dict(headers, **{"Content-Type": "application/json"}))
         assert reply.status == 403
         _assert_valid(schema_check, MODERN, reply.json, "JSONRPCErrorResponse")
+
+
+# ------------------------------------- numbers, ids, tokens, stopped servers
+
+
+@pytest.mark.parametrize(
+    "spelling", ["NaN", "Infinity", "-Infinity", "1e999", "1" * 5000],
+    ids=["NaN", "Infinity", "-Infinity", "1e999", "5000_digits"])
+def test_a_number_that_is_not_finite_is_a_parse_error(server, echo_tool, spelling):
+    body = ('{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": '
+            '{"name": "_gate_echo", "arguments": {"value": %s}}}' % spelling).encode()
+    reply = post_raw(server, body)
+    assert reply.status == 400
+    assert reply.error["code"] == PARSE_ERROR
+
+
+@pytest.mark.parametrize("value", [0, -7, 1e3, 3])
+def test_finite_numbers_are_read(server, echo_tool, value):
+    reply = post_modern(server, {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                 "params": {"name": "_gate_echo",
+                                            "arguments": {"value": value}}})
+    assert reply.result["structuredContent"]["echoed"] == value
+
+
+@pytest.mark.parametrize("request_id", [1.5, [1], {"a": 1}])
+def test_a_request_id_is_a_string_or_a_whole_number(server, request_id):
+    reply = post_raw(server, {"jsonrpc": "2.0", "id": request_id, "method": "tools/list"})
+    assert reply.status == 400
+    assert reply.error["code"] == INVALID_REQUEST
+
+
+@pytest.mark.parametrize("request_id", [0, "", "abc", 2**40])
+def test_string_and_integer_request_ids_are_echoed(server, request_id):
+    reply = post_modern(server, {"jsonrpc": "2.0", "id": request_id,
+                                 "method": "tools/list"})
+    assert reply.json["id"] == request_id
+
+
+@pytest.mark.parametrize("token", [None, 1.5, True, ["t"], {}])
+def test_a_progress_token_of_another_type_is_refused(server, echo_tool, token):
+    meta = dict(_meta(), progressToken=token)
+    reply = post_modern(server, {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                 "params": {"name": "_gate_echo", "arguments": {},
+                                            "_meta": meta}})
+    assert reply.status == 400
+    assert reply.error["code"] == INVALID_PARAMS
+
+
+@pytest.mark.parametrize("token", [0, "", "abc"])
+def test_a_string_or_integer_progress_token_is_accepted(server, echo_tool, token):
+    meta = dict(_meta(), progressToken=token)
+    reply = post_modern(server, {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                 "params": {"name": "_gate_echo", "arguments": {},
+                                            "_meta": meta}})
+    assert reply.status == 200
+
+
+@pytest.mark.parametrize("verb", ["GET", "DELETE"])
+def test_a_session_verb_checks_the_version_header(server, verb):
+    _, session_id = _initialize_as(server, LEGACY_NEWEST)
+    refused = _request(server, verb, "/mcp", None,
+                       {"Mcp-Session-Id": session_id,
+                        "MCP-Protocol-Version": "1999-01-01"})
+    assert refused.status == 400
+    # The refusal left the session standing.
+    alive = post_legacy(server, {"jsonrpc": "2.0", "id": 2, "method": "ping"}, session_id)
+    assert alive.status == 200
+    if verb == "DELETE":
+        ended = _request(server, verb, "/mcp", None,
+                         {"Mcp-Session-Id": session_id,
+                          "MCP-Protocol-Version": LEGACY_NEWEST})
+        assert ended.status in (200, 204)
+
+
+def test_a_session_notification_checks_the_version_header(server):
+    _, session_id = _initialize_as(server, LEGACY_NEWEST)
+    note = {"jsonrpc": "2.0", "method": "notifications/initialized"}
+    refused = _request(server, "POST", "/mcp", json.dumps(note).encode(),
+                       {"Content-Type": "application/json",
+                        "Accept": "application/json, text/event-stream",
+                        "Mcp-Session-Id": session_id,
+                        "MCP-Protocol-Version": "1999-01-01"})
+    assert refused.status == 400
+    accepted = post_legacy(server, note, session_id)
+    assert accepted.status == 202
+
+
+@pytest.mark.parametrize("arguments", [
+    {"symptom": "x", "extra": "y"},
+    {"symptom": 3},
+    {"symptom": None},
+    {"symptom": ""},
+])
+def test_prompts_get_refuses_arguments_it_does_not_declare(server, arguments):
+    reply = post_modern(server, {"jsonrpc": "2.0", "id": 1, "method": "prompts/get",
+                                 "params": {"name": "diagnose_failure",
+                                            "arguments": arguments}})
+    assert reply.status == 400
+    assert reply.error["code"] == INVALID_PARAMS
+
+
+def test_an_empty_optional_prompt_argument_is_left_unfilled(server):
+    listed = post_modern(server, {"jsonrpc": "2.0", "id": 1, "method": "prompts/list"})
+    checked = 0
+    for prompt in listed.result["prompts"]:
+        optional = [a for a in prompt.get("arguments", []) if not a.get("required")]
+        required = {a["name"]: "x" for a in prompt.get("arguments", [])
+                    if a.get("required")}
+        for argument in optional:
+            texts = []
+            for arguments in (required, dict(required, **{argument["name"]: ""})):
+                reply = post_modern(
+                    server, {"jsonrpc": "2.0", "id": 2, "method": "prompts/get",
+                             "params": {"name": prompt["name"], "arguments": arguments}})
+                texts.append(reply.result["messages"])
+            assert texts[0] == texts[1], (prompt["name"], argument["name"])
+            checked += 1
+    assert checked, "no prompt has an optional argument, so this proves nothing"
+
+
+def test_a_stopped_listener_opens_nothing(mcp_module):
+    """A request thread of a server that has stopped is told so."""
+    from blender_addon.mcp import sessions, subscriptions, task_system  # noqa: PLC0415
+    from blender_addon.mcp.listener import Listener  # noqa: PLC0415
+
+    listener = Listener([])
+    session = sessions.create_session(LEGACY_NEWEST, listener)
+    sessions.delete_session(session.id)
+    listener.closed = True
+    for call in (lambda: sessions.create_session(LEGACY_NEWEST, listener),
+                 lambda: subscriptions.open_subscription(1, listener),
+                 lambda: task_system.post_mcp_task("_gate_echo", {}, listener)):
+        with pytest.raises(Exception) as refused:
+            call()
+        assert refused.value.http_status == 503

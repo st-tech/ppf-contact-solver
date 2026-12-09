@@ -24,3 +24,23 @@ def refuse_cancelled(result, refused: str) -> None:
     from ..decorators import MCPError
     if "CANCELLED" in result:
         raise MCPError(refused)
+
+
+def output_path(filepath: str) -> str:
+    """The absolute path a tool writes *filepath* to.
+
+    A leading "//" is relative to the .blend, so a file never saved has nothing
+    to resolve it against: ``bpy.path.abspath`` would hand it to Blender's
+    working directory, which the caller cannot see, so it is refused.
+    """
+    import os
+
+    import bpy  # pyright: ignore
+
+    from ..decorators import MCPError
+    if filepath.startswith("//") and not bpy.data.filepath:
+        raise MCPError(
+            f"{filepath!r} is relative to the .blend, which has not been saved; "
+            "save it first, or pass an absolute path"
+        )
+    return os.path.abspath(bpy.path.abspath(filepath))

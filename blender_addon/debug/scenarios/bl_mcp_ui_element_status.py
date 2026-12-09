@@ -34,6 +34,12 @@
 #   G. ``dynamics_properties_follow_the_group`` -- the dynamics property
 #      surface is read from the scene: after a group is created, the properties
 #      filtered to that category are the new group's, keyed by its UUID.
+#   H. ``property_types_and_values_are_blenders`` -- an enum is typed enum, a
+#      vector float_vector, a color color and a datablock reference pointer,
+#      and each value is the one read from Blender.
+#   I. ``one_element_by_name`` -- an operator is found by bl_idname as by
+#      class name, a property by its reported name, and a name nothing has is
+#      an error rather than an empty answer.
 
 from __future__ import annotations
 
@@ -328,6 +334,58 @@ try:
             "categories_seen": sorted({p.get("category") for p in dynamics_properties}),
             "sample": for_this_group[0] if for_this_group else None,
         },
+    )
+
+    # ----- H. types and values -----
+    root = __import__(pkg + ".models.groups", fromlist=["x"]).get_addon_data(
+        bpy.context.scene)
+    state = root.state
+    properties_payload, _raw = mcp_tool(
+        pkg, url, TOOL, {"element_type": "property"}, request_id=request_id,
+    )
+    request_id += 1
+    by_name = {
+        p["name"]: p
+        for p in (properties_payload.get("elements") or {}).get("properties") or []
+    }
+    group_color = by_name.get("group_%s_color" % group_uuid) or {}
+    group_kind = by_name.get("group_%s_object_type" % group_uuid) or {}
+    gravity = by_name.get("state_gravity_3d") or {}
+    pointer = by_name.get("state_force_field_script") or {}
+    mcp_check(
+        result, "H_property_types_and_values_are_blenders",
+        group_color.get("type") == "color" and len(group_color.get("value")) == 4
+        and group_kind.get("type") == "enum" and group_kind.get("value") == "SOLID"
+        and gravity.get("type") == "float_vector"
+        and gravity.get("value") == list(state.gravity_3d)
+        and pointer.get("type") == "pointer" and pointer.get("value") is None,
+        {"color": group_color, "kind": group_kind, "gravity": gravity,
+         "pointer": pointer},
+    )
+
+    # ----- I. one element by name -----
+    answers = {}
+    for key, arguments in (
+        ("idname", {"element_type": "operator", "element_name": "solver.run"}),
+        ("class", {"element_type": "operator", "element_name": "SOLVER_OT_Run"}),
+        ("property", {"element_name": "state_gravity_3d"}),
+        ("unknown", {"element_name": "no_such_element"}),
+    ):
+        answers[key], _raw = mcp_tool(
+            pkg, url, TOOL, arguments, request_id=request_id)
+        request_id += 1
+
+    def count(key, kind):
+        return len((answers[key].get("elements") or {}).get(kind) or [])
+
+    mcp_check(
+        result, "I_one_element_by_name",
+        count("idname", "operators") == 1 and count("class", "operators") == 1
+        and count("property", "properties") == 1
+        and count("property", "operators") == 0
+        and answers["unknown"].get("status") == "error"
+        and "no_such_element" in answers["unknown"].get("message", ""),
+        {key: str(value)[:200] for key, value in answers.items()},
     )
 
     mcp_mod.stop_mcp_server()

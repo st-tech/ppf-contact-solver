@@ -110,10 +110,15 @@ try:
               {"reply": unknown_pin})
 
     # ----- C --------------------------------------------------------
+    bpy.ops.mesh.primitive_cube_add(size=2, location=(8, 0, 0))
+    bpy.context.object.name = "Solid"
+    solid = call("create_group")["group_uuid"]
+    call("set_group_type", {"group_uuid": solid, "type": "SOLID"})
+    call("add_objects_to_group", {"group_uuid": solid, "object_names": ["Solid"]})
     tet = call("set_object_tet_settings",
-               {"group_uuid": shell, "object_name": "Sheet", "tet_backend": "TETGEN"})
+               {"group_uuid": solid, "object_name": "Solid", "tet_backend": "TETGEN"})
     bad_tet = call("set_object_tet_settings",
-                   {"group_uuid": shell, "object_name": "Sheet",
+                   {"group_uuid": solid, "object_name": "Solid",
                     "tet_backend": "BOGUS"})
     mcp_check(result, "C_tet_backend_is_validated",
               tet.get("status") == "success"

@@ -382,6 +382,31 @@ class OBJECT_OT_AddObjectsToGroup(Operator):
         return {"CANCELLED"}
 
 
+def remove_assigned_object(group, index: int) -> None:
+    """Take the object at *index* of *group*'s list out of the group.
+
+    The Remove button and the MCP removal tools both run this, so an object
+    leaves with the same state either way: its tint and playback cache are
+    taken off it while it is still a member, and every group reference naming
+    it (pins, allowance entries, merge pairs) goes with the assignment.
+    """
+    from ...core.pc2 import cleanup_mesh_cache
+    from ...core.uuid_registry import resolve_assigned
+
+    assigned = group.assigned_objects[index]
+    obj = resolve_assigned(assigned)
+    obj_uuid = assigned.uuid
+    if obj:
+        reset_object_display(obj)
+        cleanup_mesh_cache(obj)
+
+    group.assigned_objects.remove(index)
+    cleanup_group_references_for_object(group, obj_uuid)
+    group.assigned_objects_index = safe_update_index(
+        index, len(group.assigned_objects)
+    )
+
+
 class OBJECT_OT_RemoveObjectFromGroup(Operator):
     """Remove the selected object from the group"""
 
@@ -393,26 +418,13 @@ class OBJECT_OT_RemoveObjectFromGroup(Operator):
 
     def execute(self, context):
         from .overlay import apply_object_overlays
-        from ...core.pc2 import cleanup_mesh_cache
 
         scene = context.scene
         group = get_group_from_index(scene, self.group_index)
         if group is not None:
             index = group.assigned_objects_index
             if 0 <= index < len(group.assigned_objects):
-                assigned = group.assigned_objects[index]
-                from ...core.uuid_registry import resolve_assigned
-                obj = resolve_assigned(assigned)
-                obj_uuid = assigned.uuid
-                if obj:
-                    reset_object_display(obj)
-                    cleanup_mesh_cache(obj)
-
-                group.assigned_objects.remove(index)
-                cleanup_group_references_for_object(group, obj_uuid)
-                group.assigned_objects_index = safe_update_index(
-                    index, len(group.assigned_objects)
-                )
+                remove_assigned_object(group, index)
 
             apply_object_overlays()
             return {"FINISHED"}

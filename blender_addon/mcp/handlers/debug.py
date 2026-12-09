@@ -22,12 +22,11 @@ def debug_data_send(data_size_mb: int = 1):
     Args:
         data_size_mb: Size of test data in megabytes (default: 1MB)
     """
-    # Set data size in scene state first
-    scene = bpy.context.scene
-    get_addon_data(scene).state.data_size = data_size_mb
+    from ...ui.debug_ops import DEBUG_OT_DataSend
 
-    if not com.is_server_running() or com.busy():
-        raise MCPError("Cannot send test data: operator conditions not met")
+    _require_poll(DEBUG_OT_DataSend, "send test data")
+    # The button sends the size the field holds.
+    get_addon_data(bpy.context.scene).state.data_size = data_size_mb
     # Use bpy.ops for the modal timer loop
     bpy.ops.debug.data_send()
     return {
@@ -40,19 +39,16 @@ def debug_data_send(data_size_mb: int = 1):
 def debug_data_receive():
     """Receive test data from remote server and verify integrity.
 
-    This function should be called after debug_data_send to test the
-    complete round-trip data transfer functionality.
+    Call after debug_data_send, to test the round trip. Returns once the
+    download has started; get_debug_operation_results reports whether the
+    data received matches what was sent.
     """
-    if not com.is_server_running() or com.busy():
-        raise MCPError(
-            "Cannot receive test data: operator conditions not met (system busy or no test data sent)"
-        )
+    from ...ui.debug_ops import DEBUG_OT_DataReceive
+
+    _require_poll(DEBUG_OT_DataReceive, "receive test data")
     # Use bpy.ops for the modal timer loop
     bpy.ops.debug.data_receive()
-    return {
-        "message": "Test data receive initiated",
-        "note": "Check Blender info/error messages for transfer verification results",
-    }
+    return {"message": "Test data receive initiated"}
 
 
 @debug_handler
@@ -62,12 +58,11 @@ def execute_server_command(server_script: str):
     Args:
         server_script: Server script command to execute
     """
-    # Set the server script in scene state
-    scene = bpy.context.scene
-    get_addon_data(scene).state.server_script = server_script
+    from ...ui.debug_ops import DEBUG_OT_ExecuteServer
 
-    if not com.is_connected() or not com.is_server_running() or com.busy():
-        raise MCPError("Cannot execute server command: operator conditions not met")
+    _require_poll(DEBUG_OT_ExecuteServer, "execute server command")
+    # The button runs the script the field holds.
+    get_addon_data(bpy.context.scene).state.server_script = server_script
     # Use bpy.ops for the modal timer loop
     bpy.ops.debug.execute_server()
     return {
@@ -89,17 +84,26 @@ def execute_shell_command(shell_command: str, use_shell: bool = True):
 
     Returns once the command has been sent; get_shell_command_result reports
     its exit code and output once it has run, which also go to the console.
+    No other request runs until the command ends, and abort_operation does not
+    end it; disconnect stops waiting for it and leaves it running on the host.
 
     Args:
         shell_command: Shell command to execute
-        use_shell: Whether to use shell execution
+        use_shell: Run the command through a shell, so pipes, redirects and
+            variables work. Off, its words are run as one program and its
+            arguments. An SSH connection's login shell reads the line either
+            way, and over Docker over SSH a command that starts with "docker"
+            then runs on the SSH host rather than in the container
     """
-    # Set the shell command in scene state
-    scene = bpy.context.scene
-    get_addon_data(scene).state.shell_command = shell_command
-    get_addon_data(scene).state.use_shell = use_shell
-
-    services.execute_shell(shell_command, shell=use_shell)
+    # What the panel's button refuses: an empty command, no connection, or a
+    # command or transfer already running. A refused call writes nothing.
+    command = shell_command.strip()
+    if not command:
+        raise MCPError("Cannot execute: the shell command is empty")
+    services.execute_shell(command, shell=use_shell)
+    state = get_addon_data(bpy.context.scene).state
+    state.shell_command = shell_command
+    state.use_shell = use_shell
     return {
         "message": "Shell command execution initiated",
         "shell_command": shell_command,
@@ -129,13 +133,12 @@ def compile_project():
 def delete_log_file(log_file_path: str):
     """Delete the specified log file.
 
+    The console log destination is left as it is: set_console_log_path sets
+    it. A log still being written to is created again by the next message.
+
     Args:
         log_file_path: Path to the log file to delete
     """
-    # Set the log file path in scene state
-    scene = bpy.context.scene
-    get_addon_data(scene).state.log_file_path = log_file_path
-
     services.delete_log(log_file_path)
     return {
         "message": f"Log file deleted: {log_file_path}",
@@ -145,7 +148,11 @@ def delete_log_file(log_file_path: str):
 
 @debug_handler
 def git_pull_local():
-    """Pull the latest changes from the local Git repository."""
+    """Pull the latest changes from the local Git repository.
+
+    Returns once the pull has started; get_debug_operation_results reports
+    how it ended. Refused while an earlier pull is still running.
+    """
     # Use bpy.ops for the modal subprocess loop
     bpy.ops.debug.git_pull_local()
     return {
@@ -166,11 +173,16 @@ def debug_transfer_without_build():
     The debug panel's Transfer without Build: what transfer_data uploads,
     with no scene build on the server afterwards, so build_remote_scene can
     build it later. Data already on the server is deleted first. Needs a
-    running server, idle, and a scene with something to simulate. Returns
+    running server, idle, and a scene with something to simulate, with no
+    bake or deformation capture running. Returns
     once the upload has started; poll get_remote_status.
     """
     from ...ui.debug_ops import DEBUG_OT_TransferWithoutBuild
+    from ...ui.dynamics.static_deform_ops import scene_job_refusal
 
+    reason = scene_job_refusal()
+    if reason:
+        raise MCPError(f"Cannot transfer without a build: {reason}")
     _require_poll(DEBUG_OT_TransferWithoutBuild, "transfer without a build")
     # Use bpy.ops for the modal timer loop
     bpy.ops.debug.transfer_without_build()
@@ -230,18 +242,26 @@ def render_animation(overwrite: bool = False):
 
     Frame files already at those paths are deleted before rendering starts,
     which the panel asks before doing; this is refused while any exist unless
-    `overwrite` is true, and the refusal says how many.
+    `overwrite` is true, and the refusal says how many. A video output
+    format is refused: each frame is written as an image of its own.
 
     Args:
         overwrite: Delete existing frame files at the output paths and render
     """
-    from ...ui.debug_ops import DEBUG_OT_RenderAnimation, _expected_frame_paths
+    from ...ui.debug_ops import (
+        DEBUG_OT_RenderAnimation,
+        _expected_frame_paths,
+        render_anim_refusal,
+    )
 
     if not DEBUG_OT_RenderAnimation.poll(bpy.context):
         raise MCPError(
             "A Debug Render is already running; poll get_render_animation_status, "
             "or stop it with stop_render_animation"
         )
+    reason = render_anim_refusal(bpy.context.scene)
+    if reason:
+        raise MCPError(reason)
     existing = [p for p in _expected_frame_paths(bpy.context) if os.path.exists(p)]
     if existing and not overwrite:
         raise MCPError(
@@ -252,10 +272,14 @@ def render_animation(overwrite: bool = False):
     from ...ui.debug_ops import get_render_anim_progress
 
     bpy.ops.debug.render_animation("EXEC_DEFAULT")
+    # A path the operator could not delete (it says so in the console) is
+    # still there; the first frame is rendered only on a later timer tick.
+    kept = [p for p in existing if os.path.exists(p)]
     return {
         "message": "Debug Render started",
         "frames_total": int(get_render_anim_progress()[1]),
-        "deleted_frame_files": len(existing),
+        "deleted_frame_files": len(existing) - len(kept),
+        "undeleted_frame_files": kept,
     }
 
 
@@ -281,8 +305,16 @@ def get_render_animation_status():
 
     `frames_done` and `frames_total` count frames; `current_frame` is the
     scene frame being rendered. All three are zero when no render runs.
+    `last_run` is how the last render of this Blender session ended, null
+    before one has: `outcome` ("finished", "stopped" or "failed"), its
+    `frames_done` of `frames_total`, and for a failed one `error`, what
+    Blender refused (a scene with no camera, for one).
     """
-    from ...ui.debug_ops import get_render_anim_progress, is_render_anim_running
+    from ...ui.debug_ops import (
+        get_render_anim_progress,
+        is_render_anim_running,
+        last_render_run,
+    )
 
     done, total, current = get_render_anim_progress()
     return {
@@ -290,6 +322,26 @@ def get_render_animation_status():
         "frames_done": int(done),
         "frames_total": int(total),
         "current_frame": int(current),
+        "last_run": last_render_run(),
+    }
+
+
+@debug_handler
+def get_debug_operation_results():
+    """Report the outcomes the Debug panel shows only in Blender's status bar.
+
+    `data_receive` is the last debug_data_receive or Data Receive: null until
+    one finished, else `matches` (the data equals what was sent) and `error`
+    (why nothing arrived, or "").
+    `local_git_pull` is the last git_pull_local or local Git Pull button:
+    null until one started, else `running`, `exit_code` (null while running,
+    and when it was killed at the timeout) and `error`.
+    """
+    from ...ui.debug_ops import debug_results
+
+    return {
+        "data_receive": debug_results["data_receive"],
+        "local_git_pull": debug_results["local_git_pull"],
     }
 
 
@@ -300,8 +352,8 @@ def get_shell_command_result():
     The command execute_shell_command, git_pull_remote or compile_project
     last ran on the solver host, as the backend returned it: `exit_code`,
     and `stdout` and `stderr` as lists of lines. Null fields until a command
-    has finished in this session; `busy` is true while one may still be
-    running.
+    has finished on the open connection (disconnect drops the last one);
+    `busy` is true while one may still be running.
     """
     output = com.exec_output
     return {

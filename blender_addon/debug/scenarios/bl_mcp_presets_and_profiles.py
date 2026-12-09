@@ -33,6 +33,8 @@
 #      with no bound file says nothing is bound rather than reporting empty.
 #   H. ``clear_profile_path_unbinds`` -- clearing the binding names the file
 #      it released, and the next read reports nothing bound.
+#   I. ``a_write_over_keyframes_says_so`` -- load_profile, apply_material_preset
+#      and paste_material_parameters name what they wrote that keyframes drive.
 
 from __future__ import annotations
 
@@ -243,6 +245,38 @@ try:
               and after.get("status") == "error"
               and "bound" in after.get("message", ""),
               {"cleared": cleared, "after": after.get("message")})
+
+    # ----- I --------------------------------------------------------
+    call("clear_solver")
+    keyed = call("create_group", {"type": "SHELL"})["group_uuid"]
+    path_m = os.path.join(workdir, "keyed_material.toml")
+    path_s = os.path.join(workdir, "keyed_scene.toml")
+    call("save_profile", {"kind": "MATERIAL", "name": "m",
+                          "group_uuid": keyed, "path": path_m})
+    call("save_profile", {"kind": "SCENE", "name": "s", "path": path_s})
+    call("copy_material_parameters", {"group_uuid": keyed})
+    load_m = {"kind": "MATERIAL", "name": "m", "group_uuid": keyed,
+              "path": path_m}
+    load_s = {"kind": "SCENE", "name": "s", "path": path_s}
+    plain = [call("load_profile", load_m).get("keyframed"),
+             call("load_profile", load_s).get("keyframed")]
+    call("set_group_material_keyframe",
+         {"group_uuid": keyed, "property_name": "friction",
+          "frame": 1, "value": 0.2})
+    call("set_scene_keyframe",
+         {"setting": "wind_strength", "frame": 1, "value": 2.0})
+    after = [
+        call("load_profile", load_m).get("keyframed"),
+        call("load_profile", load_s).get("keyframed"),
+        call("apply_material_preset",
+             {"group_uuid": keyed, "preset_name": chosen}).get("keyframed"),
+        call("paste_material_parameters", {"group_uuid": keyed}).get("keyframed"),
+    ]
+    mcp_check(result, "I_a_write_over_keyframes_says_so",
+              plain == [[], []]
+              and after == [["friction"], ["wind_strength"],
+                            ["friction"], ["friction"]],
+              {"plain": plain, "keyed": after})
 
     call("clear_solver")
     mcp_mod.stop_mcp_server()

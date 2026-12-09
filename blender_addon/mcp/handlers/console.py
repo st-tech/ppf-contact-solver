@@ -5,6 +5,7 @@ from ...core.client import communicator as com
 from ...core import services
 from ...models.console import console
 from ..decorators import (
+    MCPError,
     mcp_handler,
 )
 
@@ -12,8 +13,12 @@ from ..decorators import (
 @mcp_handler
 def get_console_lines():
     """Get current console text lines."""
-    console_text = console.get_or_create()
-    lines = [line.body for line in console_text.lines]
+    import bpy  # pyright: ignore
+
+    # Read, never created: a console nothing has written to has no lines, and
+    # making its text block would write the file.
+    console_text = bpy.data.texts.get(console.console_name)
+    lines = [] if console_text is None else [line.body for line in console_text.lines]
     return {"console_lines": lines, "line_count": len(lines)}
 
 
@@ -35,6 +40,41 @@ def show_console():
     """Show console window."""
     services.show_console()
     return "Console window shown"
+
+
+@mcp_handler
+def set_console_log_path(log_file_path: str):
+    """Set the file the add-on console is also written to, as Console Log
+    Export does in the Debug panel.
+
+    Every later console line is appended to the file, whose folder is created
+    if it is missing. An empty string stops the file logging, as the panel's
+    clear button does. Refused when no line could be appended there, for the
+    reason the panel shows under the field: the path is a folder, lies under a
+    file, cannot be written, or starts with Blender's "//", which this setting
+    does not expand. A write that fails later is reported in the console.
+
+    Args:
+        log_file_path: Path of the log file, or "" to stop logging to a file.
+    """
+    import bpy  # pyright: ignore
+
+    from ...models.console import log_path_refusal
+    from ...models.groups import get_addon_data
+
+    reason = log_path_refusal(log_file_path)
+    if reason:
+        raise MCPError(reason)
+
+    state = get_addon_data(bpy.context.scene).state
+    state.log_file_path = log_file_path
+    return {
+        "message": (
+            f"The console is also written to {state.log_file_path}"
+            if state.log_file_path else "Console file logging is off"
+        ),
+        "log_file_path": state.log_file_path,
+    }
 
 
 @mcp_handler

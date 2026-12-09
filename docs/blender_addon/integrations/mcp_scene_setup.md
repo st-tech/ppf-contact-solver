@@ -63,6 +63,9 @@ what no dedicated tool covers. When a dedicated tool exists, use it:
 - The viewport's drawing switches (the **Visualization** panel and the
   gravity and wind direction previews): `get_visualization_settings` and
   `set_visualization_settings`.
+- The eye icons and Show checkboxes beside velocity and lock boxes, pins,
+  operations and invisible colliders: `get_viewport_previews` and
+  `set_viewport_preview`.
 - Force fields: `set_force_field_settings`, `get_force_field_settings`,
   `set_force_field_targets` and `check_force_field_script`, with every
   function a script may call listed by `get_force_field_settings` under
@@ -184,7 +187,7 @@ A **Rod** group simulates curve objects. Four tools build one without
 `run_python_script`:
 
 1. `create_curve(name, bevel_depth, bevel_resolution, resolution_u, dimensions, clear_existing)`
-   starts a pending curve called `name`. With `clear_existing` true, the
+   starts a pending curve called `name`, which cannot be empty. With `clear_existing` true, the
    default, an existing object of that name is deleted by this call.
 2. `add_curve_spline(name, points, closed)` appends one Bezier spline from a
    list of `[x, y, z]` control points (at least two) and returns its
@@ -492,7 +495,8 @@ last error, as `(status=..., error=...)`. `start_remote_server` and
    value keeps what the panel holds, **GPU** and **Automatic** by default. A
    native connection checks the choice when it connects. A remote connection
    (SSH or Docker) reads it at `start_remote_server`, which takes the same
-   `device` and `gpu_backend`. `list_solver_builds` reports the GPU and CPU
+   `device` and `gpu_backend`. While a native connection is up it refuses a
+   value other than the one the connection holds. `list_solver_builds` reports the GPU and CPU
    builds the connection's root holds, and the refusal the current choice
    would get. See {ref}`Choosing the build <choosing-the-build>`.
 

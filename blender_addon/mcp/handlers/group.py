@@ -5,6 +5,7 @@ import contextlib
 import struct
 
 import bpy  # pyright: ignore
+import mathutils  # pyright: ignore
 
 from ...models.collection_utils import safe_update_index
 from ...models.intersection_allowances import (
@@ -25,6 +26,7 @@ from ...models.groups import (
     get_group_slot_index,
     iterate_active_object_groups,
     iterate_object_groups,
+    new_pin_refusal,
 )
 from ...core.encoder.param_anim import keyable_material_props
 from ...models.material_locks import (
@@ -32,11 +34,13 @@ from ...models.material_locks import (
     is_locked,
     lock_name,
 )
+from ...core.selected_row import selected_row
 from ..decorators import (
     MCPError,
     ValidationError,
     group_handler,
     integer_argument,
+    refuse_long_name,
 )
 from ._helpers import refuse_cancelled as _refuse_cancelled
 
@@ -134,8 +138,14 @@ def _add_pin_vertex_group_impl(
     weights: list[float] | None = None,
 ) -> dict:
     """Shared implementation for mesh, curve and Hair Curves pin registration."""
+    from ...core.uuid_registry import get_object_uuid
+
     group = get_active_group_by_uuid_helper(group_uuid)
     obj_name, vg_name = _parse_pin_identifier(vertex_group_identifier)
+    # Before a curve's pin points are written below.
+    refusal = new_pin_refusal(group, bpy.data.objects.get(obj_name))
+    if refusal is not None:
+        raise ValidationError(refusal)
 
     # Mirror the scripting API (ops/api/group.py::Group.create_pin): the only
     # handler-side responsibility is writing the curve's _pin_<vg> property when
@@ -197,13 +207,33 @@ def _add_pin_vertex_group_impl(
 
     from ...core import mutation
 
+    already = any(
+        item.object_uuid == (get_object_uuid(obj) if obj else None)
+        and decode_vertex_group_identifier(item.name)[1] == vg_name
+        for item in group.pin_vertex_groups
+    )
+    if already and indices is None:
+        raise MCPError(
+            f"Nothing was added: '{obj_name}::{vg_name}' is already a pin of "
+            f"group {group_uuid}"
+        )
     try:
         result = mutation.create_pin(group_uuid, obj_name, vg_name)
     except mutation.MutationError as exc:
         raise MCPError(str(exc)) from exc
+    if indices is not None:
+        # The points were just rewritten, which a pin already naming them
+        # has to be told.
+        from ...ui.dynamics.pin_ops import refresh_pin_hashes
+
+        refresh_pin_hashes(bpy.context.scene, obj, vg_name)
 
     return {
-        "message": f"Added pin '{obj_name}::{vg_name}' to group {group_uuid}",
+        "message": (
+            f"Rewrote the points of pin '{obj_name}::{vg_name}' of group {group_uuid}"
+            if already
+            else f"Added pin '{obj_name}::{vg_name}' to group {group_uuid}"
+        ),
         "group_uuid": group_uuid,
         "object_name": obj_name,
         "object_uuid": result["object_uuid"],
@@ -266,7 +296,7 @@ def create_group(name: str = "", type: str = "SOLID"):
 
 @group_handler
 def delete_group(group_uuid: str):
-    """Delete a specific group by UUID.
+    """Delete a specific group by UUID, with its material keyframes.
 
     Args:
         group_uuid: UUID of group to delete
@@ -296,7 +326,7 @@ def delete_group(group_uuid: str):
 
 @group_handler
 def delete_all_groups():
-    """Delete all active groups."""
+    """Delete all active groups, with their material keyframes."""
     # Count active groups before deletion
     scene = bpy.context.scene
     deleted_count = len([g for g in iterate_object_groups(scene) if g.active])
@@ -346,6 +376,45 @@ def duplicate_group(group_uuid: str):
 
 
 @group_handler
+def rename_group_object(group_uuid: str, object_name: str, new_name: str):
+    """Rename an assigned object, as typing in its row of the group's object
+    list does.
+
+    The Blender object itself is renamed; the groups, pins and merge pairs
+    that hold it follow. A name another object carries is refused, where
+    Blender would add a numeric suffix.
+
+    Args:
+        group_uuid: UUID of a group holding the object
+        object_name: Its present name
+        new_name: The name to give it
+    """
+    from ...core.uuid_registry import resolve_assigned, resolve_pin
+
+    group, assigned, _, obj_uuid = resolve_assigned_with_index(group_uuid, object_name)
+    obj = resolve_assigned(assigned)
+    if obj.library is not None:
+        raise MCPError(f"'{object_name}' is library-linked and cannot be renamed")
+    if not new_name.strip():
+        raise MCPError("new_name cannot be empty")
+    if new_name != obj.name and bpy.data.objects.get(new_name) is not None:
+        raise MCPError(f"Another object is already named '{new_name}'")
+    refuse_long_name("new_name", new_name, "ID")
+    obj.name = new_name
+    # The stored display names follow on resolution, as the panel's next draw
+    # brings them up to date.
+    resolve_assigned(assigned)
+    for pin_item in group.pin_vertex_groups:
+        if pin_item.object_uuid == obj_uuid:
+            resolve_pin(pin_item)
+    return {
+        "message": f"Renamed '{object_name}' to '{obj.name}'",
+        "object_name": obj.name,
+        "object_uuid": obj_uuid,
+    }
+
+
+@group_handler
 def rename_group(group_uuid: str, name: str):
     """Rename a dynamics group.
 
@@ -367,23 +436,24 @@ def rename_group(group_uuid: str, name: str):
 def bake_group_animation(group_uuid: str, object_name: str):
     """Bake simulated animation for one object in a group to Blender keyframes.
 
-    The object is removed from the group and keeps its baked animation.
+    The object is removed from the group and keeps its baked animation. An
+    object with no simulated animation is refused, as the greyed-out button is.
 
     Args:
         group_uuid: UUID of group containing the object
         object_name: Name of the object to bake
     """
     group, _, idx, obj_uuid = resolve_assigned_with_index(group_uuid, object_name)
-    group.assigned_objects_index = idx
-
     group_index = get_group_slot_index(bpy.context.scene, group_uuid)
     if group_index is None:
         raise MCPError(f"Group with UUID {group_uuid} has no slot")
-    _refuse_cancelled(
-        bpy.ops.object.bake_animation("EXEC_DEFAULT", group_index=group_index),
-        f"Bake did not start for '{object_name}': only a mesh or a curve "
-        "can be baked, and a Hair Curves object takes no keyframes.",
-    )
+    with selected_row(group, "assigned_objects_index", idx):
+        _refuse_cancelled(
+            bpy.ops.object.bake_animation("EXEC_DEFAULT", group_index=group_index),
+            f"Bake did not start for '{object_name}': it needs the fetched "
+            "simulation of a mesh or a curve (a Hair Curves object takes no "
+            "keyframes).",
+        )
     return {
         "message": f"Baked animation for '{object_name}'",
         "group_uuid": group_uuid,
@@ -396,21 +466,26 @@ def bake_group_animation(group_uuid: str, object_name: str):
 def bake_group_single_frame(group_uuid: str, object_name: str):
     """Bake the current frame as frame 1 for one object and drop it from the group.
 
+    A mesh takes the solve's pose at the current frame, without the modifiers
+    below its simulation cache, which stay on it; before the Starting Frame it
+    takes the pose its own animation shows. Refused, with nothing changed, for
+    a mesh with shape keys besides Basis, and before the Starting Frame for
+    one disabled in viewports.
+
     Args:
         group_uuid: UUID of group containing the object
         object_name: Name of the object to bake
     """
     group, _, idx, obj_uuid = resolve_assigned_with_index(group_uuid, object_name)
-    group.assigned_objects_index = idx
-
     group_index = get_group_slot_index(bpy.context.scene, group_uuid)
     if group_index is None:
         raise MCPError(f"Group with UUID {group_uuid} has no slot")
-    _refuse_cancelled(
-        bpy.ops.object.bake_single_frame("EXEC_DEFAULT", group_index=group_index),
-        f"Nothing was baked: '{object_name}' carries no simulated animation "
-        "to bake. Run and fetch the simulation first.",
-    )
+    with selected_row(group, "assigned_objects_index", idx):
+        _refuse_cancelled(
+            bpy.ops.object.bake_single_frame("EXEC_DEFAULT", group_index=group_index),
+            f"Nothing was baked: '{object_name}' carries no simulated animation "
+            "to bake. Run and fetch the simulation first.",
+        )
     return {
         "message": f"Baked single frame for '{object_name}'",
         "group_uuid": group_uuid,
@@ -496,16 +571,42 @@ def _assignment_refusal(obj, group) -> str | None:
     )
 
 
+def _check_selectable(objects) -> None:
+    """Refuse objects Add Selected Objects could never be pressed on."""
+    view_layer = bpy.context.view_layer
+    # An object linked earlier in this same tick has no base until the view
+    # layer resyncs, and would read as outside it.
+    view_layer.update()
+    refused = [
+        obj.name for obj in objects
+        if obj.name not in view_layer.objects
+        or obj.hide_select
+        or not obj.visible_get(view_layer=view_layer)
+    ]
+    if refused:
+        raise MCPError(
+            f"Object(s) not selectable in the active view layer: "
+            f"{', '.join(refused)}. An object outside the view layer, hidden "
+            "in the viewport, hidden by its collection or carrying Disable "
+            "Selection cannot be added from the panel; nothing was added."
+        )
+
+
 @group_handler
 def add_objects_to_group(group_uuid: str, object_names: list[str]):
     """Add objects to a dynamics group.
 
     Every group type takes MESH objects. A ROD group also takes CURVE
     objects and Hair Curves objects (type CURVES), both simulated as rods;
-    any other pairing is reported as a warning and the object is left out.
+    any other pairing is reported as a warning and the object is left out,
+    as is one already in a group. A name that matches no object refuses the
+    whole call, and so does a call that would add nothing, unless every
+    object it names is already in this group.
     An object the panel refuses to assign (a Linked Duplicate, a mesh with
     duplicate faces, or for a SAND group anything but a particle mesh)
-    refuses the whole call, and nothing is added.
+    refuses the whole call, and nothing is added. So does an object the panel
+    cannot select: one outside the active view layer, hidden in the viewport
+    or carrying Disable Selection. The viewport selection is left as it is.
 
     A Hair Curves point is a rod vertex, so point i of the object is vertex
     i everywhere a pin or a result names one. Every curve needs at least two
@@ -525,13 +626,24 @@ def add_objects_to_group(group_uuid: str, object_names: list[str]):
         object_names: List of object names to add
     """
     scene = bpy.context.scene
-    from ...core.uuid_registry import get_or_create_object_uuid, get_object_by_uuid
+    from ...core.uuid_registry import (
+        get_object_by_uuid,
+        get_object_uuid,
+        get_or_create_object_uuid,
+    )
 
     # Validate the target group up front so we don't partially
     # mutate selection/state before discovering the UUID is bad.
     target_group = get_active_group_by_uuid(scene, group_uuid)
     if not target_group:
         raise MCPError(f"Group with UUID {group_uuid} not found or not active")
+    if not object_names:
+        raise MCPError("object_names must name at least one object")
+    unknown = [name for name in object_names if bpy.data.objects.get(name) is None]
+    if unknown:
+        raise MCPError(
+            f"No such object(s): {', '.join(unknown)}. Nothing was added."
+        )
 
     # Build UUID-based assignment set so rename-after-assign does not
     # cause spurious "not assigned" or duplicate-assign errors.
@@ -543,16 +655,13 @@ def add_objects_to_group(group_uuid: str, object_names: list[str]):
     }
 
     valid_objects = []
-    to_select = []
+    to_add = []
     warnings = []
     listed_uuids = set()
 
     # Resolve each caller-supplied name to its UUID, then work off UUID.
     for obj_name in object_names:
         obj = bpy.data.objects.get(obj_name)
-        if not obj:
-            warnings.append(f"Object '{obj_name}' not found")
-            continue
 
         from ...core.utils import accepts_object_type
 
@@ -594,23 +703,38 @@ def add_objects_to_group(group_uuid: str, object_names: list[str]):
         if refusal is not None:
             raise MCPError(refusal)
 
-        to_select.append(obj)
+        to_add.append(obj)
         valid_objects.append({"name": obj.name, "uuid": obj_uuid})
 
-    # Select the objects for the UI operator only once every name has been
-    # checked, so a refused call leaves the selection as it was.
-    bpy.ops.object.select_all(action="DESELECT")
-    for obj in to_select:
-        obj.select_set(True)
+    held_here = {item.uuid for item in target_group.assigned_objects}
+    if not to_add and not all(
+        get_object_uuid(bpy.data.objects[name]) in held_here
+        for name in object_names
+    ):
+        raise MCPError("Nothing was added: " + "; ".join(warnings))
 
-    if valid_objects:
+    if to_add:
+        _check_selectable(to_add)
         # Resolve UUID to the object_group_N slot the operator addresses
         group_index = get_group_slot_index(scene, group_uuid)
         if group_index is None:
             raise MCPError(f"Group with UUID {group_uuid} has no slot")
 
-        # Use UI operator to add selected objects to group
-        bpy.ops.object.add_objects_to_group(group_index=group_index)
+        # Use the UI operator, handing it exactly these objects as the
+        # selection it reads, so neither the viewport selection nor the
+        # current mode decides which of them it sees.
+        with bpy.context.temp_override(selected_objects=to_add):
+            _refuse_cancelled(
+                bpy.ops.object.add_objects_to_group(group_index=group_index),
+                "The objects could not be added",
+            )
+        held = {item.uuid for item in target_group.assigned_objects}
+        missing = [o["name"] for o in valid_objects if o["uuid"] not in held]
+        if missing:
+            raise MCPError(
+                f"The group did not take {', '.join(missing)}; the Blender "
+                "console holds the reason"
+            )
 
     return {
         "message": f"Added {len(valid_objects)} objects to group {group_uuid}",
@@ -622,7 +746,10 @@ def add_objects_to_group(group_uuid: str, object_names: list[str]):
 
 @group_handler
 def remove_object_from_group(group_uuid: str, object_name: str):
-    """Remove an object from a dynamics group.
+    """Remove an object from a dynamics group, as the Remove button does.
+
+    The object's pins, intersection allowance entries and merge pairs in the
+    scene go with it, and so does its playback cache of simulated frames.
 
     Args:
         group_uuid: UUID of group
@@ -654,38 +781,10 @@ def remove_object_from_group(group_uuid: str, object_name: str):
             f"Object '{obj.name}' (uuid={obj_uuid}) not found in group {group_uuid}"
         )
 
-    # Direct manipulation instead of using UI operator to avoid poll issues
-    # Clean up pin vertex groups for this object first
-    from ...ui.dynamics.utils import (
-        cleanup_group_references_for_object,
-        reset_object_display,
-    )
-
-    cleanup_group_references_for_object(group, obj_uuid)
-
-    # Clear the display state the add-on put on this object while it is
-    # still a member. Once the assignment is gone the object is the
-    # user's again and nothing may write to it, so this is the last
-    # point at which the tint can be taken back.
-    reset_object_display(obj)
-
-    # Remove the object from the group
-    group.assigned_objects.remove(object_index)
-
-    # Adjust assigned_objects_index if needed
-    if len(group.assigned_objects) == 0:
-        group.assigned_objects_index = -1
-    else:
-        group.assigned_objects_index = safe_update_index(
-            group.assigned_objects_index, len(group.assigned_objects)
-        )
-
-    # Merge pairs naming the object went with its membership, in
-    # cleanup_group_references_for_object above.
-
-    # Apply overlay updates
     from ...ui.dynamics import apply_object_overlays
+    from ...ui.dynamics.group_ops import remove_assigned_object
 
+    remove_assigned_object(group, object_index)
     apply_object_overlays()
 
     return {
@@ -699,6 +798,9 @@ def remove_object_from_group(group_uuid: str, object_name: str):
 @group_handler
 def remove_all_objects_from_group(group_uuid: str):
     """Remove all objects from a dynamics group.
+
+    Each one leaves as remove_object_from_group takes it out: with its pins,
+    intersection allowance entries, merge pairs and playback cache.
 
     Args:
         group_uuid: UUID of group to clear
@@ -717,33 +819,11 @@ def remove_all_objects_from_group(group_uuid: str):
     # Store count before removal
     object_count = len(group.assigned_objects)
 
-    # Clear the add-on's display state on every member while they are
-    # still members; after the clear below they are the user's objects
-    # and nothing may write to them.
-    from ...core.uuid_registry import resolve_assigned
-    from ...ui.dynamics.utils import reset_object_display
-
-    for assigned in group.assigned_objects:
-        member = resolve_assigned(assigned)
-        if member is not None:
-            reset_object_display(member)
-
-    # Direct manipulation - clear all objects and related data
-    group.pin_vertex_groups.clear()
-    group.pin_vertex_groups_index = -1
-    # Both intersection-allowance subsets name members of this group, so
-    # emptying the group empties them: an entry that outlived its object
-    # would be drawn in the panel and would name a different object once
-    # this slot was reused.
-    for spec in INTERSECTION_ALLOWANCES:
-        allowance_objects(group, spec).clear()
-        setattr(group, spec.index_prop, -1)
-    group.assigned_objects.clear()
-    group.assigned_objects_index = -1
-
-    # Apply overlay updates
     from ...ui.dynamics import apply_object_overlays
+    from ...ui.dynamics.group_ops import remove_assigned_object
 
+    while group.assigned_objects:
+        remove_assigned_object(group, len(group.assigned_objects) - 1)
     apply_object_overlays()
 
     return {
@@ -829,7 +909,16 @@ def _serialize_assigned_object(group, assigned, obj) -> dict:
     the one set_pdrd_hinge takes, so a value read here can be passed straight
     back to the tool that writes it.
     """
+    from ...ui.dynamics import status_notes
+
+    notes = (
+        status_notes.translation_lock_note(assigned),
+        status_notes.rotation_lock_note(assigned),
+        status_notes.rest_shape_note(group, assigned),
+        status_notes.bend_reference_note(group, assigned),
+    )
     return {
+        "notes": [status_notes.note_dict(n) for n in notes if n is not None],
         "name": obj.name,
         "uuid": assigned.uuid,
         "type": obj.type,
@@ -875,6 +964,9 @@ def get_group_objects(group_uuid: str):
     "rest_shape_source" from set_rest_shape_source. The three
     counts say how many rows each per-object list holds; read the rows with
     list_static_ops, list_velocity_keyframes and list_collision_windows.
+    "notes" are the status lines the panel draws about the object's locks,
+    rest shape and bending reference; one of level "error" names what the
+    transfer or build will refuse.
 
     Material parameters are per GROUP, not per object, and are reported by
     get_group_material_properties instead.
@@ -1138,26 +1230,35 @@ def _vertex_group_counts(obj) -> dict[int, int]:
 
 
 def _create_mesh_vertex_group(
-    obj, name: str, indices: list[int], weight: float
+    obj, name: str, indices: list[int], weight: float, replace: bool
 ) -> dict:
     """Create a vertex group on *obj* holding *indices* at *weight*.
 
     Every check that does not need the mesh runs before the mode is touched,
     so a rejected call leaves Blender exactly as it was found.
     """
+    from ...ui.dynamics.pin_ops import refresh_pin_hashes
+
     vg_name = name.strip()
     if not vg_name:
         raise MCPError("Vertex group name cannot be empty")
+    refuse_long_name("name", vg_name, "VertexGroup")
     if obj.library is not None or obj.data.library is not None:
         raise MCPError(
             f"Object '{obj.name}' is library-linked, so its vertex groups and "
             "weights cannot be written. Make it local first."
         )
-    if obj.vertex_groups.get(vg_name) is not None:
+    if obj.vertex_groups.get(vg_name) is not None and not replace:
         raise MCPError(
             f"Object '{obj.name}' already has a vertex group named '{vg_name}'. "
             "An existing group can be driven by an armature or a modifier, so "
-            "it is never overwritten; pick another name."
+            "it is overwritten only with replace=true; otherwise pick another "
+            "name."
+        )
+    if replace and obj.vertex_groups.get(vg_name) is None:
+        raise MCPError(
+            f"Object '{obj.name}' has no vertex group named '{vg_name}' to "
+            "replace; leave replace out to create it."
         )
     if not indices:
         raise MCPError(
@@ -1187,8 +1288,15 @@ def _create_mesh_vertex_group(
             raise MCPError(
                 f"Vertex index out of range for '{obj.name}': {shown}. {bounds}"
             )
-        vertex_group = obj.vertex_groups.new(name=vg_name)
+        vertex_group = obj.vertex_groups.get(vg_name)
+        if vertex_group is None:
+            vertex_group = obj.vertex_groups.new(name=vg_name)
+        else:
+            # "REPLACE" only overwrites the listed vertices, so clear the old
+            # membership first.
+            vertex_group.remove(list(range(vertex_count)))
         vertex_group.add(wanted, weight, "REPLACE")
+        refresh_pin_hashes(bpy.context.scene, obj, vertex_group.name)
         # Report the name Blender kept and the membership it recorded, which
         # is what a pin then names and hashes.
         created = {
@@ -1203,17 +1311,19 @@ def _create_mesh_vertex_group(
 
 @group_handler
 def list_vertex_groups(object_name: str):
-    """List a mesh's vertex groups and how many vertices each one holds.
+    """List what a pin can name on an object, and how many vertices each holds.
 
-    A mesh pin names a vertex group that already exists on the object, so this
-    reports the names add_pin_vertex_group accepts and create_vertex_group
-    will refuse as duplicates. ``vertex_count`` counts the vertices assigned
-    to the group at any weight; a group holding zero vertices pins nothing.
+    For a mesh these are its vertex groups: the names add_pin_vertex_group
+    accepts and create_vertex_group will refuse as duplicates.
+    ``vertex_count`` counts the vertices assigned to the group at any weight;
+    a group holding zero vertices pins nothing.
 
-    Only a MESH carries vertex groups. A curve's pinned control points live on
-    the curve object, a Hair Curves object's pinned points in its boolean
-    or float point attributes, and both are reported by list_pins once they
-    are pinned.
+    For Hair Curves (object type CURVES) these are the names the panel's pin
+    pulldown offers: its boolean and float point attributes, and "Roots".
+    ``weighted`` marks a float attribute, whose values weigh the pull.
+
+    A curve's pinned control points live on the curve object and are reported
+    by list_pins once they are pinned, so a CURVE is refused.
 
     Refuses an object that is in Edit Mode. That session holds the geometry
     and the weights in a BMesh the mesh datablock does not receive until the
@@ -1221,14 +1331,35 @@ def list_vertex_groups(object_name: str):
     session. Leave Edit Mode and call again.
 
     Args:
-        object_name: Name of the mesh object to inspect.
+        object_name: Name of the mesh or Hair Curves object to inspect.
     """
-    obj = _resolve_mesh_object(object_name)
+    obj = bpy.data.objects.get(object_name)
+    hair = obj is not None and obj.type == "CURVES"
+    if not hair:
+        obj = _resolve_mesh_object(object_name)
     if obj.mode == "EDIT":
         raise MCPError(
             f"Object '{object_name}' is in Edit Mode; its vertex counts are "
             "only readable in Object Mode. Leave Edit Mode and call again."
         )
+    if hair:
+        from ...core.hair_curves import pin_indices, pin_is_weighted, pin_names
+
+        names = pin_names(obj)
+        return {
+            "object_name": obj.name,
+            "vertex_groups": [
+                {
+                    "name": name,
+                    "index": index,
+                    "vertex_count": len(pin_indices(obj, name)),
+                    "weighted": pin_is_weighted(obj, name),
+                }
+                for index, name in enumerate(names)
+            ],
+            "vertex_group_count": len(names),
+            "mesh_vertex_count": len(obj.data.points),
+        }
     counts = _vertex_group_counts(obj)
     vertex_groups = [
         {
@@ -1246,12 +1377,176 @@ def list_vertex_groups(object_name: str):
     }
 
 
+def _point_positions(obj) -> list[tuple]:
+    """World positions of an object's vertices, control points or hair points,
+    in the index order the pins use."""
+    matrix = obj.matrix_world
+    if obj.type == "MESH":
+        if obj.mode == "EDIT":
+            import bmesh
+
+            bm = bmesh.from_edit_mesh(obj.data)
+            return [tuple(matrix @ v.co) for v in bm.verts]
+        return [tuple(matrix @ v.co) for v in obj.data.vertices]
+    if obj.type == "CURVES":
+        from ...core.hair_curves import local_positions
+
+        return [
+            tuple(matrix @ mathutils.Vector(p.tolist()))
+            for p in local_positions(obj)
+        ]
+    points = []
+    for spline in obj.data.splines:
+        if spline.type == "BEZIER":
+            points.extend(tuple(matrix @ p.co) for p in spline.bezier_points)
+        else:
+            points.extend(tuple(matrix @ p.co.to_3d()) for p in spline.points)
+    return points
+
+
+@group_handler
+def get_object_vertices(
+    object_name: str,
+    vertex_group: str | None = None,
+    selected: bool = False,
+    indices: list[int] | None = None,
+    offset: int = 0,
+    limit: int = 200,
+):
+    """Read vertex indices and world positions of an object, with their centroid.
+
+    This is what the viewport shows an artist: which vertices a pin holds
+    (name its vertex group), which are selected in Edit Mode, and where they
+    are. The selection is what the panel's Create button pins: for a mesh pass
+    it to create_vertex_group, for a curve or Hair Curves object to
+    add_pin_vertex_group as indices, with the rows' ``weight`` as weights when
+    a hair selection carries them. The centroid is what Pick from Selected writes as a pin operation's
+    center, and an index is what Pick Vertex writes; set both with
+    set_pin_operation. Name at most one of vertex_group, selected and indices;
+    with none, every vertex is read.
+
+    Args:
+        object_name: A mesh, curve or Hair Curves object
+        vertex_group: Read the vertices of this vertex group (mesh), pin
+            property (curve) or point attribute pin (Hair Curves)
+        selected: Read the vertices, control points or hair points selected
+            in the object's Edit Mode session
+        indices: Read these vertex indices
+        offset: First row of the matching vertices to list
+        limit: Most rows to list, 0 to list none; count and centroid always
+            cover every matching vertex
+    """
+    obj = bpy.data.objects.get(object_name)
+    if obj is None or obj.type not in ("MESH", "CURVE", "CURVES"):
+        raise MCPError(
+            f"'{object_name}' is not a mesh, curve or Hair Curves object in this file"
+        )
+    if sum((vertex_group is not None, selected, indices is not None)) > 1:
+        raise MCPError("Name at most one of vertex_group, selected and indices")
+    if offset < 0 or limit < 0:
+        raise MCPError("offset and limit cannot be negative")
+    positions = _point_positions(obj)
+    weights = None
+    if selected:
+        if obj.mode != "EDIT":
+            raise MCPError(
+                f"'{object_name}' is not in Edit Mode, so it has no "
+                "vertex selection to read"
+            )
+        from ...ui.dynamics.pin_ops import edit_selection
+
+        wanted, weights = edit_selection(obj)
+    elif vertex_group is not None:
+        from ...ui.dynamics.pin_ops import pin_member_indices
+
+        if obj.type == "MESH" and obj.mode == "EDIT":
+            raise MCPError(
+                f"'{object_name}' is in Edit Mode; leave it to read a vertex group"
+            )
+        found = pin_member_indices(obj, vertex_group)
+        if found is None or (obj.type != "MESH" and not found):
+            raise MCPError(f"'{object_name}' has no vertex group or pin '{vertex_group}'")
+        wanted = sorted(found)
+    elif indices is not None:
+        wanted = [integer_argument("indices", i) for i in indices]
+        beyond = [i for i in wanted if not 0 <= i < len(positions)]
+        if beyond:
+            raise MCPError(
+                f"'{object_name}' has {len(positions)} vertices, so vertex "
+                f"{beyond[0]} does not exist"
+            )
+    else:
+        wanted = list(range(len(positions)))
+
+    centroid = None
+    if wanted:
+        centroid = [
+            sum(positions[i][axis] for i in wanted) / len(wanted) for axis in range(3)
+        ]
+    return {
+        "object_name": obj.name,
+        "count": len(wanted),
+        "centroid": centroid,
+        "offset": offset,
+        "vertices": [
+            {
+                "index": int(i),
+                "position": [float(c) for c in positions[i]],
+                **({} if weights is None else {"weight": float(weights[i])}),
+            }
+            for i in wanted[offset:offset + limit]
+        ],
+    }
+
+
+@group_handler
+def select_pin_vertices(
+    group_uuid: str, vertex_group_identifier: str, select: bool = True,
+):
+    """Select or deselect a pin's vertices, as the pin list's Select and
+    Deselect buttons do.
+
+    Like them it works on an Edit Mode session of the pin's object, and adds
+    to or removes from the selection already there.
+
+    Args:
+        group_uuid: UUID of the group holding the pin
+        vertex_group_identifier: Pin id in 'object::vertex_group' form
+        select: False deselects
+    """
+    group = get_active_group_by_uuid_helper(group_uuid)
+    index = _find_pin(group, group_uuid, vertex_group_identifier)[0]
+    slot = get_group_slot_index(bpy.context.scene, group_uuid)
+    operator = (
+        bpy.ops.object.select_pin_vertices
+        if select
+        else bpy.ops.object.deselect_pin_vertices
+    )
+    with selected_row(group, "pin_vertex_groups_index", index):
+        if not operator.poll():
+            raise MCPError(
+                "Select and Deselect work in Edit Mode of the pin's object; "
+                "enter it first"
+            )
+        _refuse_cancelled(
+            operator("EXEC_DEFAULT", group_index=slot),
+            f"Nothing was {'selected' if select else 'deselected'}",
+        )
+    return {
+        "message": (
+            f"{'Selected' if select else 'Deselected'} the vertices of "
+            f"{vertex_group_identifier}"
+        ),
+    }
+
+
 @group_handler
 def create_vertex_group(
     object_name: str,
     name: str,
     indices: list[int],
     weight: float = 1.0,
+    replace: bool = False,
 ):
     """Create a vertex group on a mesh and assign the given vertices to it.
 
@@ -1268,7 +1563,9 @@ def create_vertex_group(
     object is not a MESH, when it is library-linked, when indices is empty,
     when any index is outside the mesh, or when the object already carries a
     group of that name. An existing group can be driven by an armature or a
-    modifier, so it is never overwritten.
+    modifier, so it is overwritten only with replace=true, which gives it
+    exactly these vertices, as the panel's Create button does for a name
+    already in use. That is how the vertices of an existing pin are changed.
 
     Args:
         object_name: Name of the mesh object to create the vertex group on.
@@ -1277,9 +1574,11 @@ def create_vertex_group(
             Repeated indices are assigned once.
         weight: Weight for every assigned vertex, in [0, 1]. Defaults to 1.0,
             which is what the panel's Create button assigns.
+        replace: Rewrite the membership of the group of that name, which has
+            to exist.
     """
     obj = _resolve_mesh_object(object_name)
-    created = _create_mesh_vertex_group(obj, name, indices, weight)
+    created = _create_mesh_vertex_group(obj, name, indices, weight, replace)
     assigned = created["vertex_count"]
     return {
         "message": (
@@ -1309,6 +1608,9 @@ def add_pin_vertex_group(
     object already: create it with create_vertex_group, or read what the
     object carries with list_vertex_groups. Passing 'indices' for a mesh is
     refused, because the vertex group holds the membership, not this call.
+
+    A pin the group already holds is refused as nothing to add, unless
+    'indices' rewrites its points.
 
     For a CURVE, which has no vertex groups, 'indices' is how the pinned
     control points are defined: they are written onto the curve as
@@ -1429,16 +1731,20 @@ def list_pins(group_uuid: str):
     that tool takes it by. Where two pins share a vertex the later one in
     this order wins it. A pin reported as ``weighted`` is a Hair Curves pin
     stored as a float point attribute: once it pulls, each point is pulled
-    with ``pull_strength`` times its own weight.
+    with ``pull_strength`` times its own weight. ``notes`` are the status
+    lines the panel draws about the pin; one of level "error" names what the
+    transfer will refuse.
 
     Args:
         group_uuid: UUID of group
     """
     from ..rna_bindings import written_values
 
+    from ...ui.dynamics import status_notes
+
     group = get_active_group_by_uuid_helper(group_uuid)
     pins = []
-    for pin_item in group.pin_vertex_groups:
+    for pin_index, pin_item in enumerate(group.pin_vertex_groups):
         obj_name, vg_name = decode_vertex_group_identifier(pin_item.name)
         pins.append(
             {
@@ -1450,6 +1756,10 @@ def list_pins(group_uuid: str):
                 **written_values("set_pin_settings", pin_item),
                 "weighted": _pin_is_weighted(pin_item, vg_name),
                 "operation_count": len(pin_item.operations),
+                "notes": [
+                    status_notes.note_dict(note)
+                    for note in status_notes.pin_notes(group, pin_index, pin_item)
+                ],
             }
         )
     return {"group_uuid": group_uuid, "pins": pins, "pin_count": len(pins)}
@@ -1476,97 +1786,6 @@ def _pin_membership_name(obj, vg_name: str) -> str:
     if obj.type == "CURVES":
         return f"point attribute '{vg_name}'"
     return f"vertex group '{vg_name}'"
-
-
-def _check_pin_rename_target(obj, obj_name: str, vg_name: str, new_name: str):
-    """Refuse a pin rename Blender would not perform as asked.
-
-    A mesh pin names a vertex group and a curve pin names a "_pin_<name>"
-    custom property, so both the group that is being renamed and the name it
-    is renamed to are checked on the object itself. Blender makes a duplicate
-    vertex group name unique by appending a suffix, and a duplicate custom
-    property key overwrites what is already there, so a collision is refused
-    here rather than resolved silently by Blender.
-    """
-    if obj.type == "MESH":
-        if obj.vertex_groups.get(vg_name) is None:
-            raise MCPError(
-                f"Object '{obj_name}' has no vertex group named '{vg_name}', "
-                f"so the pin '{obj_name}::{vg_name}' names nothing to rename. "
-                "Call list_vertex_groups to see what the object carries."
-            )
-        if obj.vertex_groups.get(new_name) is not None:
-            raise MCPError(
-                f"Object '{obj_name}' already has a vertex group named "
-                f"'{new_name}'. Blender would keep both by giving the renamed "
-                "one a numbered suffix, which is not the name asked for, so "
-                "pick a name the object does not already carry."
-            )
-        # A vertex group name lives in a fixed-width field that Blender
-        # truncates to silently, so a name too long for it would be stored
-        # under a name other than the one asked for. The field holds BYTES of
-        # UTF-8, not characters, and its capacity counts the terminator, so
-        # length_max reports one more byte than a name can occupy.
-        capacity = bpy.types.VertexGroup.bl_rna.properties["name"].length_max - 1
-        encoded = len(new_name.encode("utf-8"))
-        if capacity > 0 and encoded > capacity:
-            raise MCPError(
-                f"'{new_name}' is {encoded} bytes of UTF-8 and a vertex group "
-                f"name holds at most {capacity} bytes. Blender truncates a "
-                "longer name instead of refusing it, which would leave the "
-                "pin naming a group that does not exist. Pick a shorter name."
-            )
-        return
-    if obj.type == "CURVE":
-        if f"_pin_{vg_name}" not in obj:
-            raise MCPError(
-                f"Curve '{obj_name}' carries no '_pin_{vg_name}' property, so "
-                f"the pin '{obj_name}::{vg_name}' holds no control-point "
-                "indices to rename. Re-add the pin with add_pin_vertex_group "
-                "and its indices."
-            )
-        if f"_pin_{new_name}" in obj:
-            raise MCPError(
-                f"Curve '{obj_name}' already carries a '_pin_{new_name}' "
-                "property holding another pin's control points, and renaming "
-                "onto it would overwrite them. Pick a name the curve does not "
-                "already carry."
-            )
-        # No length check on this branch: Blender refuses a custom property
-        # name longer than it can store, naming the limit, and the curve keeps
-        # its indices. Only the mesh field above truncates instead.
-        return
-    if obj.type == "CURVES":
-        from ...core.hair_curves import ROOTS_PIN_NAME, pin_exists
-
-        attribute = obj.data.attributes.get(vg_name)
-        if attribute is None and vg_name == ROOTS_PIN_NAME:
-            raise MCPError(
-                f"The '{ROOTS_PIN_NAME}' pin on Hair Curves '{obj_name}' is "
-                "derived from its curves and stored nowhere, so there is "
-                "nothing to rename. To pin another set of points, pass their "
-                "'indices' to add_pin_vertex_group under the name you want."
-            )
-        if attribute is None or not pin_exists(obj, vg_name):
-            raise MCPError(
-                f"Hair Curves '{obj_name}' carries no boolean or float point "
-                f"attribute named '{vg_name}' that can store a pin, so the "
-                f"pin '{obj_name}::{vg_name}' holds no points to rename. "
-                "Re-add the pin with add_pin_vertex_group and its indices."
-            )
-        if obj.data.attributes.get(new_name) is not None:
-            raise MCPError(
-                f"Hair Curves '{obj_name}' already carries an attribute named "
-                f"'{new_name}'. Blender would keep both by giving the renamed "
-                "one a numbered suffix, which is not the name asked for, so "
-                "pick a name the object does not already carry."
-            )
-        return
-    raise MCPError(
-        f"Object '{obj_name}' is type {obj.type}; a pin names a mesh vertex "
-        "group, a curve control-point set or a Hair Curves point attribute, "
-        "so there is nothing to rename on this object."
-    )
 
 
 @group_handler
@@ -1625,7 +1844,11 @@ def rename_pin_vertex_group(
             "resolves to no object in the scene; the object was deleted after "
             "the pin was made. Remove the pin with remove_pin_vertex_group."
         )
-    _check_pin_rename_target(obj, obj_name, vg_name, wanted)
+    from ...core.pin_rename import rename_target_refusal
+
+    refusal = rename_target_refusal(obj, vg_name, wanted)
+    if refusal:
+        raise MCPError(refusal)
 
     slot = get_group_slot_index(bpy.context.scene, group_uuid)
     if slot is None:
@@ -1638,14 +1861,10 @@ def rename_pin_vertex_group(
     # selection, so put it back afterwards: a rename changes neither the length
     # of the list nor its order, so the saved row still names the pin it named
     # before.
-    selected = group.pin_vertex_groups_index
-    try:
-        group.pin_vertex_groups_index = index
+    with selected_row(group, "pin_vertex_groups_index", index, keep=False):
         result = bpy.ops.object.rename_pin_vertex_group(
             "EXEC_DEFAULT", group_index=slot, new_name=wanted
         )
-    finally:
-        group.pin_vertex_groups_index = selected
     if "FINISHED" not in result:
         raise MCPError(
             f"object.rename_pin_vertex_group returned {sorted(result)} for "
@@ -1738,15 +1957,15 @@ def move_pin_vertex_group(
     # The operator moves whichever pin the group has selected, by one place in
     # the direction it is given (-1 up, 1 down). "EXEC_DEFAULT" runs execute
     # directly, which is the path a tool call takes.
-    group.pin_vertex_groups_index = index
-    result = bpy.ops.object.move_pin_vertex_group(
-        "EXEC_DEFAULT", group_index=slot, direction=steps
-    )
-    if "FINISHED" not in result:
-        raise MCPError(
-            f"object.move_pin_vertex_group returned {sorted(result)} for "
-            f"'{obj_name}::{vg_name}', so the pin was not moved."
+    with selected_row(group, "pin_vertex_groups_index", index):
+        result = bpy.ops.object.move_pin_vertex_group(
+            "EXEC_DEFAULT", group_index=slot, direction=steps
         )
+        if "FINISHED" not in result:
+            raise MCPError(
+                f"object.move_pin_vertex_group returned {sorted(result)} for "
+                f"'{obj_name}::{vg_name}', so the pin was not moved."
+            )
 
     moved, _item, _name, _uuid, _vg = _find_pin(
         group, group_uuid, vertex_group_identifier
@@ -2198,6 +2417,10 @@ def get_group_material_properties(group_uuid: str):
     group is solved at, which convert_to_particle_mesh fixed, and it is
     refused as a write.
 
+    "notes" are the status lines the panel draws for the group, and
+    "has_loose_edge_stitches" says whether a SHELL or SOLID group holds the
+    loose edges stitch_stiffness acts on (null for other types).
+
     Per-object state (inclusion, locks, hinge, bending reference,
     tetrahedralizer) is reported by get_group_objects, and a parameter driven
     across the surface by a weight map is reported by list_material_maps.
@@ -2231,7 +2454,16 @@ def get_group_material_properties(group_uuid: str):
         report["value"] = float(sand_seeded_radius(group))
         report["fixed"] = True
         report["description"] = _SAND_GRAIN_RADIUS_FIXED
+    from ...ui.dynamics import status_notes
+    from ...ui.dynamics.panels import _group_has_stitch
+
+    notes = [status_notes.note_dict(n) for n in status_notes.group_notes(group)]
+    has_stitches = None
+    if group.object_type in ("SHELL", "SOLID"):
+        has_stitches = _group_has_stitch(group)
     return {
+        "notes": notes,
+        "has_loose_edge_stitches": has_stitches,
         "group_uuid": group_uuid,
         "group_name": group.name,
         "group_type": group.object_type,

@@ -576,16 +576,22 @@ def _encode_pin_config(context, groups, state, fps=None, start_frame=None):
                     "EMBEDDED_MOVE operation is not supported"
                 )
 
-            # PC2-wins: check the captured cache first. The
-            # ``has_captured_anim`` flag is authoritative when set
-            # (capture finalize sets it), but we also probe the cache
-            # directly in case a .blend was opened without the
-            # load_post reconciler having had a chance to run yet.
-            from ..pc2 import get_pin_anim_cache
-            pin_cache = (
-                get_pin_anim_cache(obj, vg_name)
-                if obj.type in ("MESH", "CURVES") else None
-            )
+            # PC2-wins: check the captured cache first. Only a pin captured
+            # itself reads it (the op alone also marks manual keyframes): a
+            # file left under this name by a removed pin is not this pin's
+            # motion.
+            from ..pc2 import get_pin_anim_cache, pin_anim_key_clash
+            pin_cache = None
+            if (embedded_move_count == 1 and pin_item.has_captured_anim
+                    and obj.type in ("MESH", "CURVES")):
+                other = pin_anim_key_clash(obj, vg_name)
+                if other:
+                    raise ValueError(
+                        f"Pins '{vg_name}' and '{other}' on '{obj_name}' keep "
+                        "their captured deformation in the same file. Rename "
+                        "one and capture both again."
+                    )
+                pin_cache = get_pin_anim_cache(obj, vg_name)
             if pin_cache is not None and pin_cache.shape[0] >= 2:
                 live_pin_indices = _get_pin_indices(obj, vg_name)
                 if pin_cache.shape[1] != len(live_pin_indices):
@@ -620,7 +626,9 @@ def _encode_pin_config(context, groups, state, fps=None, start_frame=None):
                 cfg["embedded_move_index"] = 0
                 # Skip the fcurve scan entirely; PC2 owns the track.
                 fcurve_frames, fcurve_lookup = [], {}
-            elif obj.type == "CURVES" and embedded_move_count == 1:
+            elif embedded_move_count == 1 and (
+                    obj.type == "CURVES"
+                    or (obj.type == "MESH" and pin_item.has_captured_anim)):
                 # The pin was captured and its cache is gone. With no
                 # keyframes to fall back on, shipping it would hold the
                 # points still where the artist recorded them moving.

@@ -71,7 +71,9 @@ class _RecordingBackend:
 
     def exec_command(self, command, **kw):
         self.commands.append(command)
-        return {"exit_code": 0, "stdout": [], "stderr": []}
+        # What the kill script prints when it found and left nothing; without
+        # it the kill reads as one that could not tell.
+        return {"exit_code": 0, "stdout": ["KILLED", "LEFT"], "stderr": []}
 
     def query(self, args, project_name, chunk_size):
         self.queries += 1

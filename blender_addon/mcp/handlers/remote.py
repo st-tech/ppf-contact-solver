@@ -21,26 +21,96 @@ from ..decorators import (
     remote_handler,
 )
 
+# (field, switch, the value of the switch at which the panel offers the field,
+# what the panel shows instead)
+_SWITCHED_SCENE_FIELDS = (
+    ("frame_start", "use_scene_frame_start", False, "the scene's start frame"),
+    ("frame_rate", "use_scene_fps", False, "the scene's frame rate"),
+    ("gravity_3d", "use_scene_gravity", False, "the scene's gravity"),
+    ("world_scaling", "use_scene_unit_scale", False, "the scene's Unit Scale"),
+    ("auto_save_interval", "auto_save", True, "a greyed field"),
+    ("keep_states", "auto_save", True, "a greyed field"),
+)
+
+
+def _refuse_greyed_scene_fields(scene, state, param_map: dict) -> None:
+    """Refuse a scene parameter the Scene Configuration panel does not take.
+
+    Judged on the state the call results in, so a switch and the field it
+    gates can go in one call.
+    """
+    from ...models.groups import iterate_active_object_groups
+
+    for field, switch, offered_at, shown in _SWITCHED_SCENE_FIELDS:
+        if param_map.get(field) is None:
+            continue
+        value = param_map.get(switch)
+        if value is None:
+            value = getattr(state, switch)
+        if bool(value) != offered_at:
+            argument = "gravity" if field == "gravity_3d" else field
+            raise MCPError(
+                f"{argument} cannot be set while {switch} is "
+                f"{'off' if offered_at else 'on'}: the panel shows {shown}. "
+                f"Pass {switch} {str(offered_at).lower()}, which the same call "
+                "may. Nothing was written."
+            )
+    if param_map.get("inactive_momentum_frames") is not None and not any(
+        group.object_type == "SHELL"
+        for group in iterate_active_object_groups(scene)
+    ):
+        raise MCPError(
+            "inactive_momentum_frames is greyed out while no group is a "
+            "SHELL, and the solve ignores it. Create a SHELL group first. "
+            "Nothing was written."
+        )
+    name = param_map.get("project_name")
+    if name is not None and name != state.project_name:
+        from ...ui.main_panel import _project_name_editable
+
+        if not _project_name_editable():
+            raise MCPError(
+                "project_name is greyed out while a connection, a server "
+                "command, a transfer or a run is in progress. Wait for it to "
+                "finish. Nothing was written."
+            )
+
+
 @remote_handler
 def abort_operation():
     """Abort the current in-progress operation.
 
-    With nothing in flight there is nothing to abort, and the add-on leaves
-    its state as it is; the answer says so rather than claiming an abort.
+    Accepted for a transfer, a fetch or a build in flight, where the panel
+    offers Abort or Cancel. Refused otherwise: a command or a status query in
+    flight ends by itself, an abort already asked for is still taking effect,
+    and a running simulation is not an operation in flight
+    (terminate_simulation or save_and_quit_simulation ends it).
     """
-    if not com.busy():
-        return "Nothing in progress to abort"
+    from ...ui.connection_ops import REMOTE_OT_Abort
+
+    if not REMOTE_OT_Abort.poll(bpy.context):
+        raise MCPError(
+            "Nothing in progress to abort: no transfer, fetch or build is in "
+            "flight (terminate_simulation ends a running simulation; "
+            f"status={com.info.status.value})"
+        )
     services.abort()
     return "Operation abort initiated"
 
 
 @remote_handler
 def install_paramiko():
-    """Install the Paramiko library."""
-    from ...core.module import get_installing_status
+    """Install the Paramiko library.
+
+    The panel's Install Paramiko button, which it draws only while Paramiko is
+    missing: refused when it is already installed (get_install_status).
+    """
+    from ...core.module import get_installing_status, module_exists
 
     if get_installing_status() is not False:
         raise MCPError("Cannot install Paramiko: another installation in progress")
+    if module_exists(["paramiko"]):
+        raise MCPError("Paramiko is already installed")
     # Use bpy.ops for the modal timer loop
     bpy.ops.ssh.install_paramiko()
     return "Paramiko installation initiated"
@@ -48,11 +118,18 @@ def install_paramiko():
 
 @remote_handler
 def install_docker():
-    """Install the Docker library."""
-    from ...core.module import get_installing_status
+    """Install the Docker library.
+
+    The panel's Install Docker-Py button, which it draws only while the docker
+    module is missing: refused when it is already installed
+    (get_install_status).
+    """
+    from ...core.module import get_installing_status, module_exists
 
     if get_installing_status() is not False:
         raise MCPError("Cannot install Docker-Py: another installation in progress")
+    if module_exists(["docker"]):
+        raise MCPError("Docker-Py is already installed")
     # Use bpy.ops for the modal timer loop
     bpy.ops.ssh.install_docker()
     return "Docker-Py installation initiated"
@@ -95,10 +172,14 @@ def set_scene_parameters(
     time_scale: Optional[float] = None,
     post_snap_exactly: Optional[bool] = None,
     project_name: Optional[str] = None,
+    jupyter_port: Optional[int] = None,
 ):
     """Set global scene parameters for physics simulation.
 
     Only the parameters passed are written; the rest keep their current value.
+    A setting that carries keyframes (list_scene_keyframes) is refused: the
+    keyframes drive it. So is a field the panel greys out or replaces, judged
+    on the state the call results in, so its switch can go in the same call.
     A number outside its parameter's own limits, which the input schema
     states as minimum and maximum, is refused by name and nothing from the
     call is written: the property would otherwise store its nearest limit,
@@ -116,11 +197,13 @@ def set_scene_parameters(
         min_newton_steps: Minimum Newton iterations per step
         frame_count: Number of simulation frames
         frame_start: Blender frame the simulation starts on (simulated time
-            zero). Ignored while use_scene_frame_start is True
+            zero). Refused while use_scene_frame_start is on
         use_scene_frame_start: Take the starting frame from the Blender
             scene's start frame instead of the frame_start field
-        frame_rate: Frame rate for simulation
-        gravity: Gravity acceleration vector [x, y, z] m/s^2
+        frame_rate: Frame rate for simulation. Refused while use_scene_fps is
+            on
+        gravity: Gravity acceleration vector [x, y, z] m/s^2. Refused while
+            use_scene_gravity is on
         wind_direction: Wind direction vector [x, y, z]
         wind_strength: Wind speed magnitude (m/s)
         air_density: Air density (kg/m^3)
@@ -131,13 +214,15 @@ def set_scene_parameters(
             results are scaled back so the scene keeps its authored size.
             Must be within [0.001, 1000.0], and 1.0 disables it. Positions,
             contact gaps, velocities and constraint_ghat scale with it;
-            gravity, wind, material parameters and torques do not
+            gravity, wind, material parameters and torques do not. Refused
+            while use_scene_unit_scale is on
         vertex_air_damp: Vertex-level air damping factor
         fix_xz: Height threshold (m) above which lateral motion (XY in
             Blender, XZ in the solver's Y-up frame) is constrained. Must be
             0 or greater, and 0 disables it. The threshold is scaled by
             world_scaling along with the geometry
-        inactive_momentum_frames: Inactive momentum frame count
+        inactive_momentum_frames: Inactive momentum frame count. Refused
+            while no group is a SHELL, which is when the solve ignores it
         contact_nnz: Max contact non-zero entries
         line_search_max_t: CCD TOI extension factor
         constraint_ghat: Boundary constraint gap distance
@@ -149,9 +234,11 @@ def set_scene_parameters(
             (max(a, b)) or "MEAN" (0.5 * (a + b))
         disable_contact: Disable all contact detection
         auto_save: Enable auto-save
-        auto_save_interval: Auto-save interval (frames)
+        auto_save_interval: Auto-save interval (frames). Refused while
+            auto_save is off
         save_state_on_finish: Save a resumable state when the simulation finishes
-        keep_states: Number of most-recent saved states to retain (0 = keep all)
+        keep_states: Number of most-recent saved states to retain (0 = keep
+            all). Refused while auto_save is off
         precond: PCG preconditioner: "BLOCK_JACOBI" (default), "SCHWARZ" or
             "MULTIGRID" (geometric multigrid: far fewer iterations, faster
             on large cloth and soft bodies, slower on small scenes). A scene
@@ -175,7 +262,10 @@ def set_scene_parameters(
             stitched parts
         project_name: Project name used for remote session directory.
             Renaming while connected switches the connection to the new
-            project, with no reconnect
+            project, with no reconnect. A new name is refused while a
+            connection, a server command, a transfer or a run is in progress
+        jupyter_port: Port of the JupyterLab server on the solver host (the
+            JupyterLab section's Port), used in the notebook URL
     """
     scene = bpy.context.scene
     state = get_addon_data(scene).state
@@ -248,7 +338,24 @@ def set_scene_parameters(
         "time_scale": time_scale,
         "post_snap_exactly": post_snap_exactly,
         "project_name": project_name,
+        "jupyter_port": jupyter_port,
     }
+
+    from ...core.encoder.scene_anim import keyed_scene_settings
+
+    keyed = sorted(
+        name for name in keyed_scene_settings(scene)
+        if param_map.get(name) is not None
+    )
+    if keyed:
+        raise MCPError(
+            f"Keyframed on the timeline: {', '.join(keyed)}. The solve follows "
+            "the keyframes, which replace a static value at the next frame; "
+            "change them with set_scene_keyframe and remove_scene_keyframe "
+            "instead. Nothing was written."
+        )
+
+    _refuse_greyed_scene_fields(scene, state, param_map)
 
     updated_params = {}
     for param_name, value in param_map.items():
@@ -287,11 +394,28 @@ def set_scene_parameters(
 
 @mcp_handler
 def get_scene_parameters():
-    """Get current scene parameters."""
+    """Get current scene parameters.
+
+    `keyframed` names the settings that carry keyframes, which the solve
+    follows instead of the value reported here; list_scene_keyframes gives
+    their keys. `notes` are the status lines the Scene Configuration panel
+    draws: a preconditioner Transfer will refuse, and scene gravity being off.
+    """
+    from ...core.encoder.scene_anim import (
+        KEYABLE_SCENE_SETTINGS,
+        keyed_scene_settings,
+    )
+
+    from ...ui.dynamics import status_notes
+
     scene = bpy.context.scene
     state = get_addon_data(scene).state
 
     return {
+        "notes": [
+            status_notes.note_dict(note)
+            for note in status_notes.scene_notes(scene, state)
+        ],
         "parameters": {
             "step_size": state.step_size,
             "min_newton_steps": state.min_newton_steps,
@@ -328,6 +452,7 @@ def get_scene_parameters():
             "use_scene_frame_start": state.use_scene_frame_start,
             "post_snap_exactly": state.post_snap_exactly,
             "project_name": state.project_name,
+            "jupyter_port": state.jupyter_port,
             # The scene-time rate in use. `frame_rate` above keeps its last
             # value while `use_scene_fps` is on, so reporting only that would
             # name a rate the simulation is not using. Time Scale is a separate
@@ -343,6 +468,10 @@ def get_scene_parameters():
             # Same reasoning for the timeline origin: `frame_start` above keeps
             # its last value while `use_scene_frame_start` is on.
             "effective_start_frame": resolve_start_frame(state),
+            "keyframed": sorted(
+                name for name, prop in KEYABLE_SCENE_SETTINGS.items()
+                if prop in keyed_scene_settings(scene)
+            ),
         }
     }
 
@@ -404,13 +533,17 @@ def install_cbor2():
     normally arrives as a wheel bundled with the add-on; this is the recovery
     for an add-on copied in by hand, or carried over by a settings migration
     without its wheels, and runs pip, which needs network access from the
-    machine Blender runs on. It is the Install cbor2 button. Returns once the
-    install has started; poll get_install_status until `installing` is false.
+    machine Blender runs on. It is the Install cbor2 button, which the panel
+    draws only while cbor2 is missing: refused when it can already be
+    imported. Returns once the install has started; poll get_install_status
+    until `installing` is false.
     """
-    from ...core.module import get_installing_status
+    from ...core.module import cbor2_available, get_installing_status
 
     if get_installing_status() is not False:
         raise MCPError("Cannot install cbor2: another installation in progress")
+    if cbor2_available():
+        raise MCPError("cbor2 is already installed")
     # Use bpy.ops for the modal timer loop
     bpy.ops.ssh.install_cbor2()
     return "cbor2 installation initiated"

@@ -41,3 +41,16 @@ def refuse_when_unavailable(cls):
 
     cls.execute = execute
     return cls
+
+
+def not_taken_up(op):
+    """Report that the add-on turned the operator's request down, and cancel.
+
+    The poll passed on the state before the events still queued; a request
+    processed after one of them (a lost server) can be refused all the same.
+    The reason is what the panel's status line then says.
+    """
+    from .facade import communicator
+
+    op.report({"ERROR"}, iface_(communicator.info.status.value))
+    return {"CANCELLED"}

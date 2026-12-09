@@ -20,6 +20,9 @@
 #      4), and resumes nothing.
 #   B. new_project_frame_accepted: resume_simulation_from(4) then resumes b from
 #      its checkpoint 3.
+#   C. plain_resume_of_an_empty_project_refused: with the panel naming c,
+#      which holds nothing, resume_simulation switches to it and is refused
+#      rather than reporting a resume the add-on never asked of the server.
 #
 # No server, no solver: the real reducer, facade and runner, with a stub
 # backend answering per project.
@@ -67,9 +70,14 @@ try:
             return "/tmp"
 
         def query(self, request, project, chunk):
+            if request.get("request") == "resume":
+                asked.append(project)
+            empty = project == "rig-ckpt-c"
             return ({
                 "protocol_version": protocol.PROTOCOL_VERSION,
-                "upload_id": "", "status": protocol.STATUS_RESUMABLE, "error": "",
+                "upload_id": "", "error": "",
+                "status": protocol.STATUS_NO_DATA if empty
+                else protocol.STATUS_RESUMABLE,
                 "frame": 12, "initialized": True, "loaded": True,
                 "other_solvers": 0, "root": "/tmp/_rig_ckpt_" + project,
                 "data_hash": "", "param_hash": "",
@@ -93,16 +101,18 @@ try:
         return cond()
 
     resumed = []
+    asked = []
 
     def fake_resume(context=None, from_frame=None):
         resumed.append((runner.project_name, from_frame))
+        return True
 
-    def connect_on_a_naming_b():
+    def connect_on_a_naming_b(named="rig-ckpt-b"):
         resumed.clear()
         with engine._lock:
             engine._state = replace(stm.AppState(), phase=stm.Phase.OFFLINE)
         runner.project_name = None
-        state.project_name = "rig-ckpt-b"
+        state.project_name = named
         runner.project_name = "rig-ckpt-a"
         with engine._lock:
             engine._state = replace(
@@ -150,6 +160,28 @@ try:
                 "ok": kind == "success" and resumed == [("rig-ckpt-b", 3)],
                 "details": {"kind": kind, "text": text[:300],
                             "resumed": resumed[:], "project": runner.project_name},
+            }
+
+            connect_on_a_naming_b("rig-ckpt-c")
+            com.__dict__.pop("resume", None)
+            asked.clear()
+            # The operator's module names the two hashes itself.
+            held = ui_solver.compute_data_hash, ui_solver.compute_param_hash
+            ui_solver.compute_data_hash = lambda context: "rig"
+            ui_solver.compute_param_hash = lambda context: "rig"
+            try:
+                answer = sim.resume_simulation({})
+                kind, text = answer.get("status"), str(answer.get("message", ""))
+            except Exception as exc:
+                kind, text = type(exc).__name__, str(exc)
+            finally:
+                ui_solver.compute_data_hash, ui_solver.compute_param_hash = held
+            settle(lambda: not runner.commands_pending())
+            result["checks"]["C_plain_resume_of_an_empty_project_refused"] = {
+                "ok": kind == "error" and not asked
+                and runner.project_name == "rig-ckpt-c",
+                "details": {"kind": kind, "text": text[:300], "asked": asked[:],
+                            "project": runner.project_name},
             }
         finally:
             enc_mesh.compute_data_hash = orig_data

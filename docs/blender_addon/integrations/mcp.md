@@ -228,6 +228,34 @@ tools that open a connection are `connect_ssh`, `connect_docker`,
 `connect_linux_native`, `connect_win_native` and `connect_mac_native`, and
 `connect` uses the panel's current settings.
 
+## Undo and Redo
+
+A tool call that edits the file leaves one undo step, named `MCP: <tool>`, as
+the panel control doing the same job does, so Ctrl+Z takes back that call and
+nothing before it. A call that only reads, or is refused, leaves no step. Calls
+whose panel button leaves none (connecting, transferring, running, fetching,
+exporting, the debug tools) leave none either. A bake or a capture leaves its
+step when the job finishes. `run_python_script` leaves a step whenever its code
+ran, as the Text editor's Run Script does, unless the code itself undid, redid
+or opened a file.
+
+While the user is in the middle of an interaction, such as a transform being
+dragged, a stroke or a knife cut, no panel button can be pressed, and a call
+that would edit or read the scene is refused: every editing tool, bakes and
+captures, and `clear_local_animation`, `fetch_animation`, `transfer_data`,
+`update_params`, `run_simulation`, `resume_simulation`,
+`resume_simulation_from`, `debug_transfer_without_build`, `export_usd`,
+`export_alembic`, `render_animation`, `scan_meshes` and
+`select_pin_vertices`. Reads, the abort and stop tools and the connection tools
+still answer. Call again once the interaction is confirmed or canceled.
+An open File Browser (an import or a path field's folder button) is no such
+interaction: the panel stays usable beside it, and calls run.
+
+Calling `bpy.ops.zozo_contact_solver.*` from a Python script pushes nothing, as
+for any operator a script calls. As in Blender itself, a change to scene
+settings made while a mesh is in Edit Mode is not part of the Edit Mode undo
+steps.
+
 ## Tool Calls and Long-Running Tools
 
 A tool that starts long work returns as soon as the work has started, with a
@@ -241,17 +269,20 @@ continues in Blender. Poll for the outcome:
 | `force_terminate_server` while connected | `get_remote_status`: `server_running` and `kill_report` |
 | `refresh_solver_gpus` | `list_solver_gpus`: `probed` and the refreshed `devices`; `list_solver_builds` for the builds |
 | `install_cbor2`, `install_paramiko`, `install_docker` | `get_install_status`: `installing`, then `last_result` and `last_error` |
-| `render_animation` | `get_render_animation_status`: `running`, `frames_done` of `frames_total` |
+| `render_animation` | `get_render_animation_status`: `running`, `frames_done` of `frames_total`, then `last_run` for how it ended |
 | `execute_shell_command`, `git_pull_remote`, `compile_project` | `get_shell_command_result`: `exit_code`, `stdout`, `stderr` |
 | `fetch_animation` | `get_fetch_status`: which frames are fetched into Blender |
-| `bake_group_animation`, `bake_all_animation`, `capture_static_deformation`, `capture_pin_deformation`, `recapture_all_deformations` | `get_modal_job_status`: the running bake or capture job |
+| `bake_group_animation`, `bake_all_animation`, `capture_static_deformation`, `capture_pin_deformation`, `recapture_all_deformations` | `get_modal_job_status`: the running bake or capture job, and a Resolve All Intersections run started from the panel |
 
 To stop work that has started, call `abort_operation` for a transfer or a
 fetch, `abort_bake` for a keyframe bake, `abort_static_deformation_capture`
-or `abort_pin_deformation_capture` for a capture, and `stop_render_animation`
+or `abort_pin_deformation_capture` for a capture, `abort_resolve_intersections`
+for the panel's Resolve All Intersections run, and `stop_render_animation`
 for a Debug Render, then poll the same status tool until the job stops.
 `stop_remote_server` also cancels a server start that is still launching. `terminate_simulation` ends a solve at once, and
 `save_and_quit_simulation` saves the current state, then quits the solver.
+Both, like `abort_operation`, are refused where the panel offers no button:
+when no run is simulating, or nothing is in flight.
 `kill_other_solvers` ends the solvers that are not this project's (a run an
 earlier session left going), which `get_remote_status` counts as
 `other_solvers` and names, where it can, in `other_solver_projects`. While the

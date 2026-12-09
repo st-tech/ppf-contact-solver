@@ -152,6 +152,9 @@ def bridge(monkeypatch):
     monkeypatch.setitem(sys.modules, "bpy.props", props)
     monkeypatch.setattr(sys.modules["bpy"].types, "Operator", object, raising=False)
     module = load_addon_module("ops.zozo_contact_solver")
+    # The class declares UNDO by the tool's undo class, so the stand-in has one.
+    undo = load_addon_module("mcp.undo_steps")
+    monkeypatch.setattr(undo, "EDITS", undo.EDITS | {"_bridged_tool"})
     received = []
 
     def build(func):

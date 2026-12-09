@@ -26,6 +26,7 @@ import numpy as np
 from bpy.types import Operator  # pyright: ignore
 from bpy.app.translations import pgettext_iface as iface_
 
+from ...core import encode_progress
 from ...core.pc2 import (
     display_only_modifier_names,
     remove_static_deform_pc2,
@@ -35,11 +36,18 @@ from ...core.pc2 import (
 )
 from ...core.transform import zup_to_yup
 from ...core.utils import (
+    attach_modal,
     eval_deform_local_positions,
     is_deforming_static_object,
     redraw_all_areas,
 )
 from .utils import get_group_from_index, unregister_classes
+from .job_outcomes import (
+    STATIC_CAPTURE,
+    clear_outcome,
+    record_canceled,
+    report_outcome,
+)
 from ...core.availability import refuse_when_unavailable
 
 
@@ -97,7 +105,10 @@ def capture_refusal(kind: str) -> str:
     them; Re-capture All runs through the same two capture jobs. A bake
     never starts beside a capture either: it deletes the deformers above
     each baked object's solver cache, and a capture still walking the
-    timeline would record the undeformed mesh from then on. The capture and
+    timeline would record the undeformed mesh from then on. None of the
+    three starts while a Transfer or a Run is encoding the scene across
+    timer ticks, which would change it between the geometry and the
+    parameters (the other direction is :func:`scene_job_refusal`). The capture and
     bake buttons' polls and the start functions read this one function, so
     a button is greyed out exactly when pressing it would be refused.
     """
@@ -117,6 +128,29 @@ def capture_refusal(kind: str) -> str:
         return iface_("Static-collider capture is in progress; wait for it to finish")
     if is_bake_running():
         return iface_("A bake is in progress; wait for it to finish")
+    if encode_progress.is_active():
+        return iface_("The scene is being encoded; wait for it to finish")
+    return ""
+
+
+def scene_job_refusal() -> str:
+    """Why the scene cannot be encoded for the server now, or "".
+
+    A bake is turning each object's solve into keyframes and takes the object
+    out of its group when it ends, and a capture is replacing the recorded
+    deformations the payload carries, so what an encode reads mid-job is
+    neither the scene before it nor the one after. Transfer, Transfer without
+    Build and Update Params read this, in their polls and in their MCP tools.
+    """
+    from .bake_ops import is_bake_running
+    from .pin_capture_ops import is_pin_capture_running
+
+    if is_bake_running():
+        return iface_("A bake is in progress; wait for it to finish")
+    if is_capture_running():
+        return iface_("Static-collider capture is in progress; wait for it to finish")
+    if is_pin_capture_running():
+        return iface_("Pin-deformation capture is in progress; wait for it to finish")
     return ""
 
 
@@ -355,6 +389,22 @@ def _build_entries(scene, objects: list, error_collector: list) -> list:
     return entries
 
 
+def unevaluated_refusal(obj, depsgraph, frame: int) -> str:
+    """Why *obj* cannot be sampled at *frame*, or "".
+
+    Blender does not evaluate an object disabled in viewports: it reads as its
+    unmodified mesh at every frame, so a capture of it recorded no motion and
+    replaced the capture that was there. Asked per frame, since the switch can
+    be keyframed.
+    """
+    if obj.evaluated_get(depsgraph).is_evaluated:
+        return ""
+    return iface_(
+        "'{name}' is disabled in viewports at frame {frame}, so its "
+        "deformation cannot be read. Enable it and capture again."
+    ).format(name=obj.name, frame=frame)
+
+
 def _process_one_frame(context, depsgraph, entry, frame: int) -> tuple[bool, str]:
     """Capture one frame of one object's deformed mesh into ``entry``.
 
@@ -367,6 +417,9 @@ def _process_one_frame(context, depsgraph, entry, frame: int) -> tuple[bool, str
     obj = get_object_by_uuid(entry["obj_uuid"])
     if obj is None:
         return False, iface_("'{name}' disappeared during capture").format(name=entry['obj_name'])
+    refusal = unevaluated_refusal(obj, depsgraph, frame)
+    if refusal:
+        return False, refusal
     # The SAME evaluation the encoder and the pin capture read (display-only
     # modifiers hidden, a count-changing stack cut where the output cache
     # sits), so an Armature or Lattice in front of a Subdivision is captured
@@ -544,9 +597,8 @@ class _ModalCaptureBase:
         if not ok:
             self.report({"WARNING"}, err)
             return {"CANCELLED"}
-        wm = context.window_manager
-        self._timer = wm.event_timer_add(0.01, window=context.window)
-        wm.modal_handler_add(self)
+        clear_outcome(STATIC_CAPTURE)
+        self._timer = attach_modal(self, context, 0.01)
         redraw_all_areas(context)
         return {"RUNNING_MODAL"}
 
@@ -562,9 +614,9 @@ class _ModalCaptureBase:
                 self._teardown(context)
                 redraw_all_areas(context)
                 if err:
-                    self.report({"ERROR"}, err)
+                    report_outcome(self, STATIC_CAPTURE, "ERROR", err)
                 else:
-                    self.report({"INFO"}, iface_("Capture aborted"))
+                    report_outcome(self, STATIC_CAPTURE, "INFO", iface_("Capture aborted"))
                 return {"CANCELLED"}
             more = _tick_job(context)
             redraw_all_areas(context)
@@ -574,8 +626,8 @@ class _ModalCaptureBase:
                 from .overlay import apply_object_overlays
                 apply_object_overlays()
                 redraw_all_areas(context)
-                self.report(
-                    {"INFO"},
+                report_outcome(
+                    self, STATIC_CAPTURE, "INFO",
                     iface_("Captured {frames} frame(s) for {objects} object(s)").format(
                         frames=n_frames, objects=n_objs
                     ),
@@ -585,10 +637,11 @@ class _ModalCaptureBase:
         except Exception as exc:  # noqa: BLE001 - must restore state
             self._teardown(context)
             redraw_all_areas(context)
-            self.report({"ERROR"}, iface_("Capture failed: {error}").format(error=exc))
+            report_outcome(self, STATIC_CAPTURE, "ERROR", iface_("Capture failed: {error}").format(error=exc))
             return {"CANCELLED"}
 
     def cancel(self, context):
+        record_canceled(STATIC_CAPTURE)
         self._teardown(context)
         redraw_all_areas(context)
 
@@ -724,15 +777,18 @@ def object_needs_deformation_capture(obj, context) -> bool:
 
     Called from panel ``draw()``, so it must stay cheap and write-free: it
     runs the declarative tiers of ``is_deforming_static_object``
-    (``allow_eval=False``, no depsgraph sampling / no scene mutation) plus a
-    cheap non-fcurve motion check, so the button stays reachable for
-    parent/constraint/driver/NLA-driven statics without stepping the scene on
-    every redraw. The encoder runs the full depsgraph-backed gate at Transfer.
+    (``allow_eval=False``, no depsgraph sampling / no scene mutation) plus
+    cheap checks for a non-fcurve motion source and for animated mesh data, so
+    the button stays reachable for parent/constraint/driver/NLA-driven statics
+    and for a mesh only evaluating the timeline shows to deform, without
+    stepping the scene on every redraw. The encoder runs the full
+    depsgraph-backed gate at Transfer.
     """
-    from ...core.utils import _has_nonfcurve_motion_source
+    from ...core.utils import _has_nonfcurve_motion_source, has_animated_mesh_data
     return (
         is_deforming_static_object(obj, context, allow_eval=False)
         or _has_nonfcurve_motion_source(obj)
+        or has_animated_mesh_data(obj)
     )
 
 
@@ -746,12 +802,18 @@ def static_capture_hint(obj, context) -> str | None:
     apply to them. An object with a cache shows the cache instead, so this is
     asked only without one.
     """
-    from ...core.utils import has_transform_fcurves, static_mesh_deforms
+    from ...core.utils import (
+        has_animated_mesh_data,
+        has_transform_fcurves,
+        static_mesh_deforms,
+    )
 
     if obj is None:
         return None
     if static_mesh_deforms(obj, context, allow_eval=False):
         return "Deforming modifier detected; capture to encode"
+    if has_animated_mesh_data(obj):
+        return "Animated mesh data detected; capture if it moves the mesh"
     if object_needs_deformation_capture(obj, context):
         return (
             "Parent or constraint motion transfers automatically; capture is "

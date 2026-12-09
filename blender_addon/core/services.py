@@ -21,6 +21,14 @@ def _require_connected_and_idle():
         raise RuntimeError("Communicator is busy")
 
 
+def _require_taken_up(accepted):
+    """Raise if the add-on turned the request down: an event queued ahead of
+    it (a lost server) changed the state the caller's own check saw."""
+    if not accepted:
+        raise RuntimeError(
+            f"The request was not taken up (status={com.info.status.value})")
+
+
 # ---------------------------------------------------------------------------
 # Connection
 # ---------------------------------------------------------------------------
@@ -49,18 +57,19 @@ def disconnect():
 
 def terminate():
     """Terminate solver."""
-    com.terminate()
+    _require_taken_up(com.terminate())
 
 
 def save_and_quit():
     """Save and quit solver."""
-    com.save_and_quit()
+    if not com.save_and_quit():
+        raise ValueError("No simulation is running to save")
 
 
 def update_status():
     """Query server status."""
     _require_connected_and_idle()
-    com.query(message="Updating Status...")
+    _require_taken_up(com.query(message="Updating Status..."))
 
 
 def abort():
@@ -88,19 +97,19 @@ def show_console():
 def execute_shell(command, shell=True):
     """Execute shell command on remote."""
     _require_connected_and_idle()
-    com.exec(command, shell=shell)
+    _require_taken_up(com.exec(command, shell=shell))
 
 
 def git_pull():
     """Pull latest changes on remote."""
     _require_connected_and_idle()
-    com.exec("git pull")
+    _require_taken_up(com.exec("git pull"))
 
 
 def compile_project():
     """Compile project on remote."""
     _require_connected_and_idle()
-    com.exec("/root/.cargo/bin/cargo build --release")
+    _require_taken_up(com.exec("/root/.cargo/bin/cargo build --release"))
 
 
 def delete_log(log_path):

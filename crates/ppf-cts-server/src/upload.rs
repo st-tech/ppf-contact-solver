@@ -56,6 +56,9 @@ pub fn make_root(name: &str, config: &crate::EngineConfig) -> Result<PathBuf, St
              not '.', '..' or a path."
         ));
     }
+    if let Some(why) = aliasing_name(name) {
+        return Err(format!("Invalid project name '{name}': a project name {why}."));
+    }
     let repo_root = repo_root_from_exe()?;
     let home_dir = ppf_cts_core::datamodel::app::home_dir();
 
@@ -88,6 +91,35 @@ pub fn make_root(name: &str, config: &crate::EngineConfig) -> Result<PathBuf, St
             .map_err(|e| e.to_string())?;
     }
     Ok(root)
+}
+
+/// Why `name` would reach the disk, or another request, as a different name:
+/// a status query splits on space and reads a leading `--` as an option, and
+/// Windows drops a trailing `.` (so `a.` is the folder `a`, and `...` the data
+/// directory itself) and keeps device names for itself.
+fn aliasing_name(name: &str) -> Option<&'static str> {
+    if name.chars().any(char::is_whitespace) {
+        return Some("holds no space");
+    }
+    if name.starts_with("--") {
+        return Some("does not start with '--'");
+    }
+    if name.ends_with('.') {
+        return Some("does not end in '.'");
+    }
+    let stem = match name.split_once('.') {
+        Some((stem, _)) => stem,
+        None => name,
+    }
+    .to_ascii_uppercase();
+    let port = |p: &str| {
+        stem.strip_prefix(p)
+            .is_some_and(|n| n.len() == 1 && n.chars().all(|c| ('1'..='9').contains(&c)))
+    };
+    if matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL") || port("COM") || port("LPT") {
+        return Some("is not a Windows device name");
+    }
+    None
 }
 
 /// Resolve the repo root from the running binary, or `None` when it
@@ -128,10 +160,11 @@ fn resolve_branch(repo_root: &Path) -> Result<String, String> {
                 return Ok(trimmed.to_string());
             }
         }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        // In a linked worktree `.git` is a file, so there is no stamp under it.
+        Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => {}
         Err(e) => return Err(format!("cannot read {}: {e}", branch_file.display())),
     }
-    if !repo_root.join(".git").disk_is_dir() {
+    if !repo_root.join(".git").disk_exists() {
         return Ok("unknown".to_string());
     }
     let out = std::process::Command::new("git")
@@ -415,6 +448,15 @@ mod tests {
     // The branch of a tree whose stamp cannot be read is refused, not named
     // "unknown".
     #[test]
+    fn a_linked_worktree_names_a_branch() {
+        // `.git` is a file there; git is asked, and refuses this stand-in.
+        let dir = tempfile::tempdir().unwrap();
+        ppf_cts_disk::write(dir.path().join(".git"), "gitdir: /nowhere\n").unwrap();
+        let err = resolve_branch(dir.path()).unwrap_err();
+        assert!(err.contains("git branch"), "{err}");
+    }
+
+    #[test]
     fn an_unreadable_branch_stamp_is_refused() {
         let dir = tempfile::tempdir().unwrap();
         ppf_cts_disk::create_dir_all(dir.path().join(".git").join("branch_name.txt")).unwrap();
@@ -473,5 +515,20 @@ mod tests {
         staged.data_hash(dir.path(), "d").unwrap();
         drop(staged);
         assert_eq!(ppf_cts_disk::read_dir(dir.path()).unwrap().count(), 0);
+    }
+}
+
+#[cfg(test)]
+mod aliasing_name_tests {
+    use super::aliasing_name;
+
+    #[test]
+    fn refuses_names_that_reach_another_folder() {
+        for bad in ["a ", " a", "a b", "--x", "a.", "...", "CON", "nul.txt", "Com3", "lpt9"] {
+            assert!(aliasing_name(bad).is_some(), "{bad:?} was accepted");
+        }
+        for good in ["a", "drape_test-01.v2", ".hidden", "a..b", "console", "com10", "-x"] {
+            assert!(aliasing_name(good).is_none(), "{good:?} was refused");
+        }
     }
 }

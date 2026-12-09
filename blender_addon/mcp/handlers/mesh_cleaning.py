@@ -34,6 +34,7 @@ import bpy  # pyright: ignore
 from ...mesh_ops.cleaning_ops import (
     find_surface_defects,
     get_scan_report,
+    mesh_users,
     vertex_count_dependents,
 )
 from ..decorators import (
@@ -41,6 +42,7 @@ from ..decorators import (
     ValidationError,
     mcp_handler,
 )
+from ..undo_steps import mark_written
 
 
 def _resolve_meshes(object_names: list[str]) -> list:
@@ -199,8 +201,16 @@ def _winding(objects) -> dict[str, dict[str, int]]:
 
 
 def _dependents(objects) -> dict[str, list[str]]:
-    """Per object, what a vertex-count change on it would invalidate."""
-    return {obj.name: vertex_count_dependents(obj) for obj in objects}
+    """Per object, what a vertex-count change on *objects* would invalidate.
+
+    An object sharing a mesh with a named one changes with it, so it is
+    listed too.
+    """
+    return {
+        user.name: vertex_count_dependents(user)
+        for obj in objects
+        for user in mesh_users(obj)
+    }
 
 
 def _apply(op, objects, *, verb: str, measure=_counts, **kwargs) -> dict:
@@ -779,7 +789,10 @@ def resolve_all_intersections(
         max_iterations: Passes each run of the rigid step may spend, each of which finds the overlaps left and moves the objects once
         clearance: How far apart to leave surfaces that overlap, beyond their contact offsets, in multiples of each object's contact gap; surfaces closer than half of it count as overlapping
     """
-    from ...mesh_ops.shell_intersection_ops import get_last_report
+    from ...mesh_ops.shell_intersection_ops import (
+        get_last_report,
+        wrote_geometry,
+    )
 
     if max_iterations < 1:
         raise ValidationError("max_iterations must be at least 1")
@@ -788,16 +801,22 @@ def resolve_all_intersections(
     _refuse_while_running()
 
     arguments = {"max_iterations": max_iterations, "clearance": clearance}
-    if object_names is None:
-        with _object_mode():
-            status = bpy.ops.object.resolve_all_intersections(
-                "EXEC_DEFAULT", selected_only=False, **arguments
-            )
-    else:
-        with _selected_exactly(_resolve_meshes(object_names)):
-            status = bpy.ops.object.resolve_all_intersections(
-                "EXEC_DEFAULT", selected_only=True, **arguments
-            )
+    try:
+        if object_names is None:
+            with _object_mode():
+                status = bpy.ops.object.resolve_all_intersections(
+                    "EXEC_DEFAULT", selected_only=False, **arguments
+                )
+        else:
+            with _selected_exactly(_resolve_meshes(object_names)):
+                status = bpy.ops.object.resolve_all_intersections(
+                    "EXEC_DEFAULT", selected_only=True, **arguments
+                )
+    finally:
+        # A run that moved the rigid objects and then could not read or
+        # solve the shells keeps those moves.
+        if wrote_geometry():
+            mark_written()
     report = get_last_report()
     if report is None:
         raise MCPError(
@@ -1048,6 +1067,8 @@ def triangulate_degenerate_faces():
     # that cleared none of them as a success would tell the caller the scene
     # transfers when it still does not.
     if repaired_total <= 0:
+        if "FINISHED" in status:
+            mark_written()
         names = [entry["object_name"] for entry in objects]
         listed = ", ".join(names[:8]) + (", ..." if len(names) > 8 else "")
         raise MCPError(

@@ -7,7 +7,7 @@
 #
 # When the addon and server share a machine (local / win_native), the
 # addon writes data.pickle / param.pickle straight to the project root
-# on disk and sends only a tiny upload_notify control message instead
+# on disk and sends only a tiny upload notice instead
 # of streaming the payloads through the localhost socket. This is the
 # production default; the rig forces every OTHER scenario back onto the
 # streamed TCP transport (PPF_FORCE_TCP_TRANSFER=1, seeded in
@@ -19,7 +19,7 @@
 #     addon's canonical remote_root, and the on-disk pickle bytes match
 #     the encoded payload (so it is this run's write, not a leftover);
 #   * the server stamped the addon-minted upload_id and the data hash
-#     via upload_notify, and the addon's status mirrors both (proving
+#     via that notice, and the addon's status mirrors both (proving
 #     the notify round-trip ran, not the streamed path which mints a
 #     server-side id);
 #   * a full run + fetch round-trips frames back off disk through the
@@ -96,7 +96,7 @@ try:
     data_hash = encoder_mesh.compute_data_hash(bpy.context)
     param_hash = encoder_params.compute_param_hash(bpy.context)
 
-    # build_pipeline uploads (direct disk + upload_notify) then builds.
+    # build_pipeline uploads (direct disk + its notice) then builds.
     dh.com.build_pipeline(data=data_bytes, param=param_bytes,
                           data_hash=data_hash, param_hash=param_hash,
                           message="direct_disk:build")
@@ -143,7 +143,7 @@ try:
     dh.record("disk_pickle_matches_payload", disk_match,
               {"payload_bytes": len(data_bytes)})
 
-    # upload_notify carried the addon-minted id; the server stamped it
+    # The upload notice carried the addon-minted id; the server stamped it
     # to disk and echoed it back, so on-disk == addon state.
     on_disk_id = ""
     try:
@@ -170,6 +170,28 @@ try:
         {"on_disk": on_disk_hash, "state": s.server_data_hash,
          "computed": data_hash},
     )
+
+    # An upload that is refused, or aborted between the two files, leaves the
+    # project's pickles as they were and nothing staged behind.
+    class _Refused:
+        def __init__(self, *_a, **_k):
+            raise RuntimeError("refused")
+
+    for label, interrupt in (("refused", None),
+                             ("aborted", iter((False, True)).__next__)):
+        try:
+            backends._upload_atomic_via_disk(
+                _Refused, root, b"OTHER-DATA", b"OTHER-PARAM", PROJECT_NAME,
+                None, interrupt, "x", "y")
+            failed = ""
+        except Exception as exc:
+            failed = str(exc)
+        with open(data_pickle, "rb") as f:
+            kept = f.read() == data_bytes
+        left = [n for n in os.listdir(root) if ".staged." in n]
+        dh.record(f"{label}_upload_changes_nothing",
+                  bool(failed) and kept and not left,
+                  {"error": failed, "kept": kept, "left": left})
 
     # End-to-end: run + fetch reads the output frames back off disk via
     # the direct receive_data path and applies them to the mesh.

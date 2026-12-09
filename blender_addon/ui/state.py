@@ -38,6 +38,8 @@ from ..models.groups import (  # noqa: F401
     decode_vertex_group_identifier,
     find_available_group_slot,
     iterate_active_object_groups,
+    get_addon_data,
+    has_addon_data,
 )
 
 # Re-exports for backward compatibility
@@ -1409,21 +1411,40 @@ class State(PropertyGroup):
             return True
         return self.fetched_frame[0].project in ("", project)
 
+    # The objects whose fetched animation was deleted while the record stood
+    # (a bake, a removal from its group, a mesh cleanup), as UUIDs. Their
+    # frames are no longer on disk, so once one of them is assigned again the
+    # record no longer describes the scene.
+    dropped_caches: StringProperty(default="", options={"HIDDEN"})  # pyright: ignore
+
+    def note_dropped_cache(self, uuid: str) -> None:
+        """The fetched animation of the object *uuid* has been deleted."""
+        dropped = self.dropped_caches.split()
+        if uuid and self.fetched_frame and uuid not in dropped:
+            self.dropped_caches = " ".join([*dropped, uuid])
+
+    def _assigned_object_lost_its_cache(self) -> bool:
+        dropped = set(self.dropped_caches.split())
+        return bool(dropped) and any(
+            assigned.uuid in dropped
+            for group in iterate_active_object_groups(self.id_data)
+            for assigned in group.assigned_objects
+        )
+
     def convert_fetched_frames_to_list(self) -> list[int]:
         """The fetched frames, as a list of integers."""
-        if not self._fetched_record_is_current():
+        if not self._fetched_record_is_current() or self._assigned_object_lost_its_cache():
             return []
         return [item.value for item in self.fetched_frame]
 
     def has_fetched_frame(self, frame: int) -> bool:
         """Check if a frame has been fetched."""
-        return self._fetched_record_is_current() and any(
-            item.value == frame for item in self.fetched_frame
-        )
+        return frame in self.convert_fetched_frames_to_list()
 
     def clear_fetched_frames(self):
         """Clear the list of fetched frames."""
         self.fetched_frame.clear()
+        self.dropped_caches = ""
 
     def add_fetched_frame(self, frame: int):
         """Record *frame* as fetched from the project the connection names.
@@ -1435,6 +1456,8 @@ class State(PropertyGroup):
 
         project = com.project_name or ""
         record = self.fetched_frame
+        if self._assigned_object_lost_its_cache():
+            self.clear_fetched_frames()
         if project and record and record[0].project != project:
             if record[0].project:
                 record.clear()
@@ -1756,17 +1779,83 @@ classes = [
 ]
 
 
+# ── Records that undo must not rewind ───────────────────────────────
+#
+# These scene properties describe things outside the .blend: the animation
+# caches on disk, and what the server holds. Undo and redo bring back neither,
+# so a rewound record would claim frames the caches no longer hold (Fetch All
+# skips them, Bake accepts them) or an upload the server never got last. Each
+# is carried across the step unchanged.
+_OUTSIDE_RECORDS = (
+    "dropped_caches", "mesh_hash_json", "transfer_world_json", "last_session_id",
+)
+_carried: dict[int, tuple] = {}
+
+
+@bpy.app.handlers.persistent
+def _carry_records(*_args):
+    # What is in the middle of writing the data the step replaces ends first.
+    from .dynamics.bake_ops import interrupt_bake_for_undo
+    interrupt_bake_for_undo()
+    _carried.clear()
+    for scene in bpy.data.scenes:
+        if has_addon_data(scene):
+            state = get_addon_data(scene).state
+            _carried[scene.session_uid] = (
+                [(i.value, i.project, i.run) for i in state.fetched_frame],
+                [getattr(state, name) for name in _OUTSIDE_RECORDS],
+            )
+
+
+@bpy.app.handlers.persistent
+def _restore_records(*_args):
+    for scene in bpy.data.scenes:
+        if not has_addon_data(scene):
+            continue
+        state = get_addon_data(scene).state
+        kept = _carried.get(scene.session_uid)
+        if kept is None:
+            # A scene the step brought back: nothing says its caches are
+            # still there, so it records no fetched frame.
+            state.clear_fetched_frames()
+            continue
+        frames, values = kept
+        state.fetched_frame.clear()
+        for value, project, run in frames:
+            item = state.fetched_frame.add()
+            item.value, item.project, item.run = value, project, run
+        for name, value in zip(_OUTSIDE_RECORDS, values):
+            setattr(state, name, value)
+    _carried.clear()
+
+
+def _undo_handlers():
+    handlers = bpy.app.handlers
+    return (
+        (handlers.undo_pre, _carry_records), (handlers.redo_pre, _carry_records),
+        (handlers.undo_post, _restore_records), (handlers.redo_post, _restore_records),
+    )
+
+
 def register():
     from ..models.groups import _ADDON_NAMESPACE
 
     for cls in classes:
         bpy.utils.register_class(cls)
     setattr(bpy.types.Scene, _ADDON_NAMESPACE, bpy.props.PointerProperty(type=SceneRoot))
+    for handlers, handler in _undo_handlers():
+        # A reload leaves the previous module's copy behind.
+        for old in [h for h in handlers if getattr(h, "__name__", "") == handler.__name__]:
+            handlers.remove(old)
+        handlers.append(handler)
 
 
 def unregister():
     from ..models.groups import _ADDON_NAMESPACE
 
+    for handlers, handler in _undo_handlers():
+        if handler in handlers:
+            handlers.remove(handler)
     delattr(bpy.types.Scene, _ADDON_NAMESPACE)
     for cls in reversed(classes):
         bpy.utils.unregister_class(cls)

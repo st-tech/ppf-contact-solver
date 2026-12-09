@@ -38,6 +38,19 @@ pub struct Lock {
     _file: File,
 }
 
+// Closing a handle releases a `flock` only once every duplicate of it is
+// closed, and a process being started from another thread holds a duplicate
+// until its exec. The release is therefore explicit, so the lock is free when
+// the drop returns.
+#[cfg(unix)]
+impl Drop for Lock {
+    fn drop(&mut self) {
+        use std::os::unix::io::AsRawFd;
+        // Safety: the fd is owned by `_file`, which is closed after this.
+        unsafe { libc::flock(self._file.as_raw_fd(), libc::LOCK_UN) };
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Unix: flock(LOCK_EX | LOCK_NB), FD_CLOEXEC, kill(pid, 0).
 // ---------------------------------------------------------------------------
@@ -251,23 +264,20 @@ mod tests {
             "exclusive lock blocks a second acquire while held"
         );
         drop(lock);
-        // Release-on-drop is proven portably by a successful re-acquire.
-        // (A same-process is_held_by_other read immediately after release
-        // is an unreliable macOS flock artifact; the production reader is
-        // the server, a separate process, where flock is unambiguous.)
-        // The same macOS artifact can make the very first re-acquire
-        // return EWOULDBLOCK transiently when sibling tests run in
-        // parallel, so allow a short bounded retry; a real release leak
-        // would still hold past the full window and fail the test.
-        let lock2 = (0..50)
-            .find_map(|_| {
-                acquire(dir.path()).ok().or_else(|| {
-                    std::thread::sleep(std::time::Duration::from_millis(10));
-                    None
-                })
-            })
-            .expect("lock is released on drop");
-        drop(lock2);
+        drop(acquire(dir.path()).expect("lock is released on drop"));
+    }
+
+    // `try_clone` makes the duplicate a process being started holds.
+    #[test]
+    fn a_dropped_lock_is_free_while_a_duplicate_of_its_handle_is_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let lock = acquire(dir.path()).unwrap();
+        let duplicate = lock._file.try_clone().unwrap();
+        assert!(is_held_by_other(dir.path()).unwrap());
+        drop(lock);
+        assert!(!is_held_by_other(dir.path()).unwrap(), "the duplicate kept the lock");
+        drop(acquire(dir.path()).expect("the duplicate kept the lock"));
+        drop(duplicate);
     }
 
     /// A lock file that cannot be opened is an error, not "free".

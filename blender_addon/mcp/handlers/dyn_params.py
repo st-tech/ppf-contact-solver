@@ -5,7 +5,9 @@ from typing import Optional
 
 import bpy  # pyright: ignore
 
-from ...models.collection_utils import safe_update_index, sort_keyframes_by_frame
+from ...core.encoder.scene_anim import unused_list_entry_reason
+from ...core.mutation import wall_normal_refusal
+from ...models.collection_utils import collider_keyframe_states, safe_update_index, sort_keyframes_by_frame
 from ...models.groups import get_addon_data
 from ..decorators import MCPError, ValidationError, mcp_handler
 
@@ -29,6 +31,13 @@ def _find_dyn_param(state, param_type: str):
     return -1, None
 
 
+def _require_used(state, param_type: str) -> None:
+    """Refuse an entry the solve would not read."""
+    reason = unused_list_entry_reason(bpy.context.scene, state, param_type)
+    if reason is not None:
+        raise MCPError(reason)
+
+
 # ---------------------------------------------------------------------------
 # Dynamic parameter entries
 # ---------------------------------------------------------------------------
@@ -39,7 +48,11 @@ def add_dynamic_param(param_type: str):
     """Add a dynamic (time-varying) scene parameter.
 
     Creates an initial keyframe at frame 1 seeded from the current static
-    scene value.
+    scene value. This schedule is a list of its own, apart from the timeline:
+    the panel keyframes the setting itself, which set_scene_keyframe does, and
+    opening a saved file turns the list into such keyframes. A setting that
+    already carries one is refused here, as is GRAVITY under Take Gravity from
+    Scene, since the solve would not read the list.
 
     Args:
         param_type: One of GRAVITY, WIND, AIR_DENSITY, AIR_FRICTION, VERTEX_AIR_DAMP
@@ -52,6 +65,7 @@ def add_dynamic_param(param_type: str):
     for item in state.dyn_params:
         if item.param_type == param_type:
             raise MCPError(f"{param_type} already added")
+    _require_used(state, param_type)
 
     item = state.dyn_params.add()
     item.param_type = param_type
@@ -103,22 +117,48 @@ def remove_dynamic_param(param_type: str):
 
 @mcp_handler
 def list_dynamic_params():
-    """List all dynamic scene parameters and their keyframes."""
+    """List all dynamic scene parameters and their keyframes.
+
+    An entry the solve does not read, because the setting carries keyframes of
+    its own (list_scene_keyframes) or Take Gravity from Scene is on, says why
+    under `unused_reason`.
+
+    Each keyframe reports the value the solve uses there: the first one
+    ("initial": true) is the scene setting itself at the simulation's starting
+    frame, whatever frame number it carries, and one with use_hold repeats the
+    value before it.
+    """
     state = get_addon_data(bpy.context.scene).state
     out = []
     for item in state.dyn_params:
         keyframes = []
-        for kf in item.keyframes:
-            entry = {"frame": kf.frame, "use_hold": kf.use_hold}
-            if item.param_type == "GRAVITY":
-                entry["gravity"] = list(kf.gravity_value)
-            elif item.param_type == "WIND":
-                entry["wind_direction"] = list(kf.wind_direction_value)
-                entry["wind_strength"] = kf.wind_strength_value
-            else:
-                entry["value"] = kf.scalar_value
-            keyframes.append(entry)
-        out.append({"param_type": item.param_type, "keyframes": keyframes})
+        held = {}
+        for i, kf in enumerate(item.keyframes):
+            if i == 0:
+                # The panel edits this one through the scene settings.
+                if item.param_type == "GRAVITY":
+                    held = {"gravity": list(state.gravity_3d)}
+                elif item.param_type == "WIND":
+                    held = {"wind_direction": list(state.wind_direction),
+                            "wind_strength": state.wind_strength}
+                else:
+                    held = {"value": getattr(state, item.param_type.lower())}
+            elif not kf.use_hold:
+                if item.param_type == "GRAVITY":
+                    held = {"gravity": list(kf.gravity_value)}
+                elif item.param_type == "WIND":
+                    held = {"wind_direction": list(kf.wind_direction_value),
+                            "wind_strength": kf.wind_strength_value}
+                else:
+                    held = {"value": kf.scalar_value}
+            keyframes.append({"frame": kf.frame, "initial": i == 0,
+                              "use_hold": kf.use_hold and i > 0, **held})
+        out.append({
+            "param_type": item.param_type,
+            "keyframes": keyframes,
+            "unused_reason": unused_list_entry_reason(
+                bpy.context.scene, state, item.param_type),
+        })
     return {"dynamic_params": out}
 
 
@@ -141,8 +181,10 @@ def add_dynamic_param_keyframe(
         param_type: GRAVITY, WIND, AIR_DENSITY, AIR_FRICTION, or VERTEX_AIR_DAMP
         frame: Blender frame (>= 1)
         gravity: [x, y, z] for GRAVITY param
-        wind_direction: [x, y, z] for WIND param
-        wind_strength: Scalar speed (m/s) for WIND param
+        wind_direction: [x, y, z] for WIND param; omit to take the scene's
+            current wind direction
+        wind_strength: Scalar speed (m/s) for WIND param; omit to take the
+            scene's current wind strength
         value: Scalar for AIR_DENSITY, AIR_FRICTION, or VERTEX_AIR_DAMP
         use_hold: Hold previous keyframe value (step function)
     """
@@ -152,25 +194,47 @@ def add_dynamic_param_keyframe(
     idx, item = _find_dyn_param(state, param_type)
     if item is None:
         raise MCPError(f"Dynamic param {param_type} not found; call add_dynamic_param first")
+    _require_used(state, param_type)
 
     for kf in item.keyframes:
         if kf.frame == frame:
             raise MCPError(f"Keyframe at frame {frame} already exists")
 
-    kf = item.keyframes.add()
-    kf.frame = frame
+    fields = {
+        "gravity": gravity, "wind_direction": wind_direction,
+        "wind_strength": wind_strength, "value": value,
+    }
+    taken = {"GRAVITY": ("gravity",), "WIND": ("wind_direction", "wind_strength")}
+    taken = taken.get(param_type, ("value",))
+    stray = [name for name, v in fields.items() if v is not None and name not in taken]
+    if stray:
+        raise ValidationError(
+            f"A {param_type} keyframe takes {' and '.join(taken)}, not "
+            f"{', '.join(stray)}"
+        )
     if param_type == "GRAVITY":
         if gravity is None:
             raise ValidationError("GRAVITY keyframe requires 'gravity' argument")
-        kf.gravity_value = _check_vec3("gravity", gravity)
+        gravity = _check_vec3("gravity", gravity)
     elif param_type == "WIND":
-        if wind_direction is not None:
-            kf.wind_direction_value = _check_vec3("wind_direction", wind_direction)
-        if wind_strength is not None:
-            kf.wind_strength_value = float(wind_strength)
+        # A part left out takes the scene's current wind, as Add Keyframe does.
+        wind_direction = (
+            tuple(state.wind_direction) if wind_direction is None
+            else _check_vec3("wind_direction", wind_direction)
+        )
+        if wind_strength is None:
+            wind_strength = state.wind_strength
+    elif value is None:
+        raise ValidationError(f"{param_type} keyframe requires 'value' argument")
+
+    kf = item.keyframes.add()
+    kf.frame = frame
+    if param_type == "GRAVITY":
+        kf.gravity_value = gravity
+    elif param_type == "WIND":
+        kf.wind_direction_value = wind_direction
+        kf.wind_strength_value = float(wind_strength)
     else:
-        if value is None:
-            raise ValidationError(f"{param_type} keyframe requires 'value' argument")
         kf.scalar_value = float(value)
 
     if use_hold is not None:
@@ -271,12 +335,20 @@ def set_collider_properties(
     if (radius is not None or invert is not None or hemisphere is not None) and col.collider_type != "SPHERE":
         raise ValidationError("'radius', 'invert', and 'hemisphere' are valid only for SPHERE colliders")
 
+    if position is not None:
+        position = _check_vec3("position", position)
+    if normal is not None:
+        normal = _check_vec3("normal", normal)
+        refusal = wall_normal_refusal(normal)
+        if refusal is not None:
+            raise ValidationError(refusal)
+
     if name is not None:
         col.name = name
     if position is not None:
-        col.position = _check_vec3("position", position)
+        col.position = position
     if normal is not None:
-        col.normal = _check_vec3("normal", normal)
+        col.normal = normal
     if radius is not None:
         col.radius = float(radius)
     if contact_gap is not None:
@@ -319,8 +391,10 @@ def add_collider_keyframe(
     Args:
         index: Zero-based collider index
         frame: Blender frame (>= 1), after the starting frame
-        position: [x, y, z] at this keyframe
-        radius: Sphere radius at this keyframe (SPHERE only)
+        position: [x, y, z] at this keyframe; omit to take the collider's own
+            position, as Add Keyframe does (not the previous keyframe's)
+        radius: Sphere radius at this keyframe (SPHERE only); omit to take the
+            collider's own radius
         use_hold: Hold the previous keyframe value (step function)
     """
     if frame < 1:
@@ -330,18 +404,15 @@ def add_collider_keyframe(
         if kf.frame == frame:
             raise MCPError(f"Keyframe at frame {frame} already exists on collider {index}")
 
+    if position is not None:
+        position = _check_vec3("position", position)
+    if radius is not None and col.collider_type != "SPHERE":
+        raise ValidationError("radius keyframe is valid only on SPHERE colliders")
+
     kf = col.keyframes.add()
     kf.frame = frame
-    if position is not None:
-        kf.position = _check_vec3("position", position)
-    else:
-        kf.position = tuple(col.position)
-    if radius is not None:
-        if col.collider_type != "SPHERE":
-            raise ValidationError("radius keyframe is valid only on SPHERE colliders")
-        kf.radius = float(radius)
-    else:
-        kf.radius = float(col.radius)
+    kf.position = tuple(col.position) if position is None else position
+    kf.radius = float(col.radius if radius is None else radius)
     if use_hold is not None:
         kf.use_hold = bool(use_hold)
 
@@ -394,6 +465,11 @@ def remove_collider_keyframe(index: int, frame: int):
 def list_collider_keyframes(index: int):
     """List keyframes on an invisible collider.
 
+    "position" and "radius" are what the solve uses there: the first keyframe
+    ("initial": true) is the collider's own state at the simulation's starting
+    frame, whatever frame number it carries, and one with use_hold repeats the
+    state before it.
+
     Args:
         index: Zero-based collider index
     """
@@ -401,10 +477,12 @@ def list_collider_keyframes(index: int):
     keyframes = [
         {
             "frame": kf.frame,
-            "position": list(kf.position),
-            "radius": kf.radius,
+            "initial": i == 0,
+            "position": list(position),
+            "radius": radius,
             "use_hold": kf.use_hold,
         }
-        for kf in col.keyframes
+        for i, (kf, (position, radius)) in enumerate(
+            zip(col.keyframes, collider_keyframe_states(col)))
     ]
     return {"index": index, "collider_type": col.collider_type, "keyframes": keyframes}

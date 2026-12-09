@@ -116,14 +116,20 @@ try:
     group = getattr(addon_root, "object_group_%d" % slot)
 
     n_before = len(group.assigned_objects)
+    row_before = group.assigned_objects_index
     single = group_tools.bake_group_single_frame(
         {"group_uuid": group_uuid, "object_name": plane.name})
+    # The panel's button acts on the list's selected row, which a refused
+    # tool call does not move.
+    row_after = group.assigned_objects_index
+    group.assigned_objects_index = 0
     panel_single = bpy.ops.object.bake_single_frame(
         "EXEC_DEFAULT", group_index=slot)
     dh.record(
         "B_mcp_bake_single_frame_refuses_without_animation",
         n_before == 1
         and single.get("status") == "error"
+        and row_after == row_before
         and len(group.assigned_objects) == n_before
         and panel_single == {"CANCELLED"},
         {"reply": single, "panel": sorted(panel_single),

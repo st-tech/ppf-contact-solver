@@ -8,7 +8,7 @@
 // Three paths after the 4-byte header:
 //   * TCMD: text command line, dispatch to engine, send JSON status.
 //   * JSON: JSON request line; sub-handler keyed by `request` field
-//     (upload_atomic, upload_notify, data_send, data_receive,
+//     (upload_atomic, upload_notify_staged, data_send, data_receive,
 //     notebook_send, notebook_delete).
 //   * BDAT: drain bytes, ack with `BINARY_OK`.
 //
@@ -124,6 +124,36 @@ pub async fn handle_connection(
     if let Err(e) = result {
         log::warn!(target: "ppf::wire", "{peer}: handler error: {e}");
     }
+    drain(&mut reader, &mut writer, peer).await;
+}
+
+/// How long a connection answered is read for what its client is still
+/// sending, counted from the last byte.
+const DRAIN_IDLE: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Read what the client still sends once it has its answer. An upload refused
+/// before its payload was read was closed with the payload on the way, which
+/// resets the connection: the client got a broken pipe in place of the reason.
+async fn drain<R, W>(reader: &mut R, writer: &mut W, peer: std::net::SocketAddr)
+where
+    R: AsyncReadExt + Unpin,
+    W: AsyncWriteExt + Unpin,
+{
+    // The answer ends here, which is what a client reading to the end waits
+    // for. A client already gone has nothing left to receive.
+    if writer.shutdown().await.is_err() {
+        return;
+    }
+    let mut sink = [0u8; 65536];
+    let mut read: u64 = 0;
+    while read <= MAX_PAYLOAD_BYTES {
+        match tokio::time::timeout(DRAIN_IDLE, reader.read(&mut sink)).await {
+            Ok(Ok(0)) | Ok(Err(_)) => return,
+            Ok(Ok(n)) => read += n as u64,
+            Err(_) => break,
+        }
+    }
+    log::debug!(target: "ppf::wire", "{peer}: closed with {read} byte(s) drained and more to come");
 }
 
 fn hex_string(buf: &[u8]) -> String {
@@ -158,7 +188,7 @@ where
     // connections piled up in FIN_WAIT_2 state until the server
     // stopped accepting new requests entirely.
     let mut len_buf = [0u8; 4];
-    if let Err(e) = reader.read_exact(&mut len_buf).await {
+    if let Err(e) = crate::protocol::read_full(reader, &mut len_buf).await {
         if e.kind() == std::io::ErrorKind::UnexpectedEof {
             log::debug!(target: "ppf::wire", "{peer}: empty TCMD (no length prefix)");
             return Ok(());
@@ -253,7 +283,17 @@ where
             && s.name != name
             && matches!(s.solver, Solver::Running | Solver::Saving);
         let superseded = engine.supersedes(&root);
-        let project = match reconcile_project_from_disk(&name, &root, &s.name, superseded) {
+        let leaves_build = matches!(
+            event,
+            Some(
+                Event::BuildRequested { .. }
+                    | Event::CancelBuildRequested
+                    | Event::DeleteRequested
+                    | Event::TerminateRequested
+                    | Event::KillOtherSolversRequested
+            )
+        );
+        let project = match reconcile_for_request(&name, &root, &s.name, superseded, leaves_build) {
             Ok(project) => project,
             Err(e) => {
                 let why = format!("The session of project {name} cannot be examined: {e}");
@@ -301,8 +341,16 @@ where
     // state as the request left it.
     let now = engine.state();
     let state = if now.name == name { now } else { answered };
-    let response = status_answer(&state, engine.config(), &root,
-                                 request == Some(KILL_OTHER_SOLVERS), &start_refused.unwrap_or_default());
+    // The answer samples the GPU and reads the project's files, either of which
+    // can take seconds: on a runtime worker that held every other connection
+    // and the monitor with it.
+    let config = engine.config().clone();
+    let killed = request == Some(KILL_OTHER_SOLVERS);
+    let refusal = start_refused.unwrap_or_default();
+    let response =
+        tokio::task::spawn_blocking(move || status_answer(&state, &config, &root, killed, &refusal))
+            .await
+            .map_err(std::io::Error::other)?;
     write_response(writer, &response).await
 }
 
@@ -445,6 +493,20 @@ pub(crate) fn reconcile_project_from_disk(
     selected_name: &str,
     superseded: bool,
 ) -> std::io::Result<Event> {
+    reconcile_for_request(name, root, selected_name, superseded, false)
+}
+
+/// [`reconcile_project_from_disk`] for a request that may not need the last
+/// build's record: `leaves_build` is set for one that replaces, removes or
+/// does not use it, which an unreadable record must not refuse, or nothing
+/// could replace the file.
+fn reconcile_for_request(
+    name: &str,
+    root: &str,
+    selected_name: &str,
+    superseded: bool,
+    leaves_build: bool,
+) -> std::io::Result<Event> {
     use std::path::PathBuf;
 
     let root_path = PathBuf::from(root);
@@ -557,7 +619,14 @@ pub(crate) fn reconcile_project_from_disk(
     // Read it back from scene_info.json's "Total Frames" so the
     // transition layer can rehydrate the field without forcing a
     // rebuild.
-    let total_frames = read_total_frames_from_scene_info(&root_path)?;
+    let total_frames = match read_total_frames_from_scene_info(&root_path) {
+        Ok(n) => n,
+        // A summary that does not parse refuses nothing: every answer names it
+        // in `scene_info_error`, and refusing here would also refuse the
+        // Build, Transfer and Delete that replace it.
+        Err(e) if e.kind() == std::io::ErrorKind::InvalidData => 0,
+        Err(e) => return Err(e),
+    };
     // What Allow Existing Intersections exempted in the project's last
     // successful build, so a reconnect keeps drawing it. Only when the
     // selection changes and the project is built, for the same reason the
@@ -566,8 +635,14 @@ pub(crate) fn reconcile_project_from_disk(
     let exemptions = if name == selected_name || !has_app {
         vec![]
     } else {
-        crate::executor::read_build_exemptions(root)
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?
+        match crate::executor::read_build_exemptions(root) {
+            Ok(records) => records,
+            Err(e) if leaves_build => {
+                log::warn!(target: "ppf::wire", "{e}; this request does not use it");
+                vec![]
+            }
+            Err(e) => return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, e)),
+        }
     };
 
     Ok(Event::ProjectSelected {
@@ -718,7 +793,7 @@ where
 
     match req_type {
         "upload_atomic" => upload::handle_upload_atomic(reader, writer, engine, executor, &req).await,
-        "upload_notify" => upload::handle_upload_notify(writer, engine, executor, &req).await,
+        "upload_notify_staged" => upload::handle_upload_notify(writer, engine, executor, &req).await,
         "data_send" => data::handle_data_send(reader, writer, engine, &req).await,
         "data_receive" => data::handle_data_receive(writer, engine, &req).await,
         "notebook_send" => notebook::handle_notebook_send(reader, writer, &req).await,
@@ -797,6 +872,30 @@ mod tests {
         for bad in [json!("lots"), json!(-1), json!(1.5), json!(null), json!([1])] {
             assert!(json_u64(&req(bad.clone()), "size").is_err(), "{bad}");
         }
+    }
+
+    // A summary that does not parse (half written, or damaged by hand) does
+    // not refuse the project's selection: Build, Transfer and Delete are what
+    // replace it.
+    #[test]
+    fn a_damaged_scene_info_does_not_refuse_the_project() {
+        let dir = tempfile::tempdir().unwrap();
+        ppf_cts_disk::write(dir.path().join(SCENE_INFO_JSON), "").unwrap();
+        let root = dir.path().to_str().unwrap();
+        assert!(reconcile_project_from_disk("p", root, "", false).is_ok());
+    }
+
+    // A damaged record of the last build's exemptions refuses a status or a
+    // Start, and not the Build or Delete that replaces it.
+    #[test]
+    fn a_damaged_exemptions_record_does_not_wedge_the_project() {
+        let dir = tempfile::tempdir().unwrap();
+        ppf_cts_disk::write(dir.path().join("app_state.pickle"), b"app").unwrap();
+        ppf_cts_disk::write(dir.path().join("build_exemptions.json"), "{not json").unwrap();
+        let root = dir.path().to_str().unwrap();
+        let err = super::reconcile_project_from_disk("p", root, "", false).unwrap_err();
+        assert!(err.to_string().contains("build_exemptions.json"), "{err}");
+        assert!(super::reconcile_for_request("p", root, "", false, true).is_ok());
     }
 
     // No scene_info.json (never built) and no field are the count 0; a file
@@ -1326,7 +1425,7 @@ mod tests {
         let out = ppf_cts_formats::files::session_output_dir(&root);
         let bin_dir = tempfile::tempdir().unwrap();
         let bin = bin_dir.path().join("ppf-contact-test");
-        ppf_cts_disk::write(&bin, "#!/bin/sh\nwhile :; do sleep 0.1; done\n").unwrap();
+        ppf_cts_disk::write(&bin, "#!/bin/sh\ni=0; while [ $i -lt 1200 ]; do sleep 0.1; i=$((i+1)); done\n").unwrap();
         ppf_cts_disk::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
         ppf_cts_disk::write(
             root.join("session").join(ppf_cts_formats::files::COMMAND_SH),

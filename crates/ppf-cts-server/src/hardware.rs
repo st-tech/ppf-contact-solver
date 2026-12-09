@@ -498,7 +498,9 @@ fn run_with_timeout(cmd: &mut Command, timeout: Duration) -> Option<String> {
             None => {
                 if start.elapsed() > timeout {
                     let _ = child.kill();
-                    let _ = child.wait();
+                    // Reaped aside: a probe stuck in the driver does not
+                    // end at a kill, and waiting here held its caller.
+                    std::thread::spawn(move || child.wait());
                     return None;
                 }
                 std::thread::sleep(Duration::from_millis(50));

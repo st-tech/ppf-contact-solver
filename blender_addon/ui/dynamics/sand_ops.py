@@ -109,10 +109,20 @@ def seed_inside_eroded(obj, radius, extra_spacing, rng_seed=0):
     # (far fewer than random dart-throwing needs for the same fill).
     g = r_min / CAND_PER_CELL
     axes = [np.arange(mn[i] + 0.5 * g, mx[i], g) for i in range(3)]
-    gx, gy, gz = np.meshgrid(*axes, indexing="ij")
-    cand = np.stack([gx.ravel(), gy.ravel(), gz.ravel()], 1).astype(np.float32)
-    if len(cand) > MAX_CANDIDATES:
-        cand = cand[rng.choice(len(cand), MAX_CANDIDATES, replace=False)]
+    # The cells are drawn by index and only those drawn are built: a radius
+    # small against the box asks for more cells than memory holds, and the cap
+    # has to apply before any of them exists.
+    shape = tuple(len(axis) for axis in axes)
+    total = shape[0] * shape[1] * shape[2]
+    picked = (
+        rng.choice(total, MAX_CANDIDATES, replace=False)
+        if total > MAX_CANDIDATES
+        else np.arange(total)
+    )
+    cells = np.unravel_index(picked, shape) if total else (picked,) * 3
+    cand = np.stack(
+        [axis[cell] for axis, cell in zip(axes, cells, strict=True)], 1
+    ).astype(np.float32)
     cand += (rng.random(cand.shape, np.float32) - 0.5) * g
 
     # Poisson-disk elimination: visit candidates in random order; keep one only
@@ -229,9 +239,12 @@ def build_and_commit_particle_mesh(obj, radius, extra_spacing=0.0, rng_seed=0):
     count is whatever fills the volume at that separation. Replaces ``obj.data``
     with a faceless mesh of N loose vertices, adds the "Particle Mesh"
     geometry-nodes modifier, and stamps the ``particle_mesh`` /
-    ``seed_count`` / ``grain_radius`` custom properties. Returns N.
+    ``seed_count`` / ``grain_radius`` custom properties. Returns N. When no
+    grain fits, returns 0 and writes nothing.
     """
     cloud, _stats = seed_inside_eroded(obj, radius, extra_spacing, rng_seed)
+    if not len(cloud):
+        return 0
     grain_radius = float(radius)
 
     nm = bpy.data.meshes.new(obj.name + "_particles")
@@ -278,6 +291,27 @@ def _is_convertible_solid_mesh(obj):
     )
 
 
+def particle_mesh_refusal(obj):
+    """Why the seeding cannot fill ``obj``, or None.
+
+    The button and the conversion tool both look at the mesh's faces, but the
+    seeding reads the EVALUATED mesh in world space, so a modifier that leaves
+    no face, a zero scale or an open Edit Mode passes that look and has
+    nothing to seed.
+    """
+    if obj.data.is_editmode:
+        return iface_("Leave Edit Mode before converting")
+    if obj.matrix_world.determinant() == 0.0:
+        return iface_("The object's scale is zero, so it encloses no volume")
+    bm = bmesh.new()
+    bm.from_object(obj, bpy.context.evaluated_depsgraph_get())
+    faces = len(bm.faces)
+    bm.free()
+    if not faces:
+        return iface_("The modifiers leave no face to fill")
+    return None
+
+
 @refuse_when_unavailable
 class OBJECT_OT_ConvertToParticleMesh(Operator):
     """Replace this solid mesh with a faceless cloud of loose vertices
@@ -316,6 +350,7 @@ class OBJECT_OT_ConvertToParticleMesh(Operator):
     rng: bpy.props.IntProperty(
         name="Random Seed",
         default=0,
+        min=0,
     )  # pyright: ignore
 
     @classmethod
@@ -343,6 +378,10 @@ class OBJECT_OT_ConvertToParticleMesh(Operator):
         obj = context.active_object
         if not _is_convertible_solid_mesh(obj):
             self.report({"ERROR"}, iface_("Active object must be a solid mesh with faces"))
+            return {"CANCELLED"}
+        refusal = particle_mesh_refusal(obj)
+        if refusal:
+            self.report({"ERROR"}, refusal)
             return {"CANCELLED"}
 
         n = build_and_commit_particle_mesh(

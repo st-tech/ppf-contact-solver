@@ -61,6 +61,10 @@ class ConnectionFailed(Event):
 class DisconnectRequested(Event):
     """User explicitly requested disconnection."""
 
+    # A start request (Run, Resume) was still queued and is withdrawn: it
+    # never left, so the server cannot have started the run.
+    unsent: bool = False
+
 
 @dataclass(frozen=True)
 class ConnectionLost(Event):
@@ -75,6 +79,8 @@ class ConnectionLost(Event):
     """
 
     cause: str = ""
+    # As DisconnectRequested.unsent.
+    unsent: bool = False
 
 
 # ---------------------------------------------------------------------------
@@ -146,6 +152,9 @@ class ServerLost(Event):
     answers_start: bool = False
     # The same for a build request.
     answers_build: bool = False
+    # No connection could be opened for the request, so the server never had
+    # it: a start lost this way started no run.
+    unsent: bool = False
 
 
 # ---------------------------------------------------------------------------
@@ -428,6 +437,14 @@ class ProgressUpdated(Event):
     """Progress callback from a background I/O operation."""
     progress: float = 0.0
     traffic: str = ""
+
+
+@dataclass(frozen=True)
+class LocalError(Event):
+    """An error of something this add-on did by itself, or the clearing of
+    one. It ends nothing in flight: a mesh repair or a refused click says
+    nothing about a transfer, a fetch or a launch under way."""
+    error: str = ""
 
 
 @dataclass(frozen=True)

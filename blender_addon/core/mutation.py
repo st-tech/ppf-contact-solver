@@ -74,6 +74,8 @@ def add_merge_pair(object_a: str, object_b: str) -> dict[str, Any]:
     * both names non-empty
     * both refer to existing objects
     * not a self-merge
+    * not two group types no snap can stitch (an object in no group yet is
+      taken, and Transfer checks the pair once it is)
     """
     if not object_a or not object_b:
         raise MutationError("object_a and object_b are both required")
@@ -83,13 +85,36 @@ def add_merge_pair(object_a: str, object_b: str) -> dict[str, Any]:
     with _mutation_lock:
         _, uuid_a = _resolve_writable(object_a)
         _, uuid_b = _resolve_writable(object_b)
-        _raw_add_merge_pair(object_a, uuid_a, object_b, uuid_b)
+        _refuse_unstitchable(uuid_a, uuid_b)
+        added = _raw_add_merge_pair(object_a, uuid_a, object_b, uuid_b)
         return {
+            "added": added,
             "object_a": object_a,
             "object_b": object_b,
             "object_a_uuid": uuid_a,
             "object_b_uuid": uuid_b,
         }
+
+
+def _refuse_unstitchable(uuid_a: str, uuid_b: str) -> None:
+    """Refuse a pair whose two group types the Snap button refuses."""
+    import bpy  # pyright: ignore
+
+    from ..models.groups import (
+        iterate_active_object_groups,
+        unstitchable_pair_refusal,
+    )
+
+    types = {
+        assigned.uuid: group.object_type
+        for group in iterate_active_object_groups(bpy.context.scene)
+        for assigned in group.assigned_objects
+    }
+    if uuid_a not in types or uuid_b not in types:
+        return
+    refusal = unstitchable_pair_refusal(types[uuid_a], types[uuid_b])
+    if refusal is not None:
+        raise MutationError(f"{refusal}, so the pair was not added")
 
 
 def remove_merge_pair(object_a: str, object_b: str) -> dict[str, Any]:
@@ -153,11 +178,25 @@ def snap_to_vertices(object_a: str, object_b: str) -> dict[str, Any]:
 # -- invisible colliders -------------------------------------------------
 
 
+def wall_normal_refusal(normal) -> str | None:
+    """Why *normal* cannot orient a wall, or None.
+
+    The solver normalizes a wall's normal and refuses a zero one when the run
+    starts, long after the call that stored it.
+    """
+    if all(float(c) == 0.0 for c in normal):
+        return "normal must not be the zero vector: it names no side of the wall"
+    return None
+
+
 def add_invisible_wall(position, normal) -> dict[str, Any]:
     """Add an infinite-plane invisible collider."""
     from .utils import check_vec3
     pos = check_vec3("position", position, MutationError)
     nrm = check_vec3("normal", normal, MutationError)
+    refusal = wall_normal_refusal(nrm)
+    if refusal is not None:
+        raise MutationError(refusal)
     with _mutation_lock:
         _raw_add_wall(pos, nrm)
         return {"type": "WALL", "position": pos, "normal": nrm}
@@ -239,9 +278,13 @@ def create_pin(group_uuid: str, object_name: str, vertex_group_name: str) -> dic
         raise MutationError("object_name and vertex_group_name are both required")
 
     with _mutation_lock:
-        from ..models.groups import get_group_by_uuid
-        if get_group_by_uuid(bpy.context.scene, group_uuid) is None:
+        from ..models.groups import get_group_by_uuid, new_pin_refusal
+        group = get_group_by_uuid(bpy.context.scene, group_uuid)
+        if group is None:
             raise MutationError(f"group '{group_uuid}' not found")
+        refusal = new_pin_refusal(group, bpy.data.objects.get(object_name))
+        if refusal is not None:
+            raise MutationError(refusal)
         obj, obj_uuid = _resolve_writable(object_name)
         if obj.type == "MESH":
             if vertex_group_name not in [vg.name for vg in obj.vertex_groups]:
@@ -279,19 +322,20 @@ def create_pin(group_uuid: str, object_name: str, vertex_group_name: str) -> dic
         }
 
 
-def _raw_add_merge_pair(object_a: str, uuid_a: str, object_b: str, uuid_b: str) -> None:
+def _raw_add_merge_pair(object_a: str, uuid_a: str, object_b: str, uuid_b: str) -> bool:
     import bpy  # pyright: ignore
     from ..models.groups import get_addon_data
     from ..models.collection_utils import find_merge_pair_index
     state = get_addon_data(bpy.context.scene).state
     if find_merge_pair_index(state.merge_pairs, uuid_a, uuid_b) >= 0:
-        return
+        return False
     item = state.merge_pairs.add()
     item.object_a = object_a
     item.object_b = object_b
     item.object_a_uuid = uuid_a
     item.object_b_uuid = uuid_b
     state.merge_pairs_index = len(state.merge_pairs) - 1
+    return True
     from ..ui.dynamics.overlay import apply_object_overlays
     apply_object_overlays()
 
@@ -332,10 +376,22 @@ def _raw_get_merge_pairs() -> list[tuple[str, str]]:
 def _raw_snap(object_a: str, uuid_a: str, object_b: str, uuid_b: str) -> None:
     import bpy  # pyright: ignore
     from ..models.groups import get_addon_data
+    from ..ui.state import get_snap_objects
+    from .selected_row import selected_row
+
     state = get_addon_data(bpy.context.scene).state
-    state.snap_object_a = uuid_a
-    state.snap_object_b = uuid_b
-    bpy.ops.object.snap_to_vertices()
+    listed = {item[0] for item in get_snap_objects(None, bpy.context)}
+    for name, uid in ((object_a, uuid_a), (object_b, uuid_b)):
+        if uid not in listed:
+            raise MutationError(
+                f"object '{name}' cannot be snapped: the Snap pulldowns list "
+                "meshes, and the curves of a ROD group"
+            )
+    # A snap the operator refuses leaves the two pulldowns as they were.
+    with selected_row(state, "snap_object_a", uuid_a), selected_row(
+        state, "snap_object_b", uuid_b
+    ):
+        bpy.ops.object.snap_to_vertices()
 
 
 def _raw_add_wall(position, normal) -> None:

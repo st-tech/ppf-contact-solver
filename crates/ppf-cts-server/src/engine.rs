@@ -49,7 +49,7 @@ struct EngineInner {
     /// arrives in the gap between `BuildRequested` dispatch and the
     /// executor's call to `install_cancel_handle`, so the next build
     /// observes the cancel instead of silently ignoring it.
-    cancel: Mutex<CancelState>,
+    cancel: Arc<Mutex<CancelState>>,
     /// Weak handle to the active executor, set once at startup by
     /// `attach_executor`. Re-entrant effect handlers (build pipeline,
     /// solver launch, save/quit) upgrade this to dispatch follow-up
@@ -102,6 +102,11 @@ struct Held {
     /// What the latest launches came to, by their number, oldest first: at
     /// most [`OUTCOMES_KEPT`].
     outcomes: std::collections::VecDeque<(u64, LaunchOutcome)>,
+    /// The build's cancel slot, shared with [`EngineInner::cancel`], so that
+    /// a build request resets it as it is applied.
+    cancel: Arc<Mutex<CancelState>>,
+    /// The project folders a delete is still removing, once per delete.
+    deleting: Vec<String>,
 }
 
 /// How many launch outcomes are kept for the answers waiting on them.
@@ -175,6 +180,22 @@ impl Held {
         let (new_state, effects) = transition(self.state.clone(), event);
         self.replace(new_state);
         for fx in &effects {
+            if let Effect::DoSpawnBuild { .. } = fx {
+                // The build before has given its verdict. A Cancel of it
+                // still on its way must neither trip its handle in place of
+                // this one's nor stay latched for this one.
+                let mut cancel = self.cancel.lock();
+                cancel.handle = None;
+                cancel.pending = false;
+            }
+            if let Effect::DoDeleteProjectData { root } = fx {
+                // The removal runs after this lock is released and takes a
+                // while: an upload of the project meanwhile was answered OK
+                // and then partly removed.
+                if !root.is_empty() {
+                    self.deleting.push(root.clone());
+                }
+            }
             if let Effect::DoLaunchSolver { resume_from } = fx {
                 // A launch still untaken is replaced, and starts nothing.
                 if let Some(replaced) = self.launch.take() {
@@ -221,6 +242,8 @@ pub enum LandRefused {
     Busy(String),
     /// A build is running.
     Building,
+    /// The project's folder is still being deleted.
+    Deleting,
     /// The upload's files could not be put in place.
     Commit(std::io::Error),
 }
@@ -263,6 +286,7 @@ struct CancelState {
 
 impl ServerEngine {
     pub fn new(config: EngineConfig) -> Self {
+        let cancel = Arc::new(Mutex::new(CancelState::default()));
         Self {
             inner: Arc::new(EngineInner {
                 state: RwLock::new(Held {
@@ -273,9 +297,11 @@ impl ServerEngine {
                     launches: 0,
                     superseding: None,
                     outcomes: std::collections::VecDeque::new(),
+                    cancel: cancel.clone(),
+                    deleting: Vec::new(),
                 }),
                 config,
-                cancel: Mutex::new(CancelState::default()),
+                cancel,
                 executor: OnceLock::new(),
                 activity: Mutex::new(ActivityClock { last: Instant::now(), open: 0 }),
                 launch_told: tokio::sync::Notify::new(),
@@ -426,6 +452,9 @@ impl ServerEngine {
         if guard.state.build == Build::Building {
             return Err(LandRefused::Building);
         }
+        if guard.deleting.iter().any(|r| r == root) {
+            return Err(LandRefused::Deleting);
+        }
         commit().map_err(LandRefused::Commit)?;
         let new = ppf_cts_core::transitions::upload_context(guard.state.clone(), name, root);
         guard.replace(new);
@@ -445,6 +474,8 @@ impl ServerEngine {
             version: held.version,
             launch: held.launch.clone(),
             launches: held.launches,
+            cancel: engine.inner.cancel.clone(),
+            deleting: held.deleting.clone(),
             superseding: held.superseding.clone(),
             outcomes: held.outcomes.clone(),
         };
@@ -572,6 +603,14 @@ impl ServerEngine {
         guard.owner = guard.issued;
         guard.handle = Some(h.clone());
         (h, guard.owner)
+    }
+
+    /// The removal a delete of `root` asked for has ended, whatever it left.
+    pub(crate) fn delete_done(&self, root: &str) {
+        let mut held = self.inner.state.write();
+        if let Some(at) = held.deleting.iter().position(|r| r == root) {
+            held.deleting.remove(at);
+        }
     }
 
     /// Trip the active cancel token if there is one. If no build is
@@ -810,5 +849,41 @@ mod tests {
         };
         assert!(engine.select_and_request(version, false, stale, "p", None).is_none());
         assert_eq!(engine.state().upload_id, "new");
+    }
+}
+
+#[cfg(test)]
+mod delete_and_cancel_tests {
+    use super::*;
+
+    fn uploaded(root: &str) -> ServerEngine {
+        let engine = ServerEngine::new(Default::default());
+        engine.land_upload("p", root, Event::upload_landed("uid"), || Ok(())).unwrap();
+        engine
+    }
+
+    /// An upload of a project still being deleted is refused, and lands once
+    /// the removal has ended.
+    #[test]
+    fn an_upload_waits_for_the_delete_to_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("p").to_str().unwrap().to_string();
+        let engine = uploaded(&root);
+        engine.dispatch(Event::DeleteRequested);
+        let land = || engine.land_upload("p", &root, Event::upload_landed("new"), || Ok(()));
+        assert!(matches!(land(), Err(LandRefused::Deleting)));
+        engine.delete_done(&root);
+        assert!(land().is_ok());
+    }
+
+    /// A Cancel carried out after its build had ended does not cancel the
+    /// next one.
+    #[test]
+    fn a_late_cancel_does_not_reach_the_next_build() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = uploaded(dir.path().to_str().unwrap());
+        engine.cancel_active_build();
+        engine.dispatch(Event::BuildRequested { preserve_output: false });
+        assert!(!engine.install_cancel_handle().is_cancelled());
     }
 }

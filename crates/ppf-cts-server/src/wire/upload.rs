@@ -183,10 +183,10 @@ where
     land(writer, engine, executor, name, &project_root, landed, staged).await
 }
 
-/// Handle the `upload_notify` JSON request: the co-located addon
-/// (`local` / `win_native`) has already written `data.pickle` /
-/// `param.pickle` to the canonical project root on disk, so there is
-/// no payload to stream. This handler does what the tail of
+/// Handle the `upload_notify_staged` JSON request: the co-located addon
+/// (`local` / `win_native`) has already written the pickles to the canonical
+/// project root, each as `<name>.staged.<upload_id>`, so there is no payload
+/// to stream. This handler does what the tail of
 /// `handle_upload_atomic` does: stamp the addon-supplied `upload_id`
 /// and hash files, then dispatch the same `UploadLanded` event so the
 /// engine advances to `Data::Uploaded` and invalidates any stale
@@ -228,7 +228,7 @@ where
     }
     if upload_id.is_empty() {
         let resp =
-            ServerError::BadRequest("upload_notify requires a non-empty upload_id".into())
+            ServerError::BadRequest("upload_notify_staged requires a non-empty upload_id".into())
                 .into_response();
         return write_response(writer, &resp).await;
     }
@@ -246,17 +246,50 @@ where
         return write_response(writer, &resp).await;
     }
 
-    // The addon wrote to the canonical root; resolve the same path the
-    // streamed handler uses and confirm the pickles actually landed
-    // before we advance engine state.
+    // The addon staged the pickles beside their places, under the upload's id;
+    // they are moved in as the upload lands, so a refused one changes nothing.
+    // The id names files here, so it is held to letters and digits.
+    if !upload_id.chars().all(|c| c.is_ascii_alphanumeric()) {
+        let resp = ServerError::BadRequest(format!("invalid upload_id '{upload_id}'"))
+            .into_response();
+        return write_response(writer, &resp).await;
+    }
     let data_final = project_root.join(DATA_PICKLE);
     let param_final = project_root.join(PARAM_PICKLE);
-    let has_data = data_final.disk_exists();
-    let has_param = param_final.disk_exists();
+    let mut staged = upload::Staged::default();
+    for (key, final_path) in [("has_data", &data_final), ("has_param", &param_final)] {
+        let sent = match req.get(key).and_then(Value::as_bool) {
+            Some(sent) => sent,
+            None => {
+                let resp = ServerError::BadRequest(format!("upload_notify_staged: missing {key}"))
+                    .into_response();
+                return write_response(writer, &resp).await;
+            }
+        };
+        if !sent {
+            continue;
+        }
+        let mut name = final_path.as_os_str().to_owned();
+        name.push(format!(".staged.{upload_id}"));
+        let tmp = std::path::PathBuf::from(name);
+        if !tmp.disk_exists() {
+            let resp = ServerError::BadRequest(format!(
+                "upload_notify_staged: {} is not there",
+                tmp.display()
+            ))
+            .into_response();
+            return write_response(writer, &resp).await;
+        }
+        staged.payload(tmp, final_path.clone());
+    }
+    let sent_data = req.get("has_data").and_then(Value::as_bool) == Some(true);
+    let sent_param = req.get("has_param").and_then(Value::as_bool) == Some(true);
+    let has_data = sent_data || data_final.disk_exists();
+    let has_param = sent_param || param_final.disk_exists();
 
     if !has_data && !has_param {
         let resp = ServerError::BadRequest(format!(
-            "upload_notify: neither {DATA_PICKLE} nor {PARAM_PICKLE} found under {}",
+            "upload_notify_staged: neither {DATA_PICKLE} nor {PARAM_PICKLE} found under {}",
             project_root.display()
         ))
         .into_response();
@@ -266,7 +299,6 @@ where
     // Stamp the addon-supplied id + hashes next to the pickles so a
     // later disk reconcile (server restart, status round-trip) reads
     // back the same identity the streamed path would have written.
-    let mut staged = upload::Staged::default();
     if let Err(e) = staged.upload_id(&project_root, &upload_id) {
         let resp = ServerError::Internal(format!("write_upload_id: {e}")).into_response();
         return write_response(writer, &resp).await;
@@ -310,6 +342,13 @@ where
         }
         Err(LandRefused::Busy(busy)) => return write_response(writer, &busy_response(name, &busy)).await,
         Err(LandRefused::Building) => return write_response(writer, &building_response()).await,
+        Err(LandRefused::Deleting) => {
+            let resp = ServerError::BadRequest(format!(
+                "The project {name} is still being deleted; send it again."
+            ))
+            .into_response();
+            return write_response(writer, &resp).await;
+        }
         Err(LandRefused::Commit(e)) => {
             let resp = ServerError::Internal(format!("upload commit: {e}")).into_response();
             return write_response(writer, &resp).await;

@@ -4,7 +4,10 @@
 # License: GPL-3.0-or-later
 import copy
 import json
+import ntpath
 import webbrowser
+
+from urllib.parse import quote
 
 import bpy  # pyright: ignore
 
@@ -12,7 +15,8 @@ from bpy.types import Operator  # pyright: ignore
 from bpy.app.translations import pgettext_iface as iface_
 
 from ..core.client import communicator as com
-from ..core.protocol import HEADER_JSON_DATA
+from ..core import backends
+from ..core.protocol import HEADER_JSON_DATA, is_ok_reply, read_reply_line
 from ..core.utils import redraw_all_areas
 from ..models.groups import get_addon_data
 from ..core.availability import refuse_when_unavailable
@@ -23,7 +27,8 @@ def _notebook_request(connection, header_dict, payload=b""):
 
     Opens a channel, sends HEADER_JSON_DATA, the JSON header line, and the
     optional payload, then reads until newline and parses the OK/error
-    response. Returns (ok, rejected, err): on a server rejection `rejected`
+    response. Every send and receive is bounded, since this runs on Blender's
+    main thread. Returns (ok, rejected, err): on a server rejection `rejected`
     is True and `err` is the parsed error string; on a transport failure
     `rejected` is False and `err` is str(e). All side-effects (state writes,
     INFO reports, the error verb) stay at the call site.
@@ -31,18 +36,14 @@ def _notebook_request(connection, header_dict, payload=b""):
     channel = None
     try:
         channel = connection.instance.open_channel()
+        channel.settimeout(backends._TRANSFER_CHANNEL_TIMEOUT_S)
         channel.sendall(HEADER_JSON_DATA)
         header = json.dumps(header_dict).encode() + b"\n"
         channel.sendall(header)
         if payload:
             channel.sendall(payload)
-        response = b""
-        while b"\n" not in response:
-            chunk = channel.recv(1024)
-            if not chunk:
-                break
-            response += chunk
-        if b"OK" not in response:
+        response = read_reply_line(channel)
+        if not is_ok_reply(response):
             try:
                 err = json.loads(response.decode().strip()).get("error", response.decode().strip())
             except Exception:
@@ -159,7 +160,7 @@ def notebook_url(context) -> str:
     path = state.jupyter_last_export.strip()
     if not path:
         return ""
-    return f"http://localhost:{state.jupyter_port}/lab/tree/{path}"
+    return f"http://localhost:{state.jupyter_port}/lab/tree/{quote(path)}"
 
 
 def export_notebook(context, filepath: str) -> str:
@@ -173,6 +174,16 @@ def export_notebook(context, filepath: str) -> str:
         raise NotebookError(iface_("Filepath is empty"))
     if not filepath.endswith(".ipynb"):
         raise NotebookError(iface_("Filename must end with .ipynb"))
+    # The server writes every path under its examples folder, dropping a
+    # leading slash, so an absolute one would land somewhere else than named.
+    if filepath.startswith(("/", "\\")) or ntpath.splitdrive(filepath)[0]:
+        raise NotebookError(
+            iface_("The notebook path must be relative to the JupyterLab root")
+        )
+    # Delete names the notebook by its file name without the suffix, which the
+    # server requires, so a bare ".ipynb" could be written and never deleted.
+    if ntpath.basename(filepath) == ".ipynb":
+        raise NotebookError(iface_("The notebook has no file name before .ipynb"))
 
     state = get_addon_data(context.scene).state
     # `{project_name}` in the template feeds `BlenderApp.open(...)`,

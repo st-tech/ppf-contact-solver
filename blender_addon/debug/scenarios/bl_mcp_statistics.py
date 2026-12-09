@@ -44,6 +44,9 @@
 #   H. ``unknown_target_is_refused`` -- an unknown object name, an unknown
 #      channel id, and a channel the object does not measure are each refused
 #      with a message naming what was asked for.
+#   I. ``failed_export_keeps_the_file`` -- export_statistics_csv writes the
+#      recorded frames, and an export that cannot read them leaves the file
+#      that was there as it was.
 
 from __future__ import annotations
 
@@ -66,6 +69,7 @@ PLATFORMS = ("linux", "win32")
 
 
 _DRIVER_BODY = r"""
+import os
 import shutil
 import tempfile
 
@@ -478,6 +482,27 @@ try:
             "unknown_channel": [unknown_channel_error, unknown_channel_message],
             "unmeasured_channel": [unmeasured_error, unmeasured_message],
         },
+    )
+
+    # ----- I. an export that cannot read the cache ----------------
+    destination = os.path.join(cache_dir, "speed.csv")
+    arguments = {"object_name": probe.name, "value": "SPEED",
+                 "filepath": destination}
+    good, good_error, _message = call("export_statistics_csv", arguments, 24)
+    with open(destination, "rb") as handle:
+        before = handle.read()
+    stats.cache_files.release_all()
+    with open(os.path.join(cache_dir, object_uuid + ".stats"), "ab") as handle:
+        handle.write(b"x")
+    bad, bad_error, bad_message = call("export_statistics_csv", arguments, 25)
+    with open(destination, "rb") as handle:
+        after = handle.read()
+    mcp_check(
+        result, "I_failed_export_keeps_the_file",
+        not good_error and before.count(b"\n") == 4
+        and bad_error and "size is invalid" in bad_message and after == before,
+        {"good": good, "bad": [bad_error, bad_message],
+         "before": before.decode(), "after": after.decode()},
     )
 
     mcp_mod.stop_mcp_server()

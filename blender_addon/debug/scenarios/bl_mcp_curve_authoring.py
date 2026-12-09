@@ -32,6 +32,13 @@
 #   H. ``remote_checkpoint_list_is_separate`` -- list_checkpoint_frames asks a
 #      different question (what a run has saved) and answers empty here,
 #      rather than reporting the frames the scene merely requested.
+#   I. ``empty_names_are_refused`` -- create_curve and set_curve_material
+#      refuse an empty name, which Blender would replace with its own, and
+#      nothing is made.
+#   J. ``a_purged_pending_curve_says_so`` -- a builder whose curve was purged
+#      before finalize_curve is refused by name, and create_curve starts over.
+#   K. ``clear_solver_empties_every_scene_list`` -- the Save Checkpoints
+#      frames leave with clear_solver, as every list of the scene state does.
 
 from __future__ import annotations
 
@@ -179,6 +186,52 @@ try:
 
     call("clear_save_checkpoint_frames")
     call("clear_solver")
+    # ----- I --------------------------------------------------------
+    before = (len(bpy.data.curves), len(bpy.data.materials))
+    unnamed = call("create_curve", {"name": ""})
+    still = (len(bpy.data.curves), len(bpy.data.materials))
+    call("create_curve", {"name": "Second"})
+    call("add_curve_spline", {"name": "Second", "points": [[0, 0, 0], [1, 0, 0]]})
+    blank = call("set_curve_material",
+                 {"name": "Second", "spline_index": 0, "material_name": "",
+                  "create_if_missing": True})
+    mcp_check(result, "I_empty_names_are_refused",
+              unnamed.get("status") == "error" and before == still
+              and blank.get("status") == "error"
+              and len(bpy.data.materials) == before[1],
+              {"unnamed": unnamed, "blank": blank})
+
+    # ----- J --------------------------------------------------------
+    bpy.data.orphans_purge()
+    gone = call("finalize_curve", {"name": "Second"})
+    again = call("create_curve", {"name": "Second"})
+    call("add_curve_spline", {"name": "Second", "points": [[0, 0, 0], [1, 0, 0]]})
+    made = call("finalize_curve", {"name": "Second"})
+    mcp_check(result, "J_a_purged_pending_curve_says_so",
+              gone.get("status") == "error"
+              and "create_curve" in gone.get("message", "")
+              and again.get("status") == "success"
+              and made.get("object_name") == "Second",
+              {"gone": gone, "made": made})
+
+    # ----- K --------------------------------------------------------
+    call("set_save_checkpoint_frames", {"frames": [5, 9]})
+    call("clear_solver")
+    state = __import__(
+        pkg + ".models.groups", fromlist=["get_addon_data"]
+    ).get_addon_data(bpy.context.scene).state
+    # checkpoint_frames is the Resume dialog's list of what the server saved,
+    # filled each time the dialog opens.
+    kept = sorted(
+        prop.identifier for prop in state.bl_rna.properties
+        if prop.type == "COLLECTION" and prop.identifier != "checkpoint_frames"
+        and len(getattr(state, prop.identifier))
+    )
+    listed = call("list_save_checkpoint_frames")
+    mcp_check(result, "K_clear_solver_empties_every_scene_list",
+              kept == [] and listed.get("frames") == [],
+              {"kept": kept, "listed": listed})
+
     mcp_mod.stop_mcp_server()
 
 except Exception as exc:

@@ -63,6 +63,11 @@
 #      by name rather than answering that it needs a connection (L reads
 #      that refusal), and a well-formed call to it still answers "Not
 #      connected".
+#   N. ``docstrings_reach_the_client`` -- every line a handler's docstring
+#      holds outside its Args section is in the description served, wherever
+#      the line stands.
+#   O. ``a_union_takes_what_its_schema_does`` -- an argument typed integer or
+#      string takes a whole float as the integer, and refuses a fraction.
 
 from __future__ import annotations
 
@@ -409,6 +414,46 @@ try:
         and all("Not connected" in answers[n]["well_formed"] for n in well_formed),
         {"answers": answers},
     )
+
+    # ----- N. nothing a docstring says is dropped ------------------
+    import inspect
+    dropped = {}
+    descriptions = {name: tool.get("description") or "" for name, tool in zip(names, entries)}
+    for name, info in registry.items():
+        func = getattr(info["func"], "_original_func", info["func"])
+        inside, indent = False, 0
+        for line in inspect.getdoc(func).split("\n"):
+            text, depth = line.strip(), len(line) - len(line.lstrip())
+            if inside and (not text or depth > indent):
+                continue
+            inside = text == "Args:"
+            indent = depth
+            if not inside and text and text not in descriptions.get(name, ""):
+                dropped.setdefault(name, text[:80])
+    mcp_check(result, "N_docstrings_reach_the_client",
+              listed and not dropped
+              and "SAND: sand_particle_mass" in descriptions.get(
+                  "set_group_material_properties", ""),
+              {"dropped": offenders(sorted(dropped.items()))})
+
+    # ----- O. a union takes what its schema does -------------------
+    func = registry["add_velocity_keyframe"]["func"]
+    func = getattr(func, "_original_func", func)
+    given = {"group_uuid": "g", "object_name": "o", "frame": 2,
+             "direction": [1, 0, 0], "speed": 1.0}
+    union = {}
+    for label, value in (("whole", 1.0), ("integer", 2), ("text", "X"),
+                         ("fraction", 1.5), ("boolean", True)):
+        try:
+            union[label] = decorators.validate_and_convert_args(
+                func, dict(given, angular_axis=value))["angular_axis"]
+        except decorators.ValidationError:
+            union[label] = "refused"
+    mcp_check(result, "O_a_union_takes_what_its_schema_does",
+              union == {"whole": 1, "integer": 2, "text": "X",
+                        "fraction": "refused", "boolean": "refused"}
+              and type(union["whole"]) is int,
+              union)
 
     mcp_mod.stop_mcp_server()
 

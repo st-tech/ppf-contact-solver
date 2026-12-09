@@ -59,14 +59,25 @@ class _DynParamBuilder:
         self._param_type = param_type
         self._frame = 1
         self._cleared = False
-        # Find or create the DynParamItem
-        if self._find_item() is None:
+        # Find or create the DynParamItem. None is created for a setting the
+        # solve would not read the list for; adding a keyframe says why, and
+        # clear() still removes an entry that stands.
+        if self._find_item() is None and self._unused_reason() is None:
             state = get_addon_data(bpy.context.scene).state
             item = state.dyn_params.add()
             item.param_type = param_type
             kf = item.keyframes.add()
             kf.frame = 1
             state.dyn_params_index = len(state.dyn_params) - 1
+
+    def _unused_reason(self) -> str | None:
+        """Why the solve would not read this entry: the setting is keyframed
+        on the timeline, or gravity is taken from the scene."""
+        from ...core.encoder.scene_anim import unused_list_entry_reason
+
+        scene = bpy.context.scene
+        return unused_list_entry_reason(
+            scene, get_addon_data(scene).state, self._param_type)
 
     def _find_item(self):
         """This parameter's DynParamItem, looked up on every use.
@@ -127,7 +138,12 @@ class _DynParamBuilder:
                 For ``"wind"``, an ``(x, y, z)`` direction tuple.
                 For scalar keys (``"air_density"``, ``"air_friction"``,
                 ``"vertex_air_damp"``), a ``float``.
-            strength: Wind strength (only for ``"wind"``).
+            strength: Wind strength (only for ``"wind"``); left out, the
+                keyframe takes the scene's current wind strength, as Add
+                Keyframe does.
+
+        Raises:
+            ValueError: If *strength* is given for another key.
 
         Returns:
             ``self`` for chaining.
@@ -168,10 +184,17 @@ class _DynParamBuilder:
         return self
 
     def _add_keyframe(self, use_hold=False, value=None, strength=None):
+        reason = self._unused_reason()
+        if reason is not None:
+            raise ValueError(reason)
         item = None if self._cleared else self._find_item()
         if item is None:
             raise ValueError("Dynamic parameter has been cleared")
         validate_no_duplicate_frame(item.keyframes, self._frame)
+        if strength is not None and self._param_type != "WIND":
+            raise ValueError(f"A {self._param_type} keyframe takes no strength")
+        if self._param_type == "WIND" and not use_hold and strength is None:
+            strength = get_addon_data(bpy.context.scene).state.wind_strength
         kf = item.keyframes.add()
         kf.frame = self._frame
         kf.use_hold = use_hold
@@ -252,7 +275,10 @@ class _SceneProxy:
             A chainable :class:`DynParam` builder.
 
         Raises:
-            ValueError: If *key* is not one of the valid dynamic keys.
+            ValueError: If *key* is not one of the valid dynamic keys. Adding
+                a keyframe raises it too when the solve would not read the
+                schedule: the setting is keyframed on the timeline, or
+                gravity is taken from the scene.
 
         Example::
 

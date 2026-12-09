@@ -909,7 +909,7 @@ pub(crate) fn outside_test_solver(output: &std::path::Path) -> Option<(tempfile:
     let bin = dir.path().join("ppf-contact-test");
     let written = Command::new("sh")
         .arg("-c")
-        .arg(format!("printf '#!/bin/sh\\nwhile :; do sleep 1; done\\n' > '{}'", bin.display()))
+        .arg(format!("printf '#!/bin/sh\\ni=0; while [ $i -lt 120 ]; do sleep 1; i=$((i+1)); done\\n' > '{}'", bin.display()))
         .status();
     if !written.is_ok_and(|s| s.success()) {
         return None;

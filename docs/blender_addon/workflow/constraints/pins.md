@@ -336,6 +336,11 @@ captured pin refuses every operation you try to add, **Make Keyframe**
 refuses a pin that already carries operations, and **Capture Deformation**
 refuses a pin that carries a **Torque**. Each refusal is reported in the
 status bar, and nothing is added.
+
+For the same reason, **Paste Pin Operations** and a pin profile do not
+replace the operations of a keyframed or captured pin, nor give another pin
+the operations of one. The captured row is removed only by **Clear
+Deformation Cache**.
 :::
 
 ### Editing an Operation
@@ -604,9 +609,11 @@ press **Clear Deformation Cache** first.
 :class: toggle
 
 A capture is stored as one cache file per pin, in the scene's data folder.
-Opening a file on a host where that cache file is missing clears the pin's
-captured marker, so the pin does not feed stale data into the next
-**Transfer**.
+**Save As** and **Save Copy** copy the captured deformations, those of
+**Static** colliders too, to the data folder of the file they write. When a
+pin's cache file is missing, as after copying a `.blend` outside Blender
+without its data folder, **Transfer** refuses the pin until it is captured
+again or its cache is cleared.
 
 When the cloth has a deformer on it, the add-on places its
 **ContactSolverCache** modifier after the deformer in the modifier stack, so the deformer's
@@ -829,6 +836,12 @@ layout in
   Keyframe**, **Track Rest-Pose Deformation**, the two clipboard icons, and the
   **Profile** row are not drawn.
 
+The MCP tools and the Python API refuse the same things for a pin of a **PDRD**
+group: pull force, **Scale** and **Torque** steps, an **Absolute** or **Max
+Towards** spin center, captured and keyframed motion, and, over MCP, the
+operation clipboard and the pin profile. **Re-capture All Deformations** skips
+these pins.
+
 ## Rest Shape and Pinning Every Vertex
 
 By default an object's rest shape is the shape you modeled. When every pin on
@@ -962,7 +975,11 @@ list.
 
 - **Pins list.** The vertex group of a mesh pin has to exist already.
   `list_vertex_groups(object_name)` lists the vertex groups of a mesh with
-  their vertex counts, and refuses an object that is in Edit Mode.
+  their vertex counts, or the point attributes of a Hair Curves object and
+  `Roots`, each marked `weighted` or not. It refuses an object that is in Edit
+  Mode. `get_object_vertices(object_name, selected=true)` reads the Edit Mode
+  selection that **Create** pins, with the weights of a painted hair
+  selection.
   `create_vertex_group(object_name, name, indices, weight)` builds one from
   vertex indices and refuses a name the object already has.
   `add_pin_vertex_group` and `remove_pin_vertex_group` add a pin to the list
@@ -978,7 +995,10 @@ list.
 - **Pin settings.** `set_pin_settings` takes `use_pin_duration`,
   `pin_duration`, `use_pull`, `pull_strength`, `fix_weight_threshold`,
   `allow_intersection` and `track_rest_pose_deformation`, and an omitted
-  argument stays as it is. `fix_weight_threshold` needs a **Solid** group.
+  argument stays as it is. A field the panel greys out is refused:
+  `pin_duration` needs `use_pin_duration` on, `pull_strength` needs `use_pull`
+  on, and `fix_weight_threshold` needs `use_pull` off. One call may set a
+  switch and its field together. `fix_weight_threshold` needs a **Solid** group.
   `track_rest_pose_deformation` needs a **Solid** group, a pin that covers
   every vertex of its mesh, and a captured deformation. A call that breaks one
   of these rules is refused and names what is missing.

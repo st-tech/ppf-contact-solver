@@ -11,6 +11,8 @@
 #     (`vertex(False)`), so a `.at()` offset does not move the rest shape;
 #   * two objects with their own keyframes are sampled at the union of their
 #     times, each interpolated between its keyframes and held at its ends;
+#   * a solid with a few flat or inside-out tetrahedra builds and says so,
+#     while one that is mostly such is refused,
 #   * what cannot be honored is refused when the scene is built: a strain
 #     limit or plasticity on the same shell, plasticity elsewhere, a keyframed
 #     shrink anywhere, a keyframe that collapses an element, a tetrahedron
@@ -52,6 +54,14 @@ TET_V = np.array(
 TET_F = np.array([[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]])
 TET_T = np.array([[0, 1, 2, 3]])
 
+# The same tetrahedron with a thin one on its slanted face, holding about 3% of
+# the volume: the apex 4 sits just above that face.
+CAPPED_V = np.vstack([TET_V, np.full(3, 1.0 / 3.0 + 0.01)])
+CAPPED_F = np.array(
+    [[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 4], [2, 3, 4], [3, 1, 4]]
+)
+CAPPED_T = np.array([[0, 1, 2, 3], [1, 3, 2, 4]])
+
 
 class Workspace:
     """A scratch asset/mesh/plot bundle backing a from-scratch Scene."""
@@ -67,6 +77,7 @@ class Workspace:
         V, F = self.mesh.square(res=4)
         self.asset.add.tri("sheet4", V, F)
         self.asset.add.tet("tet", TET_V, TET_F, TET_T)
+        self.asset.add.tet("capped", CAPPED_V, CAPPED_F, CAPPED_T)
         self.asset.add.rod(
             "rod", np.array([[0.0, 0.0, 0.0], [0.0, 1.0, 0.0]]), np.array([[0, 1]])
         )
@@ -238,6 +249,20 @@ def test_refuses_a_tetrahedron_turned_inside_out():
         tet.set_rest_vert_anim([0.0, 1.0], [world, mirrored])
         with pytest.raises(ValueError, match="inside out at t = 1 s"):
             scene.build(quiet=True)
+
+
+@pytest.mark.parametrize("height", [0.0, -0.01], ids=["flat", "inside-out"])
+def test_a_few_unusable_tetrahedra_build_and_are_reported(height, capsys):
+    with Workspace() as ws:
+        scene = ws.scene("capped")
+        solid = scene.add("capped").at(0, 2, 0)
+        world = solid.vertex(True)
+        moved = world.copy()
+        face = world[[1, 2, 3]].mean(axis=0)
+        moved[4] = face + (height / 0.01) * (world[4] - face)
+        solid.set_rest_vert_anim([0.0, 1.0], [world, moved])
+        scene.build()
+        assert "1 of 2 tetrahedra turn flat or inside out" in capsys.readouterr().out
 
 
 def test_refuses_a_vertex_count_that_does_not_match():

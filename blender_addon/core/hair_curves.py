@@ -79,6 +79,9 @@ def point_count(obj) -> int:
 
 def curve_offsets(data) -> np.ndarray:
     """``(n_curves + 1,)`` first-point index of every curve, then the point count."""
+    # Blender refuses to read the offsets of data with no curve.
+    if not len(data.curves):
+        return np.zeros(1, dtype=np.int32)
     offsets = np.empty(len(data.curve_offset_data), dtype=np.int32)
     data.curve_offset_data.foreach_get("value", offsets)
     return offsets
@@ -370,6 +373,11 @@ def _pin_attribute_for_writing(obj, name, data_type):
     """The point attribute of *data_type* that stores the pin *name*, made
     new unless one of that type is already there. A pin of the other type is
     replaced; an attribute that is not a pin is refused by name."""
+    from .linked_data import linked_data_refusal
+
+    linked = linked_data_refusal([obj])
+    if linked:
+        raise ValueError(linked)
     data = obj.data
     attribute = data.attributes.get(name)
     if attribute is not None and not _is_pin_attribute(attribute):

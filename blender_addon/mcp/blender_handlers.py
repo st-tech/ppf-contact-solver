@@ -6,6 +6,7 @@ object creation, material handling, and other general Blender functionality.
 """
 
 import io
+import os
 import sys
 
 from typing import Optional
@@ -16,18 +17,63 @@ import bpy  # pyright: ignore
 from mathutils import Vector  # pyright: ignore
 
 from ..models.groups import get_addon_data
-from .decorators import MCPError, ValidationError, mcp_handler
+from .decorators import MCPError, ValidationError, mcp_handler, refuse_long_name
+from .undo_steps import mark_written, note_history_moved
 
 _PENDING_CURVE_BUILDERS: dict[str, object] = {}
+# Builders a file load or an undo took away, so their next call says why.
+_DROPPED_CURVE_BUILDERS: set[str] = set()
 
 
 def _require_curve_builder(name: str):
     builder = _PENDING_CURVE_BUILDERS.get(name)
     if builder is None:
+        if name in _DROPPED_CURVE_BUILDERS:
+            raise MCPError(
+                f"The pending curve builder '{name}' was discarded: a file was "
+                "loaded, or an edit undone or redone, after create_curve. Call "
+                "create_curve again."
+            )
         raise MCPError(
             f"No pending curve builder named '{name}'. Call create_curve first."
         )
+    # Its curve has no object yet, so Purge Unused Data or a script can take it.
+    if not any(c.session_uid == builder._curve_uid for c in bpy.data.curves):
+        del _PENDING_CURVE_BUILDERS[name]
+        raise MCPError(
+            f"The curve of the pending builder '{name}' was removed from the "
+            "file (it had no object yet, so purging unused data takes it). "
+            "Call create_curve again."
+        )
     return builder
+
+
+@bpy.app.handlers.persistent
+def _on_history_moved(*_):
+    note_history_moved()
+    # A builder holds a pointer to a curve datablock, which none of these
+    # keeps valid.
+    _DROPPED_CURVE_BUILDERS.update(_PENDING_CURVE_BUILDERS)
+    _PENDING_CURVE_BUILDERS.clear()
+
+
+def _history_handler_lists():
+    handlers = bpy.app.handlers
+    return (handlers.load_post, handlers.undo_post, handlers.redo_post)
+
+
+def register_handlers():
+    unregister_handlers()
+    for handler_list in _history_handler_lists():
+        handler_list.append(_on_history_moved)
+
+
+def unregister_handlers():
+    # By name, so one left by an earlier copy of this module goes too.
+    for handler_list in _history_handler_lists():
+        for handler in list(handler_list):
+            if getattr(handler, "__name__", "") == _on_history_moved.__name__:
+                handler_list.remove(handler)
 
 
 def _coerce_curve_points(points: list[list[float]]) -> list[tuple[float, float, float]]:
@@ -60,6 +106,13 @@ def run_python_script(code: str):
     Args:
         code: Python code to execute in Blender context
     """
+    # Compiled before anything runs: code that does not parse is refused, and
+    # a refused call leaves no undo step.
+    try:
+        compiled = compile(code, "<run_python_script>", "exec")
+    except (SyntaxError, ValueError) as exc:
+        raise ValidationError(f"code does not compile: {exc}") from exc
+
     # Capture stdout to return any printed output
     old_stdout = sys.stdout
     captured_output = io.StringIO()
@@ -75,8 +128,9 @@ def run_python_script(code: str):
             "Vector": Vector,
         }
 
-        # Execute the code
-        exec(code, exec_globals)
+        # Execute the code. What it writes stays however it ends.
+        mark_written()
+        exec(compiled, exec_globals)
 
         # Get any printed output
         output = captured_output.getvalue()
@@ -87,7 +141,7 @@ def run_python_script(code: str):
             "success": True,
         }
 
-    except Exception as e:
+    except BaseException as e:  # noqa: BLE001 - sys.exit() must not quit Blender
         # Set a top-level "status": "error" so the mcp_handler wrapper passes
         # the dict through unchanged (it checks for "status") and the MCP client
         # sees status='error'. Returning the dict (instead of raising MCPError)
@@ -95,7 +149,7 @@ def run_python_script(code: str):
         # would discard.
         return {
             "status": "error",
-            "message": f"Python script execution failed: {str(e)}",
+            "message": f"Python script execution failed: {type(e).__name__}: {e}",
             "output": captured_output.getvalue(),
             "error": str(e),
         }
@@ -105,13 +159,23 @@ def run_python_script(code: str):
         sys.stdout = old_stdout
 
 
+# The image format each suffix capture_viewport_image takes is written as.
+_CAPTURE_FORMATS = {".png": "PNG", ".jpg": "JPEG", ".jpeg": "JPEG"}
+
+
+def _file_stamp(path: str):
+    """When *path* was last written, or None when there is no such file."""
+    return os.stat(path).st_mtime_ns if os.path.exists(path) else None
+
+
 @mcp_handler
 def capture_viewport_image(filepath: str, max_size: int = 800):
     """Capture a screenshot of the current 3D viewport and save it to specified file path.
 
     Args:
-        filepath: File path where to save the screenshot
-        max_size: Maximum size in pixels for the largest dimension
+        filepath: File path where to save the screenshot, ending in .png,
+            .jpg or .jpeg, which picks the format. Its folder must exist.
+        max_size: Maximum size in pixels for the largest dimension, at least 4
     """
     # Find the 3D viewport area
     viewport_area = None
@@ -123,46 +187,74 @@ def capture_viewport_image(filepath: str, max_size: int = 800):
     if not viewport_area:
         raise MCPError("No 3D viewport found")
 
+    file_format = _CAPTURE_FORMATS.get(os.path.splitext(filepath)[1].lower())
+    if file_format is None:
+        raise MCPError(
+            f"filepath must end in {', '.join(_CAPTURE_FORMATS)}, got {filepath!r}"
+        )
+    # Blender refuses an image smaller than 4 pixels by clamping it silently.
+    if max_size < 4:
+        raise MCPError(f"max_size must be at least 4, got {max_size}")
+    from .handlers._helpers import output_path
+
+    resolved = output_path(filepath)
+    if not os.path.isdir(os.path.dirname(resolved)):
+        raise MCPError(
+            f"Destination directory does not exist: {os.path.dirname(resolved)}"
+        )
+
     # Set up render settings for viewport screenshot
-    scene = bpy.context.scene
-    original_filepath = scene.render.filepath
-    original_resolution_x = scene.render.resolution_x
-    original_resolution_y = scene.render.resolution_y
+    render = bpy.context.scene.render
+    image = render.image_settings
+    saved = [
+        (render, name, getattr(render, name))
+        for name in ("filepath", "resolution_x", "resolution_y",
+                     "resolution_percentage", "use_file_extension")
+    ]
+    # A scene set to write video holds media_type VIDEO, which offers no
+    # image format; it is restored after the format it constrains.
+    saved += [(image, name, getattr(image, name))
+              for name in ("media_type", "file_format")]
 
     try:
-        # Set render settings
-        scene.render.filepath = filepath
-
         # Calculate resolution maintaining aspect ratio
         current_x = viewport_area.width
         current_y = viewport_area.height
 
         if current_x > current_y:
             new_x = min(max_size, current_x)
-            new_y = int((current_y / current_x) * new_x)
+            new_y = max(4, int((current_y / current_x) * new_x))
         else:
             new_y = min(max_size, current_y)
-            new_x = int((current_x / current_y) * new_y)
+            new_x = max(4, int((current_x / current_y) * new_y))
 
-        scene.render.resolution_x = new_x
-        scene.render.resolution_y = new_y
+        render.filepath = resolved
+        render.use_file_extension = False
+        render.resolution_x = new_x
+        render.resolution_y = new_y
+        render.resolution_percentage = 100
+        image.media_type = "IMAGE"
+        image.file_format = file_format
 
+        before = _file_stamp(resolved)
         # Override context to render from 3D viewport
         with bpy.context.temp_override(area=viewport_area):
             bpy.ops.render.opengl(write_still=True)
+        after = _file_stamp(resolved)
+        if after is None or after == before:
+            raise MCPError(f"Blender wrote no image at {resolved}")
 
         return {
-            "message": f"Viewport screenshot saved to '{filepath}'",
-            "filepath": filepath,
+            "message": f"Viewport screenshot saved to '{resolved}'",
+            "filepath": resolved,
             "resolution": [new_x, new_y],
             "max_size": max_size,
         }
 
     finally:
         # Restore original render settings
-        scene.render.filepath = original_filepath
-        scene.render.resolution_x = original_resolution_x
-        scene.render.resolution_y = original_resolution_y
+        for owner, name, value in saved:
+            setattr(owner, name, value)
 
 
 # ============================================================================
@@ -187,10 +279,15 @@ def create_curve(
         bevel_resolution: Tube cross-section subdivisions
         resolution_u: Spline interpolation resolution
         dimensions: Curve dimensions ("3D" or "2D")
-        clear_existing: Remove an existing same-name object before finalize
+        clear_existing: Remove an existing same-name object now, before the
+            new curve is built
     """
     from ..ops.api.curve import _CurveBuilder
 
+    # Blender names an unnamed object "Object", which is not the name asked for.
+    if not name:
+        raise ValidationError("name cannot be empty")
+    refuse_long_name("name", name, "ID")
     builder = _CurveBuilder(
         name,
         bevel_depth=float(bevel_depth),
@@ -199,7 +296,18 @@ def create_curve(
         dimensions=str(dimensions),
         clear_existing=bool(clear_existing),
     )
+    replaced = _PENDING_CURVE_BUILDERS.get(name)
+    if replaced is not None:
+        # The builder this one replaces holds a curve no object ever used;
+        # left behind it would keep the name, and the new curve would be
+        # finalized as "<name>.001". Found by session_uid, since a script may
+        # have removed it already.
+        for unused in [c for c in bpy.data.curves
+                       if c.session_uid == replaced._curve_uid and c.users == 0]:
+            bpy.data.curves.remove(unused)
+            builder._curve.name = name
     _PENDING_CURVE_BUILDERS[name] = builder
+    _DROPPED_CURVE_BUILDERS.discard(name)
     return {
         "message": f"Created pending curve builder '{name}'",
         "curve_name": name,
@@ -251,22 +359,27 @@ def set_curve_material(
         create_if_missing: Create the material when it does not exist
     """
     builder = _require_curve_builder(name)
+    if not material_name:
+        raise ValidationError("material_name cannot be empty")
+    # Before a material is created, so a refused call leaves none behind.
+    try:
+        builder.check_spline_index(int(spline_index))
+    except IndexError as exc:
+        raise ValidationError(str(exc)) from exc
     material = bpy.data.materials.get(material_name)
     if material is None and create_if_missing:
+        refuse_long_name("material_name", material_name, "ID")
         material = bpy.data.materials.new(material_name)
     if material is None:
         raise MCPError(
             f"Material '{material_name}' not found. "
             "Pass create_if_missing=true to create it."
         )
-    try:
-        builder.set_material(int(spline_index), material)
-    except IndexError as exc:
-        raise ValidationError(str(exc)) from exc
+    builder.set_material(int(spline_index), material)
     return {
         "message": f"Bound material '{material_name}' to spline {spline_index}",
         "curve_name": name,
-        "spline_index": int(spline_index),
+        "spline_index": spline_index,
         "material_name": material_name,
     }
 
@@ -311,9 +424,18 @@ def get_ui_element_status(
 ):
     """Get status of Blender addon UI elements - poll results for operators, values for properties.
 
+    An operator's `clickable` is its poll, asked with no viewport button
+    under the cursor. A property carries its value and `type`: bool, int,
+    float, string, file_path, enum, enum_flag (the list of flags set),
+    color, a *_vector, pointer (the name of the datablock, or null) or
+    collection (one entry per item). Group properties are named
+    group_<group uuid>_<property>.
+
     Args:
         element_type: Type of elements to check ("operator", "property", "all")
-        element_name: Specific element name to check (optional)
+        element_name: One element: an operator's class name or bl_idname, or
+            a property's name as this tool reports it (optional; an unknown
+            name is an error)
         category: Filter by category ("solver", "dynamics", "client", "debug")
     """
     result = {"operators": [], "properties": []}
@@ -342,12 +464,21 @@ def get_ui_element_status(
             properties = _get_property_status(element_name, category)
             result["properties"] = properties
 
+        if element_name and not result["operators"] and not result["properties"]:
+            raise ValidationError(
+                f"no {'element' if element_type == 'all' else element_type} "
+                f"named {element_name!r}"
+                + (f" in category {category!r}" if category else "")
+            )
+
         return {
             "elements": result,
             "total_operators": len(result["operators"]),
             "total_properties": len(result["properties"]),
         }
 
+    except ValidationError:
+        raise
     except Exception as e:
         raise MCPError(f"Failed to get UI element status: {str(e)}") from e
 
@@ -440,36 +571,29 @@ def _get_operator_status(
                         seen_idnames.add(idname)
 
                         # Skip if element_name filter doesn't match
-                        if element_name and attr_name != element_name:
+                        if element_name and element_name not in (attr_name, idname):
                             continue
 
+                        op_info = {
+                            "name": attr_name,
+                            "bl_idname": idname,
+                            "description": attr.__doc__.split("\n")[0].strip()
+                            if attr.__doc__
+                            else "",
+                            "category": module_name,
+                        }
+
+                        # Blender's own answer: it runs the poll, and an
+                        # operator without one is always available.
+                        namespace, _, op_name = idname.partition(".")
                         try:
-                            # Get operator info
-                            op_info = {
-                                "name": attr_name,
-                                "bl_idname": getattr(attr, "bl_idname", "unknown"),
-                                "description": attr.__doc__.split("\n")[0].strip()
-                                if attr.__doc__
-                                else "",
-                                "category": module_name,
-                                "clickable": False,
-                            }
+                            op = getattr(getattr(bpy.ops, namespace), op_name)
+                            op_info["clickable"] = bool(op.poll())
+                        except Exception as poll_error:
+                            op_info["clickable"] = False
+                            op_info["poll_error"] = str(poll_error)
 
-                            # Call poll method if it exists
-                            if hasattr(attr, "poll") and callable(attr.poll):
-                                try:
-                                    context = bpy.context
-                                    poll_result = attr.poll(context)
-                                    op_info["clickable"] = bool(poll_result)
-                                except Exception as poll_error:
-                                    op_info["clickable"] = False
-                                    op_info["poll_error"] = str(poll_error)
-
-                            operators.append(op_info)
-
-                        except Exception:
-                            # If we can't process this operator, skip it
-                            continue
+                        operators.append(op_info)
 
     except Exception as e:
         raise MCPError(f"Failed to discover operators: {str(e)}") from e
@@ -530,178 +654,66 @@ def _get_property_status(
 def _discover_property_group_properties(
     prop_group, prefix: str, categorize_func
 ) -> list[dict]:
-    """Dynamically discover properties in a Blender PropertyGroup using introspection."""
+    """Every RNA property of a PropertyGroup, with its value and type."""
     properties = []
-
-    try:
-        # Use Blender's bl_rna.properties to get property definitions
-        if hasattr(prop_group, "bl_rna") and hasattr(prop_group.bl_rna, "properties"):
-            bl_properties = prop_group.bl_rna.properties
-
-            for attr_name in bl_properties:
-                # Skip private/internal attributes
-                if attr_name.startswith("_") or attr_name in [
-                    "bl_rna",
-                    "rna_type",
-                    "name",
-                ]:
-                    continue
-
-                try:
-                    # Get property value
-                    attr_value = getattr(prop_group, attr_name)
-
-                    # Skip methods and functions
-                    if callable(attr_value):
-                        continue
-
-                    # Get property info from bl_rna
-                    prop_info = bl_properties[attr_name]
-
-                    prop_name = (
-                        f"{prefix}_{attr_name}" if prefix != attr_name else attr_name
-                    )
-                    prop_type = _get_blender_rna_property_type(prop_info)
-                    prop_category = categorize_func(attr_name)
-
-                    # Serialize the value to ensure JSON compatibility
-                    serialized_value = _serialize_property_value(attr_value)
-
-                    properties.append(
-                        {
-                            "name": prop_name,
-                            "value": serialized_value,
-                            "type": prop_type,
-                            "category": prop_category,
-                        }
-                    )
-
-                except Exception:
-                    # If we can't get property info, skip it
-                    continue
-
-    except Exception:
-        # If RNA introspection fails, fall back to simple attribute iteration
-        for attr_name in dir(prop_group):
-            if (
-                not attr_name.startswith("_")
-                and attr_name not in ["bl_rna", "rna_type"]
-                and not callable(getattr(prop_group, attr_name, None))
-            ):
-                try:
-                    attr_value = getattr(prop_group, attr_name)
-                    prop_name = (
-                        f"{prefix}_{attr_name}" if prefix != attr_name else attr_name
-                    )
-                    prop_type = _infer_type_from_value(attr_value)
-                    prop_category = categorize_func(attr_name)
-
-                    # Serialize the value to ensure JSON compatibility
-                    serialized_value = _serialize_property_value(attr_value)
-
-                    properties.append(
-                        {
-                            "name": prop_name,
-                            "value": serialized_value,
-                            "type": prop_type,
-                            "category": prop_category,
-                        }
-                    )
-                except Exception:
-                    continue
-
+    for prop_info in prop_group.bl_rna.properties:
+        attr_name = prop_info.identifier
+        if attr_name == "rna_type":
+            continue
+        properties.append(
+            {
+                "name": f"{prefix}_{attr_name}",
+                "value": _serialize_property_value(
+                    prop_info, getattr(prop_group, attr_name)),
+                "type": _get_blender_rna_property_type(prop_info),
+                "category": categorize_func(attr_name),
+            }
+        )
     return properties
 
 
 def _get_blender_rna_property_type(prop_info) -> str:
-    """Get the type string for a Blender RNA property info."""
-    try:
-        # Get the property type from RNA info
-        if hasattr(prop_info, "type"):
-            prop_type = prop_info.type
-
-            # Check for specific subtypes first
-            if hasattr(prop_info, "subtype") and prop_info.subtype != "NONE":
-                subtype = prop_info.subtype
-                if subtype == "FILE_PATH":
-                    return "file_path"
-                elif subtype == "COLOR":
-                    return "color"
-
-            # Map RNA types to our type strings
-            type_mapping = {
-                "STRING": "string",
-                "INT": "int",
-                "FLOAT": "float",
-                "BOOLEAN": "bool",
-                "ENUM": "enum",
-                "FLOAT_VECTOR": "float_vector",
-                "COLLECTION": "collection",
-                "POINTER": "pointer",
-            }
-            return type_mapping.get(prop_type, "unknown")
-
-    except Exception:
-        pass
-
-    return "unknown"
+    """The type string for a Blender RNA property."""
+    if prop_info.type == "ENUM":
+        return "enum_flag" if prop_info.is_enum_flag else "enum"
+    if prop_info.type == "STRING":
+        return "file_path" if prop_info.subtype == "FILE_PATH" else "string"
+    if prop_info.type in ("COLLECTION", "POINTER"):
+        return prop_info.type.lower()
+    scalar = {"BOOLEAN": "bool", "INT": "int", "FLOAT": "float"}[prop_info.type]
+    if not prop_info.is_array:
+        return scalar
+    if prop_info.subtype in ("COLOR", "COLOR_GAMMA"):
+        return "color"
+    return f"{scalar}_vector"
 
 
-def _serialize_property_value(value):
-    """Serialize property value to ensure JSON compatibility."""
-    try:
-        # Handle basic types that are already JSON-serializable
-        if isinstance(value, str | int | float | bool | type(None)):
-            return value
-
-        # Handle Blender collections and special objects
-        if hasattr(value, "__len__") and not isinstance(value, str):
-            # Try to convert collections to lists, handling Blender PropertyGroup items
-            try:
-                serialized_list = []
-                for item in value:
-                    # Handle Blender PropertyGroup items (like AssignedObject)
-                    if hasattr(item, "bl_rna"):
-                        # For PropertyGroup items, extract key properties
-                        entry = {"type": str(type(item).__name__)}
-                        if hasattr(item, "name"):
-                            entry["name"] = item.name
-                        if hasattr(item, "uuid") and item.uuid:
-                            entry["uuid"] = item.uuid
-                        serialized_list.append(entry)
-                    else:
-                        # For regular items, try direct serialization
-                        try:
-                            serialized_list.append(item)
-                        except Exception:
-                            serialized_list.append(str(item))
-                return serialized_list
-            except (TypeError, ValueError):
-                # If collection conversion fails, return a string representation
-                return str(value)
-
-        # For any other type, convert to string
-        return str(value)
-
-    except Exception:
-        # If all else fails, return a safe string representation
-        return "<unserializable>"
+def _array_values(value):
+    """An RNA array, or a vector or matrix of them, as nested lists."""
+    if isinstance(value, bool | int | float):
+        return value
+    return [_array_values(item) for item in value]
 
 
-def _infer_type_from_value(value) -> str:
-    """Infer property type from its current value."""
-    if isinstance(value, bool):
-        return "bool"
-    elif isinstance(value, int):
-        return "int"
-    elif isinstance(value, float):
-        return "float"
-    elif isinstance(value, str):
-        return "string"
-    elif hasattr(value, "__len__") and not isinstance(value, str):
-        return "collection"
-    else:
-        return "unknown"
+def _serialize_property_value(prop_info, value):
+    """A property's value in JSON terms."""
+    if prop_info.type == "POINTER":
+        return None if value is None else getattr(value, "name", "")
+    if prop_info.type == "COLLECTION":
+        entries = []
+        for item in value:
+            entry = {"type": type(item).__name__}
+            if hasattr(item, "name"):
+                entry["name"] = item.name
+            if getattr(item, "uuid", ""):
+                entry["uuid"] = item.uuid
+            entries.append(entry)
+        return entries
+    if prop_info.type == "ENUM":
+        return sorted(value) if prop_info.is_enum_flag else value
+    if prop_info.type != "STRING" and prop_info.is_array:
+        return _array_values(value)
+    return value
 
 
 def _categorize_state_property(prop_name: str) -> str:
@@ -763,6 +775,9 @@ def get_average_edge_length(object_name: str):
 
     from ..core.uuid_registry import get_object_uuid
     obj_uuid = get_object_uuid(obj)  # read-only: timer context forbids ID writes
+    # In Edit Mode the mesh holds what it held on entering it.
+    if obj.mode == "EDIT":
+        obj.update_from_editmode()
     mesh = obj.data
 
     if len(mesh.edges) == 0:
@@ -820,6 +835,12 @@ def get_object_bounding_box_diagonal(object_name: str):
 
     from ..core.uuid_registry import get_object_uuid
     obj_uuid = get_object_uuid(obj)  # read-only: timer context forbids ID writes
+
+    # In Edit Mode the mesh holds what it held on entering it, and the
+    # object's bounding box is that of the last evaluation.
+    if obj.mode == "EDIT" and obj.type == "MESH":
+        obj.update_from_editmode()
+        bpy.context.view_layer.update()
 
     # Get bounding box in local coordinates
     bbox_corners = [Vector(corner) for corner in obj.bound_box]

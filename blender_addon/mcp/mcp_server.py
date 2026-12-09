@@ -6,13 +6,14 @@ import socket
 import threading
 import time
 
-from http.server import ThreadingHTTPServer
-
 from ..models.defaults import DEFAULT_MCP_PORT
-from .http_handler import MCPRequestHandler
+from .http_handler import MCPHTTPServer
+from .listener import Listener
 from .server_utils import is_port_available, wait_for_port_release
 from .sessions import clear_all_sessions
 from .subscriptions import end_all_subscriptions
+from .task_system import refuse_queued_tasks
+from .tool_schemas import get_tools_list
 
 
 class BlenderMCPServer:
@@ -20,6 +21,7 @@ class BlenderMCPServer:
 
     def __init__(self):
         self.server = None
+        self.listener = None
         self.thread = None
         self.running = False
         self.port = DEFAULT_MCP_PORT
@@ -73,11 +75,14 @@ class BlenderMCPServer:
         self._bind_error = None
         self._bind_ready.clear()
 
+        # Made here, on the caller's thread (Blender's main thread), because
+        # describing the tools reads Blender data.
+        listener = Listener(get_tools_list())
+        self.listener = listener
+
         def run_server():
             try:
-                self.server = ThreadingHTTPServer(
-                    ("localhost", port), MCPRequestHandler
-                )
+                self.server = MCPHTTPServer(("localhost", port), listener)
 
                 # Configure server socket for better shutdown behavior
                 self.server.socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -140,6 +145,17 @@ class BlenderMCPServer:
 
         print(f"MCP Server: Confirmed running on port {port}")
 
+    def close_listener(self):
+        """End everything this run of the server still holds."""
+        if self.listener is not None:
+            self.listener.closed = True
+        # Close any live Streamable HTTP sessions so their SSE threads exit.
+        clear_all_sessions()
+        # End every subscriptions/listen stream with its graceful result.
+        end_all_subscriptions()
+        # A call that has not started is answered with a refusal, never run.
+        refuse_queued_tasks()
+
     def stop(self):
         """Stop the MCP server with proper coordination and error handling."""
         if not self.running:
@@ -152,10 +168,9 @@ class BlenderMCPServer:
         self.running = False
         self.shutdown_event.set()
 
-        # Close any live Streamable HTTP sessions so their SSE threads exit.
-        clear_all_sessions()
-        # End every subscriptions/listen stream with its graceful result.
-        end_all_subscriptions()
+        # Closed first: a request thread still running registers nothing from
+        # here on, so what is drained below is all there is.
+        self.close_listener()
 
         # Step 2: Close server socket to stop accepting connections
         if self.server:
@@ -238,8 +253,5 @@ def cleanup_mcp_server():
                 )
     except Exception as e:
         print(f"MCP Server: Error during cleanup: {e}")
-    try:
-        from .task_system import clear_task_state
-        clear_task_state()
-    except Exception:
-        pass
+    # A server whose thread had already ended was not stopped above.
+    mcp_server.close_listener()

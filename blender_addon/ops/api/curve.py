@@ -48,6 +48,15 @@ class _CurveBuilder:
     def __init__(self, name: str, *, bevel_depth: float = 0.0,
                  bevel_resolution: int = 2, resolution_u: int = 4,
                  dimensions: str = "3D", clear_existing: bool = True):
+        # Before anything is removed: a refused call leaves the scene as it was.
+        offered = [
+            item.identifier
+            for item in bpy.types.Curve.bl_rna.properties["dimensions"].enum_items
+        ]
+        if dimensions not in offered:
+            raise ValueError(
+                f"dimensions must be one of {', '.join(offered)}, got {dimensions!r}"
+            )
         if clear_existing:
             _remove_if_exists(name)
         curve = bpy.data.curves.new(name=name, type="CURVE")
@@ -57,6 +66,7 @@ class _CurveBuilder:
         curve.bevel_resolution = bevel_resolution
         object.__setattr__(self, "_name", name)
         object.__setattr__(self, "_curve", curve)
+        object.__setattr__(self, "_curve_uid", curve.session_uid)
         object.__setattr__(self, "_finalized", False)
 
     @property
@@ -94,6 +104,15 @@ class _CurveBuilder:
         spline.use_cyclic_u = bool(closed)
         return len(curve.splines) - 1
 
+    def check_spline_index(self, spline_index: int) -> None:
+        """Raise IndexError for an index no spline of this curve has."""
+        curve = object.__getattribute__(self, "_curve")
+        if spline_index < 0 or spline_index >= len(curve.splines):
+            raise IndexError(
+                f"spline index {spline_index} out of range "
+                f"(curve has {len(curve.splines)} splines)"
+            )
+
     @blender_api
     def set_material(self, spline_index: int,
                      material: "bpy.types.Material") -> "_CurveBuilder":
@@ -115,11 +134,7 @@ class _CurveBuilder:
             IndexError: If ``spline_index`` is out of range.
         """
         curve = object.__getattribute__(self, "_curve")
-        if spline_index < 0 or spline_index >= len(curve.splines):
-            raise IndexError(
-                f"spline index {spline_index} out of range "
-                f"(curve has {len(curve.splines)} splines)"
-            )
+        self.check_spline_index(spline_index)
         slot = curve.materials.find(material.name)
         if slot < 0:
             curve.materials.append(material)

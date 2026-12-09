@@ -17,6 +17,7 @@ from bpy.types import Operator, Panel  # pyright: ignore
 from bpy_extras.io_utils import ExportHelper  # pyright: ignore
 
 from ...core.encoder import resolve_start_frame
+from ...core.replace_file import replacing
 from ...core.statistics_cache import (
     CHANNELS,
     CHANNEL_BY_ID,
@@ -280,37 +281,42 @@ class SOLVER_OT_ExportStatisticsCSV(Operator, ExportHelper):
         start_frame = resolve_start_frame(get_addon_data(context.scene).state)
         path = bpy.path.abspath(self.filepath)
         try:
-            with open(path, "w", newline="", encoding="utf-8") as file:
-                writer = csv.writer(file, lineterminator="\n")
-                writer.writerow(("frame", "time_s", "value"))
-                rows = [
-                    list(iter_scalar_records(self.object_uuid, channel))
-                    for channel in channels
-                ]
-                for entries in zip(*rows, strict=True):
-                    solver_frame = entries[0][0]
-                    time_seconds = entries[0][1]
-                    if any(
-                        entry[0] != solver_frame or entry[1] != time_seconds
-                        for entry in entries[1:]
-                    ):
-                        raise StatisticsCacheError(
-                            "statistics vector channels are not frame-aligned"
-                        )
-                    values = [entry[2] for entry in entries]
-                    if any(value is None for value in values):
-                        value = ""
-                    elif len(values) == 1:
-                        value = values[0]
-                    else:
-                        value = "[" + ",".join(
-                            f"{float(component):.9g}" for component in values
-                        ) + "]"
-                    writer.writerow((
-                        solver_frame + start_frame,
-                        f"{time_seconds:.9g}",
-                        value,
-                    ))
+            # Read whole before the file is opened, so an export that fails
+            # leaves what was at the path as it was.
+            rows = [
+                list(iter_scalar_records(self.object_uuid, channel))
+                for channel in channels
+            ]
+            lines = []
+            for entries in zip(*rows, strict=True):
+                solver_frame = entries[0][0]
+                time_seconds = entries[0][1]
+                if any(
+                    entry[0] != solver_frame or entry[1] != time_seconds
+                    for entry in entries[1:]
+                ):
+                    raise StatisticsCacheError(
+                        "statistics vector channels are not frame-aligned"
+                    )
+                values = [entry[2] for entry in entries]
+                if any(value is None for value in values):
+                    value = ""
+                elif len(values) == 1:
+                    value = values[0]
+                else:
+                    value = "[" + ",".join(
+                        f"{float(component):.9g}" for component in values
+                    ) + "]"
+                lines.append((
+                    solver_frame + start_frame,
+                    f"{time_seconds:.9g}",
+                    value,
+                ))
+            with replacing(path) as staged:
+                with open(staged, "w", newline="", encoding="utf-8") as file:
+                    writer = csv.writer(file, lineterminator="\n")
+                    writer.writerow(("frame", "time_s", "value"))
+                    writer.writerows(lines)
         except (OSError, StatisticsCacheError) as exc:
             self.report({"ERROR"}, iface_("CSV export failed: {error}").format(error=exc))
             return {"CANCELLED"}

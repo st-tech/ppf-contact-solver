@@ -17,6 +17,11 @@
 #      and Render is accepted again.
 #   B. save_between_frames_keeps_path: after one frame, the output path a
 #      save writes is the one the scene had before the render.
+#   C. video_output_is_refused: with a video output format, which no single
+#      frame can be written to, Render and render_animation refuse and no
+#      render starts.
+#   D. how_a_render_ended_is_reported: get_render_animation_status says a
+#      render finished, was stopped, or failed and why.
 #
 # Pure UI scenario: no server, no solver, no transfer.
 
@@ -85,6 +90,65 @@ try:
         "details": {"mid_render": mid_render, "frames": frames,
                     "between_frames": between,
                     "saved": saved, "expected": path},
+    }
+
+    decorators = __import__(pkg + ".mcp.decorators", fromlist=["get_handler_registry"])
+    registry = decorators.get_handler_registry()
+
+    def tool(name, arguments=None):
+        return registry[name]["func"](arguments or {})
+
+    def drive():
+        for _ in range(10):
+            if tick() is None:
+                break
+
+    scene = setup()
+    image = scene.render.image_settings
+    if hasattr(image, "media_type"):
+        image.media_type = "VIDEO"
+    image.file_format = "FFMPEG"
+    answer = tool("render_animation", {"overwrite": True})
+    try:
+        pressed = sorted(bpy.ops.debug.render_animation("EXEC_DEFAULT"))
+    except RuntimeError as exc:
+        pressed = str(exc)
+    ran = dbg.is_render_anim_running()
+    drive()
+    result["checks"]["C_video_output_is_refused"] = {
+        "ok": answer.get("status") == "error" and "video" in answer.get("message", "")
+        and "video" in str(pressed) and not ran,
+        "details": {"mcp": answer, "operator": pressed, "running": ran},
+    }
+    if hasattr(image, "media_type"):
+        image.media_type = "IMAGE"
+    image.file_format = "PNG"
+
+    def ended(name):
+        return tool("get_render_animation_status").get("last_run") or {"missing": name}
+
+    scene.render.filepath = os.path.join(work, "ended_")
+    tool("render_animation", {"overwrite": True})
+    drive()
+    finished = ended("finished")
+    tool("render_animation", {"overwrite": True})
+    tick()
+    tool("stop_render_animation")
+    drive()
+    stopped = ended("stopped")
+    camera, scene.camera = scene.camera, None
+    tool("render_animation", {"overwrite": True})
+    drive()
+    failed = ended("failed")
+    scene.camera = camera
+    result["checks"]["D_how_a_render_ended_is_reported"] = {
+        "ok": finished == {"outcome": "finished", "frames_done": 3,
+                           "frames_total": 3, "error": ""}
+        and stopped == {"outcome": "stopped", "frames_done": 1,
+                        "frames_total": 3, "error": ""}
+        and failed.get("outcome") == "failed" and failed.get("frames_done") == 0
+        and "camera" in failed.get("error", ""),
+        "details": {"finished": finished, "stopped": stopped, "failed": failed},
     }
 
     setup()

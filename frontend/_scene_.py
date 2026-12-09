@@ -3537,19 +3537,31 @@ class Scene:
                 "plasticity to 0 or stop animating the rest angle"
             )
 
+    # The share of a solid's volume whose tetrahedra may be flat or inside out
+    # at one keyframe of its animated rest shape. The solver holds such a
+    # tetrahedron's rest at a minimum thickness, which changes little for a few
+    # of them along a feature the shape smooths away, while a shape that
+    # squashes or mirrors the body would not be the one authored and is refused.
+    _REST_TET_DROPPED_VOLUME_LIMIT = 0.05
+
     @staticmethod
-    def _check_rest_vert_anim(name: str, obj: "Object") -> None:
+    def _check_rest_vert_anim(name: str, obj: "Object") -> str | None:
         """Refuse an animated rest shape that cannot be honored.
 
-        The keyframe vertices must line up one to one with the object's own,
-        and every element must stay a usable rest element in every keyframe:
-        the solver drops an element whose rest edge matrix nearly collapses
-        (smallest to largest singular value below 0.01, the solver's
-        ``REST_SHAPE_EXCLUDE_RATIO``) from the energy, which suits a captured
-        deformation passing through a fold but would silently void authored
-        geometry, so it is refused here naming the keyframe. A tetrahedron
-        whose rest turns inside out against the shape it is built in is
-        refused for the same reason.
+        The keyframe vertices must line up one to one with the object's own.
+        The solver leaves out of the energy a triangle whose rest edge matrix
+        nearly collapses (smallest to largest singular value below 0.01, the
+        solver's ``REST_SHAPE_EXCLUDE_RATIO``), and holds a flat or inside-out
+        rest tetrahedron at a minimum thickness
+        (``REST_SHAPE_TET_FLOOR_RATIO``).
+
+        A shell keyframe that collapses a triangle is refused naming the
+        keyframe, since that is authored geometry. A solid's tetrahedra are
+        made by the build, not by the artist, and some along a sharp feature
+        must flatten when the shape smooths it away (a cube rounding into a
+        sphere), so a keyframe is refused only where the flat and inside-out
+        ones hold more than ``_REST_TET_DROPPED_VOLUME_LIMIT`` of the solid's
+        volume. Below that, the returned sentence says how many there are.
 
         A strain limit on the same shell, plasticity on the object and a pin
         tracking its rest shape each rewrite or bound the same rest shape, so
@@ -3557,7 +3569,7 @@ class Scene:
         """
         anim = getattr(obj, "_rest_vert_anim", None)
         if anim is None:
-            return
+            return None
         label = Scene._label(name, obj)
         if obj.static:
             raise ValueError(
@@ -3605,7 +3617,7 @@ class Scene:
             elems = np.asarray(obj.get("T"), dtype=np.int64)
             kind = "tetrahedron"
         if elems.size == 0:
-            return
+            return None
 
         def edge_matrices(x):
             base = x[elems[:, 0]]
@@ -3614,17 +3626,30 @@ class Scene:
                 axis=2,
             )
 
-        sign0 = (
-            np.sign(np.linalg.det(edge_matrices(V)))
-            if obj.obj_type == "tet" else None
-        )
+        if obj.obj_type == "tet":
+            det0 = np.linalg.det(edge_matrices(V))
+            sign0 = np.sign(det0)
+            volume = np.abs(det0)
+        ever_dropped = np.zeros(len(elems), dtype=bool)
         for k, frame in enumerate(anim):
             mats = edge_matrices(frame)
             sv = np.linalg.svd(mats, compute_uv=False)
             smax, smin = sv[:, 0], sv[:, -1]
-            bad = ~(np.isfinite(smax) & np.isfinite(smin) & (smax > 0.0)) | (
-                smin < 0.01 * smax
-            )
+            usable = np.isfinite(smax) & np.isfinite(smin) & (smax > 0.0)
+            bad = ~usable | (smin < 0.01 * smax)
+            if obj.obj_type == "tri":
+                flipped = np.zeros(len(elems), dtype=bool)
+                refused = bad.any()
+            else:
+                flipped = ~bad & (np.sign(np.linalg.det(mats)) != sign0)
+                dropped = bad | flipped
+                ever_dropped |= dropped
+                refused = not usable.all() or (
+                    volume[dropped].sum()
+                    > Scene._REST_TET_DROPPED_VOLUME_LIMIT * volume.sum()
+                )
+            if not refused:
+                continue
             if bad.any():
                 i = int(np.flatnonzero(bad)[0])
                 raise ValueError(
@@ -3632,15 +3657,19 @@ class Scene:
                     f"(and {int(bad.sum()) - 1} more) at t = {times[k]:g} s, "
                     "where its rest is nearly flat; fix the shape at that time"
                 )
-            if sign0 is not None:
-                flipped = np.sign(np.linalg.det(mats)) != sign0
-                if flipped.any():
-                    i = int(np.flatnonzero(flipped)[0])
-                    raise ValueError(
-                        f"'{label}': its animated rest shape turns {kind} {i} "
-                        f"(and {int(flipped.sum()) - 1} more) inside out at "
-                        f"t = {times[k]:g} s; fix the shape at that time"
-                    )
+            i = int(np.flatnonzero(flipped)[0])
+            raise ValueError(
+                f"'{label}': its animated rest shape turns {kind} {i} "
+                f"(and {int(flipped.sum()) - 1} more) inside out at "
+                f"t = {times[k]:g} s; fix the shape at that time"
+            )
+        if not ever_dropped.any():
+            return None
+        return (
+            f"'{label}': {int(ever_dropped.sum())} of {len(elems)} tetrahedra "
+            "turn flat or inside out in its animated rest shape; the solver "
+            "holds each at a minimum thickness while it does"
+        )
 
     def build(self, progress_callback=None, quiet: bool = False) -> FixedScene:
         """Build the fixed scene from the current scene.
@@ -3694,7 +3723,9 @@ class Scene:
             self._check_static_material(name, obj)
             self._check_rest_shape_tracking(name, obj)
             self._check_bend_rest_anim(name, obj)
-            self._check_rest_vert_anim(name, obj)
+            note = self._check_rest_vert_anim(name, obj)
+            if note and not quiet:
+                print(note)
         self._check_shrink_anim()
         self._check_tracking_beside_plasticity()
         pbar.update(1)

@@ -4,6 +4,8 @@
 # License: GPL-3.0-or-later
 import json
 
+import numpy as np
+
 import bpy  # pyright: ignore
 
 from bpy.types import Operator  # pyright: ignore
@@ -16,6 +18,7 @@ from ...models.enum_props import EnumProperty
 from ..state import iterate_active_object_groups
 from .utils import get_group_from_index
 from ...core.availability import refuse_when_unavailable
+from ...core.linked_data import linked_data_refusal
 
 
 def pin_already_exists(group, obj_uuid: str, vg_name: str) -> bool:
@@ -37,6 +40,56 @@ def pin_already_exists(group, obj_uuid: str, vg_name: str) -> bool:
         if item_vg == vg_name:
             return True
     return False
+
+
+def refresh_pin_hashes(scene, obj, vg_name: str) -> None:
+    """Restate the content hash of every pin naming *vg_name* on *obj*.
+
+    Called after the membership is rewritten. The hash is what follows a later
+    rename, and what tells the encoder the pinned vertices changed.
+    """
+    from ...core.uuid_registry import compute_vg_hash, get_object_uuid
+    from ...models.groups import decode_vertex_group_identifier
+
+    obj_uuid = get_object_uuid(obj)
+    for group in iterate_active_object_groups(scene):
+        for pin in group.pin_vertex_groups:
+            if pin.object_uuid != obj_uuid:
+                continue
+            if decode_vertex_group_identifier(pin.name)[1] == vg_name:
+                pin.vg_hash = str(compute_vg_hash(obj, vg_name))
+
+
+def edit_selection(obj):
+    """The Edit Mode selection of a mesh, curve or Hair Curves object, as the
+    Create button pins it: ``(indices, weights)``.
+
+    ``weights`` holds one weight for every point of a Hair Curves object whose
+    selection carries them (painted in Sculpt Mode), and is None otherwise.
+    """
+    if obj.type == "MESH":
+        import bmesh
+
+        bm = bmesh.from_edit_mesh(obj.data)
+        return [i for i, v in enumerate(bm.verts) if v.select], None
+    if obj.type == "CURVES":
+        from ...core.hair_curves import (
+            selected_point_mask,
+            selected_point_weights,
+        )
+
+        indices = [int(i) for i in selected_point_mask(obj).nonzero()[0]]
+        return indices, selected_point_weights(obj)
+    selected = []
+    index = 0
+    for spline in obj.data.splines:
+        if spline.type == "BEZIER":
+            flags = [p.select_control_point for p in spline.bezier_points]
+        else:
+            flags = [p.select for p in spline.points]
+        selected.extend(index + i for i, flag in enumerate(flags) if flag)
+        index += len(flags)
+    return selected, None
 
 
 @refuse_when_unavailable
@@ -137,37 +190,7 @@ class OBJECT_OT_CreatePinVertexGroup(Operator):
             self.report({"ERROR"}, iface_("Name cannot be empty"))
             return {"CANCELLED"}
 
-        # Get selected indices
-        if obj.type == "MESH":
-            import bmesh
-            bm = bmesh.from_edit_mesh(obj.data)
-            selected = [v.index for v in bm.verts if v.select]
-        elif obj.type == "CURVE":
-            selected = []
-            idx = 0
-            for s in obj.data.splines:
-                if s.type == "BEZIER":
-                    for bp in s.bezier_points:
-                        if bp.select_control_point:
-                            selected.append(idx)
-                        idx += 1
-                elif s.type in ("NURBS", "POLY"):
-                    for p in s.points:
-                        if p.select:
-                            selected.append(idx)
-                        idx += 1
-        elif obj.type == "CURVES":
-            from ...core.hair_curves import (
-                selected_point_mask,
-                selected_point_weights,
-            )
-            hair_mask = selected_point_mask(obj)
-            # A selection painted in Sculpt Mode is a weight per point, which
-            # the pin keeps: partly selected points become partly held ones.
-            hair_weights = selected_point_weights(obj)
-            selected = [int(i) for i in hair_mask.nonzero()[0]]
-        else:
-            selected = []
+        selected, hair_weights = edit_selection(obj)
 
         if not selected:
             self.report({"ERROR"}, iface_("No vertices selected"))
@@ -203,6 +226,8 @@ class OBJECT_OT_CreatePinVertexGroup(Operator):
                 if hair_weights is not None:
                     store_pin_weights(obj, name, hair_weights)
                 else:
+                    hair_mask = np.zeros(len(obj.data.points), dtype=bool)
+                    hair_mask[selected] = True
                     store_pin(obj, name, hair_mask)
             except ValueError as e:
                 bpy.ops.object.mode_set(mode="EDIT")
@@ -225,6 +250,7 @@ class OBJECT_OT_CreatePinVertexGroup(Operator):
             item.name = identifier
             item.object_uuid = obj_uuid
             item.vg_hash = new_hash
+        refresh_pin_hashes(scene, obj, name)
 
         bpy.ops.object.mode_set(mode="EDIT")
         apply_object_overlays()
@@ -423,13 +449,15 @@ class OBJECT_OT_RenamePinVertexGroup(Operator):
         if not new_vg or new_vg == old_vg:
             return {"CANCELLED"}
 
+        from ...core.pin_rename import rename_target_refusal
+        refusal = rename_target_refusal(obj, old_vg, new_vg)
+        if refusal:
+            self.report({"ERROR"}, refusal)
+            return {"CANCELLED"}
+
         # Rename the actual vertex group or curve custom property
         if obj.type == "MESH":
-            vg = obj.vertex_groups.get(old_vg)
-            if not vg:
-                self.report({"ERROR"}, iface_("Vertex group '{name}' not found").format(name=old_vg))
-                return {"CANCELLED"}
-            vg.name = new_vg
+            obj.vertex_groups[old_vg].name = new_vg
         elif obj.type == "CURVE":
             key_old = f"_pin_{old_vg}"
             if key_old in obj:
@@ -443,9 +471,11 @@ class OBJECT_OT_RenamePinVertexGroup(Operator):
                 self.report({"ERROR"}, str(e))
                 return {"CANCELLED"}
 
-        # Update pin identifier and hash. The pin-input PC2 cache is
-        # keyed by object UUID, so a vertex-group rename does not touch
-        # it — nothing else to migrate.
+        if obj.type in ("MESH", "CURVES"):
+            from ...core.pc2 import move_pin_anim_pc2
+            move_pin_anim_pc2(obj, old_vg, new_vg)
+
+        # Update pin identifier and hash.
         from ...models.groups import encode_vertex_group_identifier
         pin_item.name = encode_vertex_group_identifier(obj.name, new_vg)
         pin_item.vg_hash = str(compute_vg_hash(obj, new_vg))
@@ -453,6 +483,21 @@ class OBJECT_OT_RenamePinVertexGroup(Operator):
         apply_object_overlays()
         self.report({"INFO"}, iface_("Renamed '{old_name}' to '{new_name}'").format(old_name=old_vg, new_name=new_vg))
         return {"FINISHED"}
+
+
+def pin_member_indices(obj, vg_name: str) -> set[int] | None:
+    """The vertices (control points of a curve, points of Hair Curves) the pin
+    *vg_name* of *obj* holds, or None for a mesh with no such vertex group."""
+    if obj.type == "CURVE":
+        raw = obj.get(f"_pin_{vg_name}")
+        return set(json.loads(raw)) if raw else set()
+    if obj.type == "CURVES":
+        from ...core.hair_curves import pin_indices
+        return set(pin_indices(obj, vg_name))
+    vg = obj.vertex_groups.get(vg_name)
+    if not vg:
+        return None
+    return set(get_vertices_in_group(obj, vg))
 
 
 def _pin_select(operator, context, select):
@@ -487,20 +532,10 @@ def _pin_select(operator, context, select):
         operator.report({"ERROR"}, iface_("Edit object must be '{name}'").format(name=expected_name))
         return {"CANCELLED"}
 
-    # Get pin indices
-    if obj.type == "CURVE":
-        key = f"_pin_{vg_name}"
-        raw = obj.get(key)
-        pin_indices = set(json.loads(raw)) if raw else set()
-    elif obj.type == "CURVES":
-        from ...core.hair_curves import pin_indices as hair_pin_indices
-        pin_indices = set(hair_pin_indices(obj, vg_name))
-    else:
-        vg = obj.vertex_groups.get(vg_name)
-        if not vg:
-            operator.report({"ERROR"}, iface_("Vertex group '{name}' not found").format(name=vg_name))
-            return {"CANCELLED"}
-        pin_indices = set(get_vertices_in_group(obj, vg))
+    pin_indices = pin_member_indices(obj, vg_name)
+    if pin_indices is None:
+        operator.report({"ERROR"}, iface_("Vertex group '{name}' not found").format(name=vg_name))
+        return {"CANCELLED"}
 
     if not pin_indices:
         operator.report({"WARNING"}, iface_("No pin vertices found"))
@@ -617,6 +652,11 @@ class OBJECT_OT_MakePinKeyframe(Operator):
         vg = obj.vertex_groups.get(vg_name)
         if not vg:
             self.report({"ERROR"}, iface_("Vertex group '{name}' not found").format(name=vg_name))
+            return {"CANCELLED"}
+
+        linked = linked_data_refusal([obj])
+        if linked:
+            self.report({"ERROR"}, linked)
             return {"CANCELLED"}
 
         # Reject if any non-EMBEDDED_MOVE op exists. EMBEDDED_MOVE is
@@ -758,6 +798,10 @@ class OBJECT_OT_DeletePinKeyframes(Operator):
         ad = obj.data.animation_data
         action = ad.action if ad else None
         if action is not None:
+            linked = linked_data_refusal([obj])
+            if linked:
+                self.report({"ERROR"}, linked)
+                return {"CANCELLED"}
             removed = _remove_vertex_co_fcurves(action, rgx)
         else:
             removed = 0
@@ -972,6 +1016,14 @@ class OBJECT_OT_RemovePinOperation(Operator):
         pin_item = group.pin_vertex_groups[idx]
         op_idx = pin_item.operations_index
         if op_idx < 0 or op_idx >= len(pin_item.operations):
+            return {"CANCELLED"}
+        from ...core.profile import captured_row_refusal
+
+        refusal = captured_row_refusal(
+            pin_item, [pin_item.operations[op_idx].op_type]
+        )
+        if refusal is not None:
+            self.report({"ERROR"}, iface_(refusal))
             return {"CANCELLED"}
         pin_item.operations.remove(op_idx)
         pin_item.operations_index = safe_update_index(op_idx, len(pin_item.operations))

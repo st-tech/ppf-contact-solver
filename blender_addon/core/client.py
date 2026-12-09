@@ -1018,9 +1018,34 @@ PUMP_BUDGET_S = 0.05
 # and what is left of the apply with it).
 _suspended = None
 
+# The queued frame the apply has taken and not yet recorded, or None.
+_frame_in_hand = None
+
 # Yielded by the apply while it waits on worker threads: there is nothing
 # for the main thread to do until they are done.
 _WAITING = object()
+
+
+# The scene the queued frames belong to, as (animation epoch, session uid,
+# name). Applying writes the active scene's objects and records, so while
+# another scene is active the frames wait.
+_apply_scene = None
+
+
+def bind_apply_scene(scene) -> None:
+    global _apply_scene
+    _apply_scene = (communicator.animation_epoch, scene.session_uid, scene.name)
+
+
+def _other_scene_is_active() -> bool:
+    """Whether the frames queued are of a scene that is not the active one.
+    Frames no request bound (a run started outside) take the scene they are
+    first applied in."""
+    scene = bpy.context.scene
+    if _apply_scene is None or _apply_scene[0] != communicator.animation_epoch:
+        bind_apply_scene(scene)
+        return False
+    return _apply_scene[1] != scene.session_uid
 
 
 def apply_animation(budget_s=None):
@@ -1034,7 +1059,9 @@ def apply_animation(budget_s=None):
     plus one cache file.
     """
     import time
-    global _suspended
+    global _suspended, _frame_in_hand
+    if _other_scene_is_active():
+        return
     epoch = communicator.animation_epoch
     steps = None
     if _suspended is not None:
@@ -1045,6 +1072,7 @@ def apply_animation(budget_s=None):
             steps.close()
             steps = None
     if steps is None:
+        _frame_in_hand = None
         steps = _apply_animation_steps()
     deadline = None if budget_s is None else time.perf_counter() + budget_s
     try:
@@ -1065,6 +1093,26 @@ def apply_animation(budget_s=None):
             # call's account, so the cache files are let go. The frame
             # pump keeps them from tick to tick and lets go when it stops.
             cache_files.release_all()
+
+
+def restart_apply_after_undo():
+    """Put a half-written frame back at the head of the queue.
+
+    A suspended apply holds the objects and the scene state it read before it
+    yielded, and an undo or redo frees them: gone on with, it fails the fetch
+    and loses the frame it had taken. The next tick writes that frame whole,
+    from what the file holds then.
+    """
+    global _suspended, _frame_in_hand
+    if _suspended is None or _frame_in_hand is None:
+        return
+    steps, begun = _suspended
+    _suspended = None
+    steps.close()
+    frame, _frame_in_hand = _frame_in_hand, None
+    # A cleared or replaced animation has no use for it.
+    if begun == communicator.animation_epoch:
+        communicator.return_animation_frame(frame)
 
 
 def _apply_animation_steps():
@@ -1139,6 +1187,8 @@ def _apply_animation_steps():
             n, vert, statistics_blobs, display_pin_frame = frame
             if n < 0:
                 continue
+            global _frame_in_hand
+            _frame_in_hand = frame
 
             if statistics_manifest:
                 from .statistics_cache import install_manifest, write_frame_blob_steps
@@ -1263,6 +1313,7 @@ def _apply_animation_steps():
             max_blender_frame = max(max_blender_frame, bf)
             state.add_fetched_frame(n)
             _stamp_record_run(state.fetched_frame, engine.state.known_run_id)
+            _frame_in_hand = None
             applied_this_tick += 1
             # Yield the main thread between batches during a Fetch All
             # so the progress bar can repaint. Live sim (total==0) keeps

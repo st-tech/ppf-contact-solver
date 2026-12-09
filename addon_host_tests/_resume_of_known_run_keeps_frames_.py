@@ -112,7 +112,7 @@ class Follower:
             if type(e).__name__ not in ("DoLog", "DoQuery"):
                 self.runner.execute(e)
         while self.runner._cmd_queue:
-            fn, args, _gen = self.runner._cmd_queue.pop(0)
+            fn, args, *_ = self.runner._cmd_queue.pop(0)
             fn(*args)
 
     def poll(self, status, frame, run, parent=None, start=None, upload="u1"):
@@ -214,13 +214,17 @@ class _SceneState:
     def convert_fetched_frames_to_list(self):
         return [i.value for i in self.fetched_frame] if self.current else []
 
+    def clear_fetched_frames(self):
+        self.fetched_frame.clear()
+
 
 @pytest.fixture
 def scene_state(mods, monkeypatch):
     holder = {}
     groups = types.ModuleType("blender_addon.models.groups")
     groups.has_addon_data = lambda scene: True
-    groups.get_addon_data = lambda scene: types.SimpleNamespace(state=holder["state"])
+    groups.get_addon_data = lambda scene: types.SimpleNamespace(
+        state=getattr(scene, "state", None) or holder["state"])
     load_addon_module("core.state")
     if "blender_addon.models" not in sys.modules:
         pkg = types.ModuleType("blender_addon.models")
@@ -229,6 +233,8 @@ def scene_state(mods, monkeypatch):
     monkeypatch.setitem(sys.modules, "blender_addon.models.groups", groups)
     monkeypatch.setattr(sys.modules["bpy"], "context",
                         types.SimpleNamespace(scene=object()), raising=False)
+    monkeypatch.setattr(sys.modules["bpy"], "data", types.SimpleNamespace(
+        scenes=holder.setdefault("others", [])), raising=False)
     return holder
 
 
@@ -261,3 +267,17 @@ def test_runner_clears_a_record_of_another_project(mods, scene_state):
     r.execute(effects.DoKeepFetchedUpTo(frame=3, run=B))
     assert list(state.fetched_frame) == []
     assert r._fetched == []
+
+
+def test_runner_clears_the_other_scenes_records_of_the_project(mods, scene_state):
+    effects = load_addon_module("core.effects")
+    scene_state["state"] = _SceneState([_Item(1, "p", A)])
+    same = _SceneState([_Item(1, "p", A)])
+    other = _SceneState([_Item(1, "q", A)])
+    scene_state["others"].extend(
+        types.SimpleNamespace(state=s) for s in (same, other))
+    r = _runner(mods)
+    r._project_name = "p"
+    r.execute(effects.DoKeepFetchedUpTo(frame=1, run=B))
+    assert list(same.fetched_frame) == []
+    assert [i.value for i in other.fetched_frame] == [1]

@@ -48,6 +48,56 @@ SCENE_ANIM_KEYS = {
 }
 
 
+# The scene settings an artist can keyframe, by the name the MCP tools give
+# them (`set_scene_parameters` spells gravity_3d "gravity").
+KEYABLE_SCENE_SETTINGS = {
+    ("gravity" if prop == "gravity_3d" else prop): prop
+    for spec in SCENE_ANIM_KEYS.values()
+    for prop in spec["props"]
+}
+
+# Entry of the older scene-parameter keyframe list -> the solver key it drives.
+_LIST_SOLVER_KEYS = {
+    "GRAVITY": "gravity",
+    "WIND": "wind",
+    "AIR_DENSITY": "air-density",
+    "AIR_FRICTION": "air-friction",
+    "VERTEX_AIR_DAMP": "isotropic-air-friction",
+}
+
+
+def keyed_scene_settings(scene) -> dict:
+    """``{property: [F-curve]}`` for the keyframed scene settings of *scene*."""
+    keyed = {}
+    for fcurve in get_id_fcurves(scene):
+        if fcurve.data_path.startswith(_STATE_PATH):
+            prop = fcurve.data_path[len(_STATE_PATH):]
+            if prop in KEYABLE_SCENE_SETTINGS.values():
+                keyed.setdefault(prop, []).append(fcurve)
+    return keyed
+
+
+def unused_list_entry_reason(scene, state, param_type: str) -> str | None:
+    """Why the encoder would not read a keyframe list entry of *param_type*.
+
+    A keyframe on the setting itself replaces the list's schedule, and under
+    Take Gravity from Scene neither is in use.
+    """
+    spec = SCENE_ANIM_KEYS.get(_LIST_SOLVER_KEYS.get(param_type))
+    if spec is None:
+        return None
+    if param_type == "GRAVITY" and state.use_scene_gravity:
+        return ("Take Gravity from Scene is on, so no gravity keyframe of the "
+                "add-on is used; turn use_scene_gravity off first")
+    keyed = [p for p in spec["props"] if p in keyed_scene_settings(scene)]
+    if keyed:
+        return (f"{', '.join(keyed)} carries keyframes on the timeline, which "
+                f"replace the {param_type} schedule; edit them with "
+                "set_scene_keyframe and remove_scene_keyframe, or remove them "
+                "first")
+    return None
+
+
 def _sample(curves_by_key, state, prop, frame, length):
     """`prop`'s value at `frame`: its F-curve where one exists, else the slider.
 

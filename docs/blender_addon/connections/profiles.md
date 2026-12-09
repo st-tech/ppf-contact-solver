@@ -69,31 +69,18 @@ With a file loaded, the four buttons are icons without text:
 | Floppy disk | **Save Profile** | Overwrite the selected entry with the current field values. With no entry selected, ask for a file and an **Entry Name** (see [Saving a Profile](#saving-a-profile)). |
 
 **Save Profile** writes what is in the panel at that moment. The other
-entries stay in the file when it holds entry tables and nothing else, each
-with plain values (see [File Format](#file-format)).
+entries stay in the file (see [File Format](#file-format)).
 
 :::{warning}
-**Save Profile** rewrites the whole file from the entries the add-on can
-read, and removes comments and formatting. Keep a backup of a file you have
-edited by hand.
+**Save Profile** rewrites the whole file, so it removes comments and
+formatting. Keep a backup of a file you have edited by hand.
 
-Two kinds of content do not survive a save, and the **Profile** dropdown
-gives no warning for either:
-
-- A top-level key that is not a table, such as `version = 2` above the first
-  entry. The save fails with an error and leaves the file cut short, so
-  entries are lost. The dropdown also lists such a key as if it were an
-  entry.
-- A table nested inside an entry, such as `extra = { x = 1 }` or a
-  `[GPU01.extra]` table. The save writes it back in a form that is not valid
-  TOML, so the add-on cannot read the file.
-
-Remove such keys and tables before you save, or save into a different file.
-
-If the **Profile** dropdown reads **(No Profile)** for a file that should
-hold entries, the add-on could not read the file: it is empty or is not
-valid TOML, and the add-on does not report parse errors. Do not save into
-that file, because every entry the add-on could not read is lost.
+A save that cannot keep the file as it was is refused and writes nothing:
+a file that is not valid TOML, or one with a top-level key that is not a
+table, such as `version = 2` above the first entry. The dropdown lists such
+a key as if it were an entry. A file that is not valid TOML shows
+**(Unreadable profile file)** in the **Profile** dropdown, and its tooltip
+names the error.
 :::
 
 ## File Format
@@ -103,14 +90,8 @@ Each profile is a top-level table whose name is the entry name. A name made
 of ASCII letters, digits, `_` and `-` needs no quotes. Quote any other name,
 as in `["GPU01 via bastion"]`.
 
-The add-on quotes a name that contains a space or punctuation when it saves.
-A name made only of letters (non-ASCII ones included), digits, `_` and `-`
-is written without quotes, so `Büro` is written as `[Büro]`. TOML allows only
-ASCII letters in an unquoted name, so the file does not parse and the add-on
-cannot read it (see the warning under
-[The Profile Row](#the-profile-row)). Use an ASCII **Entry Name**. Quotes
-added by hand to such a name are removed again by the next save, so rename
-an entry that already has one.
+The add-on quotes, when it saves, every name that needs quotes, such as
+`["Büro"]` or `["GPU01 via bastion"]`.
 
 Inside the table are one required key, `type`, and up to fifteen connection
 fields:
@@ -290,13 +271,10 @@ rule, which applies only to connection profiles.
 **Save behavior**
 
 **Save Profile** loads the file on disk, replaces only the selected entry
-with the on-screen values, and writes the whole file back. The writer
-handles scalars, lists and arrays of tables. It does not handle a table
-nested inside an entry, which it writes as a Python dictionary literal that
-is not valid TOML, or a top-level key that is not a table, which raises an
-error after the file has been opened for writing. A file that does not parse
-loads as empty, so saving into it writes a file holding only the new
-entry.
+with the on-screen values, and writes the whole file back. A table nested
+inside an entry is written as an inline table. The new text is parsed before
+the file is opened, so a file that does not parse, or one with a top-level
+key that is not a table, is refused and left as it is.
 
 **`type` validation**
 

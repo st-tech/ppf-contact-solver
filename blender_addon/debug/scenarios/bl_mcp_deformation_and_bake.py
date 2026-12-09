@@ -17,15 +17,15 @@
 #   B. ``capture_refuses_a_mesh_that_does_not_move`` -- both capture tools
 #      refuse a plain mesh, naming the object and the modifier kinds that
 #      would qualify, rather than writing an empty cache.
-#   C. ``clear_reports_honestly_with_nothing_captured`` -- the two per-target
-#      clears succeed (clearing a target that holds nothing is a no-op that
-#      leaves it empty either way), while the scene-wide clear refuses,
-#      because it reports on the scene as a whole and there is nothing in it
-#      to clear.
+#   C. ``clear_refuses_with_nothing_captured`` -- the two per-target clears
+#      and the scene-wide one refuse, as the panel greys the Clear button of a
+#      target that holds no cache.
 #   D. ``recapture_refuses_with_nothing_to_do`` -- recapture_all_deformations
 #      says there is nothing to re-capture and names what it applies to.
-#   E. ``bake_group_animation_round_trips`` -- baking one object succeeds and
-#      an object that is not in the scene is refused by name.
+#   E. ``bake_group_animation_needs_a_solve`` -- baking an object that has no
+#      fetched simulation is refused by name and leaves it in its group, one
+#      with a cache is baked, and an object that is not in the scene is
+#      refused by name.
 #   F. ``bake_all_needs_a_ui_context`` -- bake_all_animation reports the
 #      operator's poll failure in a headless Blender rather than claiming a
 #      bake that did not happen.
@@ -133,10 +133,10 @@ try:
                        {"group_uuid": static, "object_name": "Ground"}),
         "all": call("clear_all_deformations"),
     }
-    mcp_check(result, "C_clear_reports_honestly_with_nothing_captured",
-              clears["pin"].get("status") == "success"
+    mcp_check(result, "C_clear_refuses_with_nothing_captured",
+              clears["pin"].get("status") == "error"
               and "Sheet::Edge" in clears["pin"].get("message", "")
-              and clears["static"].get("status") == "success"
+              and clears["static"].get("status") == "error"
               and "Ground" in clears["static"].get("message", "")
               and clears["all"].get("status") == "error"
               and "No captured deformation cache" in clears["all"].get("message", ""),
@@ -151,17 +151,29 @@ try:
               {"reply": recapture})
 
     # ----- E --------------------------------------------------------
+    bare = call("bake_group_animation",
+                {"group_uuid": shell, "object_name": "Sheet"})
+    groups = importlib.import_module(pkg + ".models.groups")
+    kept = [o.name for g in groups.iterate_active_object_groups(bpy.context.scene)
+            for o in g.assigned_objects]
+    # The add-on's playback modifier is what marks a fetched animation.
+    bpy.data.objects["Sheet"].modifiers.new("ContactSolverCache", "MESH_CACHE")
     baked = call("bake_group_animation",
                  {"group_uuid": shell, "object_name": "Sheet"})
     missing = call("bake_group_animation",
                    {"group_uuid": shell, "object_name": "Ghost"})
-    mcp_check(result, "E_bake_group_animation_round_trips",
-              baked.get("status") == "success"
+    mcp_check(result, "E_bake_group_animation_needs_a_solve",
+              bare.get("status") == "error"
+              and "Sheet" in bare.get("message", "")
+              and "simulation" in bare.get("message", "")
+              and "Sheet" in kept
+              and baked.get("status") == "success"
               and baked.get("object_name") == "Sheet"
               and bool(baked.get("object_uuid"))
               and missing.get("status") == "error"
               and "Ghost" in missing.get("message", ""),
-              {"baked": baked, "missing": missing.get("message")})
+              {"bare": bare, "kept": kept, "baked": baked,
+               "missing": missing.get("message")})
 
     # ----- F --------------------------------------------------------
     bake_all = call("bake_all_animation")
@@ -179,7 +191,7 @@ except Exception as exc:
 """
 
 
-_DRIVER_TEMPLATE = ml.MCP_LIB + "\nimport traceback\n" + _DRIVER_BODY
+_DRIVER_TEMPLATE = ml.MCP_LIB + "\nimport importlib\nimport traceback\n" + _DRIVER_BODY
 
 
 def build_driver(ctx: r.ScenarioContext) -> str:

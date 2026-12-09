@@ -20,6 +20,8 @@
 
 import threading
 
+from .listener import stopped_error
+
 
 class Subscription:
     def __init__(self, request_id):
@@ -31,9 +33,11 @@ _subscriptions: set = set()
 _lock = threading.Lock()
 
 
-def open_subscription(request_id) -> Subscription:
+def open_subscription(request_id, listener) -> Subscription:
     subscription = Subscription(request_id)
     with _lock:
+        if listener.closed:
+            raise stopped_error()
         _subscriptions.add(subscription)
     return subscription
 

@@ -835,7 +835,7 @@ Each decorator:
 
 #### `mcp/task_system.py`
 
-Thread-safe bridge: HTTP thread posts tasks via `post_mcp_task(task_type, args) -> task_id`, Blender timer calls `process_mcp_tasks()` which executes via integrated handlers, HTTP thread polls `get_mcp_result(task_id, timeout=5.0)`.
+Thread-safe bridge: HTTP thread posts tasks via `post_mcp_task(task_type, args) -> task_id`, Blender timer calls `process_mcp_tasks()` which executes via integrated handlers, HTTP thread polls `try_get_mcp_result(task_id)`. `cancel_mcp_task` removes a call that has not started and discards a running one's result; `orphan_mcp_task` lets a call whose reader left run and keeps nothing for it. `mcp/listener.py` is one run of the server: Stop (and disabling the add-on) closes it, so its threads open nothing more, and every call still queued is answered with a refusal instead of run.
 
 #### `mcp/blender_handlers.py`
 
@@ -867,6 +867,8 @@ Thread-safe bridge: HTTP thread posts tasks via `post_mcp_task(task_type, args) 
 **remote.py** (5 handlers): `abort_operation()`, `install_paramiko()`, `install_docker()`, `set_scene_parameters(step_size, frame_count, frame_rate, gravity, air_density, ...)`, `get_scene_parameters()`.
 
 **console.py** (3 handlers): `get_console_lines()`, `get_latest_error()`, `show_console()`.
+
+**previews.py** (2 handlers): `get_viewport_previews()`, `set_viewport_preview(...)` (the panel's per-row eye icons and Show checkboxes).
 
 ---
 

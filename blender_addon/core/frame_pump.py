@@ -289,7 +289,25 @@ def _kickoff_modal():
     return None  # one-shot
 
 
+@bpy.app.handlers.persistent
+def _restart_apply_on_undo(*_):
+    """undo_post / redo_post: a half-written frame is started over."""
+    from .client import restart_apply_after_undo
+    restart_apply_after_undo()
+
+
+def _remove_undo_handlers() -> None:
+    # By name, so one left by an earlier copy of this module goes too.
+    for handlers in (bpy.app.handlers.undo_post, bpy.app.handlers.redo_post):
+        for handler in list(handlers):
+            if getattr(handler, "__name__", "") == _restart_apply_on_undo.__name__:
+                handlers.remove(handler)
+
+
 def register() -> None:
+    _remove_undo_handlers()
+    bpy.app.handlers.undo_post.append(_restart_apply_on_undo)
+    bpy.app.handlers.redo_post.append(_restart_apply_on_undo)
     try:
         bpy.utils.register_class(PPF_OT_FramePump)
     except ValueError:
@@ -304,7 +322,9 @@ def register() -> None:
             bpy.app.timers.unregister(_kickoff_modal)
         except ValueError:
             pass
-    bpy.app.timers.register(_kickoff_modal, first_interval=1.0)
+    # Persistent: it also clears the stop an earlier unregister asked for, and
+    # a file loaded before it fires would leave the pump stopped for good.
+    bpy.app.timers.register(_kickoff_modal, first_interval=1.0, persistent=True)
 
 
 def unregister() -> None:
@@ -318,6 +338,7 @@ def unregister() -> None:
     # over from an earlier reload will bail out cleanly on its next modal
     # invocation instead of reading a freed operator type.
     _request_stop()
+    _remove_undo_handlers()
     context = bpy.context
     for window in context.window_manager.windows:
         for op in window.modal_operators:

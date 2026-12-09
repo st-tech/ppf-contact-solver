@@ -27,9 +27,14 @@ from ..models.groups import (
     has_simulatable_dynamics,
 )
 from ..ui.solver import TransferRequestMixin, report_build_outcome
-from ..core.availability import refuse_when_unavailable
+from .dynamics.static_deform_ops import scene_job_refusal
+from ..core.availability import not_taken_up, refuse_when_unavailable
 
 test_data = None
+
+# The last outcomes the buttons report only in the status bar, kept for
+# get_debug_operation_results.
+debug_results = {"data_receive": None, "local_git_pull": None}
 
 
 @refuse_when_unavailable
@@ -56,12 +61,15 @@ class DEBUG_OT_ExecuteServer(AsyncOperator):
                 key = word[2:]
             elif key is not None:
                 key_values[key] = word
-        com.query(key_values, "Communicating with Server...")
+        if not com.query(key_values, "Communicating with Server..."):
+            return not_taken_up(self)
         self.setup_modal(context)
         return {"RUNNING_MODAL"}
 
     def is_complete(self) -> bool:
-        return com.response is not None
+        # A response is always at hand (the last poll's), so the query's own
+        # answer is there once the query is no longer in flight.
+        return not com.busy()
 
     def on_complete(self, context):
         result = com.response
@@ -90,7 +98,8 @@ class DEBUG_OT_ExecuteShell(Operator):
         state = get_addon_data(context.scene).state
         command = state.shell_command.strip()
         if command:
-            com.exec(command, shell=state.use_shell)
+            if not com.exec(command, shell=state.use_shell):
+                return not_taken_up(self)
         else:
             self.report({"ERROR"}, iface_("Shell command is empty."))
         return {"FINISHED"}
@@ -119,18 +128,19 @@ class DEBUG_OT_DataSend(AsyncOperator):
         if not remote_root:
             self.report({"ERROR"}, iface_("Not connected; cannot send test data"))
             return {"CANCELLED"}
-        com.data_send(
+        if not com.data_send(
             f"{remote_root}/dummy_data.pickle",
             test_data,
             "Uploading Test Data...",
-        )
+        ):
+            return not_taken_up(self)
         self.setup_modal(context)
         return {"RUNNING_MODAL"}
 
     def is_complete(self) -> bool:
-        if not com.is_server_running():
-            return True
-        return com.info.progress >= 0.99
+        # The send's report resets the progress to 0, so the end of the send
+        # is the end of its activity, not a full bar.
+        return not com.is_server_running() or not com.busy()
 
     def on_complete(self, context):
         if not com.is_server_running():
@@ -154,23 +164,29 @@ class DEBUG_OT_DataReceive(AsyncOperator):
         return not com.busy() and test_data is not None and com.is_server_running()
 
     def execute(self, context):
-        com.data_receive(
-            os.path.join(
-                com.connection.remote_root,
-                "dummy_data.pickle",
-            ),
+        debug_results["data_receive"] = None
+        # Held to tell this download from an earlier one's, which stays until
+        # another arrives.
+        self._previous = com.data
+        if not com.data_receive(
+            f"{com.normalized_remote_root()}/dummy_data.pickle",
             "Downloading Test Data...",
-        )
+        ):
+            return not_taken_up(self)
         self.setup_modal(context)
         return {"RUNNING_MODAL"}
 
     def is_complete(self) -> bool:
-        return com.info.progress >= 0.99 and com.data is not None
+        return not com.busy()
 
     def on_complete(self, context):
         global test_data
         received_data = com.data
-        if received_data == test_data:
+        arrived = received_data is not self._previous
+        matches = arrived and received_data == test_data
+        debug_results["data_receive"] = {
+            "matches": matches, "error": "" if arrived else com.error}
+        if matches:
             self.report({"INFO"}, iface_("Data received matches test data."))
         else:
             self.report({"ERROR"}, iface_("Data received does not match test data."))
@@ -189,6 +205,10 @@ class DEBUG_OT_TransferWithoutBuild(TransferRequestMixin, AsyncOperator):
 
     @classmethod
     def poll(cls, context):
+        refusal = scene_job_refusal()
+        if refusal:
+            cls.poll_message_set(refusal)
+            return False
         response = com.info.response
         has_dynamic = has_simulatable_dynamics(context.scene)
         return (
@@ -208,7 +228,8 @@ class DEBUG_OT_TransferWithoutBuild(TransferRequestMixin, AsyncOperator):
                 {"INFO"},
                 iface_("Remote data already exists. Deleting first."),
             )
-            self.request_delete()
+            if not self.request_delete():
+                return not_taken_up(self)
         else:
             try:
                 from ..core.encoder import prepare_upload
@@ -218,12 +239,13 @@ class DEBUG_OT_TransferWithoutBuild(TransferRequestMixin, AsyncOperator):
                 com.set_error(str(e))
                 redraw_all_areas(context)
                 return {"CANCELLED"}
-            com.upload_only(
+            if not com.upload_only(
                 data=data, param=param,
                 data_hash=data_hash,
                 param_hash=param_hash,
                 message="Uploading scene (no build)...",
-            )
+            ):
+                return not_taken_up(self)
             self._mode = "uploading"
         self.setup_modal(context)
         return {"RUNNING_MODAL"}
@@ -255,6 +277,13 @@ class DEBUG_OT_TransferWithoutBuild(TransferRequestMixin, AsyncOperator):
                 return {"PASS_THROUGH"}
             data_stat = com.info.response.get("data", None)
             if data_stat == "NO_DATA":
+                # A bake or a capture can have started while the delete ran.
+                refusal = scene_job_refusal()
+                if refusal:
+                    self.report({"ERROR"}, refusal)
+                    self.cleanup_modal(context)
+                    redraw_all_areas(context)
+                    return {"CANCELLED"}
                 try:
                     from ..core.encoder import prepare_upload
                     data, param, data_hash, param_hash = prepare_upload(context)
@@ -264,12 +293,15 @@ class DEBUG_OT_TransferWithoutBuild(TransferRequestMixin, AsyncOperator):
                     self.cleanup_modal(context)
                     redraw_all_areas(context)
                     return {"CANCELLED"}
-                com.upload_only(
+                if not com.upload_only(
                     data=data, param=param,
                     data_hash=data_hash,
                     param_hash=param_hash,
                     message="Uploading scene (no build)...",
-                )
+                ):
+                    self.cleanup_modal(context)
+                    redraw_all_areas(context)
+                    return not_taken_up(self)
                 self._mode = "uploading"
                 self.report({"INFO"}, iface_("Remote data deleted successfully."))
 
@@ -309,7 +341,8 @@ class DEBUG_OT_Build(AsyncOperator):
         )
 
     def execute(self, context):
-        com.build()
+        if not com.build():
+            return not_taken_up(self)
         self.setup_modal(context)
         return {"RUNNING_MODAL"}
 
@@ -333,7 +366,8 @@ class DEBUG_OT_GitPull(Operator):
         return com.is_connected() and not com.busy()
 
     def execute(self, _):
-        com.exec("git pull")
+        if not com.exec("git pull"):
+            return not_taken_up(self)
         self.report({"INFO"}, iface_("Git pull executed."))
         return {"FINISHED"}
 
@@ -350,7 +384,8 @@ class DEBUG_OT_Compile(Operator):
         return com.is_connected() and not com.busy()
 
     def execute(self, _):
-        com.exec("/root/.cargo/bin/cargo build --release")
+        if not com.exec("/root/.cargo/bin/cargo build --release"):
+            return not_taken_up(self)
         self.report({"INFO"}, iface_("Project compiled."))
         return {"FINISHED"}
 
@@ -453,19 +488,27 @@ class DEBUG_OT_GitPullLocal(AsyncOperator):
 
     def execute(self, context):
         import subprocess
+        import tempfile
 
         try:
+            # Nothing reads from git until it has exited, so it writes to no
+            # pipe: one would stall a pull whose report outgrew its buffer,
+            # and the list of updated refs is part of what goes to stderr.
+            type(self)._stderr = tempfile.TemporaryFile()
             type(self)._process = subprocess.Popen(
                 ["git", "pull"],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
+                stdout=subprocess.DEVNULL,
+                stderr=type(self)._stderr,
                 cwd=os.path.dirname(os.path.abspath(__file__)),
-                text=True,
             )
+            debug_results["local_git_pull"] = {
+                "running": True, "exit_code": None, "error": ""}
             self.setup_modal(context)
             self.report({"INFO"}, iface_("Local git pull started..."))
             return {"RUNNING_MODAL"}
         except Exception as e:
+            debug_results["local_git_pull"] = {
+                "running": False, "exit_code": None, "error": str(e)}
             self.report({"ERROR"}, iface_("Exception: {error}").format(error=e))
             type(self)._process = None
             return {"FINISHED"}
@@ -481,7 +524,12 @@ class DEBUG_OT_GitPullLocal(AsyncOperator):
         if proc is None:
             return
         retcode = proc.poll()
-        _, stderr = proc.communicate()
+        with type(self)._stderr as log:
+            log.seek(0)
+            stderr = log.read().decode(errors="replace")
+        debug_results["local_git_pull"] = {
+            "running": False, "exit_code": retcode,
+            "error": "" if retcode == 0 else stderr.strip()}
         if retcode == 0:
             self.report({"INFO"}, iface_("Local git pull succeeded."))
         else:
@@ -498,7 +546,12 @@ class DEBUG_OT_GitPullLocal(AsyncOperator):
         proc = type(self)._process
         if proc is not None:
             proc.kill()
+            proc.wait()
+            type(self)._stderr.close()
             type(self)._process = None
+            debug_results["local_git_pull"] = {
+                "running": False, "exit_code": None,
+                "error": "Local git pull timed out"}
         self.report({"ERROR"}, iface_("Local git pull timed out"))
 
 
@@ -518,6 +571,7 @@ class DEBUG_OT_RunUUIDMigration(Operator):
 
     bl_idname = "debug.run_uuid_migration"
     bl_label = "Run UUID Migration"
+    bl_options = {"REGISTER", "UNDO"}
 
     def execute(self, context):
         from ..core.migrate import migrate_legacy_data
@@ -558,6 +612,28 @@ _render_anim_state = {
     "saved_frame": 0,
 }
 
+# How the last render ended, for MCP's get_render_animation_status: None
+# until one has.
+_render_anim_last: dict = {"run": None}
+
+
+def render_anim_refusal(scene) -> str:
+    """Why Debug Render cannot render *scene*, or ""."""
+    if scene.render.is_movie_format:
+        return iface_(
+            "Debug Render writes one image per frame, and the output format "
+            "is a video; choose an image format"
+        )
+    return ""
+
+
+def last_render_run() -> dict | None:
+    """How the last Debug Render ended: its ``outcome`` ("finished",
+    "stopped" or "failed"), the frames it wrote of how many, and the
+    failure's ``error``."""
+    run = _render_anim_last["run"]
+    return None if run is None else dict(run)
+
 
 def _render_anim_tick():
     """One frame per timer fire.
@@ -572,11 +648,11 @@ def _render_anim_tick():
     if not s["running"]:
         return None
     if s["cancel"]:
-        _cleanup_render_anim(cancelled=True)
+        _cleanup_render_anim("stopped")
         return None
     fr = s["next_frame"]
     if fr > s["end"]:
-        _cleanup_render_anim(cancelled=False)
+        _cleanup_render_anim("finished")
         return None
 
     scene = bpy.context.scene
@@ -605,7 +681,7 @@ def _render_anim_tick():
     except Exception as e:
         console.write(f"[render anim] frame {fr} failed: {e}")
         scene.render.use_file_extension = saved_use_ext
-        _cleanup_render_anim(cancelled=True)
+        _cleanup_render_anim("failed", f"frame {fr}: {str(e).strip()}")
         return None
     scene.render.use_file_extension = saved_use_ext
     # The event loop runs between frames, so a save (or an auto-save) can
@@ -622,17 +698,17 @@ def _render_anim_tick():
     return 0.05
 
 
-def _cleanup_render_anim(cancelled):
+def _cleanup_render_anim(outcome, error=""):
     scene = bpy.context.scene
     scene.render.filepath = _render_anim_state["saved_filepath"]
     try:
         scene.frame_set(_render_anim_state["saved_frame"])
     except Exception:
         pass
-    _end_render_anim(cancelled)
+    _end_render_anim(outcome, error)
 
 
-def _end_render_anim(cancelled):
+def _end_render_anim(outcome, error=""):
     """Reset the render's state, which ends it for the panel and MCP."""
     n_done = _render_anim_state["current"]
     n_total = _render_anim_state["total"]
@@ -642,7 +718,11 @@ def _end_render_anim(cancelled):
     _render_anim_state["total"] = 0
     _render_anim_state["current_frame"] = 0
     _render_anim_state["next_frame"] = 0
-    verb = "cancelled" if cancelled else "finished"
+    _render_anim_last["run"] = {
+        "outcome": outcome, "frames_done": n_done, "frames_total": n_total,
+        "error": error,
+    }
+    verb = "finished" if outcome == "finished" else "cancelled"
     console.write(f"[render anim] {verb}: {n_done}/{n_total} frames written")
     redraw_all_areas(bpy.context)
 
@@ -658,7 +738,7 @@ def end_render_anim_on_load(*_args):
     file, so only its state is reset.
     """
     if _render_anim_state["running"]:
-        _end_render_anim(cancelled=True)
+        _end_render_anim("stopped")
 
 
 def _expected_frame_paths(context):
@@ -700,6 +780,10 @@ class DEBUG_OT_RenderAnimation(Operator):
         return not _render_anim_state["running"]
 
     def invoke(self, context, _event):
+        reason = render_anim_refusal(context.scene)
+        if reason:
+            self.report({"ERROR"}, reason)
+            return {"CANCELLED"}
         # Skip the dialog when no prior frames would be overwritten.
         existing = [p for p in _expected_frame_paths(context) if os.path.exists(p)]
         if not existing:
@@ -721,6 +805,10 @@ class DEBUG_OT_RenderAnimation(Operator):
 
     def execute(self, context):
         scene = context.scene
+        reason = render_anim_refusal(scene)
+        if reason:
+            self.report({"ERROR"}, reason)
+            return {"CANCELLED"}
         # Clean any previous frame files that would be overwritten.
         deleted = 0
         for p in _expected_frame_paths(context):

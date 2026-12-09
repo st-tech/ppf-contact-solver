@@ -166,6 +166,11 @@ machine. **Stop Server on Remote** is the button that ends it, and a server
 that nobody uses also stops itself (see [Idle Server Stop](#idle-server-stop)).
 The next **Connect** reaches the server again while it is still running.
 
+Stopping the server does not end a simulation that is running on a Linux or
+macOS solver host: the solver is a process of its own and goes on. Press
+**Terminate** first to end the run. If the server is already gone, start it
+again: it reports the run, and **Terminate** is offered.
+
 **Disconnect** and **Stop Server on Remote** are grayed out while data is
 moving, that is, while the status line reads *Data Sending...*, *Data
 Receiving...*, *Fetching Animation...* or *Applying Downloaded Animation...*.

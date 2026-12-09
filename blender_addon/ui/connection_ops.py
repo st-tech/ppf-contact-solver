@@ -14,10 +14,12 @@ from bpy.props import StringProperty  # pyright: ignore
 from bpy.types import Operator  # pyright: ignore
 
 from ..core.async_op import AsyncOperator
+from ..core.client import RemoteStatus
 from ..core.client import communicator as com
 from ..core.module import module_exists
 from ..core.ssh_command import parse_ssh_command
 from ..core.utils import (
+    attach_modal,
     find_invalid_name_char,
     find_unusable_path_char,
     find_unusable_solver_root_char,
@@ -26,7 +28,7 @@ from ..core.utils import (
     resolve_local_path,
 )
 from ..models.groups import get_addon_data
-from ..core.availability import refuse_when_unavailable
+from ..core.availability import not_taken_up, refuse_when_unavailable
 
 # WHAT EACH REMOTE CONNECTION TYPE NEEDS BEFORE CONNECT CAN START IT, in the
 # order a refusal names them: a field that must not be empty, a path that must
@@ -346,10 +348,7 @@ class REMOTE_OT_Connect(Operator):
 
         self._connection_established = False
         self._start_time = time.time()
-        self._timer = context.window_manager.event_timer_add(
-            get_timer_wait_time(), window=context.window
-        )
-        context.window_manager.modal_handler_add(self)
+        self._timer = attach_modal(self, context, get_timer_wait_time())
         return {"RUNNING_MODAL"}
 
     def _detach_timer(self, context):
@@ -438,8 +437,11 @@ class REMOTE_OT_Abort(Operator):
 
     @classmethod
     def poll(cls, _):
-        # The add-on accepts an abort only of something in flight.
-        return com.busy()
+        # Something in flight that the panel offers Abort or Cancel for: a
+        # transfer, a fetch or a build. A command or query in flight, and an
+        # abort still taking effect, have no button.
+        status = com.info.status
+        return com.busy() and (status.abortable() or status == RemoteStatus.BUILDING)
 
     def execute(self, context):
         com.abort()
@@ -459,8 +461,14 @@ class REMOTE_OT_StartServer(AsyncOperator):
 
     @classmethod
     def poll(cls, _):
+        # A start or a stop still in progress is not one to start over: the
+        # panel greys the button while the server is starting.
         return (
-            com.is_connected() and com.is_server_running() is False and not com.busy()
+            com.is_connected()
+            and com.is_server_running() is False
+            and not com.is_server_launching()
+            and not com.is_server_stopping()
+            and not com.busy()
         )
 
     def execute(self, context):
@@ -491,13 +499,14 @@ class REMOTE_OT_StartServer(AsyncOperator):
                 "After ({idle} s), or the server stops while connected"
             ).format(ping=props.ping_interval, idle=props.server_idle_timeout))
             return {"CANCELLED"}
-        com.start_server(
+        if not com.start_server(
             selected,
             props.solver_gpu_uuid,
             props.native_device,
             props.native_gpu_backend,
             idle_timeout=props.server_idle_timeout,
-        )
+        ):
+            return not_taken_up(self)
         self.setup_modal(context)
         return {"RUNNING_MODAL"}
 
@@ -523,7 +532,8 @@ class REMOTE_OT_CancelStartServer(Operator):
         return com.is_server_launching()
 
     def execute(self, context):
-        com.stop_server()
+        if not com.stop_server():
+            return not_taken_up(self)
         redraw_all_areas(context)
         return {"FINISHED"}
 
@@ -547,7 +557,8 @@ class REMOTE_OT_StopServer(AsyncOperator):
         )
 
     def execute(self, context):
-        com.stop_server()
+        if not com.stop_server():
+            return not_taken_up(self)
         self.setup_modal(context)
         return {"RUNNING_MODAL"}
 
@@ -812,6 +823,7 @@ class REMOTE_OT_OpenProfile(Operator):
 
     bl_idname = "ssh.open_profile"
     bl_label = "Open Profile"
+    bl_options = {"REGISTER", "UNDO"}
 
     filepath: StringProperty(subtype="FILE_PATH")  # pyright: ignore
     filter_glob: StringProperty(default="*.toml", options={"HIDDEN"})  # pyright: ignore
@@ -858,6 +870,7 @@ class REMOTE_OT_ClearProfile(Operator):
 
     bl_idname = "ssh.clear_profile"
     bl_label = "Clear Profile"
+    bl_options = {"REGISTER", "UNDO"}
 
     def execute(self, context):
         root = get_addon_data(context.scene)
@@ -872,6 +885,7 @@ class REMOTE_OT_ReloadProfile(Operator):
 
     bl_idname = "ssh.reload_profile"
     bl_label = "Reload Profile"
+    bl_options = {"REGISTER", "UNDO"}
 
     @classmethod
     def poll(cls, context):

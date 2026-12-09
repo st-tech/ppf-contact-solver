@@ -23,6 +23,7 @@ from ..core.derived import (
     is_sim_running_from_response as is_simulating,
 )
 from ..core.encoder import resolve_start_frame
+from ..models.console import log_path_refusal
 from ..models.groups import get_addon_data, has_addon_data
 from ..core.module import cbor2_available, get_install_error_message, get_install_result, get_installing_status, module_exists
 from ..core.reload_server import get_reload_server_status
@@ -89,6 +90,7 @@ from .solver_control_ops import (
     SOLVER_OT_SaveAndQuit,
     SOLVER_OT_ShowConsole,
     SOLVER_OT_Terminate,
+    names_exiting_solver,
     SOLVER_OT_KillOtherSolvers,
     SOLVER_OT_UpdateStatus,
     classes as solver_control_classes,
@@ -146,6 +148,39 @@ def remote_frame_to_blender(value, *, grouped=False, start=REMOTE_FRAME_OFFSET) 
     except (ValueError, TypeError):
         return str(value)
     return f"{n:,}" if grouped else str(n)
+
+
+def displayed_statistics(response, state) -> tuple[str, dict] | None:
+    """The Realtime or Average Statistics box: its title and rows, or None
+    when the panel draws none. The solver's frame index is shown as the
+    Blender frame it plays at, from the starting frame, like Last Saved."""
+    simulating = is_simulating(response)
+    summary = response.get("summary" if simulating else "average_summary", {})
+    if not simulating and not summary:
+        return None
+    rows = dict(summary)
+    if "frame" in rows:
+        rows["frame"] = remote_frame_to_blender(
+            rows["frame"], start=resolve_start_frame(state))
+    return ("Realtime Statistics" if simulating else "Average Statistics"), rows
+
+
+def displayed_scene_info(response, state) -> dict:
+    """The Scene Info box's rows, its frame numbers as Blender frames."""
+    scene_info = dict(response.get("scene_info", {}))
+    # Remap remote frame indices to Blender frames (0-based to 1-based)
+    if "Total Frames" in scene_info:
+        scene_info["Total Frames"] = remote_frame_to_blender(
+            scene_info["Total Frames"], grouped=True
+        )
+    # "Last Saved" is a checkpoint, shown as the Blender frame it saved like
+    # the Resume dialog lists it, from the starting frame.
+    if "Last Saved" in scene_info and scene_info["Last Saved"] != "None":
+        scene_info["Last Saved"] = remote_frame_to_blender(
+            scene_info["Last Saved"], grouped=True,
+            start=resolve_start_frame(state),
+        )
+    return scene_info
 
 
 def _our_server_responding_in_error(error_msg: str) -> bool:
@@ -666,22 +701,6 @@ def _names_port_in_use(err_lower: str) -> bool:
     return "in use" in err_lower and "port" in err_lower
 
 
-def _names_exiting_solver(server_error: str, exiting_refusal: bool | None) -> bool:
-    """True when the server refused a build because the solver of a run that
-    has ended still holds the project's session.
-
-    That refusal (``EXITING_RUN_REFUSAL`` in ``ppf_cts_formats::status``)
-    names Terminate as the way out when the solver does not exit by itself.
-    The server says so in its ``exiting_refusal`` field, which decides alone
-    when present; only a server that predates the field is read by the
-    refusal's text. A crash the server has reported leaves no process behind
-    once the solver exits, and there is then nothing for Terminate to end.
-    """
-    if exiting_refusal is not None:
-        return exiting_refusal
-    return "its solver is still exiting" in server_error
-
-
 def _force_terminate_offered(error: str, *, stale_port_error: bool) -> bool:
     """True when the panel is reporting a failure whose way out is Force
     Terminate Process, which is the only time its row is drawn.
@@ -1125,7 +1144,7 @@ class MAIN_PT_RemotePanel(Panel):
             # on the next row opens the full report, one line each.
             headline = server_error.partition("\n")[0]
             layout.label(text=iface_("Remote: {error}").format(error=headline), icon="ERROR")
-            if _names_exiting_solver(headline, com.exiting_refusal):
+            if names_exiting_solver(headline, com.exiting_refusal):
                 # The refusal asks for Terminate, which is otherwise drawn
                 # only while a run is simulating: here the run has ended and
                 # only its solver is left, still holding the session.
@@ -1228,13 +1247,9 @@ class MAIN_PT_RemotePanel(Panel):
             if is_simulating(response):
                 row.operator(SOLVER_OT_SaveAndQuit.bl_idname, icon="FILE_TICK")
                 row.operator(SOLVER_OT_Terminate.bl_idname, icon="CANCEL")
-        live_summary = com.response.get("summary", {})
-        average_summary = com.response.get("average_summary", {})
-        displayed_summary = live_summary if is_simulating(response) else average_summary
-        stats_label = "Realtime Statistics" if is_simulating(response) else "Average Statistics"
-        show_stats_box = is_simulating(response) or bool(average_summary)
-
-        if show_stats_box:
+        statistics = displayed_statistics(response, state)
+        if statistics is not None:
+            stats_label, rows = statistics
             stats_box = layout.box()
             stats_box.prop(
                 state,
@@ -1251,29 +1266,10 @@ class MAIN_PT_RemotePanel(Panel):
 
             if state.show_statistics:
                 col = stats_box.column(align=True)
-                for key, value in displayed_summary.items():
-                    # The solver's frame index shown as the Blender frame it
-                    # plays at, from the starting frame, like Last Saved.
-                    if key == "frame":
-                        value = remote_frame_to_blender(
-                            value, start=resolve_start_frame(state))
+                for key, value in rows.items():
                     add_statistic_row(col, key, value)
 
-        scene_info = com.response.get("scene_info", {})
-        if scene_info:
-            # Remap remote frame indices to Blender frames (0-based → 1-based)
-            scene_info = dict(scene_info)
-            if "Total Frames" in scene_info:
-                scene_info["Total Frames"] = remote_frame_to_blender(
-                    scene_info["Total Frames"], grouped=True
-                )
-            # "Last Saved" is a checkpoint, shown as the Blender frame it
-            # saved like the Resume dialog lists it, from the starting frame.
-            if "Last Saved" in scene_info and scene_info["Last Saved"] != "None":
-                scene_info["Last Saved"] = remote_frame_to_blender(
-                    scene_info["Last Saved"], grouped=True,
-                    start=resolve_start_frame(state),
-                )
+        scene_info = displayed_scene_info(com.response, state)
         if scene_info:
             info_box = layout.box()
             info_box.prop(
@@ -1329,6 +1325,9 @@ class MAIN_PT_RemotePanel(Panel):
             row.prop(state, "log_file_path", text="")
             row.operator(DEBUG_OT_BrowseLogPath.bl_idname, icon="FILEBROWSER", text="")
             row.operator(DEBUG_OT_ClearLogPath.bl_idname, icon="X", text="")
+            reason = log_path_refusal(state.log_file_path)
+            if reason:
+                col.label(text=reason, icon="ERROR")
             row = col.row(align=True)
             row.enabled = bool(state.log_file_path)
             row.operator(DEBUG_OT_DeleteLog.bl_idname, icon="TRASH", text="Delete Log")

@@ -74,7 +74,7 @@ try:
 
     sent = []
     saved_query = com.__dict__.get("query")
-    com.query = lambda *a, **k: sent.append(a)
+    com.query = lambda *a, **k: sent.append(a) or True
     try:
         op = _Self()
         verdict = ui_control.SOLVER_OT_KillOtherSolvers.execute(op, bpy.context)

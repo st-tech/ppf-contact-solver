@@ -11,6 +11,7 @@ from bpy.types import Operator  # pyright: ignore
 from ...models.enum_props import EnumProperty
 from bpy.app.translations import pgettext_iface as iface_  # pyright: ignore
 
+from ...core.pc2 import has_static_deform_animation
 from ...core.utils import has_transform_fcurves, redraw_all_areas
 from ...models.collection_utils import safe_update_index
 from ...models.groups import invalidate_overlays
@@ -52,7 +53,12 @@ class OBJECT_OT_AddStaticOp(Operator):
 
         from ...core.uuid_registry import get_object_by_uuid
         obj = get_object_by_uuid(assigned.uuid) if assigned.uuid else None
-        if obj is not None and has_transform_fcurves(obj):
+        if has_static_deform_animation(obj):
+            self.report(
+                {"WARNING"},
+                iface_("Object has a deformation cache — ops will be ignored at simulate time"),
+            )
+        elif obj is not None and has_transform_fcurves(obj):
             # UI and warning label tell the user the op will be ignored;
             # allow adding so the data survives removing the fcurves.
             self.report(

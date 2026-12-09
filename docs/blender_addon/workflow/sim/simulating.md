@@ -663,7 +663,8 @@ solver.update_params()
 solver.resume_simulation()
 solver.resume_simulation_from(frame=40)
 
-# Stop a running solve.
+# Stop a running solve, one way or the other. Both are refused when no
+# solve is running, as their buttons are not shown then.
 solver.save_and_quit_simulation()   # write a state, then stop
 solver.terminate_simulation()       # stop at once, no state written
 solver.kill_other_solvers()         # stop solvers that are not this project's

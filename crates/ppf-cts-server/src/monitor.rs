@@ -264,9 +264,11 @@ async fn tick(
     }
 
     // Track the running edge so we can apply the startup grace
-    // period before declaring a solver dead.
+    // period before declaring a solver dead. A run starts from FAILED as
+    // well as from Idle, so the edge is any state with no run in it: without
+    // the timer, a run that dies with no outcome is reported busy for good.
     if matches!(s.solver, Solver::Running | Solver::Saving)
-        && ctx.last_solver_state == Solver::Idle
+        && !matches!(ctx.last_solver_state, Solver::Running | Solver::Saving)
     {
         ctx.solver_started_at = Some(tokio::time::Instant::now());
     }
@@ -2053,6 +2055,29 @@ mod tests {
     fn carried_out(engine: &crate::engine::ServerEngine) {
         if let Some(launch) = engine.take_launch() {
             engine.launch_done(launch.seq);
+        }
+    }
+
+    /// A run started from FAILED gets the startup grace like any other, so
+    /// one that dies with no record is reported too. One monitor context
+    /// across the ticks: the timer is state carried between them.
+    #[tokio::test]
+    async fn a_run_started_after_a_crash_is_still_judged() {
+        let _g = EXIT_WATCH_SLOT.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let (engine, ex) = running_engine(dir.path());
+        make_out_dir(dir.path());
+        let mut ctx = MonitorContext::default();
+        for run in 0..2 {
+            if run > 0 {
+                engine.dispatch(Event::StartRequested);
+                carried_out(&engine);
+                engine.dispatch(Event::SolverLaunched);
+                assert_eq!(engine.state().solver, Solver::Running);
+            }
+            tick(&engine, ex.as_ref(), &mut ctx, 0).await.unwrap();
+            assert_eq!(engine.state().solver, Solver::Failed, "run {run}");
+            tick(&engine, ex.as_ref(), &mut ctx, 0).await.unwrap();
         }
     }
 

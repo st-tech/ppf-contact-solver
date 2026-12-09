@@ -20,7 +20,7 @@
 #      production path is a 0.25s timer registered in
 #      ``ui/console.py``). Our driver holds the main thread for the
 #      duration of ``exec()``, so the timer cannot fire and the HTTP
-#      handler would block its 5s ``get_mcp_result`` wait if we issued
+#      handler would wait for a result that cannot come if we issued
 #      requests synchronously. Solution: each request runs on a
 #      background thread; the driver pumps ``process_mcp_tasks`` from
 #      the main thread until the thread returns.
@@ -164,7 +164,7 @@ def _drive_request_in_thread(url, body, headers, *, timeout=15.0,
                              pump_interval=0.05):
     # Issue the POST on a background thread so that this driver (running
     # on Blender's main thread) can keep pumping ``process_mcp_tasks``
-    # while the MCP HTTP handler waits on ``get_mcp_result``.
+    # while the MCP HTTP handler waits for the result.
     process_mcp_tasks = __import__(
         pkg + ".mcp.task_system", fromlist=["process_mcp_tasks"]
     ).process_mcp_tasks

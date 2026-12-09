@@ -30,6 +30,7 @@ here does it; ``clear_profile_path`` unbinds the file from the scene, which is
 what the panel's Clear button does, and leaves the file untouched.
 """
 
+import contextlib
 import math
 import os
 
@@ -59,6 +60,7 @@ from ...core.profile import (
     apply_pin_operations,
     apply_scene_profile,
     load_profiles,
+    pin_motion_refusal,
     read_connection_profile,
     read_material_profile,
     read_pin_operations,
@@ -68,6 +70,7 @@ from ...core.profile import (
 from ...core.profile import (
     apply_profile as apply_connection_profile,
 )
+from ...core.selected_row import selected_row
 from ...core.uuid_registry import get_object_uuid
 from ...models.groups import (
     decode_vertex_group_identifier,
@@ -76,7 +79,10 @@ from ...models.groups import (
 )
 from ...models.material_locks import locked_props
 from ...ui.dynamics.profile_ops import material_clipboard_names
+from ...ui.dynamics.velocity_keyframe_ops import clipboard_spin_refusal
 from ..decorators import MCPError, group_handler, mcp_handler
+from ..undo_steps import mark_written
+from ..rna_bindings import value_refusal
 from .group import get_active_group_by_uuid_helper, get_group_index_by_uuid
 
 # The bundled library, named in every refusal that involves it so a caller
@@ -361,7 +367,9 @@ def apply_material_preset(group_uuid: str, preset_name: str):
 
     A parameter the group has locked keeps its value, which is what the
     padlock beside it promises against the tools that overwrite a whole group
-    at once. Locked parameters are reported under 'kept_locked'.
+    at once. Locked parameters are reported under 'kept_locked'. A written
+    parameter that carries keyframes is also listed under 'keyframed': the
+    solve follows its keyframes, not the preset's value.
 
     'written' reports every parameter that now carries the preset's value,
     including any that already did. A parameter whose property did not take
@@ -444,6 +452,7 @@ def apply_material_preset(group_uuid: str, preset_name: str):
         "written": written,
         "written_count": len(written),
         "kept_locked": sorted(kept_locked),
+        "keyframed": sorted(_keyframed(group, written)),
         "unknown_keys": unknown,
     }
 
@@ -548,7 +557,18 @@ def _resolve_pin_argument(kind: str, group, vertex_group_identifier: str | None)
             "'object_name::vertex_group_name' form. Call list_pins for the "
             "pins the group carries."
         )
+    _refuse_rigid_pin(group, "operation profile")
     return _resolve_pin_item(group, vertex_group_identifier)
+
+
+def _refuse_rigid_pin(group, what: str) -> None:
+    """Refuse a pin route the panel of a STATIC or rigid (PDRD) group does not
+    draw."""
+    from ...models.groups import rigid_pin_refusal, static_pin_refusal
+
+    refusal = static_pin_refusal(group) or rigid_pin_refusal(group, what)
+    if refusal is not None:
+        raise MCPError(refusal)
 
 
 def _check_entry_name(name: str) -> str:
@@ -635,6 +655,15 @@ def _select_entry(owner, spec: dict, stored_path: str, name: str):
     setattr(owner, spec["selection_prop"], name)
 
 
+def _keyframed(target, prop_names) -> set:
+    """Which of *prop_names* on *target* carry keyframes, so the solve follows
+    the curve rather than the value just written."""
+    from ...core.utils import get_id_fcurves
+
+    paths = {fcurve.data_path for fcurve in get_id_fcurves(target.id_data)}
+    return {name for name in prop_names if target.path_from_id(name) in paths}
+
+
 def _current_selection(owner, spec: dict) -> str | None:
     """The entry the panel has selected, or None when it has none."""
     selection = getattr(owner, spec["selection_prop"])
@@ -691,23 +720,26 @@ def _apply_target(kind: str, owner, group, pin_item):
     return owner
 
 
-def _apply_entry(kind: str, entry: dict, owner, group, pin_item):
-    """Write a profile entry back onto the scene."""
+def _apply_entry(kind: str, entry: dict, owner, group, pin_item) -> list[str]:
+    """Write a profile entry back onto the scene.
+
+    Returns the embedded pins a MATERIAL entry left alone.
+    """
     if kind == "SCENE":
         apply_scene_profile(entry, owner)
-        return
+        return []
     if kind == "MATERIAL":
-        apply_material_profile(entry, group)
-        return
+        return apply_material_profile(entry, group)
     if kind == "PIN":
         apply_pin_operations(entry, pin_item)
-        return
+        return []
     if not apply_connection_profile(entry, owner):
         raise MCPError(
             "The entry names no server type this addon knows, so no "
             "connection setting was written. Its 'type' key has to be one of "
             f"{', '.join(PROFILE_TYPE_MAP)}."
         )
+    return []
 
 
 # ---------------------------------------------------------------------------
@@ -790,8 +822,19 @@ def save_profile(
     An entry that already carries this name is replaced, and the result says
     so under 'replaced_existing_entry'. Every other entry in the file is kept.
     A file whose top level carries a key outside an [entry] table is refused
-    before anything is written, because the writer emits entry tables only
-    and would destroy the rest of the file; edit such a file by hand first.
+    before anything is written, because the writer emits entry tables only;
+    edit such a file by hand first.
+
+    An entry does not hold every setting. A SCENE entry leaves out World
+    Scaling, Take Unit Scale from Scene, Friction Mode, fix_xz, Post Snap, Save
+    State on Finish, Keep Saved States, the Save Checkpoints list, the force
+    fields and a collider's thickness and active duration, which return to
+    their defaults when the entry's colliders are loaded. A MATERIAL entry
+    leaves out the PDRD and Sand parameters, the damping rows, the directional
+    bend rows, a Rod's Shrink (length_factor), Force Field Weight, the Allow
+    Intersections settings and the material maps. 'entry_keys' lists what was
+    stored.
+
     With no 'path' the file already bound is written, which for MATERIAL and
     PIN is the file bound to the group and for SCENE and CONNECTION the file
     bound to the scene; passing one writes that file and binds it, which is
@@ -832,46 +875,15 @@ def save_profile(
                 f"{absolute} carries {', '.join(non_entry_keys)} at its top "
                 "level, outside any [entry] table, and nothing was written. "
                 "The addon's TOML writer emits one [entry] table per profile "
-                "and has no rule for a top-level key: it truncates the file "
-                "before writing and then stops on that key, leaving what it "
-                f"had emitted so far in place of the {held} the file holds "
-                "now. Move those keys into an entry table or "
-                "remove them by hand first, or pass 'path' to save into "
-                "another file."
+                f"and cannot keep a top-level key beside the {held} the file "
+                "holds. Move those keys into an entry table or remove them by "
+                "hand first, or pass 'path' to save into another file."
             )
     entry = _read_entry(kind, owner, group, pin_item)
-    save_profile_entry(absolute, entry_name, entry)
-
-    # Read the file back before reporting a save. The addon's TOML writer
-    # emits a value it has no rule for as a Python repr, which parses as
-    # nothing, so a write that raised no exception is not on its own evidence
-    # that the file can still be read.
     try:
-        verified = load_profiles(absolute)
+        save_profile_entry(absolute, entry_name, entry)
     except ProfileFileError as e:
-        also_lost = (
-            f" The {len(existing)} entries the file already held are "
-            "unreadable now as well."
-            if existing
-            else ""
-        )
-        raise MCPError(
-            f"Wrote profile '{entry_name}' to {absolute}, but the file "
-            f"cannot be read back, so what was written does not parse as "
-            f"TOML ({e}).{also_lost}"
-        ) from e
-    if entry_name not in verified:
-        also_lost = (
-            f" The {len(existing)} entries the file already held are "
-            "unreadable now as well."
-            if existing
-            else ""
-        )
-        raise MCPError(
-            f"Wrote profile '{entry_name}' to {absolute}, but reading the "
-            "file back does not find it, so what was written does not parse "
-            f"as TOML.{also_lost}"
-        )
+        raise MCPError(str(e)) from e
 
     if pin_index is not None:
         # The pin dropdown applies to the selected pin, so the pin this call
@@ -889,7 +901,7 @@ def save_profile(
         "entry_keys": sorted(entry),
         "entry_key_count": len(entry),
         "replaced_existing_entry": entry_name in existing,
-        "profile_count": len(verified),
+        "profile_count": len(load_profiles(absolute)),
     }
 
 
@@ -907,7 +919,12 @@ def load_profile(
     replaces the group's material parameters, including its Type and, when the
     entry embeds pins, the operations of the pins it names. A parameter the
     group has locked keeps its value, as it does against a preset and a paste;
-    those are reported under 'kept_locked'.
+    those are reported under 'kept_locked'. Operations never replace those of
+    a keyframed or captured pin, and never come from one: a PIN load is
+    refused, and an embedded pin is kept and listed under 'kept_pins'. An
+    applied key whose setting
+    carries keyframes is also listed under 'keyframed': the solve follows the
+    keyframes, not the entry's value.
 
     An entry whose keys this kind's apply understands none of is refused
     rather than applied as nothing, which is what loading an entry saved under
@@ -978,7 +995,27 @@ def load_profile(
         )
 
     locked = locked_props(group) if kind == "MATERIAL" else set()
-    _apply_entry(kind, entry, owner, group, pin_item)
+    # A number past a property's limit would be stored as the limit, so it is
+    # refused before anything is written.
+    properties = _apply_target(kind, owner, group, pin_item).bl_rna.properties
+    past = [
+        refusal
+        for key, prop_name, value in _assigned_values(kind, entry)
+        if prop_name not in locked
+        and (refusal := value_refusal(properties[prop_name], key, value))
+    ]
+    if past:
+        raise MCPError(
+            f"{kind} profile '{name}' from {absolute} was not applied: "
+            + " ".join(past)
+        )
+    if kind == "PIN" and "operations" in entry:
+        refusal = pin_motion_refusal(
+            pin_item, [op.get("op_type") for op in entry["operations"]]
+        )
+        if refusal is not None:
+            raise MCPError(f"{refusal}. Nothing was loaded.")
+    kept_pins = _apply_entry(kind, entry, owner, group, pin_item)
     if pin_index is not None:
         # The pin dropdown applies to the selected pin, so the pin this call
         # named becomes the selected one before the selection is set.
@@ -994,6 +1031,9 @@ def load_profile(
     target = _apply_target(kind, owner, group, pin_item)
     refused = []
     kept_locked = []
+    keyed = _keyframed(
+        target, [prop_name for _k, prop_name, _v in _assigned_values(kind, entry)]
+    )
     for key, prop_name, value in _assigned_values(kind, entry):
         if prop_name in locked:
             kept_locked.append(key)
@@ -1002,6 +1042,7 @@ def load_profile(
         if not _matches(current, value):
             refused.append((key, _plain(value), _plain(current)))
     if refused:
+        mark_written()
         raise MCPError(
             f"{kind} profile '{name}' from {absolute} was applied, but not "
             "every value it names is what the property now holds: "
@@ -1019,6 +1060,11 @@ def load_profile(
         "applied_keys": [key for key in applied_keys if key not in kept_locked],
         "ignored_keys": ignored_keys,
         "kept_locked": sorted(kept_locked),
+        "kept_pins": sorted(kept_pins),
+        "keyframed": sorted(
+            key for key, prop_name, _v in _assigned_values(kind, entry)
+            if prop_name in keyed and prop_name not in locked
+        ),
     }
 
 
@@ -1127,9 +1173,11 @@ def paste_material_parameters(group_uuid: str):
 
     A parameter the target has locked keeps its value, which is what the
     padlock beside it promises; those are reported under 'kept_locked'. A
-    parameter only the source's Type reads is not pasted at all, so a paste
-    between two Types carries the shared parameters and leaves the target's
-    own model fields alone. The target's Type never changes.
+    pasted parameter that carries keyframes is also listed under 'keyframed':
+    the solve follows the keyframes, not the pasted value. A parameter only
+    the source's Type reads is not pasted at all, so a paste between two Types
+    carries the shared parameters and leaves the target's own model fields
+    alone. The target's Type never changes.
 
     Args:
         group_uuid: UUID of the group to paste onto.
@@ -1167,6 +1215,7 @@ def paste_material_parameters(group_uuid: str):
         "pasted": pasted,
         "pasted_count": len(pasted),
         "kept_locked": kept_locked,
+        "keyframed": sorted(_keyframed(group, pasted)),
     }
 
 
@@ -1185,20 +1234,21 @@ def copy_pin_operations(group_uuid: str, vertex_group_identifier: str):
             as reported by list_pins.
     """
     group = get_active_group_by_uuid_helper(group_uuid)
+    _refuse_rigid_pin(group, "operation clipboard")
     pin_item, pin_index = _resolve_pin_item(group, vertex_group_identifier)
-    group.pin_vertex_groups_index = pin_index
     slot = get_group_index_by_uuid(group_uuid)
-    _run_operator(
-        bpy.ops.object.copy_pin_ops,
-        "object.copy_pin_ops",
-        group_index=slot,
-    )
-    wm = _window_manager()
-    if not getattr(wm, "pin_ops_clipboard_valid", False):
-        raise MCPError(
-            "The copy operator reported success but left the pin operation "
-            "clipboard marked empty, so a paste would refuse."
+    with selected_row(group, "pin_vertex_groups_index", pin_index):
+        _run_operator(
+            bpy.ops.object.copy_pin_ops,
+            "object.copy_pin_ops",
+            group_index=slot,
         )
+        wm = _window_manager()
+        if not getattr(wm, "pin_ops_clipboard_valid", False):
+            raise MCPError(
+                "The copy operator reported success but left the pin operation "
+                "clipboard marked empty, so a paste would refuse."
+            )
     return {
         "message": (
             f"Copied {len(pin_item.operations)} operations from pin "
@@ -1219,6 +1269,9 @@ def paste_pin_operations(group_uuid: str, vertex_group_identifier: str):
     clipboard lives on the window manager, so a paste is refused after a
     restart, and after a session that never copied.
 
+    A keyframed or captured pin keeps its motion, so pasting onto one is
+    refused, as is pasting operations copied from one.
+
     The pin named here also becomes the one selected in the panel, which is
     how the pin clipboard addresses a pin.
 
@@ -1228,6 +1281,7 @@ def paste_pin_operations(group_uuid: str, vertex_group_identifier: str):
             as reported by list_pins.
     """
     group = get_active_group_by_uuid_helper(group_uuid)
+    _refuse_rigid_pin(group, "operation clipboard")
     pin_item, pin_index = _resolve_pin_item(group, vertex_group_identifier)
     wm = _window_manager()
     if not getattr(wm, "pin_ops_clipboard_valid", False):
@@ -1236,14 +1290,19 @@ def paste_pin_operations(group_uuid: str, vertex_group_identifier: str):
             "on the source pin first; the clipboard lives on the window "
             "manager, so it does not survive a Blender restart."
         )
-    replaced = len(pin_item.operations)
-    group.pin_vertex_groups_index = pin_index
-    slot = get_group_index_by_uuid(group_uuid)
-    _run_operator(
-        bpy.ops.object.paste_pin_ops,
-        "object.paste_pin_ops",
-        group_index=slot,
+    refusal = pin_motion_refusal(
+        pin_item, [op.op_type for op in wm.pin_ops_clipboard.operations]
     )
+    if refusal is not None:
+        raise MCPError(f"{refusal}. Nothing was pasted.")
+    replaced = len(pin_item.operations)
+    slot = get_group_index_by_uuid(group_uuid)
+    with selected_row(group, "pin_vertex_groups_index", pin_index):
+        _run_operator(
+            bpy.ops.object.paste_pin_ops,
+            "object.paste_pin_ops",
+            group_index=slot,
+        )
     return {
         "message": (
             f"Pasted {len(pin_item.operations)} operations onto pin "
@@ -1256,12 +1315,13 @@ def paste_pin_operations(group_uuid: str, vertex_group_identifier: str):
     }
 
 
-def _select_velocity_object(group_uuid: str, object_name: str):
-    """Make *object_name* the Velocity panel's object and return (group, assigned).
+@contextlib.contextmanager
+def _velocity_object(group_uuid: str, object_name: str):
+    """Make *object_name* the Velocity panel's object and yield (group, assigned).
 
     The velocity clipboard operators act on the object that panel shows, so
-    the object named here becomes that one, as a click on its dropdown does.
-    A muted object is not listed there, so it is refused rather than written.
+    the object named here becomes that one, as a click on its dropdown does,
+    and a refused or failed call puts the pulldown back. A muted object is not listed there, so it is refused rather than written.
     """
     from .group import resolve_assigned_with_index
 
@@ -1271,8 +1331,8 @@ def _select_velocity_object(group_uuid: str, object_name: str):
             f"'{object_name}' is excluded from the simulation in this group; "
             "include it with set_object_included first"
         )
-    group.velocity_object_selection = obj_uuid
-    return group, assigned
+    with selected_row(group, "velocity_object_selection", obj_uuid):
+        yield group, assigned
 
 
 @group_handler
@@ -1282,24 +1342,25 @@ def copy_velocity_keyframes(group_uuid: str, object_name: str):
     The clipboard holds one object's keyframes at a time and lives on the
     window manager, so it is not saved in the .blend and is empty again after
     a Blender restart. The object named here also becomes the one the
-    Velocity panel shows, which is how that clipboard addresses an object.
+    Velocity panel shows, which is how that clipboard addresses an object. An
+    object with no velocity keyframe is refused, as the greyed button is.
 
     Args:
         group_uuid: UUID of the group the object is assigned to.
         object_name: Name of the object to copy from.
     """
-    group, assigned = _select_velocity_object(group_uuid, object_name)
-    _run_operator(
-        bpy.ops.object.copy_velocity_keyframes,
-        "object.copy_velocity_keyframes",
-        group_index=get_group_index_by_uuid(group_uuid),
-    )
-    wm = _window_manager()
-    if not getattr(wm, "velocity_keyframes_clipboard_valid", False):
-        raise MCPError(
-            "The copy operator reported success but left the velocity "
-            "clipboard marked empty, so a paste would refuse."
+    with _velocity_object(group_uuid, object_name):
+        _run_operator(
+            bpy.ops.object.copy_velocity_keyframes,
+            "object.copy_velocity_keyframes",
+            group_index=get_group_index_by_uuid(group_uuid),
         )
+        wm = _window_manager()
+        if not getattr(wm, "velocity_keyframes_clipboard_valid", False):
+            raise MCPError(
+                "The copy operator reported success but left the velocity "
+                "clipboard marked empty, so a paste would refuse."
+            )
     count = len(wm.velocity_keyframes_clipboard.velocity_keyframes)
     return {
         "message": f"Copied {count} velocity keyframes from '{object_name}'",
@@ -1319,6 +1380,10 @@ def paste_velocity_keyframes(group_uuid: str, object_name: str):
     after a restart, and after a session that never copied. The object named
     here also becomes the one the Velocity panel shows.
 
+    A STATIC group takes none. A ROD or SAND object is sent no spin, so a
+    clipboard holding a keyframe that spins is refused there, with nothing
+    pasted.
+
     Args:
         group_uuid: UUID of the group the object is assigned to.
         object_name: Name of the object to paste onto.
@@ -1330,13 +1395,24 @@ def paste_velocity_keyframes(group_uuid: str, object_name: str):
             "the source object first; the clipboard lives on the window "
             "manager, so it does not survive a Blender restart."
         )
-    group, assigned = _select_velocity_object(group_uuid, object_name)
-    replaced = len(assigned.velocity_keyframes)
-    _run_operator(
-        bpy.ops.object.paste_velocity_keyframes,
-        "object.paste_velocity_keyframes",
-        group_index=get_group_index_by_uuid(group_uuid),
+    target = get_active_group_by_uuid_helper(group_uuid)
+    if target.object_type == "STATIC":
+        raise MCPError(
+            "A STATIC group takes no velocity keyframe: the solver never "
+            "receives one for a collider"
+        )
+    refusal = clipboard_spin_refusal(
+        target, wm.velocity_keyframes_clipboard.velocity_keyframes
     )
+    if refusal is not None:
+        raise MCPError(refusal)
+    with _velocity_object(group_uuid, object_name) as (group, assigned):
+        replaced = len(assigned.velocity_keyframes)
+        _run_operator(
+            bpy.ops.object.paste_velocity_keyframes,
+            "object.paste_velocity_keyframes",
+            group_index=get_group_index_by_uuid(group_uuid),
+        )
     _refresh_viewport(overlays=True)
     return {
         "message": (

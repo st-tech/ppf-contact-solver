@@ -276,7 +276,11 @@ def get_pc2_dir():
     Before first save, a flat temp dir is used; migrate_pc2_on_save moves
     those files into the per-blend layout on save_post.
     """
-    blend_path = bpy.data.filepath if bpy else ""
+    return pc2_dir_for(bpy.data.filepath if bpy else "")
+
+
+def pc2_dir_for(blend_path: str) -> str:
+    """The cache directory of the .blend at *blend_path* ("" for unsaved)."""
     if blend_path:
         basename = os.path.splitext(os.path.basename(blend_path))[0]
         return os.path.join(os.path.dirname(blend_path), "data", basename)
@@ -998,7 +1002,18 @@ def cleanup_mesh_cache(obj, *, keep_baked_pose: bool = False):
         from .hair_curves import clear_playback
         clear_playback(obj)
         unload_curve_cache(key)
+    had_cache = os.path.exists(get_pc2_path(key))
     remove_pc2_file(key)
+    if had_cache:
+        _note_dropped_cache(key)
+
+
+def _note_dropped_cache(uuid: str) -> None:
+    """Tell every scene's record of fetched frames that *uuid*'s are gone."""
+    from ..models.groups import get_addon_data, has_addon_data
+    for scene in bpy.data.scenes:
+        if has_addon_data(scene):
+            get_addon_data(scene).state.note_dropped_cache(uuid)
 
 
 # ---------------------------------------------------------------------------
@@ -1296,8 +1311,8 @@ def capture_cache_load_handler(*_args):
     previous file's captures, through ``has_static_deform_animation``,
     ``has_pin_anim_pc2`` and the lazy getters, which reach the disk only on a
     miss; and its next fetch gap-filled from a frame the previous file's run
-    had marked. Load_pre rather than load_post: the load_post reconciler of
-    the pins' captured flags already asks ``has_pin_anim_pc2``.
+    had marked. Load_pre rather than load_post, so every load_post handler
+    already sees the opened file's caches alone.
     """
     unload_static_deform_cache()
     unload_pin_anim_cache()
@@ -1543,6 +1558,49 @@ def pin_anim_pc2_key(obj, vg_name: str) -> str:
             f"{_safe_vg_for_key(vg_name)}{PIN_DEFORM_SUFFIX}")
 
 
+def pin_anim_key_clash(obj, vg_name: str, renaming: str = "") -> str:
+    """Name of another pin on *obj* whose capture would share *vg_name*'s file,
+    or "". *renaming* is the pin that is about to take the name."""
+    from ..models.groups import (
+        decode_vertex_group_identifier,
+        iterate_active_object_groups,
+    )
+    from .uuid_registry import get_or_create_object_uuid
+    uid = get_or_create_object_uuid(obj)
+    wanted = _safe_vg_for_key(vg_name)
+    for scene in bpy.data.scenes:
+        for group in iterate_active_object_groups(scene):
+            for pin_item in group.pin_vertex_groups:
+                if pin_item.object_uuid != uid:
+                    continue
+                _, name = decode_vertex_group_identifier(pin_item.name)
+                if (name and name not in (vg_name, renaming)
+                        and _safe_vg_for_key(name) == wanted):
+                    return name
+    return ""
+
+
+def move_pin_anim_pc2(obj, old_vg: str, new_vg: str):
+    """Carry a pin's captured cache to the name its vertex group now has.
+
+    The file is keyed by the vertex-group name, so a rename that left it
+    behind would encode the pin without its motion. A pin with nothing under
+    the old name (never captured, or already moved by another group's entry
+    of the same pin) is left alone.
+    """
+    old_key = pin_anim_pc2_key(obj, old_vg)
+    new_key = pin_anim_pc2_key(obj, new_vg)
+    old_path = get_pc2_path(old_key)
+    if old_key == new_key or not os.path.exists(old_path):
+        return
+    new_path = get_pc2_path(new_key)
+    cache_files.release(old_path)
+    cache_files.release(new_path)
+    os.replace(old_path, new_path)
+    unload_pin_anim_cache(old_key)
+    unload_pin_anim_cache(new_key)
+
+
 def write_pin_anim_pc2(obj, vg_name: str, frames):
     """Write a pin's captured per-frame positions to PC2 and the in-memory cache.
 
@@ -1579,7 +1637,7 @@ def unload_pin_anim_cache(key=None):
 
 def has_pin_anim_pc2(obj, vg_name: str) -> bool:
     """True if a pin-deform PC2 exists (in memory or on disk)."""
-    if obj is None or getattr(obj, "type", None) != "MESH":
+    if obj is None or getattr(obj, "type", None) not in ("MESH", "CURVES"):
         return False
     key = pin_anim_pc2_key(obj, vg_name)
     if key in _pin_anim_cache:
@@ -1709,6 +1767,114 @@ def migrate_pc2_on_save(*_args):
                 load_hair_cache(key)
             else:
                 load_curve_cache(key)
+
+
+# ---------------------------------------------------------------------------
+# Captured deformations follow the file (Save As, Save Copy)
+#
+# A capture is the artist's input to the next solve, read from the open file's
+# own data folder, so a .blend written under another path takes its captures
+# along. Solve output is not carried: the Solver panel offers to migrate it.
+# ---------------------------------------------------------------------------
+
+# Left in a data folder the captures were carried into. It says that folder's
+# captures are the file's own, so Migrate PC2 Cache brings none from the old
+# one (which would bring back a capture cleared since the Save As).
+CAPTURES_CARRIED_FILENAME = "captures.carried"
+
+# (blend path before the save, blend path being written), set by save_pre.
+_capture_carry: list = []
+
+
+def is_capture_cache_name(name: str) -> bool:
+    """True for the file name of a captured deformation."""
+    return name.endswith(
+        (STATIC_DEFORM_SUFFIX + ".pc2", PIN_DEFORM_SUFFIX + ".pc2"))
+
+
+def _same_path(a: str, b: str) -> bool:
+    return (os.path.normcase(os.path.realpath(a))
+            == os.path.normcase(os.path.realpath(b)))
+
+
+@bpy.app.handlers.persistent
+def note_save_target(filepath="", *_args):
+    """``save_pre`` handler: remember where the file is and where it goes."""
+    _capture_carry[:] = [(bpy.data.filepath, filepath)] if filepath else []
+
+
+@bpy.app.handlers.persistent
+def forget_save_target(*_args):
+    """``save_post_fail`` handler."""
+    _capture_carry.clear()
+
+
+@bpy.app.handlers.persistent
+def carry_captures_on_save(*_args):
+    """``save_post`` handler: copy the captures to the written file's folder.
+
+    A copy that fails raises, and the written file reports its captures
+    missing at Transfer.
+    """
+    if not _capture_carry:
+        return
+    source_blend, target_blend = _capture_carry.pop()
+    is_copy = (not bpy.data.filepath
+               or not _same_path(bpy.data.filepath, target_blend))
+    if not source_blend and not is_copy:
+        return  # the first save: migrate_pc2_on_save moves the temp files
+    source_dir = pc2_dir_for(source_blend)
+    target_dir = pc2_dir_for(target_blend)
+    if _same_path(source_dir, target_dir) or not os.path.isdir(source_dir):
+        return
+    _copy_captures(source_dir, target_dir, shared_source=not source_blend)
+
+
+def _copy_captures(source_dir: str, target_dir: str, *, shared_source: bool):
+    """Make *target_dir* hold this file's captures as *source_dir* does.
+
+    A capture is named after its object's UUID. One in the target belonging to
+    an object of this file that the source has none of is removed: it is what
+    an earlier file of that name recorded, and this file would ship it.
+    *shared_source* is the unsaved file's temp folder, which other sessions
+    write to as well, so only this file's own objects are taken from it.
+    """
+    import shutil
+
+    from .uuid_registry import get_object_uuid
+
+    owners = {get_object_uuid(obj) for obj in bpy.data.objects} - {""}
+    names = {
+        name for name in os.listdir(source_dir)
+        if is_capture_cache_name(name)
+        and (not shared_source or name.split("_", 1)[0] in owners)
+    }
+    stale = [
+        name for name in (
+            os.listdir(target_dir) if os.path.isdir(target_dir) else ()
+        )
+        if is_capture_cache_name(name) and name not in names
+        and name.split("_", 1)[0] in owners
+    ]
+    if not names and not stale:
+        return  # no captures: nothing is made beside the written file
+    os.makedirs(target_dir, exist_ok=True)
+    for name in stale:
+        path = os.path.join(target_dir, name)
+        cache_files.release(path)
+        os.remove(path)
+    for name in names:
+        path = os.path.join(target_dir, name)
+        partial = path + ".part"
+        try:
+            shutil.copyfile(os.path.join(source_dir, name), partial)
+            cache_files.release(path)
+            os.replace(partial, path)
+        finally:
+            if os.path.exists(partial):
+                os.remove(partial)
+    with open(os.path.join(target_dir, CAPTURES_CARRIED_FILENAME), "wb"):
+        pass
 
 
 # ---------------------------------------------------------------------------

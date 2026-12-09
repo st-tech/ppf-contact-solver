@@ -91,6 +91,7 @@ class SCENE_OT_OpenSceneProfile(Operator):
 
     bl_idname = "scene.open_scene_profile"
     bl_label = "Open Scene Profile"
+    bl_options = {"REGISTER", "UNDO"}
 
     filepath: StringProperty(subtype="FILE_PATH")  # pyright: ignore
     filter_glob: StringProperty(default="*.toml", options={"HIDDEN"})  # pyright: ignore
@@ -119,6 +120,7 @@ class SCENE_OT_ClearSceneProfile(Operator):
 
     bl_idname = "scene.clear_scene_profile"
     bl_label = "Clear Scene Profile"
+    bl_options = {"REGISTER", "UNDO"}
 
     def execute(self, context):
         get_addon_data(context.scene).state.scene_profile_path = ""
@@ -131,6 +133,7 @@ class OBJECT_OT_OpenMaterialProfile(Operator):
 
     bl_idname = "object.open_material_profile"
     bl_label = "Open Material Profile"
+    bl_options = {"REGISTER", "UNDO"}
 
     filepath: StringProperty(subtype="FILE_PATH")  # pyright: ignore
     filter_glob: StringProperty(default="*.toml", options={"HIDDEN"})  # pyright: ignore
@@ -163,6 +166,7 @@ class OBJECT_OT_ClearMaterialProfile(Operator):
 
     bl_idname = "object.clear_material_profile"
     bl_label = "Clear Material Profile"
+    bl_options = {"REGISTER", "UNDO"}
 
     group_index: IntProperty(options={"HIDDEN"})  # pyright: ignore
 
@@ -181,6 +185,7 @@ class SCENE_OT_ReloadSceneProfile(Operator):
 
     bl_idname = "scene.reload_scene_profile"
     bl_label = "Reload Scene Profile"
+    bl_options = {"REGISTER", "UNDO"}
 
     def execute(self, context):
         from ...core.profile import apply_scene_profile, load_profiles
@@ -242,6 +247,7 @@ class OBJECT_OT_ReloadMaterialProfile(Operator):
 
     bl_idname = "object.reload_material_profile"
     bl_label = "Reload Material Profile"
+    bl_options = {"REGISTER", "UNDO"}
 
     group_index: IntProperty(options={"HIDDEN"})  # pyright: ignore
 
@@ -349,6 +355,7 @@ class OBJECT_OT_PasteMaterialParams(Operator):
 
     bl_idname = "object.paste_material_params"
     bl_label = "Paste Material Params"
+    bl_options = {"REGISTER", "UNDO"}
 
     group_index: IntProperty(options={"HIDDEN"})  # pyright: ignore
 
@@ -416,6 +423,7 @@ class OBJECT_OT_OpenPinProfile(Operator):
 
     bl_idname = "object.open_pin_profile"
     bl_label = "Open Pin Operations Profile"
+    bl_options = {"REGISTER", "UNDO"}
 
     filepath: StringProperty(subtype="FILE_PATH")  # pyright: ignore
     filter_glob: StringProperty(default="*.toml", options={"HIDDEN"})  # pyright: ignore
@@ -448,6 +456,7 @@ class OBJECT_OT_ClearPinProfile(Operator):
 
     bl_idname = "object.clear_pin_profile"
     bl_label = "Clear Pin Profile"
+    bl_options = {"REGISTER", "UNDO"}
 
     group_index: IntProperty(options={"HIDDEN"})  # pyright: ignore
 
@@ -466,11 +475,16 @@ class OBJECT_OT_ReloadPinProfile(Operator):
 
     bl_idname = "object.reload_pin_profile"
     bl_label = "Reload Pin Profile"
+    bl_options = {"REGISTER", "UNDO"}
 
     group_index: IntProperty(options={"HIDDEN"})  # pyright: ignore
 
     def execute(self, context):
-        from ...core.profile import apply_pin_operations, load_profiles
+        from ...core.profile import (
+            PinMotionRefusal,
+            apply_pin_operations,
+            load_profiles,
+        )
 
         group, pin_item = _get_selected_pin(context, self.group_index)
         if pin_item is None:
@@ -482,7 +496,11 @@ class OBJECT_OT_ReloadPinProfile(Operator):
         profile = profiles.get(group.pin_profile_selection)
         if profile is None:
             return {"CANCELLED"}
-        apply_pin_operations(profile, pin_item)
+        try:
+            apply_pin_operations(profile, pin_item)
+        except PinMotionRefusal as e:
+            self.report({"ERROR"}, iface_(str(e)))
+            return {"CANCELLED"}
         from ...models.groups import invalidate_overlays
         invalidate_overlays()
         redraw_all_areas(context)
@@ -568,6 +586,7 @@ class OBJECT_OT_PastePinOps(Operator):
 
     bl_idname = "object.paste_pin_ops"
     bl_label = "Paste Pin Operations"
+    bl_options = {"REGISTER", "UNDO"}
 
     group_index: IntProperty(options={"HIDDEN"})  # pyright: ignore
 
@@ -581,6 +600,14 @@ class OBJECT_OT_PastePinOps(Operator):
             self.report({"WARNING"}, iface_("No pin vertex group selected"))
             return {"CANCELLED"}
         wm = context.window_manager
+        from ...core.profile import pin_motion_refusal
+
+        refusal = pin_motion_refusal(
+            pin_item, [op.op_type for op in wm.pin_ops_clipboard.operations]
+        )
+        if refusal is not None:
+            self.report({"ERROR"}, iface_(refusal))
+            return {"CANCELLED"}
         _copy_operations_collection(wm.pin_ops_clipboard.operations, pin_item.operations)
         invalidate_overlays()
         redraw_all_areas(context)

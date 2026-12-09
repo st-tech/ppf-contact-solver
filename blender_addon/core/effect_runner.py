@@ -65,6 +65,7 @@ from .events import (
     Connected,
     ConnectionFailed,
     ErrorOccurred,
+    LocalError,
     ExecComplete,
     FetchComplete,
     FetchFailed,
@@ -207,6 +208,14 @@ PING_LOOP_TICK_S = 0.25
 _NO_ANSWER = "The server accepted the request but did not answer in time; try again."
 
 
+class _RunningJob(threading.local):
+    """The job the worker thread is running; no other thread has one."""
+
+    interrupt: "threading.Event | None" = None
+    # The connection the job was submitted under.
+    gen: "int | None" = None
+
+
 class EffectRunner:
     """Execute ``Effect`` objects, dispatching result events to the engine.
 
@@ -249,7 +258,7 @@ class EffectRunner:
         # Each job carries the connection it was submitted under (see
         # ``_conn_gen``): [(fn, args, gen), ...].
         self._cmd_queue: list[tuple] = []
-        self._poll_slot: tuple | None = None   # (fn, args, gen) or None
+        self._poll_slot: tuple | None = None   # (fn, args, gen, interrupt) or None
         self._io_lock = threading.Lock()       # Protects _cmd_queue + _poll_slot
         self._work_event = threading.Event()   # Wakes the worker
         self._stop_event = threading.Event()   # Stops the worker on cleanup
@@ -261,11 +270,16 @@ class EffectRunner:
         # one it was started for.
         self._conn_gen: int = 0
         # The generation of the job the worker is running (worker thread).
-        self._running_job = threading.local()
+        self._running_job = _RunningJob()
         # Whether the worker is running a command (not a poll), under
         # ``_io_lock``: set where it takes the job, cleared once the job and
         # its post-command poll are done (``commands_pending``).
         self._cmd_running = False
+        # The serial of the worker that serves the queue, and whether the job
+        # it runs is a user's command, both under ``_io_lock``: a disconnect
+        # leaves a worker held by a command behind (``_leave_command``).
+        self._worker_serial = 0
+        self._command_held = False
         # Whether each of the two threads below is still in its loop. A thread
         # decides to leave its loop under ``_life_lock``, and ``restart``
         # decides under the same lock whether one has to be started, so a
@@ -273,8 +287,7 @@ class EffectRunner:
         self._life_lock = threading.Lock()
         self._worker_running = True
         self._pinger_running = True
-        self._worker = threading.Thread(target=self._worker_loop, daemon=True)
-        self._worker.start()
+        self._start_worker()
 
         # The ping: a status poll every `ping_interval_s` while connected to a
         # running server, which is what keeps that server from stopping
@@ -386,8 +399,7 @@ class EffectRunner:
             self._stop_event.clear()
             if not self._worker_running:
                 self._worker_running = True
-                self._worker = threading.Thread(target=self._worker_loop, daemon=True)
-                self._worker.start()
+                self._start_worker()
             if not self._pinger_running:
                 self._pinger_running = True
                 self._pinger = threading.Thread(target=self._ping_loop, daemon=True)
@@ -521,7 +533,11 @@ class EffectRunner:
                 self._interrupt.set()
 
             case DoClearInterrupt():
-                self._interrupt.clear()
+                # A raised flag is replaced, not lowered: a job queued before
+                # the abort keeps the raised one. Lowered, it ran the aborted
+                # job after all once a new transfer was asked for.
+                if self._interrupt.is_set():
+                    self._interrupt = threading.Event()
 
             case DoClearAnimation():
                 with self._anim_lock:
@@ -646,6 +662,12 @@ class EffectRunner:
                 self._anim_total,
             )
 
+    def return_animation_frame(self, frame: tuple) -> None:
+        """Put a frame taken and not recorded back to be applied next."""
+        with self._anim_lock:
+            self._anim_frames.insert(0, frame)
+            self._anim_applied -= 1
+
     @property
     def received_data(self) -> bytes | None:
         with self._data_lock:
@@ -676,17 +698,23 @@ class EffectRunner:
 
     # -- background thread helpers --
 
+    def _job_interrupted(self) -> bool:
+        """Whether the job running on this thread was aborted. A call made
+        outside the worker has no job of its own and reads the current flag."""
+        flag = self._running_job.interrupt
+        return (self._interrupt if flag is None else flag).is_set()
+
     def _submit_cmd(self, fn, *args) -> None:
         """Submit a command (never dropped while its connection lasts) to the
         I/O worker."""
         with self._io_lock:
-            self._cmd_queue.append((fn, args, self._conn_gen))
+            self._cmd_queue.append((fn, args, self._conn_gen, self._interrupt))
         self._work_event.set()
 
     def _submit_poll(self, fn, *args) -> None:
         """Submit a poll query (latest wins, stale ones dropped)."""
         with self._io_lock:
-            self._poll_slot = (fn, args, self._conn_gen)
+            self._poll_slot = (fn, args, self._conn_gen, self._interrupt)
         self._work_event.set()
 
     def commands_pending(self) -> bool:
@@ -763,6 +791,31 @@ class EffectRunner:
             last = now
             self._submit_poll(self._do_query, {})
 
+    def _start_worker(self) -> None:
+        self._worker = threading.Thread(
+            target=self._worker_loop, args=(self._worker_serial,), daemon=True)
+        self._worker.start()
+
+    def _leave_command(self) -> None:
+        """Stop waiting for a user's command the worker is running, if it is.
+
+        A shell command has no bound: one that never ends (a log being
+        followed, a pull waiting for a password) holds the one worker, and
+        nothing but the connection closing under it ends the wait, which a
+        native or Docker connection's disconnect does not do. Every request
+        of the next connection would queue behind it for as long as it runs.
+        The worker is left to its command and another takes over the queue;
+        what the command reports is dropped with its connection.
+        """
+        with self._life_lock:
+            with self._io_lock:
+                if not self._command_held:
+                    return
+                self._command_held = False
+                self._cmd_running = False
+                self._worker_serial += 1
+            self._start_worker()
+
     def _pick_job(self) -> tuple | None:
         """Pick next job: commands first, then poll. A job submitted under an
         earlier connection is dropped, not run: on the connection that
@@ -773,6 +826,7 @@ class EffectRunner:
                 job = self._cmd_queue.pop(0)
                 if job[2] == self._conn_gen:
                     self._cmd_running = True
+                    self._command_held = job[0] == self._do_exec
                     return job
             if self._poll_slot is not None:
                 job = self._poll_slot
@@ -781,7 +835,20 @@ class EffectRunner:
                     return job
             return None
 
-    def _worker_loop(self) -> None:
+    def withdraw_queued_start(self) -> bool:
+        """Take a start request still waiting off the queue; True when there
+        was one, which is then known never to have left."""
+        with self._io_lock:
+            kept = [job for job in self._cmd_queue
+                    if not (job[0] == self._do_query and job[1] and job[1][0]
+                            and job[1][0].get("request") in ("start", "resume"))]
+            found = len(kept) != len(self._cmd_queue)
+            if found:
+                self._cmd_queue.clear()
+                self._cmd_queue.extend(kept)
+        return found
+
+    def _worker_loop(self, serial: int) -> None:
         """Single I/O worker thread. One SSH operation at a time.
 
         Commands (data send, build, etc.) execute in order.
@@ -789,13 +856,15 @@ class EffectRunner:
         After each command, a status poll runs automatically (like the
         old Communicator's _update_status after every task).
         """
-        while not self._leaving("worker"):
+        # A worker left behind (``_leave_command``) is not the one whose
+        # leaving ``restart`` decides by, so it is asked its serial first.
+        while serial == self._worker_serial and not self._leaving("worker"):
             job = self._pick_job()
             if job is None:
                 self._work_event.wait(timeout=0.25)
                 self._work_event.clear()
                 continue
-            fn, args, self._running_job.gen = job
+            fn, args, self._running_job.gen, self._running_job.interrupt = job
             is_poll = (fn == self._do_query and (not args or not args[0]))
             is_stop = fn == self._do_stop_server
             try:
@@ -831,7 +900,8 @@ class EffectRunner:
                 elif self._backend and not self._backend.is_alive():
                     from .events import ConnectionLost
                     console.write(f"Connection lost: {e}")
-                    self._report(ConnectionLost(cause=str(e)))
+                    self._report(ConnectionLost(
+                        cause=str(e), unsent=self.withdraw_queued_start()))
                     with self._io_lock:
                         self._cmd_queue.clear()
                         self._poll_slot = None
@@ -841,9 +911,24 @@ class EffectRunner:
                     ))
             finally:
                 with self._io_lock:
-                    self._cmd_running = False
+                    if serial == self._worker_serial:
+                        self._cmd_running = False
+                        self._command_held = False
 
     # -- I/O implementations --
+
+    def _clear_other_scenes_records(self, active) -> None:
+        """Clear every other scene's record of this project: the run now
+        rewriting its frames makes what they list another run's."""
+        import bpy  # pyright: ignore
+        from ..models.groups import get_addon_data, has_addon_data
+        for scene in bpy.data.scenes:
+            if scene == active or not has_addon_data(scene):
+                continue
+            state = get_addon_data(scene).state
+            record = state.fetched_frame
+            if record and record[0].project in ("", self._project_name):
+                state.clear_fetched_frames()
 
     def _clear_scene_fetched_record(self) -> None:
         """Clear the active scene's record of fetched frames.
@@ -854,6 +939,7 @@ class EffectRunner:
         import bpy  # pyright: ignore
         from ..models.groups import get_addon_data, has_addon_data
         scene = bpy.context.scene
+        self._clear_other_scenes_records(scene)
         if scene is not None and has_addon_data(scene):
             get_addon_data(scene).state.clear_fetched_frames()
 
@@ -867,6 +953,7 @@ class EffectRunner:
         import bpy  # pyright: ignore
         from ..models.groups import get_addon_data, has_addon_data
         scene = bpy.context.scene
+        self._clear_other_scenes_records(scene)
         if scene is None or not has_addon_data(scene):
             return
         record = get_addon_data(scene).state.fetched_frame
@@ -885,6 +972,7 @@ class EffectRunner:
         import bpy  # pyright: ignore
         from ..models.groups import get_addon_data, has_addon_data
         scene = bpy.context.scene
+        self._clear_other_scenes_records(scene)
         if scene is None or not has_addon_data(scene):
             return []
         state = get_addon_data(scene).state
@@ -1095,6 +1183,15 @@ class EffectRunner:
         if backend is not None:
             self._submit_cmd(self._probe_solver_host_builds, backend)
 
+    def _install_probe(self, generation, write, *args) -> None:
+        """Put a probe's answer in its cache, while the connection it was
+        asked of (*generation*, read as the probe began) is still the one. A
+        probe of a connection given up on answers late, and wrote its list,
+        or its failure, over the next connection's."""
+        with self._connect_lock:
+            if self._conn_gen == generation:
+                write(*args)
+
     def _probe_solver_host_builds(self, backend) -> None:
         """List the solver builds on the machine *backend* will run the server on.
 
@@ -1110,12 +1207,13 @@ class EffectRunner:
         """
         from . import remote_builds
 
+        generation = self._conn_gen
         remote_builds.forget_builds()
         if backend.backend_type in NATIVE_BACKENDS:
             return
         root = remote_builds.normalize_root(backend.current_directory)
         if not root:
-            remote_builds.record_probe_failure(
+            self._install_probe(generation, remote_builds.record_probe_failure,
                 "The connection names no directory on the solver host, so its "
                 "solver builds could not be listed."
             )
@@ -1127,20 +1225,20 @@ class EffectRunner:
                 timeout=remote_builds.PROBE_TIMEOUT_SECONDS,
             )
         except Exception as e:  # noqa: BLE001 - recorded, not swallowed
-            remote_builds.record_probe_failure(
+            self._install_probe(generation, remote_builds.record_probe_failure,
                 f"Could not list the solver builds on the solver host: {e}"
             )
             return
         if result.get("exit_code") != 0:
             detail = " ".join(result.get("stderr") or []).strip() or "no output"
-            remote_builds.record_probe_failure(
+            self._install_probe(generation, remote_builds.record_probe_failure,
                 f"Listing the solver builds on the solver host failed: {detail}"
             )
             return
         # The root goes in WITH the listing: its keys are absolute paths under
         # this root, and a reader that derived its own could resolve against a
         # different one. One probe, one root, one answer.
-        remote_builds.load_builds(result.get("stdout") or [], root)
+        self._install_probe(generation, remote_builds.load_builds, result.get("stdout") or [], root)
 
     def _probe_solver_host_gpus(self, backend) -> None:
         """Enumerate the GPUs of the machine *backend* will run the server on.
@@ -1155,6 +1253,7 @@ class EffectRunner:
         """
         from . import gpu_devices
 
+        generation = self._conn_gen
         gpu_devices.forget_devices()
         # The macOS native solver runs on the system default Metal device and
         # offers no way to select another, and macOS carries no nvidia-smi to
@@ -1176,17 +1275,17 @@ class EffectRunner:
                 timeout=gpu_devices.PROBE_TIMEOUT_SECONDS,
             )
         except Exception as e:  # noqa: BLE001 - recorded, not swallowed
-            gpu_devices.record_probe_failure(
+            self._install_probe(generation, gpu_devices.record_probe_failure,
                 iface_("Could not run nvidia-smi on the solver host: {error}").format(error=e)
             )
             return
         if result.get("exit_code") != 0:
             detail = " ".join(result.get("stderr") or []).strip() or "no output"
-            gpu_devices.record_probe_failure(
+            self._install_probe(generation, gpu_devices.record_probe_failure,
                 iface_("nvidia-smi failed on the solver host: {detail}").format(detail=detail)
             )
             return
-        gpu_devices.load_devices("\n".join(result.get("stdout") or []))
+        self._install_probe(generation, gpu_devices.load_devices, "\n".join(result.get("stdout") or []))
 
     def _do_disconnect(self) -> None:
         from . import gpu_devices, remote_builds
@@ -1201,6 +1300,7 @@ class EffectRunner:
         # The jobs queued for this connection go with it, and so does what a
         # job still running reports (see ``_report``).
         self._next_connection()
+        self._leave_command()
         # The next connection may reach a different machine, where a list left
         # over from this one would name GPUs, or build directories, that are
         # not there.
@@ -1210,6 +1310,10 @@ class EffectRunner:
             self._backend.disconnect()
             self._backend = None
         self._forget_project_data()
+        # The last command ran on the host being left; kept, it was read as
+        # the answer of the next connection's host.
+        with self._data_lock:
+            self._exec_output = None
         # The project_name is bound to the connection, not to the
         # Blender scene; clearing it here makes load-time disconnect
         # truly idempotent so a new scene's first ``set_project_name``
@@ -1396,6 +1500,7 @@ class EffectRunner:
             self._report(ServerLost(
                 answers_start=(request or {}).get("request") in ("start", "resume"),
                 answers_build=(request or {}).get("request") == "build",
+                unsent=bool(request) and last_query_unreachable(),
             ))
 
     def _launch_device(self, device: str = "") -> str:
@@ -1791,6 +1896,17 @@ class EffectRunner:
             "Check server.log."
         )
 
+    def _report_failed_kill(self) -> bool:
+        """Report a kill that could not tell, or left the server running, and
+        say so: the stop is then not claimed, and the next poll finds out."""
+        report = self.last_kill_report
+        if report is None or (report.checked and not report.survivors
+                              and not report.error):
+            return False
+        self._report(ErrorOccurred(
+            error=f"Stop Server: {report.describe()}", source="stop_server"))
+        return True
+
     def _do_stop_server(self) -> None:
         # BOUND ONCE, THEN USED, because `self._backend` can be cleared by
         # ANOTHER THREAD while this runs. `DoDisconnect` calls
@@ -1827,7 +1943,8 @@ class EffectRunner:
         if backend.backend_type in NATIVE_BACKENDS:
             self.last_kill_report = backend.stop_server()
             self._response_cache.clear()
-            self._report(ServerStopped())
+            if not self._report_failed_kill():
+                self._report(ServerStopped())
             return
         # SSH / Docker remote: ``kill_remote_server`` ends the Rust server
         # serving THIS backend's port, through the backend's exec_command,
@@ -1840,6 +1957,11 @@ class EffectRunner:
             where=f"container {container}" if container else "the solver host",
             port=backend.server_port,
         )
+        if self._report_failed_kill():
+            # An unanswered query is no proof the server died: the link may
+            # be what failed.
+            self._response_cache.clear()
+            return
         # Wait for the server to actually stop.
         alive = True
         for _ in range(5):
@@ -1875,7 +1997,7 @@ class EffectRunner:
             self._report(ProgressUpdated(progress=p, traffic=t))
 
         def interrupt_cb():
-            return self._interrupt.is_set()
+            return self._job_interrupted()
 
         self._backend.send_data(
             remote_path, data, self._project_name,
@@ -1903,7 +2025,7 @@ class EffectRunner:
             self._report(ProgressUpdated(progress=p, traffic=t))
 
         def interrupt_cb():
-            return self._interrupt.is_set()
+            return self._job_interrupted()
 
         self._backend.upload_atomic(
             project_root, data, param, self._project_name,
@@ -1921,7 +2043,7 @@ class EffectRunner:
             self._report(ProgressUpdated(progress=p, traffic=t))
 
         def interrupt_cb():
-            return self._interrupt.is_set()
+            return self._job_interrupted()
 
         data = self._backend.receive_data(
             remote_path, self._project_name,
@@ -2253,7 +2375,7 @@ class EffectRunner:
                 frames = list(range(1, frame_count + 1))
 
             def interrupt_cb():
-                return self._interrupt.is_set()
+                return self._job_interrupted()
 
             # Stale-context guard. ``self._fetched`` is reassigned (not
             # mutated) by ``clear_fetched_frames``, ``set_fetched_frames``
@@ -2415,8 +2537,13 @@ class EffectRunner:
         if not self._backend:
             return
         output = self._backend.exec_command(command, shell=shell)
-        with self._data_lock:
-            self._exec_output = output
+        # A command a disconnect overtook answers for no command of the
+        # connection that is open now.
+        with self._io_lock:
+            if self._running_job.gen not in (None, self._conn_gen):
+                return
+            with self._data_lock:
+                self._exec_output = output
         if output:
             for line in output.get("stdout", []):
                 console.write(line)
@@ -2429,7 +2556,18 @@ class EffectRunner:
     def _do_terminate(self) -> None:
         if not self._backend or not self._project_name:
             return
-        self._backend.query({"request": "terminate"}, self._project_name, self._chunk_size)
+        response, alive = self._backend.query(
+            {"request": "terminate"}, self._project_name, self._chunk_size)
+        # A terminate the server did not take leaves the run at work, so
+        # waiting for it to stop would end in nothing.
+        if not alive and not last_query_unreachable():
+            self._report(ErrorOccurred(
+                error=f"Terminate was not answered: {_NO_ANSWER}", source="terminate"))
+            return
+        if alive and not response.get("status") and response.get("error"):
+            self._report(ErrorOccurred(
+                error=f"Terminate was refused: {response['error']}", source="terminate"))
+            return
         # Wait for simulation to stop
         for _ in range(20):
             response, alive = self._backend.query({}, self._project_name, self._chunk_size)
@@ -2447,7 +2585,13 @@ class EffectRunner:
     def _do_save_and_quit(self) -> None:
         if not self._backend or not self._project_name:
             return
-        self._backend.query({"request": "save_and_quit"}, self._project_name, self._chunk_size)
+        response, alive = self._backend.query(
+            {"request": "save_and_quit"}, self._project_name, self._chunk_size)
+        # Reported without ending anything in flight: the run goes on.
+        if not alive:
+            self._report(LocalError(error="Save and Quit was not delivered to the server"))
+        elif not response.get("status") and response.get("error"):
+            self._report(LocalError(error=f"Save and Quit was refused: {response['error']}"))
 
     # -- UI helpers --
 

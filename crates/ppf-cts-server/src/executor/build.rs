@@ -136,6 +136,9 @@ pub(super) fn spawn_build_task(engine: &ServerEngine, preserve_output: bool) {
         // exempted: a build that exempts nothing writes no file, so a stale
         // one would draw a previous build's tangle over this one.
             clear_sidecar(&root, BUILD_EXEMPTIONS)?;
+            // And the previous build's scene summary, which this build writes
+            // anew as it ends.
+            clear_sidecar(&root, ppf_cts_formats::files::SCENE_INFO_JSON)?;
             // And the previous build's marker: until this build completes, the
             // project is not built, as the state reports it from now on, so a
             // selection of it from another project (or by a restarted server)
@@ -182,12 +185,19 @@ pub(super) fn spawn_build_task(engine: &ServerEngine, preserve_output: bool) {
                 // reads as none.
                 Err(e) => {
                     let error = format!("the build finished but its exemptions record is unusable: {e}");
+                    let error = discard_build(&root, error);
                     dispatch_re_entrant(&engine, Event::BuildFailed { error, violations: vec![], exiting_run: false }).await;
                 }
             },
             BuildOutcome::Cancelled => {
                 log::info!(target: "ppf::build", "[BUILD] cancelled by user");
+                // The worker may have written the marker before the cancel
+                // reached it.
+                let left = discard_build(&root, String::new());
                 dispatch_re_entrant(&engine, Event::BuildCancelledEvent).await;
+                if !left.is_empty() {
+                    dispatch_re_entrant(&engine, Event::ErrorOccurred { error: left }).await;
+                }
             }
             BuildOutcome::Failed(error) => {
                 // The worker persists ValidationError's structured
@@ -197,6 +207,7 @@ pub(super) fn spawn_build_task(engine: &ServerEngine, preserve_output: bool) {
                     Ok(violations) => (error, violations),
                     Err(e) => (format!("{error}; the build's violations record is unusable: {e}"), vec![]),
                 };
+                let error = discard_build(&root, error);
                 dispatch_re_entrant(&engine, Event::BuildFailed { error, violations, exiting_run: false }).await;
             }
             BuildOutcome::AlreadyDispatched => {
@@ -237,6 +248,27 @@ fn clear_sidecar(root: &str, file: &str) -> std::io::Result<()> {
         return Ok(());
     }
     clear_file(&Path::new(root).join(file))
+}
+
+/// Remove the marker of a build that did not complete. The worker writes it
+/// before it ends, and left in place a later selection of the project (or a
+/// restarted server) reads this build back as done. Returns `error`, with the
+/// removal's own failure added to it.
+fn discard_build(root: &str, error: String) -> String {
+    if root.is_empty() {
+        return error;
+    }
+    match clear_file(&build_marker(Path::new(root))) {
+        Ok(()) => error,
+        Err(e) => {
+            let left = format!("the unfinished build's marker could not be removed: {e}");
+            if error.is_empty() {
+                left
+            } else {
+                format!("{error}; {left}")
+            }
+        }
+    }
 }
 
 /// Remove `path`: its absence needs nothing done, any other failure is the
@@ -1709,6 +1741,21 @@ mod tests {
         ppf_cts_disk::create_dir_all(dir.path().join(BUILD_EXEMPTIONS).join("inner")).unwrap();
         assert!(clear_sidecar(&root, BUILD_EXEMPTIONS).is_err());
         clear_file(&dir.path().join("absent")).unwrap();
+    }
+
+    /// A build that did not complete leaves no marker, which a later
+    /// selection of the project would read as built.
+    #[test]
+    fn a_discarded_build_leaves_no_marker() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_str().unwrap().to_string();
+        let marker = build_marker(dir.path());
+        ppf_cts_disk::create_dir_all(marker.parent().unwrap()).unwrap();
+        ppf_cts_disk::write(&marker, b"x").unwrap();
+        assert_eq!(discard_build(&root, "worker failed".into()), "worker failed");
+        assert!(!ppf_cts_disk::exists(&marker));
+        ppf_cts_disk::create_dir_all(marker.join("inner")).unwrap();
+        assert!(discard_build(&root, String::new()).contains("could not be removed"));
     }
 
     #[test]

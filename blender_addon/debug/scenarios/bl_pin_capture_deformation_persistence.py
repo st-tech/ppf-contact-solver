@@ -3,16 +3,15 @@
 # Review: Ryoichi Ando (ryoichi.ando@zozo.com)
 # License: GPL-3.0-or-later
 #
-# Persistence + load_post reconciliation for Capture Pin Deformation.
+# Persistence of Capture Pin Deformation across a save and reopen.
 #
 # Subtests:
 #   A. flag_survives_save_reopen: capture, save the .blend, open it
 #      again; has_captured_anim is still True and the EMBEDDED_MOVE
 #      sentinel is in place.
-#   B. flag_reconciles_to_false_when_pc2_missing: between save and
-#      reopen, delete the on-disk .pc2 file; the load_post handler
-#      reconciles has_captured_anim back to False and drops the
-#      orphan EMBEDDED_MOVE sentinel.
+#   B. missing_pc2_is_refused_not_dropped: between save and reopen,
+#      delete the on-disk .pc2 file; the pin keeps its flag and its
+#      EMBEDDED_MOVE op, and encoding refuses it by name.
 
 from __future__ import annotations
 
@@ -129,10 +128,9 @@ try:
     else:
         file_gone_B = False
 
-    # Re-open the same file. The load_post reconciler should walk
-    # every pin and reset has_captured_anim to False since the cache
-    # is no longer on disk. With no manual fcurves either, the
-    # EMBEDDED_MOVE sentinel should also be removed.
+    # Re-open the same file with the cache gone. The pin keeps its flag and
+    # its EMBEDDED_MOVE op, so encoding refuses it by name instead of
+    # shipping it still.
     bpy.ops.wm.open_mainfile(filepath=blend_path)
     root_B = dh.groups.get_addon_data(bpy.context.scene)
     group_B = root_B.object_group_0
@@ -141,11 +139,17 @@ try:
     em_present_B = any(
         op.op_type == "EMBEDDED_MOVE" for op in pin_item_B.operations
     )
+    try:
+        dh.encode_payload()
+        err_B = ""
+    except ValueError as exc:
+        err_B = str(exc)
     dh.record(
-        "B_flag_reconciles_to_false_when_pc2_missing",
+        "B_missing_pc2_is_refused_not_dropped",
         file_gone_B
-        and flag_B is False
-        and em_present_B is False,
+        and flag_B is True
+        and em_present_B is True
+        and "captured" in err_B and "AllPin" in err_B,
         {
             "pc2_file_gone": file_gone_B,
             "has_captured_anim": flag_B,

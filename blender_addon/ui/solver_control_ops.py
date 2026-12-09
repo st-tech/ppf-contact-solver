@@ -10,8 +10,10 @@ from bpy.types import Operator  # pyright: ignore
 from bpy.app.translations import pgettext_iface as iface_
 
 from ..core.client import RemoteStatus, communicator as com
+from ..core.derived import is_sim_running_from_response as is_simulating
 from ..models.console import console
-from ..core.availability import refuse_when_unavailable
+from ..core.availability import not_taken_up, refuse_when_unavailable
+from ..core.utils import redraw_all_windows
 
 
 class SOLVER_OT_ShowConsole(Operator):
@@ -60,14 +62,55 @@ class SOLVER_OT_OpenSessionFolder(Operator):
         return {"FINISHED"}
 
 
+def run_is_simulating() -> bool:
+    """Whether the server last reported a run of this project advancing,
+    which is when the panel draws Save and Quit and Terminate."""
+    return com.is_connected() and is_simulating(com.response)
+
+
+def names_exiting_solver(server_error: str, exiting_refusal: bool | None) -> bool:
+    """True when the server refused a build because the solver of a run that
+    has ended still holds the project's session.
+
+    That refusal (``EXITING_RUN_REFUSAL`` in ``ppf_cts_formats::status``)
+    names Terminate as the way out when the solver does not exit by itself.
+    The server says so in its ``exiting_refusal`` field, which decides alone
+    when present; only a server that predates the field is read by the
+    refusal's text. A crash the server has reported leaves no process behind
+    once the solver exits, and there is then nothing for Terminate to end.
+    """
+    if exiting_refusal is not None:
+        return exiting_refusal
+    return "its solver is still exiting" in server_error
+
+
+def refusal_asks_for_terminate() -> bool:
+    """Whether the standing server error is the one whose way out is
+    Terminate: a run that has ended, its solver still holding the session."""
+    server_error = com.server_error
+    return (
+        com.is_connected()
+        and bool(server_error)
+        and not com.crash_kind
+        and names_exiting_solver(server_error.partition("\n")[0], com.exiting_refusal)
+    )
+
+
+@refuse_when_unavailable
 class SOLVER_OT_Terminate(Operator):
     """Terminate the solver."""
 
     bl_idname = "solver.terminate"
     bl_label = "Terminate"
 
+    @classmethod
+    def poll(cls, _):
+        # The two places the panel draws the button.
+        return run_is_simulating() or refusal_asks_for_terminate()
+
     def execute(self, _):
-        com.terminate()
+        if not com.terminate():
+            return not_taken_up(self)
         return {"FINISHED"}
 
 
@@ -84,14 +127,16 @@ class SOLVER_OT_SaveAndQuit(Operator):
         # inject a quit request while a modal is still waiting on the same
         # state transition.
         return (
-            com.is_connected()
+            run_is_simulating()
             and com.is_server_running()
             and not com.busy()
         )
 
     def execute(self, _):
-        com.save_and_quit()
-        self.report({"INFO"}, iface_("Save and Quit executed."))
+        if not com.save_and_quit():
+            self.report({"ERROR"}, iface_("No simulation is running to save"))
+            return {"CANCELLED"}
+        self.report({"INFO"}, iface_("Save and Quit requested."))
         return {"FINISHED"}
 
 
@@ -112,11 +157,10 @@ class SOLVER_OT_UpdateStatus(Operator):
         if com.info.status == RemoteStatus.BUILDING:
             # During build, the polling loop already refreshes data every 0.25s.
             # Just force a UI redraw instead of queuing a blocked query.
-            for area in context.screen.areas:
-                if area.type == "VIEW_3D":
-                    area.tag_redraw()
+            redraw_all_windows("VIEW_3D")
         else:
-            com.query(message="Updating Status...")
+            if not com.query(message="Updating Status..."):
+                return not_taken_up(self)
         return {"FINISHED"}
 
 
@@ -153,7 +197,8 @@ class SOLVER_OT_KillOtherSolvers(Operator):
         return context.window_manager.invoke_confirm(self, event)
 
     def execute(self, _):
-        com.query(self.QUERY, "Stopping Other Solvers...")
+        if not com.query(self.QUERY, "Stopping Other Solvers..."):
+            return not_taken_up(self)
         return {"FINISHED"}
 
 

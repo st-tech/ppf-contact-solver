@@ -68,6 +68,7 @@ try:
     dh.log("setup_start")
     hair_mod = __import__(pkg + ".core.hair_curves", fromlist=["x"])
     panels = __import__(pkg + ".ui.dynamics.panels", fromlist=["x"])
+    notes = __import__(pkg + ".ui.dynamics.status_notes", fromlist=["x"])
 
     if bpy.context.mode != "OBJECT":
         bpy.ops.object.mode_set(mode="OBJECT")
@@ -100,8 +101,8 @@ try:
     group.show_pin = True
     group.pin_vertex_groups_index = 1
 
-    _real_weighted = panels._hair_pin_weighted
-    _real_above = panels._exact_pin_above
+    _real_weighted = notes.pin_is_weighted
+    _real_above = notes.exact_pin_above
 
     def _counting_weighted(obj, name):
         answer = _real_weighted(obj, name)
@@ -113,8 +114,8 @@ try:
         ASKED["above"].append((pin_item.name, bool(answer)))
         return answer
 
-    panels._hair_pin_weighted = _counting_weighted
-    panels._exact_pin_above = _counting_above
+    notes.pin_is_weighted = _counting_weighted
+    notes.exact_pin_above = _counting_above
 
     class PPF_PT_HairPinHintProbe(bpy.types.Panel):
         bl_label = "Hair Pin Hint Probe"
@@ -229,8 +230,8 @@ try:
          "roots_is_plain": plain_now},
     )
 
-    panels._hair_pin_weighted = _real_weighted
-    panels._exact_pin_above = _real_above
+    notes.pin_is_weighted = _real_weighted
+    notes.exact_pin_above = _real_above
     bpy.utils.unregister_class(PPF_PT_HairPinHintProbe)
 
 except Exception as exc:

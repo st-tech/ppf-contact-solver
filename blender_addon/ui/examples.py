@@ -396,7 +396,10 @@ class EXAMPLES_PT_Examples(Panel):
             return
         if state.loaded != state.example and not _SYNC_PENDING:
             _SYNC_PENDING = True
-            bpy.app.timers.register(_sync_params, first_interval=0.0)
+            # Persistent: one a file load dropped would leave _SYNC_PENDING
+            # set, and the parameters never filled in again.
+            bpy.app.timers.register(
+                _sync_params, first_interval=0.0, persistent=True)
 
         # `ui_scale` reads 0 in a Blender with no window (background mode on
         # Windows), so it falls back to 1 rather than dividing by it.

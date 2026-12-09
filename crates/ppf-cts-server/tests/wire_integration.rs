@@ -298,12 +298,15 @@ async fn reselect_after_upload_reads_no_build() {
     plant_built_project(&project_root, "old000000000");
     std::fs::create_dir_all(dir.path().join("q")).unwrap();
 
+    std::fs::write(project_root.join("data.pickle.staged.new000000000"), b"NEW-DATA").unwrap();
+    std::fs::write(project_root.join("param.pickle.staged.new000000000"), b"NEW-PARAM").unwrap();
+
     let (addr, cancel) = spawn_server_with_data_root(Some(dir.path().to_path_buf())).await;
     let r = tcmd(addr, b"--name p").await;
     assert_eq!((r["status"].as_str(), r["upload_id"].as_str()), (Some("READY"), Some("old000000000")));
 
     let header = serde_json::json!({
-        "request": "upload_notify", "name": "p", "upload_id": "new000000000",
+        "request": "upload_notify_staged", "name": "p", "upload_id": "new000000000",
         "data_hash": "d1", "param_hash": "p1", "has_data": true, "has_param": true,
     });
     let mut s = TcpStream::connect(addr).await.unwrap();
@@ -369,13 +372,14 @@ async fn param_only_upload_notify_keeps_the_data_hash() {
     plant_built_project(&project_root, "old000000000");
     std::fs::write(project_root.join("data_hash.txt"), b"dh0").unwrap();
     std::fs::write(project_root.join("param_hash.txt"), b"ph0").unwrap();
+    std::fs::write(project_root.join("param.pickle.staged.new000000000"), b"NEW-PARAM").unwrap();
 
     let (addr, cancel) = spawn_server_with_data_root(Some(dir.path().to_path_buf())).await;
     let r = tcmd(addr, b"--name p").await;
     assert_eq!(r["data_hash"], "dh0", "{r}");
 
     let header = serde_json::json!({
-        "request": "upload_notify", "name": "p", "upload_id": "new000000000",
+        "request": "upload_notify_staged", "name": "p", "upload_id": "new000000000",
         "data_hash": "", "param_hash": "ph1", "has_data": false, "has_param": true,
     });
     let mut s = TcpStream::connect(addr).await.unwrap();
@@ -399,7 +403,7 @@ async fn param_only_upload_notify_keeps_the_data_hash() {
 #[tokio::test]
 async fn upload_notify_stamps_id_and_advances_state() {
     // Co-located transport: the addon writes the pickles straight to
-    // the project root and sends only the payload-free upload_notify
+    // the project root and sends only the payload-free upload notice
     // control message. The server must stamp the addon-supplied
     // upload_id + hashes (which we deliberately do NOT pre-plant, so
     // their appearance proves the handler ran) and advance engine
@@ -407,13 +411,14 @@ async fn upload_notify_stamps_id_and_advances_state() {
     let dir = tempfile::tempdir().unwrap();
     let project_root = dir.path().join("p");
     std::fs::create_dir_all(&project_root).unwrap();
-    std::fs::write(project_root.join("data.pickle"), b"DATA-ON-DISK").unwrap();
-    std::fs::write(project_root.join("param.pickle"), b"PARAM-ON-DISK").unwrap();
+    std::fs::write(project_root.join("data.pickle"), b"EARLIER-DATA").unwrap();
+    std::fs::write(project_root.join("data.pickle.staged.abcdef012345"), b"DATA-ON-DISK").unwrap();
+    std::fs::write(project_root.join("param.pickle.staged.abcdef012345"), b"PARAM-ON-DISK").unwrap();
 
     let (addr, cancel) = spawn_server_with_data_root(Some(dir.path().to_path_buf())).await;
 
     let header = serde_json::json!({
-        "request": "upload_notify",
+        "request": "upload_notify_staged",
         "name": "p",
         "upload_id": "abcdef012345",
         "data_hash": "deadbeef",
@@ -432,6 +437,10 @@ async fn upload_notify_stamps_id_and_advances_state() {
         .unwrap();
     assert_eq!(&buf[..n], b"OK\n");
     drop(s);
+
+    // The staged payloads were moved into place.
+    assert_eq!(std::fs::read(project_root.join("data.pickle")).unwrap(), b"DATA-ON-DISK");
+    assert!(!project_root.join("data.pickle.staged.abcdef012345").exists());
 
     // The handler wrote the metadata next to the pickles.
     assert_eq!(
@@ -468,7 +477,7 @@ async fn upload_notify_stamps_id_and_advances_state() {
 
 #[tokio::test]
 async fn upload_notify_missing_pickles_errors() {
-    // upload_notify with no pickles on disk is a client bug (the addon
+    // An upload notice with no pickles on disk is a client bug (the addon
     // should have written them first); the server refuses to advance
     // state on an empty root.
     let dir = tempfile::tempdir().unwrap();
@@ -476,9 +485,11 @@ async fn upload_notify_missing_pickles_errors() {
     let (addr, cancel) = spawn_server_with_data_root(Some(dir.path().to_path_buf())).await;
 
     let header = serde_json::json!({
-        "request": "upload_notify",
+        "request": "upload_notify_staged",
         "name": "p",
         "upload_id": "abcdef012345",
+        "has_data": false,
+        "has_param": false,
     });
     let mut s = TcpStream::connect(addr).await.unwrap();
     s.write_all(b"JSON").await.unwrap();
@@ -505,7 +516,7 @@ async fn upload_notify_requires_upload_id() {
     let (addr, cancel) = spawn_server_with_data_root(Some(dir.path().to_path_buf())).await;
 
     let header = serde_json::json!({
-        "request": "upload_notify",
+        "request": "upload_notify_staged",
         "name": "p",
     });
     let mut s = TcpStream::connect(addr).await.unwrap();

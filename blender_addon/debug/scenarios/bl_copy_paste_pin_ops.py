@@ -170,6 +170,10 @@ try:
     for idx, op in enumerate(pin_item.operations):
         rna = op.bl_rna
         for name in op_names:
+            # Each op keeps the type it was authored with. Another type could
+            # be the keyframe motion row, which no paste carries.
+            if name == "op_type":
+                continue
             prop = rna.properties[name]
             try:
                 setattr(op, name, _perturb(prop, getattr(op, name), 1 + idx))

@@ -28,7 +28,6 @@ from bpy.app.translations import pgettext_iface as iface_
 
 from ...core.pc2 import (
     display_only_modifier_names,
-    has_pin_anim_pc2,
     remove_pin_anim_pc2,
     resume_mesh_cache_display,
     suspend_mesh_cache_display,
@@ -36,12 +35,19 @@ from ...core.pc2 import (
 )
 from ...core.transform import zup_to_yup
 from ...core.utils import (
+    attach_modal,
     _may_move,
     eval_deform_local_positions,
     has_deforming_modifier_stack,
     redraw_all_areas,
 )
 from .utils import get_group_from_index, unregister_classes
+from .job_outcomes import (
+    PIN_CAPTURE,
+    clear_outcome,
+    record_canceled,
+    report_outcome,
+)
 from ...core.availability import refuse_when_unavailable
 
 # Object types whose pins can carry a captured deformation: a mesh's
@@ -189,6 +195,16 @@ def _build_entry(scene, group_index, pin_index, error_collector: list):
             ).format(pin=vg_name, object=obj.name)
         )
         return None
+    from ...core.pc2 import pin_anim_key_clash
+    other = pin_anim_key_clash(obj, vg_name)
+    if other:
+        error_collector.append(
+            iface_(
+                "Pin '{pin}' on '{object}' would keep its capture in the same "
+                "file as pin '{other}'; rename one of them"
+            ).format(pin=vg_name, object=obj.name, other=other)
+        )
+        return None
     uid = get_or_create_object_uuid(obj)
     if not uid:
         error_collector.append(
@@ -226,6 +242,7 @@ def _process_one_frame(scene, depsgraph, entry, frame: int) -> tuple[bool, str]:
     """Capture one frame of one pin's deformed positions into ``entry``."""
     from ...core.client import _simulated_point_count
     from ...core.uuid_registry import get_object_by_uuid
+    from .static_deform_ops import unevaluated_refusal
 
     obj = get_object_by_uuid(entry["obj_uuid"])
     if obj is None:
@@ -248,6 +265,9 @@ def _process_one_frame(scene, depsgraph, entry, frame: int) -> tuple[bool, str]:
                 max_index=int(pin_idx.max()),
             )
         )
+    refusal = unevaluated_refusal(obj, depsgraph, frame)
+    if refusal:
+        return False, refusal
     # The SAME evaluation the encoder ships the object at (display-only
     # modifiers hidden, a count-changing stack cut where the output cache
     # sits), so row 0 of the cache is the shipped pose by construction.
@@ -495,9 +515,8 @@ class OBJECT_OT_CapturePinDeformation(Operator):
         if not ok:
             self.report({"WARNING"}, err)
             return {"CANCELLED"}
-        wm = context.window_manager
-        self._timer = wm.event_timer_add(0.01, window=context.window)
-        wm.modal_handler_add(self)
+        clear_outcome(PIN_CAPTURE)
+        self._timer = attach_modal(self, context, 0.01)
         redraw_all_areas(context)
         return {"RUNNING_MODAL"}
 
@@ -513,9 +532,9 @@ class OBJECT_OT_CapturePinDeformation(Operator):
                 self._teardown(context)
                 redraw_all_areas(context)
                 if err:
-                    self.report({"ERROR"}, err)
+                    report_outcome(self, PIN_CAPTURE, "ERROR", err)
                 else:
-                    self.report({"INFO"}, iface_("Pin capture aborted"))
+                    report_outcome(self, PIN_CAPTURE, "INFO", iface_("Pin capture aborted"))
                 return {"CANCELLED"}
             more = _tick_job(context)
             redraw_all_areas(context)
@@ -525,8 +544,8 @@ class OBJECT_OT_CapturePinDeformation(Operator):
                 redraw_all_areas(context)
                 from ...models.groups import invalidate_overlays
                 invalidate_overlays()
-                self.report(
-                    {"INFO"},
+                report_outcome(
+                    self, PIN_CAPTURE, "INFO",
                     iface_("Captured {frames} frame(s) across {pins} pin(s)").format(
                         frames=n_frames, pins=n_pins
                     ),
@@ -536,10 +555,11 @@ class OBJECT_OT_CapturePinDeformation(Operator):
         except Exception as exc:  # noqa: BLE001 — must restore state
             self._teardown(context)
             redraw_all_areas(context)
-            self.report({"ERROR"}, iface_("Pin capture failed: {error}").format(error=exc))
+            report_outcome(self, PIN_CAPTURE, "ERROR", iface_("Pin capture failed: {error}").format(error=exc))
             return {"CANCELLED"}
 
     def cancel(self, context):
+        record_canceled(PIN_CAPTURE)
         self._teardown(context)
         redraw_all_areas(context)
 
@@ -696,26 +716,10 @@ def pin_object_supports_capture(obj) -> bool:
 
 
 def pin_has_captured_anim(pin_item) -> bool:
-    """True if this pin's PropertyGroup flag is set OR a PC2 cache
-    exists on disk. The flag is the cheap source of truth; the disk
-    fallback catches cases where the flag desynced (rare; the
-    load_post reconciler handles the common case)."""
-    if pin_item is None:
-        return False
-    if bool(getattr(pin_item, "has_captured_anim", False)):
-        return True
-    try:
-        from ...core.uuid_registry import resolve_pin
-        from ...models.groups import decode_vertex_group_identifier
-        obj = resolve_pin(pin_item)
-        if obj is None or obj.type not in _CAPTURABLE_TYPES:
-            return False
-        _, vg_name = decode_vertex_group_identifier(pin_item.name)
-        if not vg_name:
-            return False
-        return has_pin_anim_pc2(obj, vg_name)
-    except Exception:
-        return False
+    """True if this pin was captured. The pin's own flag says so, never the
+    file on disk: a removed pin leaves its file under the same name, and a
+    pin added again there has captured nothing."""
+    return pin_item is not None and bool(pin_item.has_captured_anim)
 
 
 def pin_captured_frame_count(pin_item) -> int:
@@ -807,8 +811,8 @@ class OBJECT_OT_RefreshFullPinState(Operator):
 
 
 def collect_capturable_pins(context, *, cheap: bool = False) -> list:
-    """``(group_index, pin_index)`` for every pin in active non-STATIC groups
-    whose object can be captured.
+    """``(group_index, pin_index)`` for every pin in active non-STATIC,
+    non-PDRD groups whose object can be captured.
 
     Mirrors the per-pin button gate: a mesh pin whose object has a deforming
     modifier stack, no TORQUE op, and (when ``cheap`` is False) no manual
@@ -823,7 +827,7 @@ def collect_capturable_pins(context, *, cheap: bool = False) -> list:
     specs: list = []
     for gi in range(N_MAX_GROUPS):
         group = getattr(data, f"object_group_{gi}", None)
-        if not group or not group.active or group.object_type == "STATIC":
+        if not group or not group.active or group.object_type in ("STATIC", "PDRD"):
             continue
         for pi, pin_item in enumerate(group.pin_vertex_groups):
             try:
@@ -945,6 +949,7 @@ def write_pin_animation(group, pin_item, obj, vg_name: str, positions,
     """
     from ...core.encoder.pin import _get_pin_indices
     from ...core.pc2 import write_pin_anim_pc2
+    from ...models.groups import rigid_pin_refusal
     from .pin_ops import _ensure_embedded_move_op
 
     if obj is None or obj.type != "MESH":
@@ -957,6 +962,9 @@ def write_pin_animation(group, pin_item, obj, vg_name: str, positions,
             f"'{obj.name}' is in a STATIC group, whose motion is its own "
             "transform or a Capture Deformation of the whole object"
         )
+    refusal = rigid_pin_refusal(group, "captured animation")
+    if refusal is not None:
+        raise ValueError(refusal)
     if any(op.op_type == "TORQUE" for op in pin_item.operations):
         raise ValueError(
             f"Pin '{vg_name}' on '{obj.name}': torque cannot be combined "
@@ -989,6 +997,13 @@ def write_pin_animation(group, pin_item, obj, vg_name: str, positions,
     m = (np.array(zup_to_yup(), dtype=np.float64).reshape(4, 4)
          @ np.array(obj.matrix_world, dtype=np.float64).reshape(4, 4))
     world = frames[:, pinned, :] @ m[:3, :3].T + m[:3, 3]
+    from ...core.pc2 import pin_anim_key_clash
+    other = pin_anim_key_clash(obj, vg_name)
+    if other:
+        raise ValueError(
+            f"Pin '{vg_name}' on '{obj.name}' would keep its animation in the "
+            f"same file as pin '{other}'; rename one of them"
+        )
     write_pin_anim_pc2(obj, vg_name, world.astype(np.float32))
     pin_item.has_captured_anim = True
     _ensure_embedded_move_op(pin_item)

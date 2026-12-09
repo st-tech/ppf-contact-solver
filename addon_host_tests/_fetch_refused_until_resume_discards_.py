@@ -120,7 +120,7 @@ class Resumer:
         engine = self.runner._engine
         while self.runner._cmd_queue or engine.events:
             while self.runner._cmd_queue:
-                fn, args, _gen = self.runner._cmd_queue.pop(0)
+                fn, args, *_ = self.runner._cmd_queue.pop(0)
                 fn(*args)
             reports, engine.events = engine.events, []
             for event in reports:

@@ -7,8 +7,9 @@
 #
 # Three jobs run on a Blender timer and outlive the tool call that started
 # them: the keyframe bake, the STATIC collider deformation capture and the
-# pin deformation capture. get_modal_job_status reports all three, and one
-# abort tool per job raises that job's abort flag.
+# pin deformation capture. A fourth, Resolve All Intersections, runs in the
+# background when the panel's button starts it. get_modal_job_status reports
+# all four, and one abort tool per job raises that job's abort flag.
 #
 # A rig scenario has no bake and no capture in flight, and starting one would
 # need a fetched solve, so what this scenario covers is the other half of the
@@ -27,8 +28,8 @@
 # report itself carries, and every starter to be a registered tool.
 #
 # Assertions:
-#   A. ``status_names_three_idle_jobs`` -- get_modal_job_status answers with
-#      the three job entries in order, an empty running_jobs and any_running
+#   A. ``status_names_four_idle_jobs`` -- get_modal_job_status answers with
+#      the four job entries in order, an empty running_jobs and any_running
 #      false.
 #   B. ``idle_entry_carries_no_progress`` -- each idle entry carries exactly
 #      the eight documented fields, with running and abort_requested false
@@ -39,7 +40,7 @@
 #   D. ``abort_static_capture_refused_when_idle`` -- the same for the STATIC
 #      deformation capture, named as such in the message.
 #   E. ``abort_pin_capture_refused_when_idle`` -- and for the pin capture.
-#   F. ``refusals_changed_no_job_state`` -- the status read after the three
+#   F. ``refusals_changed_no_job_state`` -- the status read after the four
 #      refusals equals the one before, so a refused abort neither started a
 #      job nor raised an abort flag.
 #   G. ``status_description_matches_reported_jobs`` -- the served description
@@ -54,8 +55,12 @@
 #      field with the modal job report, and the two descriptions name each
 #      other as the separate questions they are.
 #   J. ``read_tools_are_annotated_read_only`` -- the two reporting tools carry
-#      readOnlyHint and idempotentHint; the three abort tools, which mutate a
+#      readOnlyHint and idempotentHint; the four abort tools, which mutate a
 #      job, carry no read-only hint.
+#   K. ``panel_resolve_run_is_reported_and_aborted`` -- while the state the
+#      panel's run publishes is up, the report says the resolve job is running
+#      with its place; abort_resolve_intersections raises the flag the run
+#      reads and a second call is refused.
 
 from __future__ import annotations
 
@@ -83,11 +88,14 @@ result.setdefault("errors", [])
 result.setdefault("checks", {})
 
 # The job keys the handler reports, and the tool that stops each one.
-JOB_KEYS = ["bake", "static_deformation_capture", "pin_deformation_capture"]
+# STARTED are the jobs a tool starts; the resolve run starts from the panel.
+STARTED = ["bake", "static_deformation_capture", "pin_deformation_capture"]
+JOB_KEYS = STARTED + ["resolve_intersections"]
 ABORT_TOOLS = {
     "bake": "abort_bake",
     "static_deformation_capture": "abort_static_deformation_capture",
     "pin_deformation_capture": "abort_pin_deformation_capture",
+    "resolve_intersections": "abort_resolve_intersections",
 }
 ENTRY_KEYS = [
     "abort_requested",
@@ -153,7 +161,7 @@ try:
     jobs = status.get("jobs") or []
     reported_keys = [job.get("job") for job in jobs]
     mcp_check(
-        result, "A_status_names_three_idle_jobs",
+        result, "A_status_names_four_idle_jobs",
         status.get("status") == "success"
         and isinstance(status.get("jobs"), list)
         and reported_keys == JOB_KEYS
@@ -208,9 +216,12 @@ try:
             "No STATIC deformation capture is running"
         ),
         "abort_pin_deformation_capture": "No pin deformation capture is running",
+        "abort_resolve_intersections": (
+            "No Resolve All Intersections run is running"
+        ),
     }
     for index, tool_name in enumerate(sorted(refusal_names)):
-        payload, raw, envelope = refuse(3 + index, tool_name)
+        payload, raw, envelope = refuse(30 + index, tool_name)
         refusals[tool_name] = {
             "payload": payload,
             "is_error": raw.get("isError"),
@@ -280,6 +291,8 @@ try:
     status_description = descriptions.get("get_modal_job_status", "")
     for job in jobs:
         key = str(job.get("job"))
+        if key not in STARTED:
+            continue
         match = re.search(
             "``" + key + "`` is started by ([a-z_]+) or ([a-z_]+) "
             "and stopped by ([a-z_]+)",
@@ -302,7 +315,7 @@ try:
             claims_ok = False
     mcp_check(
         result, "G_status_description_matches_reported_jobs",
-        claims_ok and sorted(claims) == sorted(JOB_KEYS),
+        claims_ok and sorted(claims) == sorted(STARTED),
         {
             "claims": claims,
             "description_present": bool(status_description),
@@ -312,7 +325,7 @@ try:
     # ----- H. and the abort tools tell the same story -------------
     abort_desc_report = {}
     abort_desc_ok = True
-    for key in JOB_KEYS:
+    for key in STARTED:
         tool_name = ABORT_TOOLS[key]
         text = descriptions.get(tool_name, "")
         starters = (claims.get(key) or {}).get("starters") or []
@@ -404,6 +417,37 @@ try:
                 for k in JOB_KEYS
             },
         },
+    )
+
+    # ----- K. the panel's resolve run, as it publishes itself -----
+    busy_mod = __import__(pkg + ".mesh_ops.intersection_ops",
+                          fromlist=["set_busy"])
+    busy_mod.clear_abort()
+    busy_mod.set_busy({"stage": "untangle", "iteration": 3, "pairs": 40,
+                       "canceling": False})
+    try:
+        during, _raw = mcp_tool(
+            pkg, url, "get_modal_job_status", {}, request_id=40)
+        asked, _raw = mcp_tool(
+            pkg, url, "abort_resolve_intersections", {}, request_id=41)
+        flagged = busy_mod.abort_requested()
+        again, again_raw, _envelope = refuse(42, "abort_resolve_intersections")
+        after, _raw = mcp_tool(
+            pkg, url, "get_modal_job_status", {}, request_id=43)
+    finally:
+        busy_mod.set_busy(None)
+        busy_mod.clear_abort()
+    entry = (during.get("jobs") or [{}])[-1]
+    mcp_check(
+        result, "K_panel_resolve_run_is_reported_and_aborted",
+        during.get("running_jobs") == ["resolve_intersections"]
+        and "iteration 3, 40 pair(s)" in str(entry.get("status_line"))
+        and entry.get("abort_requested") is False
+        and asked.get("status") == "success" and flagged
+        and again_raw.get("isError") is True
+        and "already unwinding" in (again.get("message") or "")
+        and (after.get("jobs") or [{}])[-1].get("abort_requested") is True,
+        {"during": during, "asked": asked, "again": again, "after": after},
     )
 
     mcp_mod.stop_mcp_server()

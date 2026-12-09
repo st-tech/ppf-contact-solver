@@ -3,20 +3,25 @@
 # Review: Ryoichi Ando (ryoichi.ando@zozo.com)
 # License: GPL-3.0-or-later
 #
-# MCP tools for keyframing a group's material sliders: the keyframe button an
-# artist presses beside a slider (Shrink, Friction, Young's Modulus, a PDRD
+# MCP tools for keyframing sliders: the scene settings of Scene Configuration,
+# and a group's material sliders, the keyframe button an artist presses beside
+# a slider (Shrink, Friction, Young's Modulus, a PDRD
 # body's Restitution, the contact distances). The solver reads such a curve as
 # a per-frame material schedule (``core/encoder/param_anim.py``), and which
 # sliders it reads is the encoder's own rule, ``keyable_material_props``, so a
 # key these tools write is one Transfer samples.
 
+import math
+
 import bpy  # pyright: ignore
 
 from ...core.encoder.param_anim import keyable_material_props
-from ...core.utils import get_id_fcurves
-from ...models.groups import get_group_slot_index
+from ...core.encoder.scene_anim import KEYABLE_SCENE_SETTINGS, keyed_scene_settings
+from ...core.utils import check_vec3, get_id_fcurves
+from ...models.groups import get_addon_data, get_group_slot_index
 from ...models.material_locks import LOCKABLE_MATERIAL_PROPS, is_locked
-from ..decorators import MCPError, group_handler
+from ..decorators import MCPError, group_handler, mcp_handler
+from ..rna_bindings import value_refusal
 from .group import _check_material_value, get_active_group_by_uuid_helper
 
 
@@ -165,10 +170,171 @@ def remove_group_material_keyframe(group_uuid: str, property_name: str, frame: i
             f"'{property_name}' has no keyframe at frame {frame}"
             + (f"; its keys are at {frames}" if frames else "")
         )
-    group.keyframe_delete(data_path=property_name, frame=frame)
+    # At each key's own time: one between whole frames is listed under the
+    # nearest, and deleting at the whole frame would leave it.
+    for key in keys:
+        if int(round(key["frame"])) == int(frame):
+            group.keyframe_delete(data_path=property_name, frame=key["frame"])
     return {
         "message": f"Removed the {property_name} keyframe at frame {frame}",
         "group_uuid": group_uuid,
         "property_name": property_name,
         "keyframes": _keys_of(group).get(property_name, []),
+    }
+
+
+# ---------------------------------------------------------------------------
+# Scene settings
+# ---------------------------------------------------------------------------
+
+
+def _scene_keys(scene) -> dict:
+    """``{setting: [{frame, value}]}`` for every keyed scene setting."""
+    keyed = keyed_scene_settings(scene)
+    state = get_addon_data(scene).state
+    out = {}
+    for name, prop in KEYABLE_SCENE_SETTINGS.items():
+        curves = keyed.get(prop)
+        if not curves:
+            continue
+        length = state.bl_rna.properties[prop].array_length
+        frames = sorted({float(p.co[0]) for c in curves for p in c.keyframe_points})
+        by_index = {c.array_index: c for c in curves}
+        rows = []
+        for frame in frames:
+            if length:
+                static = getattr(state, prop)
+                value = [
+                    float(by_index[i].evaluate(frame)) if i in by_index
+                    else float(static[i])
+                    for i in range(length)
+                ]
+            else:
+                value = float(curves[0].evaluate(frame))
+            rows.append({"frame": frame, "value": value})
+        out[name] = rows
+    return out
+
+
+def _scene_property(name: str) -> str:
+    if name not in KEYABLE_SCENE_SETTINGS:
+        raise MCPError(
+            f"'{name}' is not a keyframable scene setting; the keyframable "
+            f"ones are: {', '.join(sorted(KEYABLE_SCENE_SETTINGS))}"
+        )
+    return KEYABLE_SCENE_SETTINGS[name]
+
+
+@mcp_handler
+def list_scene_keyframes():
+    """List the keyframed scene settings and the ones that can be keyframed.
+
+    These are the Scene Configuration fields the solve follows over time:
+    gravity, wind_direction, wind_strength, air_density, air_friction,
+    vertex_air_damp and step_size. `keyframes` maps each keyed one to its
+    keys, frame and value (three numbers for gravity and wind_direction).
+    """
+    return {
+        "keyframable": sorted(KEYABLE_SCENE_SETTINGS),
+        "keyframes": _scene_keys(bpy.context.scene),
+    }
+
+
+@mcp_handler
+def set_scene_keyframe(
+    setting: str,
+    frame: int,
+    value: float | None = None,
+    vector: list[float] | None = None,
+):
+    """Keyframe a scene setting at a frame.
+
+    The setting takes the value and a keyframe is inserted at `frame`, as
+    Insert Keyframe on its Scene Configuration field does, replacing a key
+    already at that frame. Between keys the solver follows the curve Blender
+    draws, sampled at every solve frame. A value outside the field's own range
+    is refused. So is gravity under Take Gravity from Scene, where the field
+    is not shown, and a setting the older keyframe list of add_dynamic_param
+    still schedules; remove_dynamic_param drops that entry.
+
+    Args:
+        setting: gravity, wind_direction, wind_strength, air_density,
+            air_friction, vertex_air_damp or step_size
+        frame: Blender frame the key sits on
+        value: The value, for every setting but gravity and wind_direction
+        vector: [x, y, z], for gravity and wind_direction
+    """
+    prop_name = _scene_property(setting)
+    scene = bpy.context.scene
+    state = get_addon_data(scene).state
+    prop = state.bl_rna.properties[prop_name]
+    wanted, other = ("vector", "value") if prop.array_length else ("value", "vector")
+    given = {"value": value, "vector": vector}
+    if given[wanted] is None or given[other] is not None:
+        raise MCPError(f"'{setting}' takes {wanted}, and not {other}")
+    new = given[wanted]
+    if prop.array_length:
+        new = check_vec3("vector", new, MCPError)
+    elif not math.isfinite(new):
+        raise MCPError(f"value must be a finite number, got {new!r}")
+    refusal = value_refusal(prop, wanted, new)
+    if refusal is not None:
+        raise MCPError(refusal)
+    if prop_name == "gravity_3d" and state.use_scene_gravity:
+        raise MCPError(
+            "Take Gravity from Scene is on, so the add-on's Gravity is not "
+            "used; turn use_scene_gravity off first"
+        )
+    drives = {
+        "GRAVITY": ("gravity_3d",),
+        "WIND": ("wind_direction", "wind_strength"),
+        "AIR_DENSITY": ("air_density",),
+        "AIR_FRICTION": ("air_friction",),
+        "VERTEX_AIR_DAMP": ("vertex_air_damp",),
+    }
+    for item in state.dyn_params:
+        if len(item.keyframes) >= 2 and prop_name in drives.get(item.param_type, ()):
+            raise MCPError(
+                f"The dynamic parameter list schedules {item.param_type}, which "
+                f"a keyframe on '{setting}' would silently replace; remove it "
+                "with remove_dynamic_param first"
+            )
+    setattr(state, prop_name, new)
+    state.keyframe_insert(data_path=prop_name, frame=frame)
+    return {
+        "message": f"Keyframed {setting} at frame {frame}",
+        "setting": setting,
+        "keyframes": _scene_keys(scene).get(setting, []),
+    }
+
+
+@mcp_handler
+def remove_scene_keyframe(setting: str, frame: int):
+    """Remove one keyframe from a scene setting.
+
+    With its last key gone the setting holds its value again for the whole
+    solve. Refused when the setting has no key at that frame.
+
+    Args:
+        setting: A keyed setting, as list_scene_keyframes names it
+        frame: Blender frame of the key to remove
+    """
+    prop_name = _scene_property(setting)
+    scene = bpy.context.scene
+    keys = _scene_keys(scene).get(setting, [])
+    if not any(int(round(k["frame"])) == int(frame) for k in keys):
+        frames = [k["frame"] for k in keys]
+        raise MCPError(
+            f"'{setting}' has no keyframe at frame {frame}"
+            + (f"; its keys are at {frames}" if frames else "")
+        )
+    # At each key's own time: one between whole frames is listed under the
+    # nearest, and deleting at the whole frame would leave it.
+    for key in keys:
+        if int(round(key["frame"])) == int(frame):
+            get_addon_data(scene).state.keyframe_delete(data_path=prop_name, frame=key["frame"])
+    return {
+        "message": f"Removed the {setting} keyframe at frame {frame}",
+        "setting": setting,
+        "keyframes": _scene_keys(scene).get(setting, []),
     }

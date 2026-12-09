@@ -98,11 +98,12 @@ def ref_problem(scene, ref) -> str | None:
 
 def set_targets(scene, state, source, group_uuids) -> None:
     """Point ``source`` at every group (``group_uuids`` None) or at exactly
-    the groups named. Refuses a group that does not exist or is Static, and
+    the groups named, each once. Refuses a group that does not exist or is Static, and
     an empty list, which would reach nothing."""
     from .groups import get_group_by_uuid
 
     if group_uuids is not None:
+        group_uuids = list(dict.fromkeys(group_uuids))
         if not group_uuids:
             raise ValueError("an empty group list reaches nothing; pass None for every group")
         for uid in group_uuids:

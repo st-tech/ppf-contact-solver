@@ -23,6 +23,8 @@ from __future__ import annotations
 
 import base64
 import binascii
+import json
+import math
 
 from typing import Any
 from urllib.parse import urlsplit
@@ -357,6 +359,67 @@ def validate_request_headers(
 # --------------------------------------------------- envelope and `_meta`
 
 
+def _refuse_constant(text: str):
+    raise ProtocolError(PARSE_ERROR, f"Parse error: {text} is not a JSON value")
+
+
+def _finite_float(text: str) -> float:
+    value = float(text)
+    if not math.isfinite(value):
+        raise ProtocolError(
+            PARSE_ERROR, f"Parse error: the number {text} is out of range"
+        )
+    return value
+
+
+def parse_message(raw: bytes) -> Any:
+    """The JSON value a request body holds.
+
+    Python's decoder also reads ``NaN``, ``Infinity`` and numbers too large
+    to hold, none of which is JSON, and any of which would reach a Blender
+    property as a value no panel can enter. All are refused here.
+    """
+    try:
+        return json.loads(
+            raw.decode("utf-8"),
+            parse_constant=_refuse_constant,
+            parse_float=_finite_float,
+        )
+    # ValueError covers bad syntax, bad UTF-8 and an integer with more digits
+    # than the interpreter reads.
+    except (ValueError, RecursionError) as exc:
+        raise ProtocolError(PARSE_ERROR, "Parse error") from exc
+
+
+def is_request_id(value: Any) -> bool:
+    """Whether *value* is a request id or progress token: a string or integer.
+
+    JSON does not tell 1.0 from 1, so a whole float is an integer. bool is a
+    subclass of int in Python and is not one.
+    """
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, float):
+        return value.is_integer()
+    return isinstance(value, (str, int))
+
+
+def validate_progress_token(meta: dict[str, Any]) -> Any:
+    """The request's progress token, or None when it asked for no progress.
+
+    The token is echoed in every progress notification, so one of another
+    type would make this server send notifications the schema refuses.
+    """
+    if "progressToken" not in meta:
+        return None
+    token = meta["progressToken"]
+    if not is_request_id(token):
+        raise ProtocolError(
+            INVALID_PARAMS, "'progressToken' must be a string or an integer"
+        )
+    return token
+
+
 def validate_envelope(message: Any) -> None:
     """Check *message* is a single JSON-RPC request or notification.
 
@@ -390,14 +453,9 @@ def validate_envelope(message: Any) -> None:
             "A request id must be a string or a number; use a notification "
             '(omit "id") when no response is wanted',
         )
-    if "id" in message and (
-        isinstance(message["id"], bool)
-        or not isinstance(message["id"], (str, int, float))
-    ):
-        # bool is a subclass of int, so it passes an isinstance check written
-        # for numbers unless it is excluded first.
+    if "id" in message and not is_request_id(message["id"]):
         raise ProtocolError(
-            INVALID_REQUEST, "A request id must be a string or a number"
+            INVALID_REQUEST, "A request id must be a string or an integer"
         )
     params = message.get("params")
     if params is not None and not isinstance(params, dict):

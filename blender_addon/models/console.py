@@ -6,12 +6,47 @@
 # Console message queue singleton.
 # Extracted from ui/console.py to break core/ → ui/ dependency.
 
+import os
+
 from datetime import datetime
 from threading import Lock
 
 import bpy  # pyright: ignore
+from bpy.app.translations import pgettext_iface as iface_  # pyright: ignore
 
 from .groups import get_addon_data
+
+
+def log_path_refusal(path: str) -> str:
+    """Why no console line could be appended to *path*, or "" when one could.
+
+    The Debug panel shows it under the Log Path field and
+    set_console_log_path refuses with it, so both judge a destination alike.
+    An empty path is file logging switched off.
+    """
+    if not path:
+        return ""
+    if path.startswith("//"):
+        return iface_(
+            "The log path does not expand Blender's \"//\" prefix; give an "
+            "absolute path"
+        )
+    if os.path.isdir(path):
+        return iface_("The log path is a folder: {path}").format(path=path)
+    if os.path.exists(path):
+        writable = os.access(path, os.W_OK)
+    else:
+        parent = os.path.dirname(os.path.abspath(path))
+        while not os.path.exists(parent):
+            parent = os.path.dirname(parent)
+        if not os.path.isdir(parent):
+            return iface_("The log path lies under a file: {path}").format(
+                path=parent
+            )
+        writable = os.access(parent, os.W_OK | os.X_OK)
+    if not writable:
+        return iface_("The log path cannot be written: {path}").format(path=path)
+    return ""
 
 
 class Console:
@@ -24,6 +59,8 @@ class Console:
         self.messages = []
         self.lock = Lock()
         self._reported = set()
+        # The log export failure last shown, so one cause is one line.
+        self._log_failure = ""
 
     def get_or_create(self):
         """Get or create the console text object."""
@@ -97,7 +134,6 @@ class Console:
                     # file is a scan under real-time antivirus protection, so
                     # opening per message multiplies that cost by the batch.
                     try:
-                        import os
                         log_dir = os.path.dirname(log_path)
                         if log_dir and not os.path.exists(log_dir):
                             os.makedirs(log_dir, exist_ok=True)
@@ -105,8 +141,18 @@ class Console:
                         with open(log_path, "a", encoding="utf-8") as f:
                             for message in messages:
                                 f.write(f"{message}\n")
+                        self._log_failure = ""
                     except Exception as e:
-                        print(f"[Console] Failed to write log: {e}")
+                        # Shown in the console itself, which is where the
+                        # lines that did not reach the file are read.
+                        failure = iface_(
+                            "Console log export failed: {error}"
+                        ).format(error=e)
+                        if failure != self._log_failure:
+                            self._log_failure = failure
+                            console_text.write(f"{failure}\n")
+                else:
+                    self._log_failure = ""
 
                 max_lines = get_addon_data(bpy.context.scene).state.max_console_lines + 1
                 if len(console_text.lines) > max_lines:

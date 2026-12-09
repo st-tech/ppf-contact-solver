@@ -124,7 +124,7 @@ def test_a_tracked_rest_shape_conflicts_with_plasticity(mm, use_pull):
     pin = tracking_pin(use_pull=use_pull)
     group = make_group("SOLID", pin_vertex_groups=[pin])
     assert mm.pin_tracks_rest_shape(group, pin)
-    assert mm.rest_shape_plasticity_conflict(group) is pin
+    assert mm.rest_shape_plasticity_conflict(group) == (group, pin)
     assert mm.rest_shape_plasticity_conflict(
         make_group("SOLID", enable_plasticity=False, pin_vertex_groups=[pin])
     ) is None

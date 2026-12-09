@@ -23,14 +23,22 @@ from ..core.animation import (
 )
 from ..core import encode_progress
 from ..core.async_op import AsyncOperator, StageAbort
+from .dynamics.job_outcomes import (
+    RECAPTURE_ALL,
+    clear_outcome,
+    record_canceled,
+    report_outcome,
+)
 from ..core.client import RemoteStatus
 from ..core.client import communicator as com
 from ..core.derived import is_server_busy_from_response as is_running
+from ..core.facade import engine
 from ..core.encoder import prepare_upload, resolve_start_frame
 from ..core.module import Cbor2NotInstalledError, cbor2_available
 from ..core.encoder.mesh import compute_data_hash, encode_obj_with_hash
 from ..core.encoder.params import compute_param_hash, encode_param_with_hash
 from ..core.pc2 import (
+    is_capture_cache_name,
     MODIFIER_NAME,
     assigned_uuids_in_active_groups,
     find_orphan_solver_caches,
@@ -41,6 +49,7 @@ from ..core.pc2 import (
 )
 from ..core.uuid_registry import get_object_uuid
 from ..core.utils import (
+    attach_modal,
     get_category_name,
     redraw_all_areas,
 )
@@ -53,7 +62,11 @@ from ..models.groups import (
 from .geometry_cleanup_ops import popup_transfer_error
 from .state import blender_frame_to_checkpoint, checkpoint_to_blender_frame
 from .dynamics.utils import unregister_classes
-from .dynamics.bake_ops import bake_progress_snapshot, is_bake_running
+from .dynamics.bake_ops import (
+    bake_progress_snapshot,
+    is_bake_running,
+    unfetched_frame_count,
+)
 from .dynamics.pin_capture_ops import (
     is_pin_capture_running,
     pin_capture_progress_snapshot,
@@ -62,8 +75,9 @@ from .dynamics.static_deform_ops import (
     capture_progress_snapshot,
     capture_refusal,
     is_capture_running,
+    scene_job_refusal,
 )
-from ..core.availability import refuse_when_unavailable
+from ..core.availability import not_taken_up, refuse_when_unavailable
 
 # Shared wire payload and user-facing message for a remote-data delete.
 # Referenced by both TransferRequestMixin.request_delete and
@@ -138,15 +152,19 @@ def _find_missing_pc2_paths(context) -> list[str]:
 
     # Fast common-case gate: this warning exists for the "data folder
     # moved/gone" case (a rename or OS-copy of the .blend leaves the current
-    # project's PC2 directory empty). So if that directory holds ANY cache
-    # file, the data is present and nothing is missing -- return immediately
+    # project's PC2 directory empty). So if that directory holds ANY solve
+    # cache file (a captured deformation, which a Save As carries along, is
+    # none), the data is present and nothing is missing -- return immediately
     # without touching a single object. ``os.scandir`` + ``any`` early-exits
     # on the first ``.pc2`` entry, so this is ~one cheap syscall instead of
     # the O(objects) scan below, which now runs ONLY in the rare folder-gone
     # state (exactly when the enumerated list is actually wanted for display).
     try:
         with os.scandir(get_pc2_dir()) as _it:
-            if any(_e.name.endswith(".pc2") for _e in _it):
+            if any(
+                _e.name.endswith(".pc2") and not is_capture_cache_name(_e.name)
+                for _e in _it
+            ):
                 return []
     except FileNotFoundError:
         pass  # directory absent -> fall through and enumerate what's missing
@@ -326,6 +344,14 @@ def _staged_encode_active() -> bool:
     return encode_progress.is_active()
 
 
+def _panel_names_connected_project(context) -> bool:
+    """Whether the project the panel shows is the one the connection works on.
+    They differ when a rename was refused or taken back by undo; an action on
+    the server's data would then reach a project the artist is not shown."""
+    shown = (get_addon_data(context.scene).state.project_name or "").strip()
+    return shown == (com.project_name or "").strip()
+
+
 def _check_project_name_sync(context) -> str:
     """Make the connection work on the project the panel names.
 
@@ -351,7 +377,8 @@ def _check_project_name_sync(context) -> str:
     if bad is not None:
         return iface_(
             "The project name contains {bad}; a project name holds only "
-            "letters, digits, '.', '-' and '_'"
+            "letters, digits, '.', '-' and '_', and does not end in '.', "
+            "start with '--' or name a Windows device"
         ).format(bad=repr(bad))
     from .state import switch_scene_project
 
@@ -496,7 +523,7 @@ class TransferRequestMixin:
 
     def request_delete(self):
         self._mode = "delete"
-        com.query(_DELETE_QUERY, _DELETE_MESSAGE)
+        return com.query(_DELETE_QUERY, _DELETE_MESSAGE)
 
 
 class SOLVER_PT_SolverPanel(Panel):
@@ -627,14 +654,10 @@ class SOLVER_PT_SolverPanel(Panel):
             )
 
         # Show missing frames warning (not during simulation)
-        response = com.info.response
-        remote_frames = int(response.get("frame", 0)) if response else 0
-        if remote_frames > 0 and not is_running(response):
-            fetched = state.convert_fetched_frames_to_list()
-            n_missing = remote_frames - len(fetched)
-            if n_missing > 0:
-                row = box.row()
-                row.label(text=iface_("{count} frames unfetched. Press \"Fetch All Animation\".").format(count=n_missing), icon="ERROR")
+        n_missing = unfetched_frame_count(context.scene)
+        if n_missing > 0:
+            row = box.row()
+            row.label(text=iface_("{count} frames unfetched. Press \"Fetch All Animation\".").format(count=n_missing), icon="ERROR")
 
         if not has_dynamic:
             layout.label(text="No dynamics to simulate", icon="ERROR")
@@ -704,7 +727,7 @@ class SOLVER_PT_SolverPanel(Panel):
             row.prop(state, "jupyter_port", text="Port")
 
         # MCP Server section
-        from ..mcp.mcp_server import is_mcp_running
+        from ..mcp.mcp_server import get_mcp_server, is_mcp_running
         box = layout.box()
         row = box.row(align=True)
         row.alignment = 'LEFT'
@@ -713,7 +736,9 @@ class SOLVER_PT_SolverPanel(Panel):
             icon="TRIA_DOWN" if state.show_mcp else "TRIA_RIGHT",
             emboss=False, text="",
         )
-        mcp_label = iface_("MCP Server (Running :{port})").format(port=state.mcp_port) if is_mcp_running() else "MCP Server (Stopped)"
+        # The port the server listens on. The Port field is this scene's setting,
+        # which a file load or a scene switch changes under a running server.
+        mcp_label = iface_("MCP Server (Running :{port})").format(port=get_mcp_server().port) if is_mcp_running() else "MCP Server (Stopped)"
         row.label(text=mcp_label, icon="NETWORK_DRIVE")
         if state.show_mcp:
             from .mcp_ops import MCP_OT_StartServer, MCP_OT_StopServer
@@ -737,12 +762,18 @@ class SOLVER_OT_Transfer(AsyncOperator):
     bl_idname = "solver.transfer"
     bl_label = "Transfer"
 
+    at_once: BoolProperty(options={"HIDDEN", "SKIP_SAVE"})  # pyright: ignore
+
     _mode = None
     timeout: float = 300.0
     auto_redraw: bool = True
 
     @classmethod
     def poll(cls, context):
+        refusal = scene_job_refusal()
+        if refusal:
+            cls.poll_message_set(refusal)
+            return False
         response = com.info.response
         has_dynamic = has_simulatable_dynamics(context.scene)
         # ``status.ready()`` is a protocol-version check only; it
@@ -791,12 +822,11 @@ class SOLVER_OT_Transfer(AsyncOperator):
         # are each named as they run. See AsyncOperator.start_stages.
         self._mode = "pipeline"
         self._payload = {}
-        self.start_stages(context, [
+        return self.start_stages(context, [
             ("Encoding scene geometry...", self._stage_encode_geometry),
             ("Encoding parameters...", self._stage_encode_params),
             ("Uploading scene...", self._stage_upload),
-        ])
-        return {"RUNNING_MODAL"}
+        ], at_once=self.at_once)
 
     def _stage_encode_geometry(self, context):
         try:
@@ -886,6 +916,8 @@ class SOLVER_OT_Run(AsyncOperator):
     bl_idname = "solver.run"
     bl_label = "Run"
 
+    at_once: BoolProperty(options={"HIDDEN", "SKIP_SAVE"})  # pyright: ignore
+
     timeout: float = 86400.0  # 24 hours for long simulations
     auto_redraw: bool = True
 
@@ -921,12 +953,11 @@ class SOLVER_OT_Run(AsyncOperator):
         # which is the same heavy main-thread work as Transfer, so stage it
         # behind a labeled progress bar instead of freezing on the click. The
         # final stage starts the solver; after it the modal waits on the sim.
-        self.start_stages(context, [
+        return self.start_stages(context, [
             ("Checking scene geometry...", self._stage_check_geometry),
             ("Checking parameters...", self._stage_check_params),
             ("Starting solver...", self._stage_start_run),
-        ])
-        return {"RUNNING_MODAL"}
+        ], at_once=self.at_once)
 
     def _stage_check_geometry(self, context):
         # Refuse the run when the live encoded data no longer matches what
@@ -1115,7 +1146,11 @@ class SOLVER_OT_Resume(AsyncOperator):
             return {"CANCELLED"}
         if context.screen and context.screen.is_animation_playing:
             bpy.ops.screen.animation_cancel(restore_frame=False)
-        com.resume(context)
+        # The poll was asked before the switch to the panel's project, and
+        # that project may have nothing to resume: say so rather than report
+        # a resume that was never asked of the server.
+        if not com.resume(context):
+            return not_taken_up(self)
         self.setup_modal(context)
         return {"RUNNING_MODAL"}
 
@@ -1157,7 +1192,7 @@ class SOLVER_OT_ResumeFrom(AsyncOperator):
     bl_idname = "solver.resume_from"
     bl_label = "Resume"
 
-    timeout: float = 120.0
+    timeout: float = 86400.0
     auto_redraw: bool = True
 
     @classmethod
@@ -1235,7 +1270,13 @@ class SOLVER_OT_ResumeFrom(AsyncOperator):
             frames[index], resolve_start_frame(state))
         if context.screen and context.screen.is_animation_playing:
             bpy.ops.screen.animation_cancel(restore_frame=False)
-        com.resume(context, from_frame=from_frame)
+        # The list the choice was made from is saved in the .blend, so it can
+        # be of an earlier run or project than the one connected.
+        if from_frame not in com.saved_state_frames():
+            self.report({"ERROR"}, iface_("The server holds no checkpoint at that frame"))
+            return {"CANCELLED"}
+        if not com.resume(context, from_frame=from_frame):
+            return not_taken_up(self)
         self.setup_modal(context)
         return {"RUNNING_MODAL"}
 
@@ -1264,6 +1305,10 @@ class SOLVER_OT_UpdateParams(AsyncOperator):
 
     @classmethod
     def poll(cls, context):
+        refusal = scene_job_refusal()
+        if refusal:
+            cls.poll_message_set(refusal)
+            return False
         status = com.info.status
         response = com.info.response
         base = (
@@ -1320,12 +1365,15 @@ class SOLVER_OT_UpdateParams(AsyncOperator):
         # leave ``data_hash`` empty here: param-only uploads don't
         # touch the server's data fingerprint, so omitting it
         # preserves whatever's already on disk.
-        com.build_pipeline(
+        if not com.build_pipeline(
             data=b"", param=param_data,
             param_hash=param_hash,
             preserve_output=True,
             message="Updating parameters...",
-        )
+        ):
+            # What is in the way, in the words the panel shows it.
+            self.report({"ERROR"}, iface_(com.info.status.value))
+            return {"CANCELLED"}
         self._mode = "pipeline"
         self.setup_modal(context)
         return {"RUNNING_MODAL"}
@@ -1425,6 +1473,7 @@ class SOLVER_OT_RecaptureAllDeformations(Operator):
 
     bl_idname = "solver.recapture_all_deformations"
     bl_label = "Re-capture All Deformations"
+    bl_options = {"REGISTER", "UNDO"}
 
     _PHASE_STATIC = "STATIC"
     _PHASE_PIN = "PIN"
@@ -1471,9 +1520,8 @@ class SOLVER_OT_RecaptureAllDeformations(Operator):
         if not self._start_next(context):
             self.report({"WARNING"}, iface_("Nothing to capture"))
             return {"CANCELLED"}
-        wm = context.window_manager
-        self._timer = wm.event_timer_add(0.01, window=context.window)
-        wm.modal_handler_add(self)
+        clear_outcome(RECAPTURE_ALL)
+        self._timer = attach_modal(self, context, 0.01)
         redraw_all_areas(context)
         return {"RUNNING_MODAL"}
 
@@ -1534,7 +1582,9 @@ class SOLVER_OT_RecaptureAllDeformations(Operator):
         except Exception as exc:  # noqa: BLE001 — must restore state
             self._cleanup_active(context)
             redraw_all_areas(context)
-            self.report({"ERROR"}, iface_("Re-capture failed: {error}").format(error=exc))
+            report_outcome(
+                self, RECAPTURE_ALL, "ERROR",
+                iface_("Re-capture failed: {error}").format(error=exc))
             return self._end_timer(context, {"CANCELLED"})
 
     def _cleanup_active(self, context):
@@ -1551,9 +1601,10 @@ class SOLVER_OT_RecaptureAllDeformations(Operator):
         self._cleanup_active(context)
         redraw_all_areas(context)
         if err:
-            self.report({"ERROR"}, err)
+            report_outcome(self, RECAPTURE_ALL, "ERROR", err)
         else:
-            self.report({"INFO"}, iface_("Re-capture aborted"))
+            report_outcome(
+                self, RECAPTURE_ALL, "INFO", iface_("Re-capture aborted"))
         return self._end_timer(context, {"CANCELLED"})
 
     def _finish(self, context):
@@ -1564,7 +1615,9 @@ class SOLVER_OT_RecaptureAllDeformations(Operator):
         if self._summary["pins"]:
             parts.append(iface_("{count} pin(s)").format(count=self._summary["pins"]))
         target = ", ".join(parts) if parts else iface_("nothing")
-        self.report({"INFO"}, iface_("Re-captured deformation for {target}").format(target=target))
+        report_outcome(
+            self, RECAPTURE_ALL, "INFO",
+            iface_("Re-captured deformation for {target}").format(target=target))
         return self._end_timer(context, {"FINISHED"})
 
     def _end_timer(self, context, retval):
@@ -1576,6 +1629,7 @@ class SOLVER_OT_RecaptureAllDeformations(Operator):
         return retval
 
     def cancel(self, context):
+        record_canceled(RECAPTURE_ALL)
         self._cleanup_active(context)
         self._end_timer(context, {"CANCELLED"})
 
@@ -1697,14 +1751,25 @@ class SOLVER_OT_MigratePC2Folder(Operator):
         old_dir = os.path.join(blend_dir, "data", old_name)
         new_dir = os.path.join(blend_dir, "data", new_name)
 
+        from ..core.pc2 import CAPTURES_CARRIED_FILENAME
+
+        # A Save As leaves the new folder holding the file's own captured
+        # deformations, which stay; anything else there is not ours to merge.
+        own = []
         if os.path.exists(new_dir):
-            if not os.path.isdir(new_dir) or os.listdir(new_dir):
+            own = os.listdir(new_dir) if os.path.isdir(new_dir) else [new_name]
+            if not os.path.isdir(new_dir) or any(
+                name != CAPTURES_CARRIED_FILENAME
+                and not is_capture_cache_name(name)
+                for name in own
+            ):
                 self.report(
                     {"ERROR"},
                     iface_("Target already exists and is non-empty, "
                            "resolve manually: {path}").format(path=new_dir),
                 )
                 return {"CANCELLED"}
+        if os.path.isdir(new_dir) and not own:
             # Empty directory — remove it so rename/copytree has a clean
             # destination (both os.rename and shutil.copytree refuse to
             # overwrite an existing dir, even an empty one).
@@ -1721,7 +1786,21 @@ class SOLVER_OT_MigratePC2Folder(Operator):
             # The cache files are about to move.
             from ..core import cache_files
             cache_files.release_all()
-            if self.keep_copy:
+            if own:
+                # File by file beside the captures already there. After a
+                # Save As none of the old folder's captures come; without
+                # one, those the new folder lacks do.
+                for name in os.listdir(old_dir):
+                    if name in own or (CAPTURES_CARRIED_FILENAME in own
+                                       and is_capture_cache_name(name)):
+                        continue
+                    source = os.path.join(old_dir, name)
+                    target = os.path.join(new_dir, name)
+                    if self.keep_copy:
+                        shutil.copy2(source, target)
+                    else:
+                        os.rename(source, target)
+            elif self.keep_copy:
                 shutil.copytree(old_dir, new_dir)
             else:
                 os.rename(old_dir, new_dir)
@@ -1768,12 +1847,12 @@ class SOLVER_OT_FetchData(AsyncOperator):
     bl_idname = "solver.fetch_remote_data"
     bl_label = "Fetch All Animation"
 
-    timeout: float = 600.0
+    timeout: float = 86400.0
     auto_redraw: bool = True
 
     @classmethod
-    def poll(cls, _):
-        if is_bake_running():
+    def poll(cls, context):
+        if is_bake_running() or not _panel_names_connected_project(context):
             return False
         if com.animation.frame:
             return False
@@ -1795,7 +1874,9 @@ class SOLVER_OT_FetchData(AsyncOperator):
     def execute(self, context):
         _warn_if_mesh_topology_stale(self, context)
         prepare_animation_targets(context, clear_existing=False)
-        com.fetch(context)
+        self._fetch_id = com.fetch(context)
+        if not self._fetch_id:
+            return not_taken_up(self)
         self.setup_modal(context)
         return {"RUNNING_MODAL"}
 
@@ -1804,6 +1885,10 @@ class SOLVER_OT_FetchData(AsyncOperator):
 
     def on_complete(self, context):
         redraw_all_areas(context)
+        if engine.state.completed_fetch != self._fetch_id:
+            self.report({"ERROR"}, iface_("Fetch did not finish: {reason}").format(
+                reason=com.info.error or iface_("aborted or disconnected")))
+            return
         self.report({"INFO"}, iface_("Animation data fetch finished."))
 
         state = get_addon_data(context.scene).state
@@ -1829,7 +1914,9 @@ class SOLVER_OT_DeleteRemoteData(AsyncOperator):
     auto_redraw: bool = True
 
     @classmethod
-    def poll(cls, _):
+    def poll(cls, context):
+        if not _panel_names_connected_project(context):
+            return False
         response = com.info.response
         if response is None:
             return False
@@ -1853,7 +1940,8 @@ class SOLVER_OT_DeleteRemoteData(AsyncOperator):
         )
 
     def execute(self, context):
-        com.query(_DELETE_QUERY, _DELETE_MESSAGE)
+        if not com.query(_DELETE_QUERY, _DELETE_MESSAGE):
+            return not_taken_up(self)
         self.setup_modal(context)
         return {"RUNNING_MODAL"}
 

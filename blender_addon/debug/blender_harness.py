@@ -572,7 +572,10 @@ def _start():
                     _finish(result, pkg)
                     return None
 
-                bpy.app.timers.register(_deferred_tick, first_interval=0.1)
+                # Persistent: a DEFERRED driver may load a file, which
+                # removes every timer that is not.
+                bpy.app.timers.register(
+                    _deferred_tick, first_interval=0.1, persistent=True)
                 return None
         result["scenario_done"] = True
 

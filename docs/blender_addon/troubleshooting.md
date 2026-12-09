@@ -329,11 +329,11 @@ xattr -s -d -r com.apple.quarantine "<root>"
 
 ## Connection profiles
 
-### The profile dropdown shows "(No Profile)" after Open Profile
+### The profile dropdown shows "(No Profile)" or "(Unreadable profile file)"
 
-The file is missing, cannot be parsed as TOML, or holds no entries. The
-add-on does not report the parse error. Run the file through a TOML
-validator. Common mistakes are unclosed quotes and unescaped backslashes in
+**(No Profile)** means the file is missing or holds no entries.
+**(Unreadable profile file)** means it cannot be parsed as TOML; the
+tooltip names the error. Run such a file through a TOML validator. Common mistakes are unclosed quotes and unescaped backslashes in
 Windows paths (write `\\` or use forward slashes).
 
 ### A profile loads but the fields do not change
@@ -1040,10 +1040,10 @@ the `--key value` text in `server_script`. `execute_shell_command` is
 (**Run as Shell**). `debug_data_send` is **Data Send**, with `data_size_mb` as
 **Data Size (MB)**, and `debug_data_receive` is **Data Receive**.
 `git_pull_remote` is **Git Pull**, `compile_project` is **Compile**, and
-`git_pull_local` is **Git Pull (Local)**. `delete_log_file` is **Delete Log**:
-it takes the path in `log_file_path` and also writes that path into the
-**Console Log Export** field, so the console keeps appending to it until you
-clear the field with the **X** button. These tools ask for no confirmation;
+`git_pull_local` is **Git Pull (Local)**. `delete_log_file` is **Delete Log**
+for the file `log_file_path` names, and leaves the **Console Log Export** field
+as it is: a log still being written to is created again by the next message,
+and `set_console_log_path` with `""` stops that. These tools ask for no confirmation;
 see [Code Execution Risk: MCP](security.md#code-execution-risk-mcp).
 
 ### Shell Calls

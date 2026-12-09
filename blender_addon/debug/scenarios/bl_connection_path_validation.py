@@ -256,6 +256,12 @@ try:
     record("name_dots_inside_kept", fin("a..b") is None and fin(".hidden") is None,
            {"a..b": fin("a..b"), ".hidden": fin(".hidden")})
 
+    record("name_aliasing_rejected",
+           all(fin(n) is not None for n in
+               ("p2 ", " p2", "--x", "scene.", "...", "CON", "nul.txt", "COM3"))
+           and all(fin(n) is None for n in ("console", "com10", "-x", "")),
+           {n: fin(n) for n in ("p2 ", "--x", "scene.", "...", "CON", "console")})
+
     # ---- project-name warning helper ----
     fl_name_bad = _FakeLayout()
     name_bad_ret = main_panel._draw_name_warning(fl_name_bad, "my project")

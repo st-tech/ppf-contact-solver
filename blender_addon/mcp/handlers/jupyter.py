@@ -26,8 +26,8 @@ def export_jupyter_notebook(filepath: str = ""):
     machine only when JupyterLab runs here or its port is forwarded.
 
     Args:
-        filepath: Notebook path relative to the JupyterLab root, ending in
-            .ipynb; empty takes the last exported path, or
+        filepath: Notebook path relative to the JupyterLab root (not an
+            absolute path), a file name ending in .ipynb; empty takes the last exported path, or
             blender-export/<project name>.ipynb
     """
     from ...ui.jupyter_ops import (

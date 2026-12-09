@@ -18,3 +18,4 @@ from .force_field import *  # noqa: F401, F403
 from .examples import *  # noqa: F401, F403
 from .jupyter import *  # noqa: F401, F403
 from .material_keyframes import *  # noqa: F401, F403
+from .previews import *  # noqa: F401, F403

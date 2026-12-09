@@ -330,6 +330,10 @@ are:
 - **An object is excluded from its group**: one of the pair's objects is
   assigned to a group but excluded from the simulation there, so it is not
   sent to the solver. Include it again or remove the pair.
+- **The two types cannot be stitched**: a group's **Type** changed after
+  the snap, to one of the unsupported combinations under
+  [Which Pairs Can Be Stitched](#which-pairs-can-be-stitched). Change the
+  type back or remove the pair.
 
 ## Blender Python API and MCP
 
@@ -350,7 +354,8 @@ solver.create_group("Mannequin", type="STATIC").add("Mannequin")
 solver.snap("Shirt", "Mannequin")
 
 # Register a pair without moving anything. It forms no stitch until a snap
-# records stitch points, and Transfer refuses it until then.
+# records stitch points, and Transfer refuses it until then. Two objects
+# whose group types cannot be stitched are refused.
 solver.add_merge_pair("SleeveLeft", "BodyLeft")
 
 # Iterate existing pairs.

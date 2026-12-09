@@ -11,6 +11,7 @@ This module provides decorators that eliminate boilerplate code by automatically
 
 import functools
 import inspect
+import math
 import re
 import types
 
@@ -20,23 +21,8 @@ from typing import Any, Union, get_type_hints
 # Registry for all decorated handlers
 _handler_registry: dict[str, dict[str, Any]] = {}
 
-# Known docstring section headers that terminate the Args section.
-_DOCSTRING_SECTION_HEADERS = {
-    "args",
-    "arguments",
-    "parameters",
-    "returns",
-    "return",
-    "raises",
-    "yields",
-    "yield",
-    "examples",
-    "example",
-    "note",
-    "notes",
-    "see also",
-    "attributes",
-}
+# What a Blender integer property holds.
+_INT_MIN, _INT_MAX = -(2**31), 2**31 - 1
 
 
 # Custom exceptions for clean error handling
@@ -46,6 +32,23 @@ class MCPError(Exception):
 
 class ValidationError(MCPError):
     """Exception for parameter validation errors."""
+
+
+def refuse_long_name(label: str, value: str, struct: str) -> None:
+    """Refuse a name Blender would cut short, for a ``bpy.types`` *struct*.
+
+    A name past the field's length is stored without its end and reported by
+    nothing, so the call would make something other than what it was asked
+    for, and the name given would find it no more.
+    """
+    import bpy  # pyright: ignore
+
+    # length_max reports one more byte than a name can occupy.
+    longest = getattr(bpy.types, struct).bl_rna.properties["name"].length_max - 1
+    if len(value.encode()) > longest:
+        raise ValidationError(
+            f"{label} is longer than the {longest} bytes Blender keeps"
+        )
 
 
 def parse_bool_text(text: str) -> bool | None:
@@ -71,8 +74,20 @@ def integer_argument(name: str, value: Any) -> int:
     integer. A fractional one is refused: ``int()`` truncates it, so the tool
     would act on a different frame, count or index than the caller asked for
     and report that as the answer. A boolean is refused too, although bool is
-    a subclass of int: JSON ``true`` is not an integer.
+    a subclass of int: JSON ``true`` is not an integer. So is one past the 32
+    bits a Blender property holds, which would otherwise fail at whichever
+    assignment met it, after the writes made before it.
     """
+    number = _whole_number(name, value)
+    if not _INT_MIN <= number <= _INT_MAX:
+        raise ValidationError(
+            f"Parameter '{name}' must be within [{_INT_MIN}, {_INT_MAX}], "
+            f"got {value!r}"
+        )
+    return number
+
+
+def _whole_number(name: str, value: Any) -> int:
     if isinstance(value, bool) or not isinstance(value, int | float | str):
         raise ValidationError(f"Parameter '{name}' must be an integer, got {value!r}")
     if isinstance(value, int):
@@ -100,83 +115,59 @@ def parse_docstring(func: Callable) -> dict[str, Any]:
     Returns:
         Dictionary containing:
         - description: First line of docstring
+        - long_description: All of the docstring but its Args section
         - parameters: Dict mapping parameter names to descriptions
     """
     if not func.__doc__:
         return {"description": "", "long_description": "", "parameters": {}}
 
-    doc = inspect.cleandoc(func.__doc__)
     # Keep the raw lines so indentation is available for terminating the
     # Args section and for detecting wrapped (continuation) descriptions.
-    raw_lines = doc.split("\n")
+    raw_lines = inspect.cleandoc(func.__doc__).split("\n")
 
-    # Extract description (first line)
-    description = raw_lines[0].strip() if raw_lines else ""
-
-    # The full prose: everything up to the first section header. A handler's
-    # constraints ("the vertex group must already exist", "call X first") are
-    # written in the paragraphs after the summary line, and the tool
-    # description is the only place a caller sees them before calling.
+    # EVERYTHING OUTSIDE THE ARGS SECTION IS THE TOOL DESCRIPTION, which is the
+    # only place a caller reads a handler's constraints before calling it. The
+    # arguments go into the input schema instead, so nothing the docstring
+    # says is left out of both.
     prose_lines: list[str] = []
-    for raw_line in raw_lines:
-        stripped = raw_line.strip()
-        if (
-            stripped.endswith(":")
-            and stripped.rstrip(":").lower() in _DOCSTRING_SECTION_HEADERS
-        ):
-            break
-        prose_lines.append(raw_line)
-    long_description = "\n".join(prose_lines).strip()
-
-    # Parse Args section
-    parameters = {}
-    in_args_section = False
-    args_indent = 0
+    parameters: dict[str, str] = {}
+    args_indent = None      # set while inside the Args section
+    param_indent = None
     last_param = None
-    last_param_indent = 0
 
     for raw_line in raw_lines:
         stripped = raw_line.strip()
         indent = len(raw_line) - len(raw_line.lstrip())
-        header = stripped.rstrip(":").lower()
 
-        # Detect Args section
-        if header in ("args", "arguments", "parameters") and stripped.endswith(":"):
-            in_args_section = True
+        if args_indent is not None:
+            if not stripped:
+                continue
+            if indent > args_indent:
+                match = re.match(r"(\w+):\s*(.+)", stripped)
+                if match and (param_indent is None or indent <= param_indent):
+                    last_param, text = match.groups()
+                    parameters[last_param] = text.strip()
+                    param_indent = indent
+                elif last_param is not None and indent > param_indent:
+                    # Wrapped continuation of the previous description.
+                    parameters[last_param] = f"{parameters[last_param]} {stripped}"
+                else:
+                    last_param = None
+                continue
+            # A line no deeper than "Args:" is past the section.
+            args_indent = None
+            prose_lines.append("")
+
+        if stripped.lower() in ("args:", "arguments:", "parameters:"):
             args_indent = indent
+            param_indent = None
             last_param = None
             continue
-
-        if not in_args_section:
-            continue
-
-        # A known section header (Returns:, Raises:, etc.) at the same or
-        # lower indentation than Args: ends the section. Don't terminate
-        # merely because a line lacks a colon.
-        if stripped and indent <= args_indent and header in _DOCSTRING_SECTION_HEADERS:
-            break
-
-        if not stripped:
-            continue
-
-        # Parse parameter line: "param_name: description"
-        match = re.match(r"(\w+):\s*(.+)", stripped)
-        if match:
-            param_name, param_desc = match.groups()
-            parameters[param_name] = param_desc.strip()
-            last_param = param_name
-            last_param_indent = indent
-        elif last_param is not None and indent > last_param_indent:
-            # Wrapped continuation of the previous parameter's description.
-            parameters[last_param] = f"{parameters[last_param]} {stripped}".strip()
-        else:
-            # Free-form text that is not a parameter or a continuation;
-            # stop attaching lines to the previous parameter.
-            last_param = None
+        prose_lines.append(raw_line)
 
     return {
-        "description": description,
-        "long_description": long_description,
+        "description": raw_lines[0].strip(),
+        "long_description": "\n".join(prose_lines).strip(),
         "parameters": parameters,
     }
 
@@ -363,6 +354,134 @@ def generate_tool_schema(
     return schema
 
 
+# The largest magnitude a Blender float property can hold (single precision).
+_FLOAT_LIMIT = 3.4028234663852886e38
+
+
+def _check_storable(name: str, value: Any) -> None:
+    """Refuse a number or text no setting can hold, at any depth of *value*.
+
+    The JSON reader takes NaN and Infinity, and a number past single precision
+    is stored as infinity. Blender keeps each without complaint, and a range
+    check passes NaN, so the solve would meet it much later or not at all.
+
+    It also takes a NUL character and a lone surrogate. Blender cuts a string
+    at the first NUL, so a call would name another object, or store another
+    name, than the one given; and it raises on a lone surrogate, after
+    whatever the call had already written.
+    """
+    if isinstance(value, str):
+        if "\x00" in value:
+            raise ValidationError(
+                f"Parameter '{name}' holds a NUL character, where Blender "
+                f"would cut the text off, got {value!r}"
+            )
+        if any("\ud800" <= char <= "\udfff" for char in value):
+            raise ValidationError(
+                f"Parameter '{name}' holds a lone surrogate, which is not "
+                f"text, got {value!r}"
+            )
+    elif isinstance(value, float):
+        if not math.isfinite(value) or abs(value) > _FLOAT_LIMIT:
+            raise ValidationError(
+                f"Parameter '{name}' must be a finite number a setting can "
+                f"hold, got {value!r}"
+            )
+    elif isinstance(value, list | tuple):
+        for item in value:
+            _check_storable(name, item)
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            _check_storable(name, key)
+            _check_storable(name, item)
+
+
+def checked_argument(name: str, value: Any, hint: Any) -> Any:
+    """*value* as the type *hint* asks for, or a ValidationError naming *name*.
+
+    The hint is the one the tool's input schema is generated from, so what the
+    schema advertises is what is held: a list is a list with every item of
+    its item type, not a string to be read one character at a time, and text
+    is text, not the printed form of an object. A number given as text, and a
+    boolean given as text or as 0 or 1, are still read as what they name.
+    """
+    union_args = _union_args(hint)
+    if union_args is not None:
+        # Optional[T] and 'T | None' are both read as T: a None argument
+        # never reaches here, so the value given is held to T.
+        members = [a for a in union_args if a is not type(None)]
+        if len(members) == 1:
+            return checked_argument(name, value, members[0])
+        # Taken as it is by the member it already is, so no member converts a
+        # value meant for another.
+        for member in members:
+            if type(value) is member:
+                return integer_argument(name, value) if member is int else value
+        # JSON does not tell 2.0 from 2, and the schema's "integer" takes both.
+        if int in members and type(value) is float and value.is_integer():
+            return integer_argument(name, value)
+        raise ValidationError(
+            f"Parameter '{name}' must be one of "
+            f"{', '.join(m.__name__ for m in members)}, got {value!r}"
+        )
+
+    if hint is list or getattr(hint, "__origin__", None) is list:
+        if not isinstance(value, list | tuple):
+            raise ValidationError(f"Parameter '{name}' must be a list, got {value!r}")
+        items = getattr(hint, "__args__", None)
+        if not items:
+            return list(value)
+        return [
+            checked_argument(f"{name}[{index}]", item, items[0])
+            for index, item in enumerate(value)
+        ]
+
+    if hint is int:
+        return integer_argument(name, value)
+
+    if hint is float:
+        # bool is a subclass of int, so float() would read JSON true as 1.0:
+        # a boolean is not a number.
+        if isinstance(value, bool) or not isinstance(value, int | float | str):
+            raise ValidationError(
+                f"Parameter '{name}' must be a number, got {value!r}"
+            )
+        try:
+            number = float(value)
+        except (ValueError, OverflowError) as exc:
+            raise ValidationError(f"Invalid value for parameter '{name}': {exc}") from exc
+        # "nan" and "inf" parse, and no property or solver parameter holds them.
+        if not math.isfinite(number):
+            raise ValidationError(
+                f"Parameter '{name}' must be a finite number, got {value!r}"
+            )
+        return number
+
+    if hint is bool:
+        if isinstance(value, bool):
+            return value
+        if isinstance(value, str):
+            parsed = parse_bool_text(value)
+            if parsed is None:
+                raise ValidationError(
+                    f"Parameter '{name}' must be a boolean, got {value!r}"
+                )
+            return parsed
+        if isinstance(value, int):
+            if value in (0, 1):
+                return bool(value)
+            raise ValidationError(
+                f"Parameter '{name}' must be 0 or 1 for boolean, got {value!r}"
+            )
+        raise ValidationError(f"Parameter '{name}' must be of type bool")
+
+    if hint in (str, dict) and not isinstance(value, hint):
+        raise ValidationError(
+            f"Parameter '{name}' must be of type {hint.__name__}, got {value!r}"
+        )
+    return value
+
+
 def validate_and_convert_args(func: Callable, args: dict[str, Any]) -> dict[str, Any]:
     """Validate and convert arguments based on function signature.
 
@@ -410,73 +529,11 @@ def validate_and_convert_args(func: Callable, args: dict[str, Any]) -> dict[str,
             validated_args[param_name] = param.default
             continue
 
-        # Type conversion/validation
         expected_type = type_hints.get(param_name)
         if expected_type:
-            try:
-                # Optional[T] and 'T | None' are both read as T: the None
-                # case returned above, so the value given is held to T.
-                union_args = _union_args(expected_type)
-                if union_args is not None:
-                    non_none = [a for a in union_args if a is not type(None)]
-                    if len(non_none) == 1 and len(union_args) == 2:
-                        expected_type = non_none[0]
+            value = checked_argument(param_name, value, expected_type)
 
-                if expected_type is int:
-                    value = integer_argument(param_name, value)
-                elif expected_type is float and isinstance(value, bool):
-                    # bool is a subclass of int, so float() reads JSON true
-                    # as 1.0: a boolean is not a number.
-                    raise ValidationError(
-                        f"Parameter '{param_name}' must be a number, got {value!r}"
-                    )
-                # Basic type checking (don't convert, just validate)
-                elif expected_type in (
-                    str,
-                    float,
-                    bool,
-                    dict,
-                    list,
-                ) and not isinstance(value, expected_type):
-                    # Try conversion for basic types
-                    if expected_type is float and isinstance(value, str | int):
-                        value = float(value)
-                    elif expected_type is str and not isinstance(value, str):
-                        value = str(value)
-                    elif expected_type is bool:
-                        if isinstance(value, str):
-                            parsed = parse_bool_text(value)
-                            if parsed is not None:
-                                value = parsed
-                            else:
-                                raise ValidationError(
-                                    f"Parameter '{param_name}' must be a boolean, "
-                                    f"got {value!r}"
-                                )
-                        elif isinstance(value, int):
-                            # bool is a subclass of int; native bool never
-                            # reaches this branch (handled by isinstance above).
-                            if value in (0, 1):
-                                value = bool(value)
-                            else:
-                                raise ValidationError(
-                                    f"Parameter '{param_name}' must be 0 or 1 for "
-                                    f"boolean, got {value!r}"
-                                )
-                        else:
-                            raise ValidationError(
-                                f"Parameter '{param_name}' must be of type bool"
-                            )
-                    else:
-                        raise ValidationError(
-                            f"Parameter '{param_name}' must be of type {expected_type.__name__}"
-                        )
-
-            except (ValueError, TypeError) as e:
-                raise ValidationError(
-                    f"Invalid value for parameter '{param_name}': {e}"
-                ) from e
-
+        _check_storable(param_name, value)
         validated_args[param_name] = value
 
     if accepts_undeclared_arguments(func):
@@ -495,8 +552,8 @@ def mcp_handler(
 
     This decorator:
     - Extracts tool name from function name
-    - Extracts the tool description from the docstring prose, up to the first
-      section header, so a handler's stated constraints reach the caller
+    - Extracts the tool description from the whole docstring but its Args
+      section, so a handler's stated constraints reach the caller
     - Extracts parameter info from Args section and type hints
     - Generates JSON schema automatically, including a display title and the
       behavior annotations implied by the handler name

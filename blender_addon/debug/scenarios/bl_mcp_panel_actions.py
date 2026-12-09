@@ -442,7 +442,7 @@ try:
     mcp_check(
         result, "L_debug_render_and_build_refusals",
         render_idle == {"status": "success", "running": False, "frames_done": 0,
-                        "frames_total": 0, "current_frame": 0}
+                        "frames_total": 0, "current_frame": 0, "last_run": None}
         and stop_refused[0] and render_refused[0] and os.path.exists(first)
         and not debug_ops.is_render_anim_running()
         and build_refused[0] and transfer_refused[0]

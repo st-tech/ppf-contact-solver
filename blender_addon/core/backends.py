@@ -22,6 +22,7 @@ import shlex
 import socket
 import subprocess
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable, Protocol, runtime_checkable
 
 from .protocol import (
@@ -542,7 +543,7 @@ def _receive_via_channel(
 # When the addon and server share a filesystem, the payloads never need
 # to cross the socket: the addon writes/reads them on disk directly.
 # Only upload_atomic still touches the socket, and just for a tiny
-# upload_notify control message so the server's state machine advances
+# upload_notify_staged control message so the server's state machine advances
 # exactly as the streamed path would (UploadLanded -> Data::Uploaded,
 # stale-build invalidation).
 # ---------------------------------------------------------------------------
@@ -603,7 +604,7 @@ def _send_via_disk(
 
 
 def _notify_upload_via_channel(channel_opener: Callable, request_data: dict) -> None:
-    """Send a payload-free ``upload_notify`` control message and await OK."""
+    """Send a payload-free upload notice and await OK."""
     channel = channel_opener()
     channel.settimeout(_TRANSFER_CHANNEL_TIMEOUT_S)
     try:
@@ -628,9 +629,10 @@ def _upload_atomic_via_disk(
 
     The addon mints the ``upload_id`` and carries it on the notify so
     the server stamps that exact id (the streamed path mints its own
-    server-side). The pickles are written atomically; the server's
-    ``upload_notify`` handler writes ``upload_id.txt`` + the hash files
-    and dispatches the single ``UploadLanded`` event.
+    server-side). The pickles are written beside their places, under the
+    upload's id, and the server moves them in as it takes the upload: written
+    in place, an upload the server refused (a build in flight, another project
+    running) or an Abort between the two had already replaced them.
     """
     if project_name is None:
         raise Exception("Project name is not set.")
@@ -644,29 +646,36 @@ def _upload_atomic_via_disk(
     has_data = bool(data)
     has_param = bool(param)
 
-    if has_data:
-        if interrupt_cb and interrupt_cb():
-            raise Exception("Upload interrupted.")
-        _atomic_write_disk(os.path.join(project_root, DATA_PICKLE), data)
-    if has_param:
-        if interrupt_cb and interrupt_cb():
-            raise Exception("Upload interrupted.")
-        _atomic_write_disk(os.path.join(project_root, PARAM_PICKLE), param)
+    staged = []
+    try:
+        for present, name, payload in ((has_data, DATA_PICKLE, data),
+                                       (has_param, PARAM_PICKLE, param)):
+            if not present:
+                continue
+            if interrupt_cb and interrupt_cb():
+                raise Exception("Upload interrupted.")
+            staged.append(os.path.join(project_root, f"{name}.staged.{upload_id}"))
+            _atomic_write_disk(staged[-1], payload)
 
-    # The big bytes are on disk now; only this tiny control message
-    # crosses the socket so the server advances its state machine.
-    _notify_upload_via_channel(
-        channel_opener,
-        {
-            "request": "upload_notify",
-            "name": project_name,
-            "upload_id": upload_id,
-            "data_hash": data_hash,
-            "param_hash": param_hash,
-            "has_data": has_data,
-            "has_param": has_param,
-        },
-    )
+        # The big bytes are on disk now; only this tiny control message
+        # crosses the socket so the server advances its state machine.
+        _notify_upload_via_channel(
+            channel_opener,
+            {
+                "request": "upload_notify_staged",
+                "name": project_name,
+                "upload_id": upload_id,
+                "data_hash": data_hash,
+                "param_hash": param_hash,
+                "has_data": has_data,
+                "has_param": has_param,
+            },
+        )
+    finally:
+        # Gone already when the server took them.
+        for path in staged:
+            if os.path.exists(path):
+                os.remove(path)
     if progress_cb:
         progress_cb(1.0, "")
 
@@ -746,6 +755,9 @@ class SSHBackend:
             kind="direct-tcpip",
             dest_addr=("localhost", self._port),
             src_addr=("localhost", 0),
+            # Unbounded, paramiko waits an hour for a host that has stopped
+            # answering, on the I/O worker or Blender's main thread.
+            timeout=_QUERY_CHANNEL_TIMEOUT_S,
         )
 
     def exec_command(
@@ -766,9 +778,19 @@ class SSHBackend:
                 command,
                 timeout=None if timeout is None else timeout + 1.0,
             )
+            # No command here is given input. Left open, one that reads it
+            # (a bare ``cat``, a prompt for a password) waits forever.
+            stdout.channel.shutdown_write()
+            # Both streams are read to their ends, side by side, before the
+            # exit status is asked for. The far side stops writing a stream
+            # once its channel window is full, so a command with more output
+            # than the window never exits while nothing reads it, and the
+            # wait for its status then never returns.
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                pending = pool.submit(stderr.read)
+                output = stdout.read().decode(errors="replace")
+                error_output = pending.result().decode(errors="replace")
             exit_code = stdout.channel.recv_exit_status()
-            output = stdout.read().decode()
-            error_output = stderr.read().decode()
         except Exception as e:
             return {"exit_code": 1, "stdout": [], "stderr": [str(e)]}
         return {
@@ -959,8 +981,16 @@ def _native_exec_command(
 ) -> dict:
     cwd = cwd or self._directory
     try:
+        # Without a shell a POSIX ``Popen`` takes the whole string as the name
+        # of one program, so "git pull" would be a program called "git pull".
+        # It is split into words, as ``docker exec`` splits it; Windows takes
+        # a command line as it is.
+        if isinstance(command, str) and not shell and os.name != "nt":
+            command = shlex.split(command)
+        # No input, as on the other backends: inherited, a command that
+        # reads waits on whatever Blender was started from.
         process = subprocess.Popen(
-            command, shell=shell, cwd=cwd,
+            command, shell=shell, cwd=cwd, stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         )
         try:
@@ -970,13 +1000,13 @@ def _native_exec_command(
             stdout, stderr = process.communicate()
             return {
                 "exit_code": 124,
-                "stdout": command_lines(stdout.decode()),
+                "stdout": command_lines(stdout.decode(errors="replace")),
                 "stderr": ["command timed out"],
             }
         return {
             "exit_code": process.returncode,
-            "stdout": command_lines(stdout.decode()),
-            "stderr": command_lines(stderr.decode()),
+            "stdout": command_lines(stdout.decode(errors="replace")),
+            "stderr": command_lines(stderr.decode(errors="replace")),
         }
     except Exception as e:
         return {"exit_code": 1, "stdout": [], "stderr": [str(e)]}

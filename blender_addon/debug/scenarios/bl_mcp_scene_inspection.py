@@ -41,6 +41,9 @@
 #   G. ``in_group_marks_only_the_assigned_object`` -- the assigned object
 #      flips to in_group true while the unassigned one stays false, and the
 #      object list itself is unchanged.
+#   H. ``blend_file_is_reported`` -- blend_file is empty for a file never
+#      saved and the saved path afterwards, which is what a client needs to
+#      name the project after the file.
 
 from __future__ import annotations
 
@@ -63,6 +66,8 @@ PLATFORMS = ("linux", "win32")
 
 
 _DRIVER_BODY = r"""
+import os
+import tempfile
 result.setdefault("phases", [])
 result.setdefault("errors", [])
 result.setdefault("checks", {})
@@ -280,6 +285,18 @@ try:
             "object_count": after.get("object_count"),
             "reported_names": [entry.get("name") for entry in after_objects],
         },
+    )
+
+    # ----- H. the open file ---------------------------------------
+    unsaved = after.get("blend_file")
+    saved_path = os.path.join(tempfile.mkdtemp(), "named_scene.blend")
+    bpy.ops.wm.save_as_mainfile(filepath=saved_path, copy=False)
+    saved = scene_info().get("blend_file")
+    mcp_check(
+        result, "H_blend_file_is_reported",
+        unsaved == "" and saved == bpy.data.filepath
+        and os.path.basename(saved) == "named_scene.blend",
+        {"unsaved": unsaved, "saved": saved},
     )
 
     mcp_mod.stop_mcp_server()

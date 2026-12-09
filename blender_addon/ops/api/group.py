@@ -508,7 +508,7 @@ class _Group:
         return self
 
     @blender_api
-    def set_hinge(self, object_name: str, pca_axis: int = 2,
+    def set_hinge(self, object_name: str, pca_axis: int | None = None,
                   enable: bool = True) -> "_Group":
         """Pin a PDRD body assigned to this group as a hinge (per object).
 
@@ -522,7 +522,9 @@ class _Group:
                 :meth:`add`.
             pca_axis: Which principal axis is the free axle: ``0`` (largest
                 extent), ``1`` (middle), or ``2`` (thinnest, the usual axle
-                for a flat gear or disk). Defaults to ``2``.
+                for a flat gear or disk). Omit to keep the axle the body has,
+                which is ``2`` until one is chosen. Refused with
+                ``enable=False``.
             enable: Set ``False`` to clear the hinge and let the body move
                 freely. Defaults to ``True``.
 
@@ -633,6 +635,11 @@ class _Group:
                     "'weights' gives one weight per entry of 'indices', and no "
                     "indices were given"
                 )
+        # Before a curve's pin points are written below.
+        from ...models.groups import new_pin_refusal
+        refusal = new_pin_refusal(self._get_group(), obj)
+        if refusal is not None:
+            raise ValueError(refusal)
         if obj is not None and indices is not None:
             if obj.type not in ("CURVE", "CURVES"):
                 raise ValueError(

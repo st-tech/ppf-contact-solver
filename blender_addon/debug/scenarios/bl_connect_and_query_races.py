@@ -15,7 +15,8 @@
 #      backend is closed, and the add-on is offline with none.
 #   C. status_query_after_connection_loss: Update Status clicked with a lost
 #      connection's report queued ahead of it. The tick took the loss, then
-#      the query, and the add-on sat offline in EXECUTING for good.
+#      the query, and the add-on sat offline in EXECUTING for good. The
+#      click now reports that it was turned down.
 #   D. status_query_after_server_loss: the same with a lost server's report
 #      queued ahead. A status poll of a server not known to run reports
 #      nothing when it fails, so EXECUTING never ended.
@@ -227,24 +228,32 @@ try:
     set_state(**online)
     engine.dispatch(events.ConnectionLost(cause="rig: transport closed"))
     offered = bool(imp(".ui.solver_control_ops").SOLVER_OT_UpdateStatus.poll(bpy.context))
-    bpy.ops.solver.update_status()
+    def update_status():
+        try:
+            bpy.ops.solver.update_status()
+        except RuntimeError as exc:
+            return str(exc)
+        return ""
+
+    turned_down = update_status()
     time.sleep(0.5)
     facade.tick()
     check("C_status_query_after_connection_loss",
-          offered and engine.state.activity == stm.Activity.IDLE,
-          {"offered": offered, "phase": engine.state.phase.name,
+          offered and turned_down and engine.state.activity == stm.Activity.IDLE,
+          {"offered": offered, "turned_down": turned_down,
+           "phase": engine.state.phase.name,
            "activity": engine.state.activity.name})
     engine.reset()
 
     # D.
     set_state(**online)
     engine.dispatch(events.ServerLost())
-    bpy.ops.solver.update_status()
+    turned_down = update_status()
     time.sleep(0.5)
     facade.tick()
     check("D_status_query_after_server_loss",
-          engine.state.activity == stm.Activity.IDLE,
-          {"server": engine.state.server.name,
+          turned_down and engine.state.activity == stm.Activity.IDLE,
+          {"server": engine.state.server.name, "turned_down": turned_down,
            "activity": engine.state.activity.name})
     engine.reset()
 

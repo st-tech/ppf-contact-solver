@@ -8,8 +8,8 @@
 #   * an unreadable cache directory is not "no files": the count raises and
 #     the poll names the cause once;
 #   * a material preset value the group refuses raises, naming the field;
-#   * an answer that names an unreadable scene description is a failed
-#     exchange, with the cause in the error;
+#   * an answer that names an unreadable scene description shows the cause
+#     as the error, over the status it carries;
 #   * a notebook channel that will not close fails the request.
 
 from __future__ import annotations
@@ -113,23 +113,37 @@ def test_answer_naming_an_unreadable_scene_description_is_an_error():
     after, _ = tr.transition(state, ev.ServerPolled(response=bad))
     assert after.error and "scene_info.json is malformed" in after.error
     assert after.activity == m_state.Activity.IDLE
+    # The first answer after a project switch carries it too: the server is
+    # still seen running, so the Transfer that rewrites the file is offered.
+    unheard = m_state.AppState(phase=m_state.Phase.ONLINE, server=m_state.Server.UNKNOWN)
+    first, _ = tr.transition(unheard, ev.ServerPolled(response=bad))
+    assert first.server == m_state.Server.RUNNING and first.remote_root == "/r"
+    assert first.error and first.can_operate
 
 
 def test_notebook_channel_that_will_not_close_fails_the_request():
-    # ui.jupyter_ops needs a real bpy.types; the two functions need only json.
+    # ui.jupyter_ops needs a real bpy.types; the two functions need only json
+    # and the protocol's reply reader.
     source = (ADDON_ROOT / "ui" / "jupyter_ops.py").read_text()
     tree = ast.parse(source)
     wanted = [n for n in tree.body if isinstance(n, ast.FunctionDef)
               and n.name in ("_notebook_request", "_closed")]
     assert len(wanted) == 2
     jo = types.SimpleNamespace()
-    scope = {"json": json, "HEADER_JSON_DATA": b"H"}
+    proto = load_addon_module("core.protocol")
+    scope = {"json": json, "HEADER_JSON_DATA": b"H",
+             "is_ok_reply": proto.is_ok_reply,
+             "read_reply_line": proto.read_reply_line,
+             "backends": types.SimpleNamespace(_TRANSFER_CHANNEL_TIMEOUT_S=1.0)}
     exec(compile(ast.Module(wanted, []), "jupyter_ops", "exec"), scope)
     jo._notebook_request = scope["_notebook_request"]
 
     class Channel:
         def __init__(self, reply):
             self.reply = reply
+
+        def settimeout(self, seconds):
+            pass
 
         def sendall(self, data):
             pass
@@ -149,3 +163,7 @@ def test_notebook_channel_that_will_not_close_fails_the_request():
     assert (ok, rejected) == (False, False) and "broken pipe" in err
     ok, rejected, err = jo._notebook_request(connection(b'{"error": "no"}\n'), {})
     assert (ok, rejected) == (False, True) and "no" in err and "broken pipe" in err
+    # A refusal quoting a path that holds the letters of the success line.
+    ok, rejected, err = jo._notebook_request(
+        connection(b'{"error": "Path escapes sandbox: ../TOKYO.ipynb"}\n'), {})
+    assert (ok, rejected) == (False, True) and "TOKYO" in err

@@ -4,7 +4,7 @@ This solver is better because people reported bugs, asked for features, shared s
 
 - `#N` is a [GitHub issue](https://github.com/st-tech/ppf-contact-solver/issues) and `DN` is a [discussion](https://github.com/st-tech/ppf-contact-solver/discussions).
 - The code carries a matching comment starting with `Credit:`. List them all with `git grep -n "Credit:"`.
-- Compiled by Claude Code from the threads as of 2026-12-08, so an entry may be misread or missing. Please open a discussion to correct it.
+- Compiled by Claude Code from the threads as of 2026-12-09, so an entry may be misread or missing. Please open a discussion to correct it.
 
 ## 🧮 Solver Correctness and Stability
 
@@ -12,6 +12,7 @@ This solver is better because people reported bugs, asked for features, shared s
 |---|---|---|---|
 | [keqingsdog](https://github.com/keqingsdog) | [#154](https://github.com/st-tech/ppf-contact-solver/issues/154) | Sand grains could pass into a rod's contact offset. The missing CCD sweep was added. | [`contact.rs`](../crates/ppf-cts-solver/src/driver/contact.rs)<br>[`ccd_sweep.kernel.cpp`](../crates/ppf-cts-solver/src/kernels/contact/ccd_sweep.kernel.cpp) |
 | [keqingsdog](https://github.com/keqingsdog) | [#170](https://github.com/st-tech/ppf-contact-solver/issues/170) | Rigid bodies changed shape in dense contact. The best-fit rotation is now exact. | [`pdrd_polar.hpp`](../crates/ppf-cts-solver/src/kernels/energy/model/pdrd_polar.hpp) |
+| [PhysicalTesting](https://github.com/PhysicalTesting) | [#172](https://github.com/st-tech/ppf-contact-solver/issues/172) | An animated rest shape collapsed tetrahedra when a cube rounded into a sphere. A flattening tetrahedron is now held at a minimum thickness. | [`params.py`](../blender_addon/core/encoder/params.py) |
 | [EntityinArray](https://github.com/EntityinArray) | [#78](https://github.com/st-tech/ppf-contact-solver/issues/78) | A pinned sewing vertex with no face indexed out of bounds. | [`mesh.rs`](../crates/ppf-cts-solver/src/mesh.rs) |
 | [MaxKruse](https://github.com/MaxKruse) | [#18](https://github.com/st-tech/ppf-contact-solver/issues/18) | A flat mesh assigned as a solid panicked. It now reports a clear error. | [`bvh.rs`](../crates/ppf-cts-core/src/kernels/bvh.rs) |
 | [trinityss](https://github.com/trinityss) | [#113](https://github.com/st-tech/ppf-contact-solver/issues/113) | Soft bodies stuck to a collider edge. The friction Hessian was re-anchored. | [`friction.kernel.cpp`](../crates/ppf-cts-solver/src/kernels/energy/model/friction.kernel.cpp) |
@@ -19,7 +20,7 @@ This solver is better because people reported bugs, asked for features, shared s
 | [The-Real-Link](https://github.com/The-Real-Link) | [#160](https://github.com/st-tech/ppf-contact-solver/issues/160) | A pinched dress stopped with no useful message. The failure now names the pin or collider holding it. | [`pinch.rs`](../crates/ppf-cts-solver/src/driver/pinch.rs) |
 | [zhenchen-jay](https://github.com/zhenchen-jay) | [#1](https://github.com/st-tech/ppf-contact-solver/issues/1) | Contact collection failed on a Windows driver. The thrust dependency was removed. | [`dispatcher.cu`](../crates/ppf-cts-compute/cuda/utility/dispatcher.cu) |
 | [joshdroid123](https://github.com/joshdroid123) | [#153](https://github.com/st-tech/ppf-contact-solver/issues/153) | Scenes with many soft bodies stalled. Contact gaps now follow each object. | [`_scene_.py`](../frontend/_scene_.py) |
-| [ebgenius](https://github.com/ebgenius) | [#171](https://github.com/st-tech/ppf-contact-solver/issues/171) | An independent FEM comparison found elastic models departing from the authored material. | [`stvk.hpp`](../crates/ppf-cts-solver/src/kernels/energy/model/stvk.hpp)<br>[`snhk.hpp`](../crates/ppf-cts-solver/src/kernels/energy/model/snhk.hpp) |
+| [ebgenius](https://github.com/ebgenius) | [#171](https://github.com/st-tech/ppf-contact-solver/issues/171) | An independent FEM comparison found three elastic models departing from the authored material. They were fixed. | [`stvk.hpp`](../crates/ppf-cts-solver/src/kernels/energy/model/stvk.hpp)<br>[`snhk.hpp`](../crates/ppf-cts-solver/src/kernels/energy/model/snhk.hpp) |
 
 ## ⚡️ Performance and Platforms
 

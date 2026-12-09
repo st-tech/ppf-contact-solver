@@ -39,6 +39,8 @@
 #      -32602 whose message quotes the name asked for.
 #   G. ``non_object_arguments_are_refused`` -- ``arguments`` that is not an
 #      object is 400 with -32602, checked before any rendering.
+#   H. ``a_value_not_offered_is_refused`` -- a backend, intent or frame count
+#      outside what the argument's description names is refused.
 
 from __future__ import annotations
 
@@ -70,6 +72,8 @@ result.setdefault("checks", {})
 # the argument this driver supplied.
 SENTINEL = "zz-probe-%s-4f19"
 UNLISTED_NAME = "no_such_prompt_zz4f19"
+# The arguments that take only the values their description names.
+CHOICES = {"backend": "mac_native", "frames": "4719", "intent": "stitch"}
 
 try:
     port = mcp_alloc_free_port()
@@ -172,7 +176,7 @@ try:
             arg_name = argument.get("name")
             if not isinstance(arg_name, str) or not arg_name:
                 continue
-            supplied[arg_name] = SENTINEL % arg_name
+            supplied[arg_name] = CHOICES.get(arg_name, SENTINEL % arg_name)
             if argument.get("required"):
                 required.append(arg_name)
 
@@ -300,6 +304,30 @@ try:
         result, "G_non_object_arguments_are_refused",
         resp["status"] == 400 and err.get("code") == -32602,
         {"name": probe_name, "status": resp["status"], "error": err},
+    )
+
+    # ----- H. a value the argument's description does not offer ----
+    answers = {}
+    for label, name, arguments in (
+        ("backend", "run_simulation", {"backend": "cloud"}),
+        ("frames_word", "run_simulation", {"frames": "many"}),
+        ("frames_zero", "run_simulation", {"frames": "0"}),
+        ("intent", "pin_and_constrain", {"object_name": "Cube", "intent": "glue"}),
+        ("empty_is_unfilled", "run_simulation", {"backend": "", "frames": ""}),
+        ("accepted", "run_simulation", {"backend": "docker", "frames": "1"}),
+    ):
+        request_id += 1
+        env, resp = mcp_call(pkg, url, "prompts/get",
+                             {"name": name, "arguments": arguments},
+                             request_id=request_id)
+        answers[label] = (resp["status"], (env.get("error") or {}).get("code"))
+    refused = ("backend", "frames_word", "frames_zero", "intent")
+    mcp_check(
+        result, "H_a_value_not_offered_is_refused",
+        all(answers[k] == (400, -32602) for k in refused)
+        and answers["empty_is_unfilled"] == (200, None)
+        and answers["accepted"] == (200, None),
+        answers,
     )
 
     mcp_mod.stop_mcp_server()

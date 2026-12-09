@@ -232,10 +232,12 @@ def resolve_pin(pin_item) -> "bpy.types.Object | None":
             if updated_obj:
                 from ..models.groups import encode_vertex_group_identifier
                 pin_item.name = encode_vertex_group_identifier(obj.name, vg_name)
-                # VG rename: migrate the curve pin custom property key so
-                # _pin_{old} doesn't orphan. (The pin-input PC2 cache is
-                # keyed by object UUID, so it needs no rename handling.)
+                # VG rename: carry the captured cache, which is keyed by the
+                # vertex-group name, and the curve pin custom property.
                 if old_vg_name != vg_name:
+                    if obj.type in ("MESH", "CURVES"):
+                        from .pc2 import move_pin_anim_pc2
+                        move_pin_anim_pc2(obj, old_vg_name, vg_name)
                     old_key = f"_pin_{old_vg_name}"
                     new_key = f"_pin_{vg_name}"
                     if old_key in obj and new_key not in obj:

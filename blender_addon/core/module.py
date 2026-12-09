@@ -124,13 +124,17 @@ def install_module(packages):
         packages (list): List of package names to install.
     """
 
+    global is_installing, install_result, install_error_message
+
+    # Raised before the thread starts: until it ran, a poll read the install
+    # as already over and a second one was accepted beside it.
+    with install_mutex:
+        is_installing = True
+        install_result = None
+        install_error_message = ""
+
     def install_task():
         global is_installing, install_result, install_error_message
-
-        with install_mutex:
-            is_installing = True
-            install_result = None
-            install_error_message = ""
 
         try:
             target_path = get_install_target()

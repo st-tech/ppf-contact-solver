@@ -94,11 +94,10 @@ import traceback
 #
 #   "panel"    steers only what a panel or the viewport shows: a disclosure
 #              triangle, a list's selected row, an object picker whose choice
-#              a tool takes as an argument instead, a per-row viewport
-#              preview. A panel may draw it.
+#              a tool takes as an argument instead. A panel may draw it.
 #   "port"     the port of a server the add-on starts on this machine from a
-#              panel button (the MCP server itself, the debug reload server,
-#              JupyterLab), which no tool starts. A panel draws it.
+#              panel button (the MCP server itself, the debug reload server),
+#              which no tool starts. A panel draws it.
 #   "internal" never drawn: identity, caches, migration records, and
 #              PropertyGroup's own built-in name where nothing uses it.
 #
@@ -146,7 +145,6 @@ _EXCLUDED = {
     # ----- State: ports of the add-on's own local servers
     ("State", "mcp_port"): ("port", "the MCP server a client is already talking to"),
     ("State", "reload_port"): ("port", "the debug reload server"),
-    ("State", "jupyter_port"): ("port", "the JupyterLab server"),
     # ----- State: internal records
     ("State", "name"): ("internal", "PropertyGroup's built-in name, unused"),
     ("State", "current_group_uuid"): ("internal", "the panel's current group"),
@@ -155,6 +153,7 @@ _EXCLUDED = {
     ("State", "fetched_frame"): ("internal", "frames fetched; get_fetch_status reports them"),
     ("State", "overlay_version"): ("internal", "viewport redraw counter"),
     ("State", "last_session_id"): ("internal", "session the last transfer built"),
+    ("State", "dropped_caches"): ("internal", "objects whose animation cache was removed"),
     ("State", "mesh_hash_json"): ("internal", "topology hashes of the last transfer"),
     ("State", "transfer_world_json"): ("internal", "world matrices at the last transfer"),
     ("State", "pending_transfer_world_json"): ("internal", "world matrices of a transfer in flight"),
@@ -176,7 +175,8 @@ _EXCLUDED = {
     ("ObjectGroup", "allow_inter_group_intersection_objects_index"): ("panel", "selected row"),
     ("ObjectGroup", "allow_existing_intersection_objects_index"): ("panel", "selected row"),
     ("ObjectGroup", "pin_vertex_group_items"): (
-        "panel", "the pin picker; tools take vertex_group_identifier"),
+        "panel", "the pin picker; list_vertex_groups reports its names and "
+        "tools take vertex_group_identifier"),
     ("ObjectGroup", "velocity_object_selection"): (
         "panel", "object picker; tools take object_name"),
     ("ObjectGroup", "collision_window_object_selection"): ("panel", "object picker"),
@@ -185,16 +185,11 @@ _EXCLUDED = {
     ("ObjectGroup", "lock_translation_object_selection"): ("panel", "object picker"),
     ("ObjectGroup", "bend_ref_object_selection"): ("panel", "object picker"),
     ("ObjectGroup", "rest_shape_object_selection"): ("panel", "object picker"),
-    ("ObjectGroup", "preview_velocity"): ("panel", "viewport preview of the selected row"),
-    ("ObjectGroup", "preview_lock_translation"): ("panel", "viewport preview"),
-    ("ObjectGroup", "pdrd_hinge_visualize"): ("panel", "viewport preview"),
-    ("ObjectGroup", "pin_overlay_size"): ("panel", "size of the pin dots drawn"),
     # ----- per-object, per-pin and per-row panel state
     ("AssignedObject", "velocity_keyframes_index"): ("panel", "selected row"),
     ("AssignedObject", "collision_windows_index"): ("panel", "selected row"),
     ("AssignedObject", "static_ops_index"): ("panel", "selected row"),
     ("PinVertexGroupItem", "operations_index"): ("panel", "selected row"),
-    ("PinVertexGroupItem", "show_overlay"): ("panel", "viewport preview"),
     ("PinVertexGroupItem", "object_uuid"): ("internal", "identity of the pinned object"),
     ("PinVertexGroupItem", "vg_hash"): ("internal", "identity of the vertex group"),
     ("PinVertexGroupItem", "has_captured_anim"): (
@@ -202,21 +197,14 @@ _EXCLUDED = {
     ("PinVertexGroupItem", "full_pin_checked"): ("internal", "cache"),
     ("PinVertexGroupItem", "full_pin_cached"): ("internal", "cache"),
     ("PinOperation", "name"): ("internal", "PropertyGroup's built-in name, unused"),
-    ("PinOperation", "show_overlay"): ("panel", "viewport preview"),
-    ("PinOperation", "show_vertex_spin"): ("panel", "viewport preview"),
-    ("PinOperation", "show_max_towards_spin"): ("panel", "viewport preview"),
-    ("PinOperation", "show_vertex_scale"): ("panel", "viewport preview"),
-    ("PinOperation", "show_max_towards_scale"): ("panel", "viewport preview"),
     ("StaticOpItem", "name"): ("internal", "PropertyGroup's built-in name, unused"),
-    ("StaticOpItem", "show_overlay"): ("panel", "viewport preview"),
-    ("InvisibleColliderItem", "show_preview"): ("panel", "viewport preview"),
     ("InvisibleColliderItem", "keyframes_index"): ("panel", "selected row"),
     ("InvisibleColliderKeyframe", "name"): ("internal", "built-in name, unused"),
     ("DynParamItem", "name"): ("internal", "built-in name, unused"),
     ("DynParamItem", "keyframes_index"): ("panel", "selected row"),
     ("DynParamKeyframe", "name"): ("internal", "built-in name, unused"),
     ("VelocityKeyframe", "name"): ("internal", "built-in name, unused"),
-    ("VelocityKeyframe", "preview"): ("panel", "viewport preview"),
+    ("VelocityKeyframe", "preview"): ("internal", "drawn by no panel, read by nothing"),
     ("CollisionWindowEntry", "name"): ("internal", "built-in name, unused"),
     ("MergePairItem", "name"): ("internal", "built-in name, unused"),
     ("MergePairItem", "object_a_uuid"): ("internal", "identity of object_a"),
@@ -247,6 +235,10 @@ _GROUP_LEVEL = {
     "show_overlay_color": "set_group_overlay_color",
     "use_collision_windows": "set_use_collision_windows",
     "material_preset_selection": "apply_material_preset",
+    "preview_velocity": "set_viewport_preview",
+    "preview_lock_translation": "set_viewport_preview",
+    "pdrd_hinge_visualize": "set_viewport_preview",
+    "pin_overlay_size": "set_viewport_preview",
 }
 
 # Material parameters a type carries that its panel does not draw, and why.
@@ -257,6 +249,7 @@ _UNDRAWN_MATERIAL = {
 
 # Every writing tool and the reader that reports what it wrote.
 _READERS = {
+    "set_viewport_preview": "get_viewport_previews",
     "set_scene_parameters": "get_scene_parameters",
     "set_force_field_settings": "get_force_field_settings",
     "set_visualization_settings": "get_visualization_settings",
@@ -294,6 +287,7 @@ _READERS = {
     "connect_win_native": "get_connection_settings",
     "connect_mac_native": "get_connection_settings",
     "set_console_max_lines": "get_ui_element_status",
+    "set_console_log_path": "get_ui_element_status",
 }
 
 # The tools whose omitted argument takes the property's own default.
@@ -312,7 +306,7 @@ _READ_AS = {
 _NOT_STORED = {
     "resolve_intersections", "resolve_all_intersections",
     "execute_server_command", "execute_shell_command", "debug_data_send",
-    "delete_log_file", "remove_dynamic_param",
+    "remove_dynamic_param",
 }
 
 try:
@@ -657,7 +651,8 @@ try:
 
     bound = {}
     for tool_name, (struct_name, _renamed) in bindings_mod.TOOL_PROPERTY_BINDINGS.items():
-        if tool_name not in registry:
+        # One of Blender's own structs is no surface of the add-on.
+        if tool_name not in registry or struct_name.startswith("bpy.types."):
             continue
         for argument, prop in bindings_mod.tool_bindings(
                 tool_name, original(tool_name)).items():
@@ -718,6 +713,12 @@ try:
     for tool_name, (struct_name, renamed) in bindings_mod.TOOL_PROPERTY_BINDINGS.items():
         if tool_name not in tools:
             broken.append("binding names no tool %s" % tool_name)
+            continue
+        if struct_name.startswith("bpy.types."):
+            # Not a surface of the add-on, so only the binding itself is
+            # held to it.
+            if not bindings_mod.tool_bindings(tool_name, original(tool_name)):
+                broken.append("%s binds no argument" % tool_name)
             continue
         if struct_name not in structs:
             broken.append("%s binds to no struct %s" % (tool_name, struct_name))
@@ -878,6 +879,7 @@ try:
         "get_active_groups": {},
         "get_group": {"group_uuid": solid_uuid},
         "get_connection_settings": {},
+        "get_viewport_previews": {},
         "get_ui_element_status": {"element_type": "property"},
     }
     reader_keys = {}

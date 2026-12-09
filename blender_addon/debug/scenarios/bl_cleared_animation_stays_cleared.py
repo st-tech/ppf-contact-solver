@@ -3,7 +3,8 @@
 # Review: Ryoichi Ando (ryoichi.ando@zozo.com)
 # License: GPL-3.0-or-later
 #
-# Animation dropped by a Transfer or a project switch stays dropped.
+# Animation dropped by a Transfer or a project switch stays dropped, and an
+# undo in the middle of a frame loses none.
 #
 # Background: a run's last answer asks for its final frame, and that live
 # fetch can still be downloading when Transfer is clicked. Transfer drops the
@@ -23,6 +24,9 @@
 #      last fetched frame overwrites the frames after it, so the Fetch All
 #      that follows asks for them again. The scene's record kept them, and
 #      Fetch All skipped them, leaving the earlier run's frames in place.
+#   D. undo_part_way_through_a_frame: Ctrl+Z, then redo, while the pump is part
+#      way through a frame. Both queued frames end up recorded and no fetch
+#      failure is reported. The suspended apply held objects an undo frees.
 #
 # No server, no solver: the real reducer, facade, runner, I/O worker and
 # frame apply, with a stub backend.
@@ -210,6 +214,63 @@ try:
         result["checks"]["C_resume_from_refetches_tail"] = {
             "ok": bool(resumed and handed == [1, 2, 3, 4, 5]),
             "details": {"resumed": resumed, "fetch_all_skips": handed},
+        }
+
+        # D. An undo, and a redo, in the middle of a frame. Last: undo reaches
+        # back over the scene the checks above used.
+        engine.reset()
+        runner.execute(effects.DoResetAnimationBuffer())
+        runner.clear_fetched_frames()
+        groups_api = imp(".ops.api").solver
+        sheet = bpy.data.objects["Cube"]
+        groups_api.create_group("Undone", "SHELL").add(sheet.name)
+        uid = groups.get_addon_data(bpy.context.scene).object_group_0.assigned_objects[0].uuid
+        count = len(sheet.data.vertices)
+        runner.project_name = "rig-cleared-d"
+        failures, undone = [], {}
+        dispatch = engine.dispatch
+
+        def watch(event):
+            if isinstance(event, events.FetchFailed):
+                failures.append(event.reason)
+            return dispatch(event)
+
+        def in_window():
+            return bpy.context.temp_override(
+                window=bpy.context.window_manager.windows[0])
+
+        engine.dispatch = watch
+        try:
+            for label, step in (("undo", bpy.ops.ed.undo),
+                                ("redo", bpy.ops.ed.redo)):
+                if label == "undo":
+                    with in_window():
+                        bpy.ops.ed.undo_push(message="rig: before")
+                        bpy.data.objects["Cube"].location.x += 1.0
+                        bpy.ops.ed.undo_push(message="rig: moved")
+                scene_state = groups.get_addon_data(bpy.context.scene).state
+                scene_state.clear_fetched_frames()
+                with runner._anim_lock:
+                    runner._anim_map = {uid: numpy.arange(count, dtype=numpy.int64)}
+                    runner._anim_frames.extend(
+                        (n, numpy.zeros((count, 3), dtype=numpy.float32), [], None)
+                        for n in (1, 2))
+                client.apply_animation(budget_s=0.0)
+                part_way = client._suspended is not None
+                with in_window():
+                    step()
+                client.apply_animation()
+                state = groups.get_addon_data(bpy.context.scene).state
+                undone[label] = (part_way, state.convert_fetched_frames_to_list(),
+                                 queued())
+        finally:
+            del engine.dispatch
+            # Read again: the one held from before is freed by an undo.
+            scene_state = groups.get_addon_data(bpy.context.scene).state
+        result["checks"]["D_undo_part_way_through_a_frame"] = {
+            "ok": bool(not failures and undone == {
+                "undo": (True, [1, 2], []), "redo": (True, [1, 2], [])}),
+            "details": {"undone": undone, "failures": failures},
         }
     finally:
         time.sleep(0.1)

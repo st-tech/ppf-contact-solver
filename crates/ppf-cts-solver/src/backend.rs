@@ -1427,12 +1427,9 @@ impl Backend {
                     .into_iter()
                     .zip(frames.iter())
                     .map(|(t, rest_v)| {
-                        // exclude_singular = true: a folded captured frame can
-                        // drive a rest element near-singular; rather than
-                        // clamp (which fattens it and hides the bend's
-                        // stretch), flag it so update_rest_shape drops it from
-                        // the energy. Every non-singular element keeps its
-                        // exact rest.
+                        // The streamed path: a folded frame can drive a rest
+                        // element flat, which drops a face from the energy and
+                        // holds a tetrahedron at a minimum thickness.
                         let (inv2, inv3, ef, et) = super::builder::compute_inv_rest(
                             rest_v,
                             &self.mesh,
@@ -1440,7 +1437,7 @@ impl Backend {
                             tet_props,
                             face_params,
                             tet_params,
-                            true,
+                            Some(dataset.inv_rest3x3.as_slice()),
                         );
                         (t, inv2, inv3, ef, et)
                     })

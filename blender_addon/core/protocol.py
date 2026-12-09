@@ -93,6 +93,27 @@ def _send_json_header(sock, request_data):
         sent += n
 
 
+def read_reply_line(sock) -> bytes:
+    """What the server wrote up to its first newline, or up to the close."""
+    response = b""
+    while b"\n" not in response:
+        chunk = sock.recv(1024)
+        if not chunk:
+            break
+        response += chunk
+    return response
+
+
+def is_ok_reply(response: bytes) -> bool:
+    """Whether *response* is the server's success line.
+
+    The line and nothing else: a refusal is a JSON error that quotes the
+    path or the project it refuses, so one naming "TOKYO" holds the letters
+    of success.
+    """
+    return response.split(b"\n", 1)[0].strip() == b"OK"
+
+
 def _read_ok_response(sock, fail_label="Server did not confirm upload"):
     """Read the server's newline-terminated confirmation and raise on failure.
 
@@ -102,18 +123,12 @@ def _read_ok_response(sock, fail_label="Server did not confirm upload"):
             ``OK`` nor sends a parseable ``{"error": ...}`` payload.
 
     Raises:
-        Exception if the response does not contain ``OK``. The server's
-        error payload is bubbled up when present; otherwise the raw
-        response is truncated into the message.
+        Exception unless the reply is the line ``OK``. The server's error
+        payload is bubbled up when present; otherwise the raw response is
+        truncated into the message.
     """
-    response = b""
-    while b"\n" not in response:
-        chunk = sock.recv(1024)
-        if not chunk:
-            break
-        response += chunk
-
-    if b"OK" not in response:
+    response = read_reply_line(sock)
+    if not is_ok_reply(response):
         # Bubble up the server's error payload if it sent one.
         try:
             msg = json.loads(response.decode().strip())
@@ -168,15 +183,7 @@ def socket_data_send(
                 min(1.0, total_sent / len(data)), format_traffic(bps)
             )
 
-    response = b""
-    while b"\n" not in response:
-        chunk = sock.recv(1024)
-        if not chunk:
-            break
-        response += chunk
-
-    if b"OK" not in response:
-        raise Exception("Server did not confirm data receipt")
+    _read_ok_response(sock, "Server did not confirm data receipt")
 
 
 def socket_upload_atomic(

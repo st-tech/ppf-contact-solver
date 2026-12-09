@@ -7,6 +7,7 @@ See :mod:`blender_addon.ops.api` for the package overview.
 import bpy  # pyright: ignore
 
 from ...models.collection_utils import (
+    collider_keyframe_states,
     generate_unique_name,
     safe_update_index,
     sort_keyframes_by_frame,
@@ -88,6 +89,16 @@ def _delete_collider(key):
     )
     from ...models.groups import invalidate_overlays
     invalidate_overlays()
+
+
+def _resolved_before(item, frame):
+    """``(position, radius)`` *item* holds just before *frame*."""
+    held = (tuple(item.position), item.radius)
+    for kf, state in zip(item.keyframes, collider_keyframe_states(item)):
+        if kf.frame >= frame:
+            break
+        held = state
+    return held
 
 
 @blender_api
@@ -259,12 +270,7 @@ class _InvisibleWallBuilder:
             (solver.add_wall((0, 0, 0), (0, 0, 1))
                    .time(60).move_by((0, 0, 0.25)))
         """
-        # Get previous position
-        if len(self._item.keyframes) > 0:
-            last_kf = self._item.keyframes[len(self._item.keyframes) - 1]
-            prev = list(last_kf.position) if last_kf.frame > 1 else list(self._item.position)
-        else:
-            prev = list(self._item.position)
+        prev, _radius = _resolved_before(self._item, self._frame)
         new_pos = [prev[i] + delta[i] for i in range(3)]
         self._add_keyframe(use_hold=False, position=new_pos)
         return self
@@ -286,11 +292,12 @@ class _InvisibleWallBuilder:
 
     def _add_keyframe(self, use_hold=False, position=None):
         validate_no_duplicate_frame(self._item.keyframes, self._frame)
+        previous, _radius = _resolved_before(self._item, self._frame)
         kf = self._item.keyframes.add()
         kf.frame = self._frame
         kf.use_hold = use_hold
-        if not use_hold and position is not None:
-            kf.position = tuple(position)
+        if not use_hold:
+            kf.position = tuple(previous if position is None else position)
         sort_keyframes_by_frame(self._item.keyframes)
 
 @blender_api
@@ -481,17 +488,13 @@ class _InvisibleSphereBuilder:
 
     def _add_keyframe(self, use_hold=False, position=None, radius=None):
         validate_no_duplicate_frame(self._item.keyframes, self._frame)
+        previous_position, previous_radius = _resolved_before(
+            self._item, self._frame
+        )
         kf = self._item.keyframes.add()
         kf.frame = self._frame
         kf.use_hold = use_hold
         if not use_hold:
-            if position is not None:
-                kf.position = tuple(position)
-            else:
-                # Keep previous position
-                kf.position = tuple(self._item.position)
-            if radius is not None:
-                kf.radius = float(radius)
-            else:
-                kf.radius = self._item.radius
+            kf.position = tuple(previous_position if position is None else position)
+            kf.radius = float(previous_radius if radius is None else radius)
         sort_keyframes_by_frame(self._item.keyframes)

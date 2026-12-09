@@ -47,6 +47,7 @@ from bpy.app.translations import pgettext_iface as iface_
 
 from ...core.client import communicator as com
 from ...core.derived import is_server_busy_from_response as is_running
+from ...core.replace_file import replacing
 from ...core.pc2 import (
     MODIFIER_NAME,
     get_pc2_path,
@@ -184,8 +185,14 @@ class _ExportSimCacheBase(ExportHelper):
     """Select / frame-range / visibility save-restore shared by both exporters.
 
     Subclasses set ``filename_ext`` + ``filter_glob`` and implement
-    ``_run_exporter(context, start, end)`` returning the exporter's result set.
+    ``_run_exporter(context, filepath, start, end)`` returning the exporter's
+    result set.
     """
+
+    def _check_written(self, filepath):
+        """Raise unless the file an exporter said it finished is whole."""
+        if not os.path.isfile(filepath):
+            raise RuntimeError(iface_("Export wrote nothing"))
 
     @classmethod
     def poll(cls, context):
@@ -220,6 +227,7 @@ class _ExportSimCacheBase(ExportHelper):
         scene = context.scene
         vl = context.view_layer
         window = context.window
+        destination = os.path.abspath(bpy.path.abspath(self.filepath))
 
         # --- snapshot every piece of state we are about to touch ---
         saved_start = scene.frame_start
@@ -277,7 +285,13 @@ class _ExportSimCacheBase(ExportHelper):
             scene.frame_end = export_end
             scene.frame_step = 1
             try:
-                result = self._run_exporter(context, export_start, export_end)
+                # The exporter writes beside the destination: given the file
+                # itself, one that fails has already emptied or deleted it.
+                with replacing(destination) as staged:
+                    result = self._run_exporter(
+                        context, staged, export_start, export_end)
+                    if "FINISHED" in result:
+                        self._check_written(staged)
             except Exception as exc:  # noqa: BLE001 - surfaced as a clean report
                 export_error = str(exc)
         finally:
@@ -323,7 +337,7 @@ class _ExportSimCacheBase(ExportHelper):
         n_exported = len(objs) - len(invisible)
         msg = iface_("Exported {count} mesh(es), frames {start}-{end} to {path}").format(
             count=n_exported, start=export_start, end=export_end,
-            path=bpy.path.abspath(self.filepath),
+            path=destination,
         )
         if len(set(counts)) > 1:
             msg += iface_(" (shorter caches hold their final pose past their length)")
@@ -392,11 +406,18 @@ class SOLVER_OT_ExportUSD(Operator, _ExportSimCacheBase):
             return True
         return False
 
-    def _run_exporter(self, context, start, end):
+    def _check_written(self, filepath):
+        # The USD exporter answers FINISHED over a write that failed part way
+        # (a full disk), and the file left does not open.
+        super()._check_written(filepath)
+        from pxr import Usd  # pyright: ignore
+        Usd.Stage.Open(filepath)
+
+    def _run_exporter(self, context, filepath, start, end):
         # USD has no start/end kwargs; execute() has set scene.frame_start/end.
         return bpy.ops.wm.usd_export(
             "EXEC_DEFAULT",
-            filepath=self.filepath,
+            filepath=filepath,
             selected_objects_only=True,
             export_animation=True,
             evaluation_mode="VIEWPORT",
@@ -421,12 +442,12 @@ class SOLVER_OT_ExportAlembic(Operator, _ExportSimCacheBase):
     filename_ext = ".abc"
     filter_glob: StringProperty(default="*.abc", options={"HIDDEN"})
 
-    def _run_exporter(self, context, start, end):
+    def _run_exporter(self, context, filepath, start, end):
         # as_background_job MUST stay False: the finally-block state restore runs
         # right after this returns and would otherwise race a background job.
         return bpy.ops.wm.alembic_export(
             "EXEC_DEFAULT",
-            filepath=self.filepath,
+            filepath=filepath,
             selected=True,
             start=start,
             end=end,

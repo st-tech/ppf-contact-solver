@@ -146,7 +146,10 @@ class ReloadServer:
             except ValueError:
                 pass
             return fn()
-        bpy.app.timers.register(_wrapper, first_interval=first_interval)
+        # Persistent: a file loaded before it fires would drop a reload half
+        # way, with the add-on left disabled.
+        bpy.app.timers.register(
+            _wrapper, first_interval=first_interval, persistent=True)
         self._pending_timers.append(_wrapper)
 
     def start(self):
@@ -573,15 +576,29 @@ class ReloadServer:
     def _start_mcp_server(self, port: int = DEFAULT_MCP_PORT) -> dict:
         """Start the MCP server, return status dict."""
         try:
-            from ..mcp.mcp_server import is_mcp_running, start_mcp_server
+            from ..mcp.mcp_server import (
+                get_mcp_server,
+                is_mcp_running,
+                start_mcp_server,
+            )
 
             if is_mcp_running():
-                return {"status": "ok", "message": "MCP server already running"}
+                return {
+                    "status": "ok",
+                    "message": f"MCP server already running on port {get_mcp_server().port}",
+                    "port": get_mcp_server().port,
+                }
 
             start_mcp_server(port)
 
             if is_mcp_running():
-                return {"status": "ok", "message": f"MCP server started on port {port}"}
+                # Not always the port asked for: a taken one moves the server on.
+                actual = get_mcp_server().port
+                return {
+                    "status": "ok",
+                    "message": f"MCP server started on port {actual}",
+                    "port": actual,
+                }
             else:
                 return {"status": "error", "error": "MCP server failed to start"}
 
@@ -666,8 +683,12 @@ def _save_server_state_before_reload():
     state) — Blender rejects arbitrary attribute writes on bpy.app itself."""
     state = {"debug": get_reload_server_status()}
     try:
-        from ..mcp.mcp_server import is_mcp_running
+        from ..mcp.mcp_server import get_mcp_server, is_mcp_running
         state["mcp"] = is_mcp_running()
+        if state["mcp"]:
+            # The reloaded server listens where this one did, which is where
+            # its clients are.
+            state["mcp_port"] = get_mcp_server().port
     except Exception:
         state["mcp"] = False
     bpy.app.driver_namespace[_RESTART_STATE_KEY] = state

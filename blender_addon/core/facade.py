@@ -269,7 +269,8 @@ class CommunicatorFacade:
         ))
 
     def disconnect(self):
-        self._dispatch_and_tick(DisconnectRequested())
+        unsent = self._runner.withdraw_queued_start()
+        self._dispatch_and_tick(DisconnectRequested(unsent=unsent))
 
     def is_connected(self) -> bool:
         return self._engine.state.phase == Phase.ONLINE
@@ -302,7 +303,7 @@ class CommunicatorFacade:
     def start_server(
         self, cuda_device=AUTOMATIC, cuda_device_uuid="", device="", gpu_backend="",
         idle_timeout=None,
-    ):
+    ) -> bool:
         # `device` and `gpu_backend` name which BUILD a remote server comes out
         # of. They are read at Start Server rather than held from connect,
         # because that is when the panel's rows have been drawn against the
@@ -310,13 +311,13 @@ class CommunicatorFacade:
         # them. Empty keeps whatever the backend holds.
         # `idle_timeout` is the server's `--idle-timeout`, None for its
         # default.
-        self._dispatch_and_tick(StartServerRequested(
+        return bool(self._dispatch_and_tick(StartServerRequested(
             cuda_device=cuda_device,
             cuda_device_uuid=cuda_device_uuid,
             device=device,
             gpu_backend=gpu_backend,
             idle_timeout=idle_timeout,
-        ))
+        )))
 
     def refresh_solver_host_gpus(self):
         """Re-enumerate the connected solver host's GPUs and solver builds.
@@ -332,8 +333,8 @@ class CommunicatorFacade:
         self._runner.probe_solver_host_gpus()
         self._runner.probe_solver_host_builds()
 
-    def stop_server(self):
-        self._dispatch_and_tick(StopServerRequested())
+    def stop_server(self) -> bool:
+        return bool(self._dispatch_and_tick(StopServerRequested()))
 
     def kill_server(self):
         """End the server through the live backend, whatever the engine
@@ -370,8 +371,13 @@ class CommunicatorFacade:
         self._engine.dispatch(event)
         return tick(event)
 
-    def build(self):
-        self._dispatch_and_tick(BuildRequested())
+    # A request returns True when the add-on accepted it. The events queued
+    # ahead of it (a lost server, a lost connection) are processed first, so a
+    # caller whose own check passed can still be turned down, and says so
+    # rather than reporting a request that was never made.
+
+    def build(self) -> bool:
+        return bool(self._dispatch_and_tick(BuildRequested()))
 
     # Run, Resume and Fetch hand the runner its list of fetched frames on the
     # request itself (``RunRequested.fetched``), so a request the engine
@@ -395,9 +401,11 @@ class CommunicatorFacade:
             # The start's answer comes from the worker, after this call:
             # nothing settles the Run before the hook is in place.
             self._runner.on_run_taken_up = on_taken_up
+            self._bind_apply_scene(context)
         return accepted
 
-    def resume(self, context=None, from_frame=None):
+    def resume(self, context=None, from_frame=None) -> bool:
+        """Request a resume; True when the add-on accepted it."""
         # Without a frame the solver resumes from its latest checkpoint, the
         # newest of those the last status answer lists (no run goes on to
         # save another while Resume is offered), and overwrites the frames
@@ -433,7 +441,10 @@ class CommunicatorFacade:
                 from_frame=from_frame, fetched=fetched,
                 point=-1 if point is None or not context else point)
             self._engine.dispatch(event)
-        tick(event)
+        accepted = bool(tick(event))
+        if accepted:
+            self._bind_apply_scene(context)
+        return accepted
 
     def saved_state_frames(self) -> list[int]:
         """Resumable checkpoint frames from the latest server response.
@@ -453,7 +464,9 @@ class CommunicatorFacade:
                 continue
         return sorted(set(frames))
 
-    def fetch(self, context=None):
+    def fetch(self, context=None) -> int:
+        """Request a Fetch All; returns the fetch's id, or 0 when the add-on
+        refused the request."""
         fetched = None
         if context:
             from ..models.groups import get_addon_data
@@ -474,18 +487,31 @@ class CommunicatorFacade:
         # the FetchRequested transition — no direct mutation here.
         fetch_id = self._next_fetch_id
         self._next_fetch_id += 1
-        self._dispatch_and_tick(FetchRequested(fetch_id=fetch_id, fetched=fetched))
+        effects = self._dispatch_and_tick(
+            FetchRequested(fetch_id=fetch_id, fetched=fetched))
+        if not effects:
+            return 0
+        self._bind_apply_scene(context)
+        return fetch_id
+
+    def _bind_apply_scene(self, context) -> None:
+        """The frames the request just made go into *context*'s scene."""
+        if context:
+            from .client import bind_apply_scene
+            bind_apply_scene(context.scene)
 
     def abort(self):
         # Whether a build is cancelled is the reducer's decision, made on the
         # activity the abort meets (see the AbortRequested arm).
         self._dispatch_and_tick(AbortRequested())
 
-    def terminate(self):
-        self._dispatch_and_tick(TerminateRequested())
+    def terminate(self) -> bool:
+        return bool(self._dispatch_and_tick(TerminateRequested()))
 
-    def save_and_quit(self):
-        self._dispatch_and_tick(SaveAndQuitRequested())
+    def save_and_quit(self) -> bool:
+        """Ask the run at work to save and quit; True when the add-on accepted
+        it. What the server makes of it is reported as an error if it fails."""
+        return bool(self._dispatch_and_tick(SaveAndQuitRequested()))
 
     # -- data transfer --
 
@@ -499,11 +525,11 @@ class CommunicatorFacade:
         self._next_upload_id += 1
         return upload_id
 
-    def data_send(self, remote_path, data, message=""):
-        self._dispatch_and_tick(SendDataRequested(
+    def data_send(self, remote_path, data, message="") -> bool:
+        return bool(self._dispatch_and_tick(SendDataRequested(
             remote_path=remote_path, data=data, message=message,
             command_id=self._command_id(),
-        ))
+        )))
 
     def build_pipeline(self, data=b"", param=b"",
                        data_hash="", param_hash="", message="",
@@ -548,7 +574,7 @@ class CommunicatorFacade:
         return accepted
 
     def upload_only(self, data=b"", param=b"",
-                    data_hash="", param_hash="", message=""):
+                    data_hash="", param_hash="", message="") -> bool:
         """Atomic upload of data/param without chaining a build.
 
         Used by the debug "Transfer without Build" operator that exercises
@@ -556,31 +582,31 @@ class CommunicatorFacade:
         least one must be non-empty.
         """
         from .events import UploadOnlyRequested
-        self._dispatch_and_tick(UploadOnlyRequested(
+        return bool(self._dispatch_and_tick(UploadOnlyRequested(
             data=data, param=param,
             data_hash=data_hash, param_hash=param_hash, message=message,
             upload_id=self._upload_id(),
-        ))
+        )))
 
-    def data_receive(self, remote_path, message=""):
-        self._dispatch_and_tick(ReceiveDataRequested(
+    def data_receive(self, remote_path, message="") -> bool:
+        return bool(self._dispatch_and_tick(ReceiveDataRequested(
             remote_path=remote_path, message=message,
             command_id=self._command_id(),
-        ))
+        )))
 
     # -- exec --
 
-    def exec(self, command, shell=False):
-        self._dispatch_and_tick(ExecRequested(
+    def exec(self, command, shell=False) -> bool:
+        return bool(self._dispatch_and_tick(ExecRequested(
             command=command, shell=shell, command_id=self._command_id(),
-        ))
+        )))
 
     # -- query --
 
-    def query(self, args=None, message=""):
-        self._dispatch_and_tick(QueryRequested(
+    def query(self, args=None, message="") -> bool:
+        return bool(self._dispatch_and_tick(QueryRequested(
             request=args or {}, message=message,
-        ))
+        )))
 
     # -- status accessors (backward-compatible) --
 
@@ -717,8 +743,8 @@ class CommunicatorFacade:
         return get_addon_data(scene).state.last_session_id or ""
 
     def set_error(self, error_msg: str):
-        from .events import ErrorOccurred
-        self._engine.dispatch(ErrorOccurred(error=error_msg))
+        from .events import LocalError
+        self._engine.dispatch(LocalError(error=error_msg))
 
     def busy(self) -> bool:
         return self._engine.state.busy
@@ -747,6 +773,9 @@ class CommunicatorFacade:
 
     def set_applying(self, applying: bool) -> None:
         self._runner.set_applying(applying)
+
+    def return_animation_frame(self, frame: tuple) -> None:
+        self._runner.return_animation_frame(frame)
 
     @property
     def animation(self):
@@ -843,9 +872,10 @@ _last_watch = [0.0]
 
 
 def _watch_due() -> bool:
-    """True when an idle engine that is watching is due its next poll."""
+    """True when an idle engine that is watching, or has no server answering
+    it, is due its next poll."""
     import time as _time
-    if not engine.state.watching:
+    if not (engine.state.watching or engine.state.unheard):
         return False
     now = _time.monotonic()
     if now - _last_watch[0] < _WATCH_INTERVAL_S:

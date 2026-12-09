@@ -2163,10 +2163,14 @@ def request_check(open_channel, source: str, text_name: str) -> None:
     ``open_channel`` is the live connection's channel opener. The answer lands
     in :func:`check_state`; the caller polls it. A connect attempt or a Run
     never waits on this, since it holds no I/O worker.
+
+    Raises ``RuntimeError`` while an earlier check is running: its answer is
+    of that script, and the caller would have read it as this one's.
     """
     with _check_lock:
         if _check_state["running"]:
-            return
+            raise RuntimeError(
+                f"a check of '{_check_state['text']}' is still running")
         _check_state.update(running=True, result=None, text=text_name, digest=_digest(source))
 
     def work():

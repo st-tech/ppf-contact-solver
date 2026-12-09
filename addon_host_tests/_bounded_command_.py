@@ -98,6 +98,9 @@ def test_the_ssh_backend_bounds_a_command_a_mac_can_run(backends, tmp_path):
     no `timeout`, from the directory it names."""
 
     class _Chan:
+        def shutdown_write(self):
+            pass
+
         def recv_exit_status(self):
             return 0
 

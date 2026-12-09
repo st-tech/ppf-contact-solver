@@ -130,7 +130,11 @@ class SOLVER_OT_ForceFieldCheck(AsyncOperator):
             self.report({"ERROR"}, iface_("Not connected"))
             return {"CANCELLED"}
         self._source = text.as_string()
-        ff.request_check(opener, self._source, text.name)
+        try:
+            ff.request_check(opener, self._source, text.name)
+        except RuntimeError as e:
+            self.report({"ERROR"}, str(e))
+            return {"CANCELLED"}
         self.setup_modal(context)
         return {"RUNNING_MODAL"}
 

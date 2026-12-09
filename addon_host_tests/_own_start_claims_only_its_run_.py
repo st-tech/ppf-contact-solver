@@ -110,7 +110,7 @@ class Follower:
             if type(e).__name__ not in ("DoLog", "DoQuery"):
                 self.runner.execute(e)
         while self.runner._cmd_queue:
-            fn, args, _gen = self.runner._cmd_queue.pop(0)
+            fn, args, *_ = self.runner._cmd_queue.pop(0)
             fn(*args)
 
     def poll(self, status, frame, run, parent=None, start=None, starts=False,

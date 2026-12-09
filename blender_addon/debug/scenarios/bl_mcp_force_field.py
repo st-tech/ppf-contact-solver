@@ -29,6 +29,10 @@
 #   F. targets_are_settable: set_force_field_targets narrows a field object
 #      and the script to a group, get_force_field_settings reports it, null
 #      restores every group, and an unknown source is an error.
+#   F2. a_group_named_twice_is_listed_once.
+#   A2. a_linked_script_takes_no_source: script_source into a Text linked
+#      from another .blend is refused, naming it, and nothing is written;
+#      choosing such a Text is still accepted.
 #   G. every_type_is_listed_under_blenders_name: one field of each of the 13
 #      FieldSettings types is listed with its identifier and the name
 #      Blender 5.2's Physics tab shows (measured), and the four with no effect
@@ -213,6 +217,41 @@ try:
               and restored is None and e4 is not None,
               {"narrowed": narrowed, "script": got.get("script_groups"),
                "restored": restored, "unknown": e4})
+
+    twice = tool("set_force_field_targets",
+                 {"source": "SCRIPT", "group_uuids": [uuid, uuid]})
+    stored = [ref.uuid for ref in state.force_field_script_groups]
+    tool("set_force_field_targets", {"source": "SCRIPT", "group_uuids": None})
+    mcp_check(result, "F2_a_group_named_twice_is_listed_once",
+              twice.get("groups") == [uuid] and stored == [uuid],
+              {"reply": twice.get("groups"), "stored": stored})
+
+    import os
+    import tempfile
+
+    own = state.force_field_script
+    written = bpy.data.texts.new("ff_linked.py")
+    written.from_string(src)
+    library = os.path.join(tempfile.mkdtemp(prefix="ppf_ff_"), "script.blend")
+    bpy.data.libraries.write(library, {written}, fake_user=True)
+    bpy.data.texts.remove(written)
+    with bpy.data.libraries.load(library, link=True) as (found, wanted):
+        wanted.texts = found.texts
+    linked = wanted.texts[0]
+    other = "def eval(x, y, z, t):\n    return (9.0, 9.0, 9.0)\n"
+    named = tool_error("set_force_field_settings",
+                       {"script_text": linked.name, "script_source": other,
+                        "visualize": False})
+    untouched = (state.force_field_script == own and state.force_field_visualize
+                 and linked.as_string() == src)
+    chosen = tool("set_force_field_settings", {"script_text": linked.name})
+    current = tool_error("set_force_field_settings", {"script_source": other})
+    mcp_check(result, "A2_a_linked_script_takes_no_source",
+              named is not None and "linked" in named and untouched
+              and chosen.get("status") == "success"
+              and current is not None and linked.as_string() == src,
+              {"named": named, "current": current, "untouched": untouched})
+    tool("set_force_field_settings", {"script_text": own.name})
 
     # ----- G: every type, under Blender's name ----------------------------
     import os

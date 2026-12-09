@@ -15,6 +15,7 @@ import bpy  # pyright: ignore
 
 from ...core import example_catalog as catalog
 from ..decorators import MCPError, mcp_handler
+from ..undo_steps import mark_written
 
 
 def _param_entry(param: catalog.Param) -> dict:
@@ -38,6 +39,11 @@ def _check_value(param: catalog.Param, value):
     kind = param.kind
     number = isinstance(value, int | float) and not isinstance(value, bool)
     if kind == catalog.INT and isinstance(value, int) and not isinstance(value, bool):
+        # The panel's field is a 32-bit integer, so it holds nothing past it.
+        if not -(2**31) <= value < 2**31:
+            raise MCPError(
+                f"parameter '{param.name}' takes a 32-bit integer, got {value!r}"
+            )
         return value
     if kind == catalog.FLOAT and number:
         return float(value)
@@ -135,6 +141,9 @@ def populate_example(
                 f"{entry.title} has no parameter {name!r}; its parameters are: {known}"
             )
         kwargs[name] = _check_value(param, value)
+    # A build that fails part way keeps what it replaced and, in this scene,
+    # the cleared setup.
+    mark_written()
     try:
         scene = populate(bpy.context, entry, kwargs, target)
     except Exception as exc:

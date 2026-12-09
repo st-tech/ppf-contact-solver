@@ -160,6 +160,60 @@ fn invert_or_exclude3(mat: &Matrix3<f32>) -> (Matrix3<f32>, bool) {
     (mat.try_inverse().unwrap_or_else(Matrix3::identity), false)
 }
 
+/// A streamed rest tetrahedron is held at no thinner than this: against the
+/// shape it was built in, its smallest principal stretch is at least this
+/// fraction of its largest.
+const REST_SHAPE_TET_FLOOR_RATIO: f32 = 0.1;
+
+/// The inverse rest matrix of one streamed tetrahedron, or `(identity, true)`
+/// when `mat` has no size at all (every edge zero, or not finite).
+///
+/// `mat` is the keyframe's rest edge matrix and `built_inv` the inverse of the
+/// one the element was built with, so `mat * built_inv` is the stretch the
+/// keyframe asks of the element. Where that stretch is flat or turned inside
+/// out, its smallest principal value is raised to
+/// [`REST_SHAPE_TET_FLOOR_RATIO`] of the largest and the rest is rebuilt from
+/// it. Every other element gets the exact inverse of `mat`.
+///
+/// Raised rather than dropped from the energy: an element switched off lets go
+/// of its force in one step and leaves its vertices chasing a folded shape,
+/// which shows as vertices jumping. The floor moves continuously with the
+/// keyframe, and every rest it yields has the orientation of the built one, so
+/// interpolating two inverses never passes through a singular matrix.
+fn invert_with_floor3(mat: &Matrix3<f32>, built_inv: &Matrix3<f32>) -> (Matrix3<f32>, bool) {
+    let stretch = mat * built_inv;
+    let svd = stretch.svd(true, true);
+    let (Some(mut u), Some(v_t)) = (svd.u, svd.v_t) else {
+        return (Matrix3::identity(), true);
+    };
+    let mut sv = svd.singular_values;
+    let largest = sv.amax();
+    if !largest.is_finite() || largest <= 0.0 {
+        return (Matrix3::identity(), true);
+    }
+    // A reflection is carried by the smallest value, so that an inside-out
+    // element is raised back the way it came.
+    let smallest = sv.imin();
+    if (u * v_t).determinant() < 0.0 {
+        u.column_mut(smallest).neg_mut();
+        sv[smallest] = -sv[smallest];
+    }
+    let floor = REST_SHAPE_TET_FLOOR_RATIO * largest;
+    let inverse = if sv[smallest] >= floor {
+        mat.try_inverse()
+    } else {
+        sv[smallest] = floor;
+        sv.apply(|s| *s = s.max(floor));
+        // inv(U S Vt B^-1) = B V S^-1 Ut, with B the built inverse.
+        let s_inv = Matrix3::from_diagonal(&sv.map(f32::recip));
+        Some(built_inv * v_t.transpose() * s_inv * u.transpose())
+    };
+    match inverse {
+        Some(inverse) => (inverse, false),
+        None => (Matrix3::identity(), true),
+    }
+}
+
 /// 2x2 analog of [`invert_or_exclude3`] for shell-face rest matrices.
 fn invert_or_exclude2(mat: &Matrix2<f32>) -> (Matrix2<f32>, bool) {
     let sv = mat.singular_values(); // descending
@@ -361,13 +415,15 @@ fn invert_rest_or_panic3(mat: &Matrix3<f32>, tet: usize, t: [usize; 4]) -> Matri
 /// time and per frame when a time-varying rest shape is streamed (the
 /// `rest_vert_schedule` path), keeping init and animated rest shapes identical.
 ///
-/// When `exclude_singular` is set (the streamed-rest-shape path), near-singular
-/// elements are flagged in the returned per-element `exclude` masks (1 = drop
-/// from the energy; see [`REST_SHAPE_EXCLUDE_RATIO`]) and given an identity
-/// `inv_rest`. At build time pass `false`: the masks come back all-zero, and a
-/// degenerate element is a hard error rather than an exclusion, because build
-/// geometry the caller supplied degenerate is a defect in that geometry, not a
-/// pose a captured deformation happened to pass through.
+/// `streamed` is `Some` on the streamed-rest-shape path and holds the inverse
+/// rest matrices the tetrahedra were built with. There a near-singular face is
+/// flagged in the returned `exclude_face` mask (1 = drop from the energy; see
+/// [`REST_SHAPE_EXCLUDE_RATIO`]) and given an identity `inv_rest`, and a flat
+/// or inside-out tetrahedron is raised to a minimum thickness
+/// ([`invert_with_floor3`]). At build time pass `None`: the masks come back
+/// all-zero, and a degenerate element is a hard error, because build geometry
+/// the caller supplied degenerate is a defect in that geometry, not a pose a
+/// captured deformation happened to pass through.
 /// The rest dihedral angle of the hinge `[h0, h1, h2, h3]` measured on the
 /// vertex set `rest_v`. One definition for the build (a hinge whose rest angle
 /// comes from geometry or a reference shape) and for the per-keyframe angles of
@@ -566,7 +622,7 @@ pub(crate) fn compute_inv_rest(
     tet_props: &[TetProp],
     face_params: &[FaceParam],
     tet_params: &[TetParam],
-    exclude_singular: bool,
+    streamed: Option<&[Matrix3<f32>]>,
 ) -> (Vec<Matrix2<f32>>, Vec<Matrix3<f32>>, Vec<u8>, Vec<u8>) {
     let (inv_rest2x2, exclude_face): (Vec<Matrix2<f32>>, Vec<u8>) =
         (0..membrane_face_count(mesh, face_props, face_params))
@@ -583,7 +639,7 @@ pub(crate) fn compute_inv_rest(
                     face_param.shrink_x,
                     face_param.shrink_y,
                 );
-                if exclude_singular {
+                if streamed.is_some() {
                     let (inv, ex) = invert_or_exclude2(&d_mat);
                     (inv, ex as u8)
                 } else {
@@ -611,14 +667,8 @@ pub(crate) fn compute_inv_rest(
                 (x2 - x0).map(f32::from),
                 (x3 - x0).map(f32::from),
             ]);
-            if exclude_singular {
-                // A streamed rest frame can fold a tet through a near-singular
-                // shape. Rather than clamp (which fattens it and suppresses the
-                // bend's stretch), drop it from the energy: the caller flags it
-                // in the `exclude_tet` mask (decoded into the dedicated
-                // `rest_excluded` flag) and its verts are governed by inertia,
-                // the pull, and their other non-singular tets.
-                let (inv, ex) = invert_or_exclude3(&mat);
+            if let Some(built) = streamed {
+                let (inv, ex) = invert_with_floor3(&mat, &built[i]);
                 (inv, ex as u8)
             } else {
                 (
@@ -1783,7 +1833,7 @@ pub fn build(
     };
 
     // Parallel computation of inverse rest matrices from the rest pose.
-    // exclude_singular=false at build: a degenerate element panics there
+    // No streamed rest at build: a degenerate element panics there
     // instead of being masked out, so the masks are always all-zero and are
     // intentionally unused here. rest_excluded stays default-false; only the
     // streamed-rest-shape path (backend.rs) sets it.
@@ -1795,7 +1845,7 @@ pub fn build(
         tet_props,
         face_params,
         tet_params,
-        false,
+        None,
     );
 
     let inv_rest2x2 = CVec::from(&inv_rest2x2[..]);
@@ -2961,6 +3011,32 @@ mod rest_shape_tests {
     // collinear edge upstream) must exclude the element. Every comparison with
     // NaN is false, so without the explicit is_finite() guard the matrix would
     // fall through to try_inverse and leave a NaN inv_rest active in the energy.
+    #[test]
+    fn invert_with_floor3_holds_a_minimum_thickness() {
+        let squash = |h: f32| Matrix3::from_diagonal(&na::Vector3::new(1.0, 1.0, h));
+        // A built rest that is not the identity, and of negative orientation.
+        let built = Matrix3::new(2.0, 0.3, 0.0, 0.0, 1.0, 0.0, 0.1, 0.0, -1.5f32);
+        let built_inv = built.try_inverse().unwrap();
+        // Thick enough: the exact inverse.
+        let kept = squash(0.5) * built;
+        assert_eq!(
+            invert_with_floor3(&kept, &built_inv),
+            (kept.try_inverse().unwrap(), false)
+        );
+        // Flat, inside out, and just under the floor all give the floored rest.
+        let floored = (squash(REST_SHAPE_TET_FLOOR_RATIO) * built)
+            .try_inverse()
+            .unwrap();
+        for h in [0.099, 0.0, -0.05] {
+            let (inv, excluded) = invert_with_floor3(&(squash(h) * built), &built_inv);
+            assert!(!excluded);
+            assert!((inv - floored).amax() < 1e-3, "h = {h}: {inv} vs {floored}");
+        }
+        // Nothing to build a rest from.
+        assert!(invert_with_floor3(&Matrix3::zeros(), &built_inv).1);
+        assert!(invert_with_floor3(&Matrix3::from_element(f32::NAN), &built_inv).1);
+    }
+
     #[test]
     fn invert_or_exclude3_excludes_non_finite_and_degenerate() {
         assert!(invert_or_exclude3(&Matrix3::from_element(f32::NAN)).1);

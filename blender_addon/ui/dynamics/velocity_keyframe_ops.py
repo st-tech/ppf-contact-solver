@@ -10,7 +10,7 @@ from bpy.app.translations import pgettext_iface as iface_
 from ...core.param_introspect import copy_scalar_props
 from ...core.utils import redraw_all_areas
 from ...models.collection_utils import safe_update_index, sort_keyframes_by_frame
-from ...models.groups import invalidate_overlays
+from ...models.groups import invalidate_overlays, unsent_spin_refusal
 from .utils import get_assigned_by_selection_uuid, get_group_from_index
 from ...core.availability import refuse_when_unavailable
 
@@ -25,6 +25,28 @@ def _copy_velocity_keyframes_collection(src_kfs, dst_kfs):
     for src_kf in src_kfs:
         new_kf = dst_kfs.add()
         copy_scalar_props(src_kf, new_kf, exclude=_VELOCITY_KF_CLIPBOARD_EXCLUDE)
+
+
+def clipboard_spin_refusal(group, clipboard_kfs):
+    """Why *clipboard_kfs* cannot be pasted onto an object of *group*, or None.
+
+    A keyframe spins when its angular overwrite is on with a speed; on a type
+    that is sent no spin it would be stored, listed and never solved, and
+    pasting the rest without it would be a different motion from the one
+    copied.
+    """
+    refusal = unsent_spin_refusal(group)
+    spinning = sorted(
+        kf.frame for kf in clipboard_kfs
+        if kf.enable_angular and kf.angular_speed != 0.0
+    )
+    if refusal is None or not spinning:
+        return None
+    frames = ", ".join(str(frame) for frame in spinning)
+    return (
+        f"{refusal} The copied keyframes spin at frame(s) {frames}; turn the "
+        "spin off on the source and copy again. Nothing was pasted."
+    )
 
 
 def _get_selected_assigned(group):
@@ -118,6 +140,11 @@ class OBJECT_OT_CopyVelocityKeyframes(Operator):
         if assigned is None:
             self.report({"WARNING"}, iface_("No object selected"))
             return {"CANCELLED"}
+        # The panel greys Copy on an object with none. An empty clipboard
+        # would make the next paste remove every keyframe of its target.
+        if not len(assigned.velocity_keyframes):
+            self.report({"ERROR"}, iface_("No velocity keyframe to copy"))
+            return {"CANCELLED"}
 
         wm = context.window_manager
         _copy_velocity_keyframes_collection(
@@ -157,6 +184,12 @@ class OBJECT_OT_PasteVelocityKeyframes(Operator):
             return {"CANCELLED"}
 
         wm = context.window_manager
+        refusal = clipboard_spin_refusal(
+            group, wm.velocity_keyframes_clipboard.velocity_keyframes
+        )
+        if refusal is not None:
+            self.report({"ERROR"}, refusal)
+            return {"CANCELLED"}
         _copy_velocity_keyframes_collection(
             wm.velocity_keyframes_clipboard.velocity_keyframes,
             assigned.velocity_keyframes,

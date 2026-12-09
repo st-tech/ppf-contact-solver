@@ -93,6 +93,16 @@ _disk_.install_guard()
 faulthandler.enable(all_threads=False)
 
 
+def _write_json_whole(path, value):
+    """Write *value* to *path* so that a reader finds the whole file or none of
+    it: the server reads these sidecars while a build runs, and a worker killed
+    or out of disk mid-write must not leave half a record."""
+    tmp = path + ".tmp"
+    with _disk_.open(tmp, "w") as fp:
+        json.dump(value, fp)
+    _disk_.replace(tmp, path)
+
+
 def _force_utf8_streams() -> None:
     """Pin stdout / stderr to UTF-8 so a non-ASCII report cannot be lost.
 
@@ -736,8 +746,7 @@ def main(argv: list[str]) -> int:
                     info["FPS"] = f"{float(fps):g}"
         except Exception:
             pass
-        with _disk_.open(os.path.join(root, "scene_info.json"), "w") as fp:
-            json.dump(info, fp)
+        _write_json_whole(os.path.join(root, "scene_info.json"), info)
         # Allow Existing Intersections: what the build exempted, for the
         # overlay. Written only when something was exempted; the server
         # clears any previous file before every build, so absence is the
@@ -747,8 +756,10 @@ def main(argv: list[str]) -> int:
         fs = app._fixed_scene
         exemptions = fs.start_link_exemptions() if fs is not None else []
         if exemptions:
-            with _disk_.open(os.path.join(root, "build_exemptions.json"), "w") as fp:
-                json.dump({"exemptions": exemptions}, fp)
+            _write_json_whole(
+                os.path.join(root, "build_exemptions.json"),
+                {"exemptions": exemptions},
+            )
         # Final progress beat so the parent sees 100% before EOF.
         _progress(1.0, "Build complete.")
         return 0

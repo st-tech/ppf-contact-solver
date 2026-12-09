@@ -23,6 +23,10 @@ class _Pin:
     ``ValueError`` when the pin or its group no longer exists (for example
     after ``solver.clear()``) rather than returning as though it wrote.
 
+    A pin of a ``PDRD`` group takes :meth:`unpin`, :meth:`move_by` and a
+    :meth:`spin` about the centroid or a vertex; the other motions raise
+    ``ValueError``, as the group's panel offers none of them.
+
     Example::
 
         pin = group.create_pin("Cloth", "hem")
@@ -115,7 +119,21 @@ class _Pin:
                 f"'{object.__getattribute__(self, '_object_name')}' not found in "
                 "its group"
             )
+        # A pin a group kept from before its type became STATIC.
+        from ...models.groups import static_pin_refusal
+        refusal = static_pin_refusal(group)
+        if refusal is not None:
+            raise ValueError(refusal)
         return group, pin_item
+
+    @staticmethod
+    def _refuse_rigid(group, what: str) -> None:
+        """Raise for what a pin of a rigid (PDRD) group cannot be given."""
+        from ...models.groups import rigid_pin_refusal
+
+        refusal = rigid_pin_refusal(group, what)
+        if refusal is not None:
+            raise ValueError(refusal)
 
     @blender_api
     def pull(self, strength: float = 1.0) -> "_Pin":
@@ -134,7 +152,8 @@ class _Pin:
 
             group.create_pin("Cloth", "shoulder").pull(strength=2.5)
         """
-        _, pin_item = self._require_pin_item()
+        group, pin_item = self._require_pin_item()
+        self._refuse_rigid(group, "pull force")
         pin_item.use_pull = True
         pin_item.pull_strength = strength
         return self
@@ -187,7 +206,13 @@ class _Pin:
             else:
                 center_mode = "CENTROID"
 
-        _, pin_item = self._require_pin_item()
+        from ...models.groups import RIGID_PIN_SPIN_CENTERS
+
+        group, pin_item = self._require_pin_item()
+        if center_mode not in RIGID_PIN_SPIN_CENTERS:
+            self._refuse_rigid(group, f"{center_mode} spin center")
+        if center is not None or center_direction is not None:
+            self._refuse_rigid(group, "spin center position or direction")
         op = pin_item.operations.add()
         op.op_type = "SPIN"
         op.spin_center_mode = center_mode
@@ -247,7 +272,8 @@ class _Pin:
             else:
                 center_mode = "CENTROID"
 
-        _, pin_item = self._require_pin_item()
+        group, pin_item = self._require_pin_item()
+        self._refuse_rigid(group, "SCALE operation")
         op = pin_item.operations.add()
         op.op_type = "SCALE"
         op.scale_center_mode = center_mode
@@ -289,7 +315,8 @@ class _Pin:
             pin.torque(magnitude=2.0, axis_component="PC1",
                        frame_start=1, frame_end=30)
         """
-        _, pin_item = self._require_pin_item()
+        group, pin_item = self._require_pin_item()
+        self._refuse_rigid(group, "TORQUE operation")
         op = pin_item.operations.add()
         op.op_type = "TORQUE"
         op.torque_magnitude = magnitude

@@ -13,6 +13,7 @@ from typing import Optional
 
 import bpy  # pyright: ignore
 
+from ...core.selected_row import selected_row
 from ...models.collection_utils import safe_update_index, sort_keyframes_by_frame
 from ...models.defaults import MAX_COLLISION_WINDOWS
 from ..decorators import (
@@ -21,6 +22,7 @@ from ..decorators import (
     group_handler,
     mcp_handler,
 )
+from ...models.groups import get_group_slot_index
 from .group import (
     get_active_group_by_uuid_helper,
     resolve_assigned_with_index,
@@ -67,6 +69,80 @@ def _resolve_pin(group, vertex_group_identifier: str):
     raise MCPError(
         f"Pin '{obj_name}::{vg_name}' not found in group {group.uuid}"
     )
+
+
+def _resolve_listed(group_uuid: str, object_name: str):
+    """``_resolve_assigned`` for a write to a setting the panel edits through
+    its object pulldown, which lists the included objects only."""
+    group, assigned, obj_uuid = _resolve_assigned(group_uuid, object_name)
+    if not assigned.included:
+        raise ValidationError(
+            f"'{object_name}' is excluded from the simulation in this group, "
+            "so the panel does not list it for this setting and nothing would "
+            "be sent for it. Include it with set_object_included first."
+        )
+    return group, assigned, obj_uuid
+
+
+def _refuse_static_pin(group) -> None:
+    """Refuse a write to a pin a group kept from before it became STATIC."""
+    from ...models.groups import static_pin_refusal
+
+    refusal = static_pin_refusal(group)
+    if refusal is not None:
+        raise ValidationError(refusal)
+
+
+def _refuse_rigid_pin(group, what: str) -> None:
+    from ...models.groups import rigid_pin_refusal
+
+    refusal = rigid_pin_refusal(group, what)
+    if refusal is not None:
+        raise ValidationError(refusal)
+
+
+def _check_rigid_pin_op(group, op_type: str, spin_center_mode,
+                        spin_center, spin_center_direction) -> None:
+    """Refuse an operation, or a spin center, a rigid body's panel offers none of."""
+    from ...models.groups import RIGID_PIN_OP_TYPES, RIGID_PIN_SPIN_CENTERS
+
+    if group.object_type != "PDRD":
+        return
+    if op_type not in RIGID_PIN_OP_TYPES:
+        _refuse_rigid_pin(group, f"{op_type} operation")
+    if spin_center_mode is not None and spin_center_mode not in RIGID_PIN_SPIN_CENTERS:
+        _refuse_rigid_pin(group, f"{spin_center_mode} spin center")
+    if spin_center is not None:
+        _refuse_rigid_pin(group, "spin_center position")
+    if spin_center_direction is not None:
+        _refuse_rigid_pin(group, "spin_center_direction")
+
+
+def _control_point_count(obj) -> int:
+    """How many points a pin's object numbers its vertex indices over."""
+    if obj.type == "MESH":
+        return len(obj.data.vertices)
+    if obj.type == "CURVES":
+        return len(obj.data.points)
+    return sum(
+        len(s.bezier_points) if s.type == "BEZIER" else len(s.points)
+        for s in obj.data.splines
+    )
+
+
+def _check_center_vertices(vertex_group_identifier: str, **indices) -> None:
+    """Refuse a center vertex the pin's object does not have. -1 is the unset
+    value the property starts at, which Transfer refuses by name."""
+    obj = bpy.data.objects.get(_parse_pin_identifier(vertex_group_identifier)[0])
+    for field, value in indices.items():
+        if value is None or value == -1:
+            continue
+        count = _control_point_count(obj)
+        if not 0 <= value < count:
+            raise ValidationError(
+                f"{field} {value} names no vertex of '{obj.name}', which has "
+                f"{count} (0..{count - 1})"
+            )
 
 
 from ._helpers import check_vec3_validation as _check_vec3
@@ -139,15 +215,21 @@ def set_pin_settings(
     fields.
 
     Every argument is optional and an omitted one leaves that field as it is.
+    A pin of a PDRD group takes no pull force (use_pull false is still taken,
+    to switch off one the group carried before its type changed).
 
-    Three of the fields are read only under a condition, and the handler
+    A field the panel greys out is refused, judged on the state the call
+    results in, so a switch and its value can go in one call:
+    ``pin_duration`` needs use_pin_duration on, ``pull_strength`` needs
+    use_pull on, and ``fix_weight_threshold`` needs use_pull off.
+
+    Three more of the fields are read only under a condition, and the handler
     refuses a write that would land where nothing reads it:
 
     - ``fix_weight_threshold`` is SOLID only, and splits a hard pin's diffused
       weights into a hard kinematic shell and a soft-pulled skirt. A non-SOLID
-      group is refused. A pull pin ignores it (the pin holds only as hard as
-      its own force), so setting it alongside ``use_pull`` is accepted and
-      takes effect if the pin is switched off pull later.
+      group is refused, and so is a pull pin, which ignores it (the pin holds
+      only as hard as its own force).
     - ``track_rest_pose_deformation`` needs a SOLID group, a pin covering every
       vertex of its mesh, and a captured deformation on that pin. Turning it on
       without all three is refused, naming the one that is missing. Turning it
@@ -176,6 +258,7 @@ def set_pin_settings(
     """
     group = get_active_group_by_uuid_helper(group_uuid)
     pin, obj_uuid, vg_name = _resolve_pin(group, vertex_group_identifier)
+    _refuse_static_pin(group)
 
     if fix_weight_threshold is not None:
         if group.object_type != "SOLID":
@@ -192,6 +275,29 @@ def set_pin_settings(
             )
     if track_rest_pose_deformation:
         _check_rest_pose_tracking(group, pin, vertex_group_identifier)
+    # Turning pull off is taken, to tidy what a group carried before it became
+    # rigid.
+    if use_pull or pull_strength is not None:
+        _refuse_rigid_pin(group, "pull force")
+
+    releases = pin.use_pin_duration if use_pin_duration is None else use_pin_duration
+    pulls = pin.use_pull if use_pull is None else use_pull
+    if pin_duration is not None and not releases:
+        raise MCPError(
+            "pin_duration is greyed out while use_pin_duration is off; pass "
+            "use_pin_duration true, which the same call may. Nothing was written."
+        )
+    if pull_strength is not None and not pulls:
+        raise MCPError(
+            "pull_strength is greyed out while use_pull is off; pass use_pull "
+            "true, which the same call may. Nothing was written."
+        )
+    if fix_weight_threshold is not None and pulls:
+        raise MCPError(
+            "fix_weight_threshold is greyed out on a pull pin, which ignores "
+            "it; pass use_pull false, which the same call may. Nothing was "
+            "written."
+        )
 
     updates = {
         "use_pin_duration": use_pin_duration,
@@ -215,6 +321,43 @@ def set_pin_settings(
         "object_uuid": obj_uuid,
         "vertex_group_name": vg_name,
         "updates": applied,
+    }
+
+
+@group_handler
+def refresh_full_pin_state(group_uuid: str, vertex_group_identifier: str):
+    """Check whether a pin covers every vertex of its mesh, as the Refresh
+    button beside Track Rest-Pose Deformation does.
+
+    The answer is stored on the pin, where the panel reads it to enable the
+    toggle; run it again after the vertex group changes.
+
+    Args:
+        group_uuid: UUID of the SOLID group holding the pin
+        vertex_group_identifier: Pin id in 'object::vertex_group' form
+    """
+    group = get_active_group_by_uuid_helper(group_uuid)
+    if group.object_type != "SOLID":
+        raise MCPError(
+            f"Group {group_uuid} is {group.object_type}; the panel checks pin "
+            "coverage for a SOLID group only"
+        )
+    pin, obj_uuid, vg_name = _resolve_pin(group, vertex_group_identifier)
+    _refuse_cancelled(
+        bpy.ops.object.refresh_full_pin_state(
+            group_index=get_group_slot_index(bpy.context.scene, group_uuid),
+            pin_index=_resolve_pin_index(group, pin),
+        ),
+        "The coverage could not be checked",
+    )
+    return {
+        "message": (
+            f"{vertex_group_identifier} "
+            f"{'covers' if pin.full_pin_cached else 'does not cover'} every vertex"
+        ),
+        "full_pin": bool(pin.full_pin_cached),
+        "object_uuid": obj_uuid,
+        "vertex_group_name": vg_name,
     }
 
 
@@ -325,7 +468,7 @@ def _apply_pin_op_fields(op, op_type: str, kwargs: dict):
     before the first one is stored, so a refused field leaves the operation
     holding exactly what it held before the call.
     """
-    common = {"frame_start", "frame_end", "transition", "show_overlay"}
+    common = {"frame_start", "frame_end", "transition"}
     if op_type == "MOVE_BY":
         allowed = common | {"delta"}
     elif op_type == "SPIN":
@@ -389,6 +532,9 @@ def add_pin_operation(
 
     TORQUE cannot coexist with other op types on the same pin.
 
+    A pin of a PDRD group takes MOVE_BY and SPIN only, with a CENTROID or
+    VERTEX spin center, as its Pins & Motion section offers.
+
     Args:
         group_uuid: UUID of group
         vertex_group_identifier: Pin id in 'object::vertex_group' form
@@ -421,6 +567,14 @@ def add_pin_operation(
     group = get_active_group_by_uuid_helper(group_uuid)
     pin, obj_uuid, vg_name = _resolve_pin(group, vertex_group_identifier)
 
+    _refuse_static_pin(group)
+    _check_rigid_pin_op(
+        group, op_type, spin_center_mode, spin_center, spin_center_direction)
+    _check_center_vertices(
+        vertex_group_identifier,
+        spin_center_vertex=spin_center_vertex,
+        scale_center_vertex=scale_center_vertex,
+    )
     if any(op.op_type == "EMBEDDED_MOVE" for op in pin.operations):
         raise MCPError(
             "Pin is keyframed; remove its keyframed animation before "
@@ -494,11 +648,23 @@ def add_pin_operation(
     }
 
 
+def _refuse_captured_row(pin, removed_types) -> None:
+    """The panel's refusal to remove a captured pin's motion row."""
+    from ...core.profile import captured_row_refusal
+
+    refusal = captured_row_refusal(pin, removed_types)
+    if refusal is not None:
+        raise MCPError(f"{refusal} (clear_pin_deformation)")
+
+
 @group_handler
 def remove_pin_operation(
     group_uuid: str, vertex_group_identifier: str, index: int
 ):
     """Remove a pin operation by index.
+
+    The EMBEDDED_MOVE row of a captured pin is refused; clear_pin_deformation
+    removes it with the cache.
 
     Args:
         group_uuid: UUID of group
@@ -511,6 +677,7 @@ def remove_pin_operation(
         raise ValidationError(
             f"Index {index} out of range (0..{len(pin.operations) - 1})"
         )
+    _refuse_captured_row(pin, [pin.operations[index].op_type])
     pin.operations.remove(index)
     pin.operations_index = safe_update_index(index, len(pin.operations))
     from ...models.groups import invalidate_overlays
@@ -564,7 +731,10 @@ def set_pin_operation(
     entry on a keyframed pin holds no editable field and is refused as well.
 
     Every named field is checked before any of them is written, so a call
-    answered with an error leaves the entry holding what it held before.
+    answered with an error leaves the entry holding what it held before. On a
+    pin of a PDRD group a SCALE or TORQUE entry is refused (remove it instead),
+    as are an ABSOLUTE or MAX_TOWARDS spin center and its position and
+    direction.
 
     Args:
         group_uuid: UUID of group
@@ -634,6 +804,14 @@ def set_pin_operation(
             "No field named. Give at least one field valid for op_type="
             f"{op.op_type}, or use remove_pin_operation to drop the entry."
         )
+    _refuse_static_pin(group)
+    _check_rigid_pin_op(
+        group, op.op_type, spin_center_mode, spin_center, spin_center_direction)
+    _check_center_vertices(
+        vertex_group_identifier,
+        spin_center_vertex=spin_center_vertex,
+        scale_center_vertex=scale_center_vertex,
+    )
     _apply_pin_op_fields(op, op.op_type, updates)
 
     from ...models.groups import invalidate_overlays
@@ -754,6 +932,8 @@ def list_pin_operations(group_uuid: str, vertex_group_identifier: str):
 def clear_pin_operations(group_uuid: str, vertex_group_identifier: str):
     """Remove every operation from a pin.
 
+    A captured pin is refused; clear_pin_deformation removes its motion.
+
     Args:
         group_uuid: UUID of group
         vertex_group_identifier: Pin id in 'object::vertex_group' form
@@ -761,6 +941,7 @@ def clear_pin_operations(group_uuid: str, vertex_group_identifier: str):
     group = get_active_group_by_uuid_helper(group_uuid)
     pin, _, vg_name = _resolve_pin(group, vertex_group_identifier)
     removed = len(pin.operations)
+    _refuse_captured_row(pin, [op.op_type for op in pin.operations])
     pin.operations.clear()
     pin.operations_index = safe_update_index(-1, len(pin.operations))
     from ...models.groups import invalidate_overlays
@@ -824,7 +1005,8 @@ def add_pin_keyframe(group_uuid: str, vertex_group_identifier: str):
     Move/Spin/Scale/Torque operations is therefore refused here, the mirror of
     add_pin_operation refusing a keyframed pin. A pin holding a captured
     deformation is refused too: the capture wins at encode time, so keys
-    written on top of it would never be read.
+    written on top of it would never be read. A pin of a PDRD group is refused,
+    since its panel offers no Make Keyframe.
 
     Args:
         group_uuid: UUID of the group containing the pin
@@ -838,6 +1020,8 @@ def add_pin_keyframe(group_uuid: str, vertex_group_identifier: str):
     pin_item, obj, vg_name = _resolve_keyframable_pin(
         group, vertex_group_identifier
     )
+    _refuse_static_pin(group)
+    _refuse_rigid_pin(group, "keyframed motion")
     vertex_group = obj.vertex_groups.get(vg_name)
     if vertex_group is None:
         raise MCPError(f"Vertex group '{vg_name}' is not on object '{obj.name}'")
@@ -870,24 +1054,24 @@ def add_pin_keyframe(group_uuid: str, vertex_group_identifier: str):
         raise MCPError("No active Blender scene")
     frame = int(scene.frame_current)
 
-    # The operator reads the pin off the group's selected row, so point the
-    # row at this pin the way capture_static_deformation does.
-    group.pin_vertex_groups_index = _resolve_pin_index(group, pin_item)
-    result = bpy.ops.object.make_pin_keyframe(
-        "EXEC_DEFAULT", group_index=get_group_index_by_uuid(group_uuid),
-    )
-    if "FINISHED" not in result:
-        raise MCPError(
-            f"object.make_pin_keyframe returned {sorted(result)} for pin "
-            f"'{vertex_group_identifier}'; no keyframe was written"
+    with selected_row(
+        group, "pin_vertex_groups_index", _resolve_pin_index(group, pin_item)
+    ):
+        result = bpy.ops.object.make_pin_keyframe(
+            "EXEC_DEFAULT", group_index=get_group_index_by_uuid(group_uuid),
         )
+        if "FINISHED" not in result:
+            raise MCPError(
+                f"object.make_pin_keyframe returned {sorted(result)} for pin "
+                f"'{vertex_group_identifier}'; no keyframe was written"
+            )
 
-    frames, lookup = _collect_pin_vertex_fcurve_frames(obj, vg_name)
-    if frame not in frames:
-        raise MCPError(
-            f"object.make_pin_keyframe reported success, but frame {frame} "
-            f"carries no key on pin '{vertex_group_identifier}'"
-        )
+        frames, lookup = _collect_pin_vertex_fcurve_frames(obj, vg_name)
+        if frame not in frames:
+            raise MCPError(
+                f"object.make_pin_keyframe reported success, but frame {frame} "
+                f"carries no key on pin '{vertex_group_identifier}'"
+            )
     keyed_vertices = len({vertex_index for vertex_index, _axis in lookup})
     return {
         "message": (
@@ -953,23 +1137,27 @@ def delete_pin_keyframes(group_uuid: str, vertex_group_identifier: str):
         1 for op in pin_item.operations if op.op_type not in _PIN_OP_TYPES
     )
 
-    group.pin_vertex_groups_index = _resolve_pin_index(group, pin_item)
-    result = bpy.ops.object.delete_pin_keyframes(
-        "EXEC_DEFAULT", group_index=get_group_index_by_uuid(group_uuid),
-    )
-    if "FINISHED" not in result:
-        raise MCPError(
-            f"object.delete_pin_keyframes returned {sorted(result)} for pin "
-            f"'{vertex_group_identifier}'; the keyframes are still there"
+    with selected_row(
+        group, "pin_vertex_groups_index", _resolve_pin_index(group, pin_item)
+    ):
+        result = bpy.ops.object.delete_pin_keyframes(
+            "EXEC_DEFAULT", group_index=get_group_index_by_uuid(group_uuid),
         )
+        if "FINISHED" not in result:
+            raise MCPError(
+                f"object.delete_pin_keyframes returned {sorted(result)} for pin "
+                f"'{vertex_group_identifier}'; the keyframes are still there"
+            )
 
-    frames_after, _lookup_after = _collect_pin_vertex_fcurve_frames(obj, vg_name)
-    if frames_after:
-        raise MCPError(
-            f"object.delete_pin_keyframes reported success, but pin "
-            f"'{vertex_group_identifier}' still carries keys at "
-            f"{frames_after}"
+        frames_after, _lookup_after = _collect_pin_vertex_fcurve_frames(
+            obj, vg_name
         )
+        if frames_after:
+            raise MCPError(
+                f"object.delete_pin_keyframes reported success, but pin "
+                f"'{vertex_group_identifier}' still carries keys at "
+                f"{frames_after}"
+            )
     markers_after = sum(
         1 for op in pin_item.operations if op.op_type not in _PIN_OP_TYPES
     )
@@ -1004,7 +1192,7 @@ def _apply_static_op_fields(op, op_type: str, kwargs: dict):
     before the first one is stored, so a refused field leaves the op holding
     exactly what it held before the call.
     """
-    common = {"frame_start", "frame_end", "transition", "show_overlay"}
+    common = {"frame_start", "frame_end", "transition"}
     if op_type == "MOVE_BY":
         allowed = common | {"delta"}
     elif op_type == "SPIN":
@@ -1097,6 +1285,7 @@ def add_static_op(
         "object_uuid": obj_uuid,
         "op_type": op_type,
         "operation_count": len(assigned.static_ops),
+        "warnings": _static_ops_warnings(object_name),
     }
 
 
@@ -1210,6 +1399,7 @@ def set_static_op(
         "op_type": op.op_type,
         "updates": applied,
         "operation_count": len(assigned.static_ops),
+        "warnings": _static_ops_warnings(object_name),
     }
 
 
@@ -1288,6 +1478,7 @@ def list_static_ops(group_uuid: str, object_name: str):
         "object_name": object_name,
         "object_uuid": obj_uuid,
         "static_ops": ops,
+        "warnings": _static_ops_warnings(object_name),
     }
 
 
@@ -1323,7 +1514,7 @@ def set_pdrd_hinge(
     group_uuid: str,
     object_name: str,
     enable: bool = True,
-    pca_axis: int = 2,
+    pca_axis: Optional[int] = None,
 ):
     """Pin a PDRD body as a hinge (per object).
 
@@ -1337,25 +1528,34 @@ def set_pdrd_hinge(
         object_name: Name of the assigned object
         enable: Pin the body (True) or release it so it moves freely (False)
         pca_axis: Free axle: 0 (largest extent), 1 (middle), 2 (thinnest, the
-            usual axle for a flat gear or disk)
+            usual axle for a flat gear or disk). Omit to keep the axle the
+            body has, which is 2 until one is chosen. Refused with enable
+            false, where the panel greys the axle out
     """
-    group, assigned, obj_uuid = _resolve_assigned(group_uuid, object_name)
+    group, assigned, obj_uuid = _resolve_listed(group_uuid, object_name)
     if group.object_type != "PDRD":
         raise ValidationError("set_pdrd_hinge requires a PDRD group")
-    if int(pca_axis) not in (0, 1, 2):
+    if pca_axis is not None and pca_axis not in (0, 1, 2):
         raise ValidationError("pca_axis must be 0, 1 or 2")
+    if pca_axis is not None and not enable:
+        raise ValidationError(
+            "pca_axis is greyed out on a released body; pass it with enable "
+            "true, or leave it out to keep the axle. Nothing was written."
+        )
     assigned.pdrd_hinge_enable = bool(enable)
-    assigned.pdrd_hinge_axis = str(int(pca_axis))
+    if pca_axis is not None:
+        assigned.pdrd_hinge_axis = str(pca_axis)
+    pca_axis = int(assigned.pdrd_hinge_axis)
     return {
         "message": (
             f"{'Hinged' if enable else 'Released'} '{object_name}'"
-            f" (axle PC{int(pca_axis) + 1})"
+            f" (axle PC{pca_axis + 1})"
         ),
         "group_uuid": group_uuid,
         "object_name": object_name,
         "object_uuid": obj_uuid,
         "pdrd_hinge_enable": bool(enable),
-        "pdrd_hinge_axis": str(int(pca_axis)),
+        "pdrd_hinge_axis": str(pca_axis),
     }
 
 
@@ -1432,11 +1632,12 @@ def set_object_locks(
     Every argument is optional and an omitted one leaves that field as it is.
     The MODE carries the enable bit, not the axis: lock_translation_all and
     lock_rotation_all saturate their lock to all three axes and stop the axis
-    being read, so a zero axis is correct under either. For the per-axis mode
-    the axis must be non-zero and finite, and a call that would leave an
-    enabled per-axis lock with a zero axis is refused. That is decided on the
-    state the call results in, so an axis and its mode can be set together in
-    one call in either order.
+    being read. The panel greys the axis out then (and prohibit_axis with the
+    rotation axis), so writing one of them on a lock the call leaves in
+    all-axes mode is refused. For the per-axis mode the axis must be non-zero
+    and finite, and a call that would leave an enabled per-axis lock with a
+    zero axis is refused. Both are decided on the state the call results in,
+    so an axis and its mode can be set together in one call.
 
     Args:
         group_uuid: UUID of the group containing the object
@@ -1461,7 +1662,7 @@ def set_object_locks(
     """
     from ...models.groups import DYNAMIC_OBJECT_TYPES
 
-    group, assigned, obj_uuid = _resolve_assigned(group_uuid, object_name)
+    group, assigned, obj_uuid = _resolve_listed(group_uuid, object_name)
     if group.object_type not in DYNAMIC_OBJECT_TYPES:
         raise MCPError(
             "set_object_locks requires a dynamic group "
@@ -1489,6 +1690,19 @@ def set_object_locks(
         """The value this field will hold once the call is applied."""
         value = updates.get(field)
         return getattr(assigned, field) if value is None else value
+
+    for all_field, greyed in (
+        ("lock_translation_all", ("lock_translation_axis",)),
+        ("lock_rotation_all",
+         ("lock_rotation_axis", "lock_rotation_prohibit_axis")),
+    ):
+        written = [f for f in greyed if updates.get(f) is not None]
+        if written and _resulting(all_field):
+            raise MCPError(
+                f"{', '.join(written)} is greyed out while {all_field} is on; "
+                f"pass {all_field} false, which the same call may. Nothing "
+                "was written."
+            )
 
     # Validate the state the call results in, not its arguments alone: the
     # enable bit, the mode and the axis of one lock can each come from the
@@ -1593,7 +1807,7 @@ def set_bend_reference(
     from ...core.utils import validate_bend_reference
     from ...core.uuid_registry import get_or_create_object_uuid
 
-    group, assigned, obj_uuid = _resolve_assigned(group_uuid, object_name)
+    group, assigned, obj_uuid = _resolve_listed(group_uuid, object_name)
     reference_object_name = (reference_object_name or "").strip()
 
     if not reference_object_name:
@@ -1686,7 +1900,7 @@ def set_bend_reference_shape_key(
     """
     from ...core.utils import validate_bend_shape_key
 
-    group, assigned, obj_uuid = _resolve_assigned(group_uuid, object_name)
+    group, assigned, obj_uuid = _resolve_listed(group_uuid, object_name)
     shape_key_name = shape_key_name or ""
 
     if not shape_key_name.strip():
@@ -1754,7 +1968,7 @@ def set_bend_reference_shape_key_mix(
     """
     from ...core.utils import validate_bend_shape_key_mix
 
-    group, assigned, obj_uuid = _resolve_assigned(group_uuid, object_name)
+    group, assigned, obj_uuid = _resolve_listed(group_uuid, object_name)
     _require_reference_group(group, group_uuid, object_name, "a shape-key mix")
     ok, message = validate_bend_shape_key_mix(bpy.data.objects.get(object_name))
     if not ok:
@@ -1817,7 +2031,7 @@ def set_rest_shape_source(
         raise MCPError(
             f"source must be one of {list(_REST_SHAPE_SOURCES)}, got {source!r}"
         )
-    group, assigned, obj_uuid = _resolve_assigned(group_uuid, object_name)
+    group, assigned, obj_uuid = _resolve_listed(group_uuid, object_name)
     if source == "SHAPE_KEY_MIX":
         if group.object_type not in ("SHELL", "SOLID"):
             raise MCPError(
@@ -1853,6 +2067,50 @@ def set_rest_shape_source(
 # convenience.
 _ANGULAR_AXES = ("PC1", "PC2", "PC3", "X", "Y", "Z", "CUSTOM")
 _ANGULAR_AXIS_BY_INDEX = {0: "PC1", 1: "PC2", 2: "PC3"}
+
+
+def _require_motion_group(group, what: str) -> None:
+    """Refuse *what* on a STATIC group, whose panel offers none and whose
+    objects the encoder sends neither velocities nor contact windows for."""
+    if group.object_type == "STATIC":
+        raise ValidationError(
+            f"A STATIC group takes no {what}: the solver never receives one "
+            "for a collider. Move a collider with add_static_op or its own "
+            "animation."
+        )
+
+
+def _refuse_unsent_spin(group, enable_angular, angular_speed) -> None:
+    """Refuse a spin on a group type whose angular velocity is never sent."""
+    from ...models.groups import unsent_spin_refusal
+
+    refusal = unsent_spin_refusal(group)
+    if refusal is None:
+        return
+    if enable_angular or (angular_speed is not None and float(angular_speed) != 0.0):
+        raise ValidationError(
+            f"{refusal} Leave angular_speed at 0 and enable_angular off."
+        )
+
+
+def _static_ops_warnings(object_name: str) -> list[str]:
+    """The panel's warning: a deformation cache or Blender keyframes replace
+    an object's static ops."""
+    from ...core.pc2 import has_static_deform_animation
+    from ...core.utils import has_transform_fcurves
+
+    obj = bpy.data.objects.get(object_name)
+    if has_static_deform_animation(obj):
+        return [
+            f"'{object_name}' has a captured deformation cache, so its static "
+            "ops are ignored; clear_static_deformation removes the cache"
+        ]
+    if has_transform_fcurves(obj):
+        return [
+            f"'{object_name}' has Blender transform keyframes, so its static "
+            "ops are ignored"
+        ]
+    return []
 
 
 def _resolve_angular_axis(angular_axis) -> str:
@@ -1950,7 +2208,9 @@ def add_velocity_keyframe(
         enable_angular: Overwrite the angular velocity at this frame. Defaults
             to True when angular_speed is non-zero, else False.
     """
-    _, assigned, obj_uuid = _resolve_assigned(group_uuid, object_name)
+    group, assigned, obj_uuid = _resolve_listed(group_uuid, object_name)
+    _require_motion_group(group, "velocity keyframe")
+    _refuse_unsent_spin(group, enable_angular, angular_speed)
     if frame < 1:
         raise ValidationError("frame must be >= 1")
     direction = _check_vec3("direction", direction)
@@ -1997,7 +2257,7 @@ def remove_velocity_keyframe(group_uuid: str, object_name: str, frame: int):
         object_name: Name of the assigned object
         frame: Frame number of the keyframe to remove
     """
-    _, assigned, _ = _resolve_assigned(group_uuid, object_name)
+    _, assigned, _ = _resolve_listed(group_uuid, object_name)
     for i, kf in enumerate(assigned.velocity_keyframes):
         if kf.frame == frame:
             assigned.velocity_keyframes.remove(i)
@@ -2061,7 +2321,9 @@ def set_velocity_keyframe(
             frame (False leaves translation alone, for a pure spin)
         enable_angular: Overwrite the angular velocity at this frame
     """
-    _, assigned, obj_uuid = _resolve_assigned(group_uuid, object_name)
+    group, assigned, obj_uuid = _resolve_listed(group_uuid, object_name)
+    _require_motion_group(group, "velocity keyframe")
+    _refuse_unsent_spin(group, enable_angular, angular_speed)
     keyframes = assigned.velocity_keyframes
     if index < 0 or index >= len(keyframes):
         raise ValidationError(
@@ -2176,7 +2438,7 @@ def clear_velocity_keyframes(group_uuid: str, object_name: str):
         group_uuid: UUID of group
         object_name: Name of the assigned object
     """
-    _, assigned, _ = _resolve_assigned(group_uuid, object_name)
+    _, assigned, _ = _resolve_listed(group_uuid, object_name)
     removed = len(assigned.velocity_keyframes)
     assigned.velocity_keyframes.clear()
     assigned.velocity_keyframes_index = safe_update_index(
@@ -2205,6 +2467,8 @@ def set_use_collision_windows(group_uuid: str, enable: bool):
         enable: True to enable, False to disable
     """
     group = get_active_group_by_uuid_helper(group_uuid)
+    if enable:
+        _require_motion_group(group, "collision window")
     group.use_collision_windows = bool(enable)
     return {
         "message": f"Set use_collision_windows={enable} on group {group_uuid}",
@@ -2234,7 +2498,8 @@ def add_collision_window(
             f"frame_end must be after frame_start; this call would add the "
             f"window [{frame_start}-{frame_end}]"
         )
-    _, assigned, obj_uuid = _resolve_assigned(group_uuid, object_name)
+    group, assigned, obj_uuid = _resolve_listed(group_uuid, object_name)
+    _require_motion_group(group, "collision window")
     if len(assigned.collision_windows) >= MAX_COLLISION_WINDOWS:
         raise MCPError(
             f"Maximum {MAX_COLLISION_WINDOWS} collision windows per object"
@@ -2261,7 +2526,7 @@ def remove_collision_window(group_uuid: str, object_name: str, index: int):
         object_name: Name of the assigned object
         index: Zero-based index into the object's collision_windows list
     """
-    _, assigned, _ = _resolve_assigned(group_uuid, object_name)
+    _, assigned, _ = _resolve_listed(group_uuid, object_name)
     if index < 0 or index >= len(assigned.collision_windows):
         raise ValidationError(
             f"Index {index} out of range (0..{len(assigned.collision_windows) - 1})"
@@ -2304,7 +2569,8 @@ def set_collision_window(
         frame_start: First frame of the window (>= 1)
         frame_end: Last frame of the window (after frame_start)
     """
-    _, assigned, obj_uuid = _resolve_assigned(group_uuid, object_name)
+    group, assigned, obj_uuid = _resolve_listed(group_uuid, object_name)
+    _require_motion_group(group, "collision window")
     windows = assigned.collision_windows
     if index < 0 or index >= len(windows):
         raise ValidationError(
@@ -2372,7 +2638,7 @@ def clear_collision_windows(group_uuid: str, object_name: str):
         group_uuid: UUID of group
         object_name: Name of the assigned object
     """
-    _, assigned, _ = _resolve_assigned(group_uuid, object_name)
+    _, assigned, _ = _resolve_listed(group_uuid, object_name)
     removed = len(assigned.collision_windows)
     assigned.collision_windows.clear()
     assigned.collision_windows_index = safe_update_index(
@@ -2406,7 +2672,9 @@ def capture_static_deformation(group_uuid: str, object_name: str):
     Press again any time the underlying animation changes (a new pose,
     edited action keyframes, a modifier swap). The recording does NOT
     update on its own. Refused, with the reason, while a capture (static or
-    pin) or a bake is running; wait for it to finish.
+    pin) or a bake is running; wait for it to finish. An object disabled in
+    viewports cannot be read: the recording ends with an error
+    (get_modal_job_status) and the earlier one is kept.
 
     Args:
         group_uuid: UUID of STATIC group containing the object
@@ -2429,20 +2697,17 @@ def capture_static_deformation(group_uuid: str, object_name: str):
             "or drivers)."
         )
 
-    # Select the assigned-object row in the UI so the modal operator
-    # picks up the right object via group.assigned_objects_index.
-    group.assigned_objects_index = idx
-
     group_index = get_group_index_by_uuid(group_uuid)
     # The checks above pass on objects the operator still refuses.
-    _refuse_cancelled(
-        bpy.ops.object.capture_static_deformation(
-            "EXEC_DEFAULT", group_index=group_index,
-        ),
-        f"Capture Deformation did not start for '{object_name}': it has "
-        "no vertices, an empty frame range, or no UUID (a library-linked "
-        "object).",
-    )
+    with selected_row(group, "assigned_objects_index", idx):
+        _refuse_cancelled(
+            bpy.ops.object.capture_static_deformation(
+                "EXEC_DEFAULT", group_index=group_index,
+            ),
+            f"Capture Deformation did not start for '{object_name}': it has "
+            "no vertices, an empty frame range, or no UUID (a library-linked "
+            "object).",
+        )
     return {
         "message": (
             f"Started Capture Deformation for '{object_name}'. The recording "
@@ -2452,6 +2717,10 @@ def capture_static_deformation(group_uuid: str, object_name: str):
         "group_uuid": group_uuid,
         "object_name": object_name,
         "object_uuid": obj_uuid,
+        "warnings": [
+            f"'{object_name}' has static ops; the capture replaces them, so "
+            "they are ignored while its cache exists"
+        ] if len(group.assigned_objects[idx].static_ops) else [],
     }
 
 
@@ -2461,7 +2730,8 @@ def clear_static_deformation(group_uuid: str, object_name: str):
 
     The object returns to the pre-capture state: Capture Deformation
     becomes the only enabled button on the row, and the next Transfer
-    will refuse to upload the object until a fresh capture is taken.
+    will refuse to upload the object until a fresh capture is taken. An
+    object with no cache is refused, as the greyed button is.
 
     Args:
         group_uuid: UUID of STATIC group containing the object
@@ -2474,12 +2744,20 @@ def clear_static_deformation(group_uuid: str, object_name: str):
             f"Group {group_uuid} is {group.object_type}; clear requires STATIC"
         )
 
-    group.assigned_objects_index = idx
+    from ...core.pc2 import has_static_deform_animation
+    if not has_static_deform_animation(bpy.data.objects.get(object_name)):
+        raise MCPError(
+            f"Object '{object_name}' has no captured deformation to clear"
+        )
 
     group_index = get_group_index_by_uuid(group_uuid)
-    bpy.ops.object.clear_static_deformation(
-        "EXEC_DEFAULT", group_index=group_index,
-    )
+    with selected_row(group, "assigned_objects_index", idx):
+        _refuse_cancelled(
+            bpy.ops.object.clear_static_deformation(
+                "EXEC_DEFAULT", group_index=group_index,
+            ),
+            f"The cache of '{object_name}' was not cleared",
+        )
     return {
         "message": f"Cleared deformation cache for '{object_name}'",
         "group_uuid": group_uuid,
@@ -2492,11 +2770,17 @@ def clear_static_deformation(group_uuid: str, object_name: str):
 def get_static_deformation_status(group_uuid: str, object_name: str):
     """Report the deformation-capture state of one STATIC object.
 
-    Returns three fields:
+    Returns four fields:
 
-    - ``is_deforming``: True if the object's modifier stack or shape-key
-      animation actually moves vertices over the timeline. When False,
-      Capture Deformation is not needed and the button is grayed out.
+    - ``notes``: the line the panel shows under Capture Deformation while
+      there is no cache: whether a capture is needed to encode the motion, or
+      optional.
+    - ``is_deforming``: True when the panel offers Capture Deformation: a
+      deforming modifier, keyed shape keys, animated mesh data, or a parent,
+      constraint, driver or NLA strip that can move the object. When False the
+      button is grayed out. It is read from what the file declares; whether
+      the mesh does move over the timeline is what
+      ``capture_static_deformation`` evaluates.
     - ``has_cache``: True if a deformation cache exists for the object.
     - ``frame_count``: Number of frames in the cache, or 0 when absent.
 
@@ -2510,16 +2794,24 @@ def get_static_deformation_status(group_uuid: str, object_name: str):
             f"Group {group_uuid} is {group.object_type}; status requires STATIC"
         )
     obj = bpy.data.objects.get(object_name)
-    from ...core.utils import is_deforming_static_object
     from ...ui.dynamics.static_deform_ops import (
         object_deformation_frame_count,
         object_has_deformation_cache,
+        object_needs_deformation_capture,
+        static_capture_hint,
+    )
+    hint = (
+        None if object_has_deformation_cache(obj)
+        else static_capture_hint(obj, bpy.context)
     )
     return {
         "group_uuid": group_uuid,
         "object_name": object_name,
         "object_uuid": obj_uuid,
-        "is_deforming": bool(is_deforming_static_object(obj, bpy.context)),
+        "notes": [] if hint is None else [{"level": "info", "text": hint}],
+        # Never the evaluating check: stepping the timeline re-applies the
+        # animation over the user's unkeyed changes, and this is a read.
+        "is_deforming": bool(object_needs_deformation_capture(obj, bpy.context)),
         "has_cache": bool(object_has_deformation_cache(obj)),
         "frame_count": int(object_deformation_frame_count(obj)),
     }
@@ -2562,8 +2854,11 @@ def capture_pin_deformation(group_uuid: str, vertex_group_identifier: str):
 
     Press again any time the underlying animation changes. The recording
     does NOT update on its own. Refuses to start if the pin already
-    carries manual Make-Keyframe vertex-co fcurves; clear those first, and
-    while a capture (static or pin) or a bake is running.
+    carries manual Make-Keyframe vertex-co fcurves; clear those first, while
+    a capture (static or pin) or a bake is running, and for a pin of a PDRD
+    group, whose panel offers no capture. For an object disabled in viewports
+    the recording ends with an error (get_modal_job_status) and the earlier
+    one is kept.
 
     Args:
         group_uuid: UUID of the SHELL/SOLID/ROD group containing the pin
@@ -2577,6 +2872,7 @@ def capture_pin_deformation(group_uuid: str, vertex_group_identifier: str):
             f"Group {group_uuid} is STATIC; use capture_static_deformation instead"
         )
     pin_item, obj_uuid, vg_name = _resolve_pin(group, vertex_group_identifier)
+    _refuse_rigid_pin(group, "captured deformation")
 
     obj = bpy.data.objects.get(_parse_pin_identifier(vertex_group_identifier)[0])
     if obj is None or obj.type not in ("MESH", "CURVES"):
@@ -2629,7 +2925,7 @@ def clear_pin_deformation(group_uuid: str, vertex_group_identifier: str):
     The pin returns to whatever motion source it had before (none, or
     manual Make-Keyframe fcurves if any).  If no manual fcurves exist
     the EMBEDDED_MOVE sentinel is also removed so the pin no longer
-    appears animated.
+    appears animated. A pin with no cache is refused, as the greyed button is.
 
     Args:
         group_uuid: UUID of the group containing the pin
@@ -2643,6 +2939,11 @@ def clear_pin_deformation(group_uuid: str, vertex_group_identifier: str):
             f"Group {group_uuid} is STATIC; use clear_static_deformation instead"
         )
     pin_item, obj_uuid, vg_name = _resolve_pin(group, vertex_group_identifier)
+    from ...ui.dynamics.pin_capture_ops import pin_has_captured_anim
+    if not pin_has_captured_anim(pin_item):
+        raise MCPError(
+            f"Pin '{vertex_group_identifier}' has no captured deformation to clear"
+        )
     pin_index = _resolve_pin_index(group, pin_item)
     group_index = get_group_index_by_uuid(group_uuid)
     bpy.ops.object.clear_pin_deformation(
@@ -2668,15 +2969,19 @@ def get_pin_deformation_status(
 ):
     """Report the captured-deformation state of one pin.
 
-    Returns four fields:
+    Returns five fields:
 
+    - ``notes``: the line the panel shows under the pin's Capture Deformation
+      button while there is no cache (none for a PDRD group, which has no
+      such button).
     - ``is_deforming``: True if the pin object's modifier stack will move
       vertices over the timeline (Armature, Lattice, ...).
     - ``has_cache``: True if a captured-deformation cache exists for the
       pin (in memory or on disk).
     - ``frame_count``: Number of frames in the cache, or 0 when absent.
     - ``has_captured_anim_flag``: The pin item's ``has_captured_anim``
-      bool; should match ``has_cache`` after the load_post reconciler runs.
+      bool. True with ``has_cache`` False means the pin was captured and its
+      cache file is gone, which Transfer refuses.
 
     Args:
         group_uuid: UUID of the group containing the pin
@@ -2684,6 +2989,7 @@ def get_pin_deformation_status(
     """
     from ...core.pc2 import has_pin_anim_pc2
     from ...core.utils import has_deforming_modifier_stack
+    from ...ui.dynamics import status_notes
     from ...ui.dynamics.pin_capture_ops import pin_captured_frame_count
 
     group = get_active_group_by_uuid_helper(group_uuid)
@@ -2695,17 +3001,26 @@ def get_pin_deformation_status(
     obj_name, _ = _parse_pin_identifier(vertex_group_identifier)
     obj = bpy.data.objects.get(obj_name)
     is_deforming = bool(obj is not None and has_deforming_modifier_stack(obj))
+    # A file left under this name by a removed pin is not this pin's cache,
+    # so it counts for neither field.
     has_cache = bool(
-        obj is not None and obj.type == "MESH" and has_pin_anim_pc2(obj, vg_name)
+        obj is not None
+        and pin_item.has_captured_anim
+        and has_pin_anim_pc2(obj, vg_name)
     )
     return {
         "group_uuid": group_uuid,
         "vertex_group_identifier": vertex_group_identifier,
         "object_uuid": obj_uuid,
         "vertex_group": vg_name,
+        "notes": [
+            status_notes.note_dict(note)
+            for note in (status_notes.pin_capture_note(group, pin_item, obj),)
+            if note is not None
+        ],
         "is_deforming": is_deforming,
         "has_cache": has_cache,
-        "frame_count": int(pin_captured_frame_count(pin_item)),
+        "frame_count": int(pin_captured_frame_count(pin_item)) if has_cache else 0,
         "has_captured_anim_flag": bool(
             getattr(pin_item, "has_captured_anim", False)
         ),
@@ -2748,8 +3063,10 @@ def set_object_tet_settings(
     """Set the per-object tetrahedralizer backend and overrides.
 
     SOLID meshes are tetrahedralized at build time, and each object in a group
-    picks its backend and overrides independently (ignored for non-SOLID
-    objects). Passing any override value also enables that override, and an
+    picks its backend and overrides independently. A group of any other type
+    is not tetrahedralized and the panel offers it none of these, so a
+    backend or a value there is refused; clear_overrides is still taken, to
+    tidy what a group carried before its type changed. Passing any override value also enables that override, and an
     override the call does not mention keeps whatever it already holds.
 
     An enabled override stays enabled until it is cleared: name it in
@@ -2779,15 +3096,14 @@ def set_object_tet_settings(
             default applies again, for example ["ftetwild_epsilon"]. Any name
             that is not an override field is refused.
     """
-    group, assigned, obj_uuid = _resolve_assigned(group_uuid, object_name)
+    group, assigned, obj_uuid = _resolve_listed(group_uuid, object_name)
 
     updated: dict = {}
+    backend = None
     if tet_backend is not None:
         backend = tet_backend.upper()
         if backend not in {"FTETWILD", "TETGEN"}:
             raise MCPError("tet_backend must be 'FTETWILD' or 'TETGEN'")
-        assigned.tet_backend = backend
-        updated["tet_backend"] = backend
 
     values = {
         "ftetwild_edge_length_fac": ftetwild_edge_length_fac,
@@ -2827,6 +3143,18 @@ def set_object_tet_settings(
             )
         cleared = sorted(set(clear_overrides))
 
+    if group.object_type != "SOLID" and (
+        backend is not None or any(v is not None for v in values.values())
+    ):
+        raise ValidationError(
+            f"Only a SOLID group is tetrahedralized; group {group_uuid} is "
+            f"{group.object_type}, so a tetrahedralizer backend or value "
+            "would have no effect"
+        )
+
+    if backend is not None:
+        assigned.tet_backend = backend
+        updated["tet_backend"] = backend
     for field, value in values.items():
         if value is None:
             continue
@@ -2964,7 +3292,7 @@ def convert_to_particle_mesh(
     """
     from ...ui.dynamics.sand_ops import (
         build_and_commit_particle_mesh,
-        seed_inside_eroded,
+        particle_mesh_refusal,
     )
 
     obj = bpy.data.objects.get(object_name)
@@ -2981,34 +3309,18 @@ def convert_to_particle_mesh(
         raise ValidationError(f"Object '{object_name}' is already a particle mesh")
     if grain_radius <= 0.0:
         raise ValidationError("grain_radius must be positive")
-
-    # Seed here first, while the mesh is still intact, so a radius that fits
-    # no grain is refused with nothing consumed and the caller can retry at a
-    # smaller one. The commit replaces obj.data and removes the original
-    # datablock once nothing else uses it, so a count read after it names a
-    # remedy the caller no longer has the mesh to apply. seed_inside_eroded
-    # writes nothing (it reads the evaluated mesh through a BVH and returns
-    # arrays) and draws every random number from
-    # np.random.default_rng(rng_seed), so it reaches the same count the
-    # commit's own seeding pass will. The price is that a conversion which
-    # succeeds seeds twice.
-    cloud, _stats = seed_inside_eroded(obj, grain_radius, extra_spacing, rng_seed)
-    if len(cloud) < 1:
-        raise MCPError(
-            f"No grains of radius {grain_radius} fit inside '{object_name}'. "
-            "The object is unchanged. Reduce grain_radius or extra_spacing, "
-            "or use a larger mesh."
-        )
+    refusal = particle_mesh_refusal(obj)
+    if refusal:
+        raise ValidationError(f"'{object_name}' was not converted. {refusal}")
 
     n = build_and_commit_particle_mesh(
         obj, grain_radius, extra_spacing, rng_seed=rng_seed
     )
     if n < 1:
         raise MCPError(
-            f"Converting '{object_name}' placed no grain, although the check "
-            f"before it placed {len(cloud)}. The object is now an empty "
-            "particle mesh and its original mesh is gone; rebuild the mesh "
-            "before converting again."
+            f"No grains of radius {grain_radius} fit inside '{object_name}'. "
+            "The object is unchanged. Reduce grain_radius or extra_spacing, "
+            "or use a larger mesh."
         )
     return {
         "message": f"Converted '{object_name}' to {n} grain(s)",
@@ -3092,8 +3404,8 @@ def set_pin_animation(
     reports the frame count, and clear_pin_deformation removes it. This is
     the Python API's Pin.set_animation.
 
-    Refused for a pin on anything but a mesh, in a STATIC group, carrying a
-    torque, or carrying manual vertex keyframes (delete_pin_keyframes), and
+    Refused for a pin on anything but a mesh, in a STATIC or PDRD group,
+    carrying a torque, or carrying manual vertex keyframes (delete_pin_keyframes), and
     for positions of the wrong shape, with fewer than two frames, or holding
     a non-finite value.
 

@@ -78,6 +78,12 @@ a scene up to date before the next **Transfer**. See
 [Static Objects](../scene/static_objects.md).
 :::
 
+A mesh or curve whose data is linked from another `.blend`, as in a library
+override of a linked asset, cannot be baked: Blender would drop the baked
+pose on save. Make the data local first (**Object → Relations → Make Local →
+Selected Objects and Data**). Pin keyframes, pin renames and the mesh repairs
+refuse such data for the same reason.
+
 Always bake in a *copy* of your `.blend`, so the pre-bake scene (with its
 cache files, modifiers and group setup) stays intact as a fallback:
 

@@ -67,6 +67,28 @@ pub async fn bind_listener(
     Ok((listener, bound))
 }
 
+/// How long a shutdown waits for the build it cancelled to end.
+const BUILD_STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Cancel a build in flight and wait for its worker to end. The worker runs in
+/// a process group of its own, so it outlived the server: the next server
+/// reported no build and ran a second one over the same project.
+async fn stop_build(engine: &ServerEngine) {
+    use ppf_cts_core::state::Build;
+    if engine.state().build != Build::Building {
+        return;
+    }
+    engine.cancel_active_build();
+    let deadline = tokio::time::Instant::now() + BUILD_STOP_WAIT;
+    while engine.state().build == Build::Building {
+        if tokio::time::Instant::now() >= deadline {
+            log::error!(target: "ppf::serve", "the build did not end within {BUILD_STOP_WAIT:?} of its cancel; its worker may still be running");
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+}
+
 /// Run the accept loop on an already-bound listener until cancelled.
 /// The `cancel` future fires when the host wants shutdown (Ctrl-C,
 /// signal handler). Tests use this so they can capture the ephemeral
@@ -90,9 +112,10 @@ pub async fn serve_with_listener(
                 // Stop accepting. In-flight `handle_connection` tasks are
                 // detached and get aborted when the runtime drops; we do
                 // not wait on them here, so this is not a graceful drain.
-                // Detached solver/build child processes survive (they run
-                // in their own process group).
+                // A detached solver process survives (it runs in its own
+                // process group); a build is cancelled below.
                 log::info!(target: "ppf::serve", "shutdown requested; stopping accept loop, in-flight connections will be aborted on runtime shutdown");
+                stop_build(&engine).await;
                 return;
             }
             res = listener.accept() => {
@@ -234,5 +257,31 @@ mod tests {
         engine.dispatch(Event::BuildCompleted { exemptions: Vec::new() });
         assert!(!engine.work_in_progress());
         stop.await.unwrap();
+    }
+}
+
+#[cfg(test)]
+mod stop_build_tests {
+    use super::*;
+    use ppf_cts_core::events::Event;
+    use ppf_cts_core::state::Build;
+
+    #[tokio::test]
+    async fn a_shutdown_cancels_the_build_in_flight() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = ServerEngine::new(Default::default());
+        engine
+            .land_upload("p", dir.path().to_str().unwrap(), Event::upload_landed("uid"), || Ok(()))
+            .unwrap();
+        engine.dispatch(Event::BuildRequested { preserve_output: false });
+        assert_eq!(engine.state().build, Build::Building);
+        let handle = engine.install_cancel_handle();
+        let build = engine.clone();
+        tokio::spawn(async move {
+            handle.token().cancelled().await;
+            build.dispatch(Event::BuildCancelledEvent);
+        });
+        stop_build(&engine).await;
+        assert_ne!(engine.state().build, Build::Building);
     }
 }

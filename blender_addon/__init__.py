@@ -216,61 +216,10 @@ def _release_force_field_cache_on_load(*_args):
     release_encode_cache()
 
 
-@persistent
-def _reconcile_pin_captured_anim_on_load(*_args):
-    """load_post hook: sync ``pin_item.has_captured_anim`` flags with
-    on-disk ``_pindeform.pc2`` files.
-
-    The bool is the source of truth at runtime (cheap to read in
-    panel polls and UIList rows), but it can desync across machines:
-    a .blend saved with the cache present may open on a host where
-    the cache file was never copied. This handler walks every pin in
-    the scene, flips ``has_captured_anim`` to match disk presence,
-    and drops the EMBEDDED_MOVE sentinel if the cache vanished and no
-    manual fcurves remain.
-    """
-    import bpy  # pyright: ignore
-    try:
-        from .core.pc2 import has_pin_anim_pc2
-        from .core.uuid_registry import resolve_pin
-        from .models.groups import (
-            decode_vertex_group_identifier,
-            iterate_active_object_groups,
-        )
-        from .ui.dynamics.pin_capture_ops import (
-            _pin_has_vertex_co_fcurves,
-        )
-        from .ui.dynamics.pin_ops import _remove_embedded_move_ops
-
-        for scene in bpy.data.scenes:
-            for group in iterate_active_object_groups(scene):
-                if group.object_type == "STATIC":
-                    continue
-                for pin_item in group.pin_vertex_groups:
-                    try:
-                        obj = resolve_pin(pin_item)
-                    except ValueError:
-                        continue
-                    if obj is None or obj.type != "MESH":
-                        continue
-                    _, vg_name = decode_vertex_group_identifier(pin_item.name)
-                    if not vg_name:
-                        continue
-                    on_disk = has_pin_anim_pc2(obj, vg_name)
-                    pin_item.has_captured_anim = bool(on_disk)
-                    if not on_disk and not _pin_has_vertex_co_fcurves(pin_item):
-                        # Cache vanished AND no manual fcurves to claim
-                        # the EMBEDDED_MOVE sentinel; drop it so the
-                        # encoder doesn't trip "more than one source"
-                        # checks on a stale marker.
-                        _remove_embedded_move_ops(pin_item)
-    except Exception:
-        pass
-
-
 def _register_deferred_timer(fn, first_interval: float) -> None:
     import bpy  # pyright: ignore
-    bpy.app.timers.register(fn, first_interval=first_interval)
+    # Persistent: a file loaded before it fires must not drop it.
+    bpy.app.timers.register(fn, first_interval=first_interval, persistent=True)
     _deferred_timers.append(fn)
 
 
@@ -393,8 +342,11 @@ def _register_body():
     # handler from an earlier module generation (pre-reload) gets
     # detected and isn't double-added.
     from .core.pc2 import (
+        carry_captures_on_save,
         ensure_curve_handler,
+        forget_save_target,
         migrate_pc2_on_save,
+        note_save_target,
         reset_render_counter,
         warn_missing_frames_on_render,
     )
@@ -404,6 +356,18 @@ def _register_body():
         for h in bpy.app.handlers.save_post
     ):
         bpy.app.handlers.save_post.append(migrate_pc2_on_save)
+
+    # A file written under another path (Save As, Save Copy) takes its
+    # captured deformations along.
+    for handler_list, handler in (
+        (bpy.app.handlers.save_pre, note_save_target),
+        (bpy.app.handlers.save_post, carry_captures_on_save),
+        (bpy.app.handlers.save_post_fail, forget_save_target),
+    ):
+        if not any(
+            getattr(h, "__name__", "") == handler.__name__ for h in handler_list
+        ):
+            handler_list.append(handler)
 
     if not any(
         getattr(h, "__name__", "") == "reset_render_counter"
@@ -452,11 +416,6 @@ def _register_body():
     ):
         bpy.app.handlers.load_post.append(_reconcile_manifest_on_load)
     if not any(
-        getattr(h, "__name__", "") == "_reconcile_pin_captured_anim_on_load"
-        for h in bpy.app.handlers.load_post
-    ):
-        bpy.app.handlers.load_post.append(_reconcile_pin_captured_anim_on_load)
-    if not any(
         getattr(h, "__name__", "") == "_request_cache_heal_on_load"
         for h in bpy.app.handlers.load_post
     ):
@@ -491,27 +450,33 @@ def _register_body():
     # playback corrupts the heap in Blender 5.x.
     ensure_curve_handler()
 
+    # A pending MCP curve builder does not survive a file load or an undo.
+    from .mcp import blender_handlers as mcp_blender_handlers
+    mcp_blender_handlers.register_handlers()
+
     # Note: MESH_CACHE self-heal is driven by the PPF_OT_FramePump modal
     # (registered further down), not from here — ID writes from addon
     # register context are unreliable on Blender 5.x when the reload
     # originates from the debug-server TCP handler.
 
-    # Restart servers that were running before a manual reload
+    # Restart servers that were running before a manual reload. Read now: a
+    # file load empties the namespace the state is kept in.
+    from .core.reload_server import get_restart_server_state
+    restart_state = get_restart_server_state()
+
     def _restart_servers_after_reload():
-        from .core.reload_server import get_restart_server_state, ReloadServer, get_reload_server_status
-        state = get_restart_server_state()
-        if state is None:
+        from .core.reload_server import ReloadServer, get_reload_server_status
+        if restart_state is None:
             return None  # fresh launch, not a reload
         global reload_server
-        if state.get("debug") and not get_reload_server_status():
+        if restart_state.get("debug") and not get_reload_server_status():
             reload_server = ReloadServer()
             reload_server.start()
-        if state.get("mcp"):
+        if restart_state.get("mcp"):
             try:
                 from .mcp.mcp_server import start_mcp_server, is_mcp_running
-                from .models.defaults import DEFAULT_MCP_PORT
                 if not is_mcp_running():
-                    start_mcp_server(DEFAULT_MCP_PORT)
+                    start_mcp_server(restart_state["mcp_port"])
             except Exception as e:
                 print(f"MCP restart after reload failed: {e}")
         # Kick the 3D-view panels to redraw so the Start/Stop button
@@ -620,6 +585,14 @@ def unregister():
         for h in list(bpy.app.handlers.save_post):
             if getattr(h, "__name__", "") == "migrate_pc2_on_save":
                 bpy.app.handlers.save_post.remove(h)
+        for handler_list, name in (
+            (bpy.app.handlers.save_pre, "note_save_target"),
+            (bpy.app.handlers.save_post, "carry_captures_on_save"),
+            (bpy.app.handlers.save_post_fail, "forget_save_target"),
+        ):
+            for h in list(handler_list):
+                if getattr(h, "__name__", "") == name:
+                    handler_list.remove(h)
         for h in list(bpy.app.handlers.save_pre):
             if getattr(h, "__name__", "") == "_persist_session_id":
                 bpy.app.handlers.save_pre.remove(h)
@@ -638,7 +611,6 @@ def unregister():
         for h in list(bpy.app.handlers.load_post):
             if getattr(h, "__name__", "") in (
                 "_reconcile_manifest_on_load",
-                "_reconcile_pin_captured_anim_on_load",
                 "_request_cache_heal_on_load",
                 "_release_force_field_cache_on_load",
                 "end_render_anim_on_load",
@@ -672,6 +644,9 @@ def unregister():
         _client_mod._heal_logged.clear()
     except Exception:
         pass
+
+    from .mcp import blender_handlers as mcp_blender_handlers
+    mcp_blender_handlers.unregister_handlers()
 
     # Cleanup MCP server before unregistering other components
     try:

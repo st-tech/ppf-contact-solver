@@ -76,12 +76,29 @@ impl EffectExecutor for DefaultExecutor {
                 if root.is_empty() {
                     return;
                 }
-                match ppf_cts_disk::remove_dir_all(std::path::Path::new(&root)) {
+                let removed = ppf_cts_disk::remove_dir_all(std::path::Path::new(&root));
+                engine.delete_done(&root);
+                match removed {
                     Ok(()) => log::info!(target: "ppf::executor", "Deleted project data at {root}"),
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                         log::debug!(target: "ppf::executor", "Project dir already absent: {root}");
                     }
-                    Err(e) => log::error!(target: "ppf::executor", "Failed to delete {root}: {e}"),
+                    Err(e) => {
+                        // What remains is read back by the next selection, so
+                        // the answer says so. The delete emptied the state's
+                        // root, which is the state this is about.
+                        dispatch_re_entrant_on_root(
+                            engine,
+                            Event::ErrorOccurred {
+                                error: format!(
+                                    "The project data at {root} could not be deleted: {e}; \
+                                     what is left is still there. Delete again."
+                                ),
+                            },
+                            "",
+                        )
+                        .await;
+                    }
                 }
             }
             Effect::DoCancelBuild => {
@@ -96,13 +113,21 @@ impl EffectExecutor for DefaultExecutor {
                 // remains the primary classifier for the live monitor. The
                 // root comes with the effect: a delete has already emptied
                 // the state's.
-                if !root.is_empty() {
-                    let p = ppf_cts_formats::files::session_output_dir(std::path::Path::new(&root))
-                        .join(ppf_cts_formats::files::TERMINATE_REQUEST);
+                // A project with no session was never launched: there is no
+                // stop to record, and nothing is created for it.
+                let project = std::path::Path::new(&root);
+                let session = ppf_cts_formats::files::session_dir(project);
+                if !root.is_empty() && ppf_cts_disk::PathExt::disk_exists(session.as_path()) {
+                    let out = ppf_cts_formats::files::session_output_dir(project);
+                    let p = out.join(ppf_cts_formats::files::TERMINATE_REQUEST);
+                    // The solver makes the output directory as it takes the
+                    // session, which a run still loading has not done.
                     // A request that cannot be written leaves a terminate nobody
                     // can tell from a crash after a reconnect: the state says
                     // so, and the kill is carried out all the same.
-                    if let Err(e) = ppf_cts_disk::write(&p, b"") {
+                    if let Err(e) = ppf_cts_disk::create_dir_all(&out)
+                        .and_then(|()| ppf_cts_disk::write(&p, b""))
+                    {
                         dispatch_re_entrant_on_root(
                             engine,
                             Event::ErrorOccurred {
@@ -238,6 +263,45 @@ pub(crate) async fn dispatch_re_entrant(engine: &ServerEngine, event: Event) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A Terminate while the solver still loads, before it has made its
+    /// output directory, records the stop; one of a project never launched
+    /// creates nothing. Neither is an error.
+    #[tokio::test]
+    async fn a_terminate_before_the_output_directory_is_no_error() {
+        use ppf_cts_formats::files::{session_dir, session_output_dir, TERMINATE_REQUEST};
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_str().unwrap().to_string();
+        let engine = ServerEngine::new(Default::default());
+        engine.land_upload("p", &root, Event::upload_landed("uid"), || Ok(())).unwrap();
+        let kill = Effect::DoKillSolver { root: root.clone() };
+        DefaultExecutor::new().execute(kill.clone(), &engine).await;
+        assert!(!ppf_cts_disk::exists(session_dir(dir.path())));
+        ppf_cts_disk::create_dir_all(session_dir(dir.path())).unwrap();
+        DefaultExecutor::new().execute(kill, &engine).await;
+        assert!(ppf_cts_disk::exists(session_output_dir(dir.path()).join(TERMINATE_REQUEST)));
+        assert_eq!(engine.state().error, "");
+    }
+
+    /// A delete that leaves files behind says so.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_delete_that_fails_is_told() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("p");
+        let held = project.join("held");
+        ppf_cts_disk::create_dir_all(&held).unwrap();
+        ppf_cts_disk::write(&held.join("f"), b"x").unwrap();
+        let mode = |m| ppf_cts_disk::set_permissions(&held, std::fs::Permissions::from_mode(m)).unwrap();
+        mode(0o500);
+        let engine = ServerEngine::new(Default::default());
+        DefaultExecutor::new()
+            .execute(Effect::DoDeleteProjectData { root: project.to_str().unwrap().into() }, &engine)
+            .await;
+        mode(0o700);
+        assert!(engine.state().error.contains("could not be deleted"), "{}", engine.state().error);
+    }
 
     /// A terminate request that cannot be written is told in the state's
     /// error: a server that reconnects would report this stop as a crash.
@@ -905,7 +969,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let bin_dir = tempfile::tempdir().unwrap();
         let bin = bin_dir.path().join("ppf-contact-test");
-        ppf_cts_disk::write(&bin, "#!/bin/sh\nwhile :; do sleep 0.1; done\n").unwrap();
+        ppf_cts_disk::write(&bin, "#!/bin/sh\ni=0; while [ $i -lt 1200 ]; do sleep 0.1; i=$((i+1)); done\n").unwrap();
         ppf_cts_disk::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
         let session = dir.join("session");
         ppf_cts_disk::create_dir_all(&session).unwrap();

@@ -763,8 +763,11 @@ last.
 
 A shell's stretch follows the rest shape; its bending rest angle does not
 (``obj.set_bend_rest_vert_anim`` animates that). Mass is the mass the object
-is built with. The scene build refuses a keyframe that collapses an element
-or turns a tetrahedron inside out, and refuses the animated rest shape
+is built with. The scene build refuses a keyframe that collapses a triangle,
+or that collapses or inverts tetrahedra holding more than 5% of a solid's
+volume. Fewer than that are held at a minimum thickness by the solver, and the
+build prints how many. It also refuses the animated
+rest shape
 beside a strain limit or plasticity on the same object, beside plasticity or
 a keyframed shrink on any object, and beside a pin tracking its rest shape.
 

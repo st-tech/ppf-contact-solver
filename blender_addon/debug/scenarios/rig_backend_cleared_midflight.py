@@ -288,6 +288,9 @@ def run(ctx: r.ScenarioContext) -> dict:
             # an earlier connection; this job's connection is current.
             self._engine.dispatch(event)
 
+        def _report_failed_kill(self) -> bool:
+            return False
+
     # The body is compiled on its own with the names it closes over supplied,
     # so the gate reads the shipping source rather than a transcription of it.
     namespace = {

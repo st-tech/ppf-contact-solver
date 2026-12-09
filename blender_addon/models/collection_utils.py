@@ -42,3 +42,16 @@ def generate_unique_name(prefix, existing_names):
     while f"{prefix} {i}" in existing_names:
         i += 1
     return f"{prefix} {i}"
+
+
+def collider_keyframe_states(item) -> list:
+    """``(position, radius)`` an invisible collider holds at each keyframe, as
+    the encoder reads them: the first one is the collider's own state and a
+    held one repeats the one before it, so neither's stored fields count."""
+    states = []
+    position, radius = tuple(item.position), item.radius
+    for i, kf in enumerate(item.keyframes):
+        if i and not kf.use_hold:
+            position, radius = tuple(kf.position), kf.radius
+        states.append((position, radius))
+    return states

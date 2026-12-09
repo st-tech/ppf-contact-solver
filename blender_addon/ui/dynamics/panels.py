@@ -10,22 +10,17 @@ from bpy.types import Panel  # pyright: ignore
 from bpy.app.translations import pgettext_iface as iface_
 
 from ...core.utils import get_category_name
-from ...core.hair_curves import pin_is_weighted as _hair_pin_weighted
 from ...models.groups import (
     CONTACT_GAP_LIMIT_TYPES,
     GROUP_TYPE_ICONS,
-    decode_vertex_group_identifier,
     get_addon_data,
-    group_missing_uv_object,
     has_addon_data,
-    multigrid_refusal,
     pair_supports_cross_stitch,
-    withdrawn_shell_model_refusal,
 )
 from ..state import iterate_active_object_groups
+from . import status_notes
 from .utils import get_assigned_by_selection_uuid
 from ...models.material_locks import is_locked, lock_name
-from ...models.material_maps import pin_tracks_rest_shape, wants_anisotropic_bending
 
 
 def _profile_path_exists(path: str) -> bool:
@@ -177,18 +172,9 @@ def _draw_lock_translation(param_box, group, actual_index):
         axis_col = lock_box.column()
         axis_col.enabled = not assigned.lock_translation_all
         axis_col.prop(assigned, "lock_translation_axis")
-        if assigned.lock_translation_all:
-            # A zero axis is the CORRECT state to send for an all-axes
-            # lock, so the zero warning below must not fire here.
-            lock_box.label(
-                text="Axis is ignored while all translations are locked",
-                icon="INFO",
-            )
-        elif tuple(assigned.lock_translation_axis) == (0.0, 0.0, 0.0):
-            lock_box.label(
-                text="Axis is zero; scene build will fail until it is non-zero",
-                icon="ERROR",
-            )
+    note = status_notes.translation_lock_note(assigned)
+    if note is not None:
+        status_notes.draw_note(lock_box, note)
     lock_box.prop(assigned, "lock_rotation_enable")
     if assigned.lock_rotation_enable:
         lock_box.prop(assigned, "lock_rotation_all")
@@ -196,19 +182,9 @@ def _draw_lock_translation(param_box, group, actual_index):
         rotation_col.enabled = not assigned.lock_rotation_all
         rotation_col.prop(assigned, "lock_rotation_prohibit_axis")
         rotation_col.prop(assigned, "lock_rotation_axis")
-        if assigned.lock_rotation_all:
-            # An all-axes rotation lock names no axis, so neither the
-            # axis nor its whitelist / blacklist mode reaches the solver
-            # and the zero warning below must not fire here either.
-            lock_box.label(
-                text="Axis and its mode are ignored while all rotations are locked",
-                icon="INFO",
-            )
-        elif tuple(assigned.lock_rotation_axis) == (0.0, 0.0, 0.0):
-            lock_box.label(
-                text="Axis is zero; scene build will fail until it is non-zero",
-                icon="ERROR",
-            )
+    note = status_notes.rotation_lock_note(assigned)
+    if note is not None:
+        status_notes.draw_note(lock_box, note)
 
 
 def _draw_intersection_allowance(box, group, spec, actual_index):
@@ -226,10 +202,7 @@ def _draw_intersection_allowance(box, group, spec, actual_index):
     already draws the enable / disable of a feature's own sub-settings that
     way (strain limiting, inflation, plasticity, soft constraints).
     """
-    from ...models.intersection_allowances import (
-        allowance_fixed_on,
-        allowed_object_uuids,
-    )
+    from ...models.intersection_allowances import allowance_fixed_on
 
     if allowance_fixed_on(group, spec):
         # Drawn ticked and grayed out rather than hidden, so the panel says
@@ -278,25 +251,13 @@ def _draw_intersection_allowance(box, group, spec, actual_index):
     clear_op.group_index = actual_index
     clear_op.allowance = spec.key
 
-    if applies_to_all:
-        return
-
     # What the group will actually ship, rather than what the list holds. An
     # entry naming an object the group no longer holds, or one excluded from
     # the simulation, reaches nothing, and the count is the only place that
     # difference is visible before a build.
-    reached = len(allowed_object_uuids(group, spec))
-    if reached == 0:
-        list_col.label(
-            text="No objects listed; this allowance covers none",
-            icon="ERROR",
-        )
-    elif reached != len(collection):
-        list_col.label(
-            text=iface_("{count} of {total} entries reach the solver").format(
-                count=reached, total=len(collection)),
-            icon="INFO",
-        )
+    note = status_notes.allowance_note(group, spec)
+    if note is not None:
+        status_notes.draw_note(list_col, note)
 
 
 def _draw_intersection_allowances(param_box, group, actual_index):
@@ -365,14 +326,9 @@ def _draw_intersection_allowances(param_box, group, actual_index):
                 text="Pairs this close at the start pass through",
                 icon="INFO",
             )
-    if ((group.allow_self_intersection
-            or group.allow_inter_group_intersection)
-            and not group.allow_inter_object_intersection
-            and len(group.assigned_objects) > 1):
-        box.label(
-            text="Two objects in one group are an inter-object pair",
-            icon="INFO",
-        )
+    note = status_notes.inter_object_note(group)
+    if note is not None:
+        status_notes.draw_note(box, note)
 
 
 def _draw_force_field_targets(layout, context, params, source, source_name):
@@ -474,11 +430,9 @@ def _draw_linear_system_solver(layout, context, params):
     ls_box.prop(params, "precond")
     if params.precond == "SCHWARZ":
         ls_box.prop(params, "schwarz_levels")
-    if multigrid_refusal(context.scene, params) is not None:
-        ls_box.label(
-            text="Multigrid does not solve PDRD groups; Transfer will refuse",
-            icon="ERROR",
-        )
+    note = status_notes.multigrid_note(context.scene, params)
+    if note is not None:
+        status_notes.draw_note(ls_box, note)
 
 
 def _draw_force_fields(layout, context, params):
@@ -600,21 +554,6 @@ def _material_prop(layout, group, prop_name, text=None):
         icon="LOCKED" if locked else "UNLOCKED",
     )
     row.prop_decorator(group, prop_name)
-
-
-def _exact_pin_above(group, pin_idx, pin_item) -> bool:
-    """Whether a pin of the same object that holds exactly is listed above
-    `pin_item`.
-
-    The later pin wins a point two pins share, so such a pin loses its shared
-    points to a pulling pin below it. That is so whether it is plain or
-    carries a motion: a Roots pin captured to follow a moving head is the
-    usual one. Reads no point data, so a draw may ask.
-    """
-    return any(
-        earlier.object_uuid == pin_item.object_uuid and not earlier.use_pull
-        for earlier in list(group.pin_vertex_groups)[:pin_idx]
-    )
 
 
 def _draw_material_maps(param_box, group, actual_index):
@@ -764,14 +703,19 @@ def _draw_static_ops(pin_box, group, actual_index):
         return
     assigned = group.assigned_objects[idx]
 
+    from ...core.pc2 import has_static_deform_animation
     from ...core.uuid_registry import get_object_by_uuid
     from ...core.utils import has_transform_fcurves
     obj = get_object_by_uuid(assigned.uuid) if assigned.uuid else None
-    has_fcurves = obj is not None and has_transform_fcurves(obj)
 
     if obj is None:
         pin_box.label(text="Object unresolved", icon="ERROR")
-    elif has_fcurves:
+    elif has_static_deform_animation(obj):
+        pin_box.label(
+            text="Object has a deformation cache — these ops will be ignored",
+            icon="ERROR",
+        )
+    elif has_transform_fcurves(obj):
         pin_box.label(
             text="Object has Blender keyframes — these ops will be ignored",
             icon="ERROR",
@@ -1181,19 +1125,15 @@ def _draw_bend_reference(layout, group, actual_index):
     elif assigned.bend_ref_source == "SHAPE_KEY_MIX":
         _draw_bend_reference_shape_key_mix(ref_box, group, assigned)
     else:
-        ref_obj = (
-            get_object_by_uuid(assigned.bend_ref_uuid) if assigned.bend_ref_uuid else None
-        )
-        if ref_obj is not None:
-            label, icon = ref_obj.name, "MESH_DATA"
-        elif assigned.bend_ref_uuid:
-            label = iface_("Missing: {name}").format(name=assigned.bend_ref_name or assigned.bend_ref_uuid[:8])
-            icon = "ERROR"
-        else:
-            label, icon = iface_("No reference set: Transfer refuses this object"), "ERROR"
-
         pick_row = ref_box.row(align=True)
-        pick_row.label(text=label, icon=icon)
+        note = status_notes.bend_object_note(assigned)
+        if note is not None:
+            status_notes.draw_note(pick_row, note)
+        else:
+            pick_row.label(
+                text=get_object_by_uuid(assigned.bend_ref_uuid).name,
+                icon="MESH_DATA",
+            )
         op = pick_row.operator("object.pick_bend_reference", text="", icon="EYEDROPPER")
         op.group_index = actual_index
         op.object_uuid = assigned.uuid
@@ -1210,9 +1150,6 @@ def _draw_rest_shape(layout, group):
     Read from declarations only (``shape_key_mix_animated``), never by
     stepping the timeline, since this runs in ``draw``.
     """
-    from ...core.utils import shape_key_mix_animated, validate_bend_shape_key_mix
-    from ...core.uuid_registry import get_object_by_uuid
-
     layout.label(text="Rest Shape (per object):")
     layout.prop(group, "rest_shape_object_selection", text="")
     assigned = get_assigned_by_selection_uuid(group, "rest_shape_object_selection")
@@ -1220,26 +1157,9 @@ def _draw_rest_shape(layout, group):
         layout.label(text="No objects in this group", icon="INFO")
         return
     layout.prop(assigned, "rest_shape_source", text="Source")
-    if assigned.rest_shape_source != "SHAPE_KEY_MIX":
-        return
-    obj = get_object_by_uuid(assigned.uuid) if assigned.uuid else None
-    ok, msg = validate_bend_shape_key_mix(obj)
-    if not ok:
-        layout.label(text=msg, icon="ERROR")
-        return
-    if group.object_type == "SHELL" and group.enable_strain_limit:
-        layout.label(text="Strain Limit is on: Transfer refuses this", icon="ERROR")
-        return
-    if group.enable_plasticity:
-        layout.label(text="Plasticity is on: Transfer refuses this", icon="ERROR")
-        return
-    if shape_key_mix_animated(obj):
-        layout.label(text="Mix is animated: the rest shape follows it", icon="ACTION")
-    else:
-        layout.label(
-            text="Mix is not animated: the rest shape is the current mix",
-            icon="SHAPEKEY_DATA",
-        )
+    note = status_notes.rest_shape_note(group, assigned)
+    if note is not None:
+        status_notes.draw_note(layout, note)
 
 
 def _draw_bend_reference_shape_key_mix(layout, group, assigned):
@@ -1253,25 +1173,9 @@ def _draw_bend_reference_shape_key_mix(layout, group, assigned):
     Read from declarations only (``shape_key_mix_animated``), never by
     stepping the timeline, since this runs in ``draw``.
     """
-    from ...core.utils import shape_key_mix_animated, validate_bend_shape_key_mix
-    from ...core.uuid_registry import get_object_by_uuid
-
-    obj = get_object_by_uuid(assigned.uuid) if assigned.uuid else None
-    ok, msg = validate_bend_shape_key_mix(obj)
-    if not ok:
-        layout.label(text=msg, icon="INFO")
-        return False
-    if not shape_key_mix_animated(obj):
-        layout.label(
-            text="Mix is not animated: the rest angle is the current mix",
-            icon="SHAPEKEY_DATA",
-        )
-        return True
-    if group.object_type != "SHELL":
-        layout.label(text="An animated mix needs a Shell group", icon="ERROR")
-        return False
-    layout.label(text="Mix is animated: the rest angle follows it", icon="ACTION")
-    return True
+    readable, note = status_notes.bend_mix_note(group, assigned)
+    status_notes.draw_note(layout, note)
+    return readable
 
 
 def _draw_bend_reference_shape_key(layout, assigned):
@@ -1298,21 +1202,9 @@ def _draw_bend_reference_shape_key(layout, assigned):
     else:
         row.prop(assigned, "bend_ref_shape_key", text="", icon="SHAPEKEY_DATA")
 
-    name = assigned.bend_ref_shape_key
-    if obj is None or obj.type != "MESH":
-        layout.label(text="Shape-key rest angles need a mesh object", icon="INFO")
-        return False
-    if keys is None:
-        layout.label(text="This object has no shape keys", icon="INFO")
-        return False
-    if not name:
-        layout.label(text="No shape key set: Transfer refuses this object", icon="ERROR")
-        return False
-    if keys.key_blocks.get(name) is None:
-        layout.label(
-            text=iface_("Missing shape key: {name}").format(name=name),
-            icon="ERROR",
-        )
+    note = status_notes.bend_shape_key_note(assigned)
+    if note is not None:
+        status_notes.draw_note(layout, note)
         return False
     return True
 
@@ -1432,10 +1324,9 @@ class MAIN_PT_SceneConfiguration(Panel):
             col = gravity_box.column()
             col.enabled = False
             col.prop(params, "scene_gravity_display")
-            if not context.scene.use_gravity:
-                gravity_box.label(
-                    text="Gravity is turned off in the Scene Settings",
-                    icon="INFO")
+            note = status_notes.scene_gravity_off_note(context.scene, params)
+            if note is not None:
+                status_notes.draw_note(gravity_box, note)
         else:
             gravity_box.prop(params, "gravity_3d")
         layout.prop(params, "preview_gravity_direction")
@@ -1970,9 +1861,6 @@ class DYNAMICS_PT_Groups(Panel):
                         # The predicate names the object types a capture
                         # reads: a mesh, or Hair Curves.
                         _pin_can_capture = _pin_supports_cap(_pin_obj)
-                        _pin_is_hair = (
-                            _pin_obj is not None and _pin_obj.type == "CURVES"
-                        )
                         _pin_has_cache = _pin_has_cap(pin_item)
                         row = col.row(align=True)
                         sub = row.column()
@@ -1997,26 +1885,11 @@ class DYNAMICS_PT_Groups(Panel):
                                 text=iface_("Pin cache: {count} frame(s)").format(count=n),
                                 icon="FILE_CACHE",
                             )
-                        elif _pin_can_capture and _pin_is_hair:
-                            col.label(
-                                text="This hair moves; capture so its pin follows",
-                                icon="INFO",
-                            )
-                        elif _pin_can_capture:
-                            col.label(
-                                text="Deforming modifier detected; capture to encode",
-                                icon="INFO",
-                            )
-                        elif _pin_is_hair:
-                            col.label(
-                                text="Nothing moves this pin's hair object",
-                                icon="INFO",
-                            )
                         else:
-                            col.label(
-                                text="No deforming modifier on this pin's object",
-                                icon="INFO",
-                            )
+                            note = status_notes.pin_capture_note(
+                                group, pin_item, _pin_obj)
+                            if note is not None:
+                                status_notes.draw_note(col, note)
 
                         # Opt-in: track the captured deformation as a
                         # time-varying rest pose. Drawn for SOLID; editable only
@@ -2057,31 +1930,13 @@ class DYNAMICS_PT_Groups(Panel):
                             )
                             refresh_op.group_index = actual_index
                             refresh_op.pin_index = pin_idx
-                            if not _full_checked:
-                                col.label(
-                                    text="Click Refresh to check pin "
-                                    "coverage",
-                                    icon="INFO",
-                                )
-                            elif not _is_full_pin:
-                                col.label(
-                                    text="Pin every vertex to enable "
-                                    "rest-pose tracking",
-                                    icon="INFO",
-                                )
+                            note = status_notes.pin_coverage_note(group, pin_item)
+                            if note is not None:
+                                status_notes.draw_note(col, note)
 
-                        # A tracked rest shape and plasticity both rewrite the
-                        # rest shape, so the transfer refuses the pair; say so
-                        # here, from the predicate the encoder asks.
-                        if (
-                            pin_tracks_rest_shape(group, pin_item)
-                            and getattr(group, "enable_plasticity", False)
-                        ):
-                            col.label(
-                                text="Plasticity and rest-pose tracking cannot "
-                                "both be on; Transfer will refuse",
-                                icon="ERROR",
-                            )
+                        note = status_notes.pin_plasticity_note(group, pin_item)
+                        if note is not None:
+                            status_notes.draw_note(col, note)
 
                         row = col.row(align=True)
                         row.prop(pin_item, "use_pin_duration")
@@ -2093,31 +1948,13 @@ class DYNAMICS_PT_Groups(Panel):
                         sub = row.row()
                         sub.enabled = pin_item.use_pull
                         sub.prop(pin_item, "pull_strength")
-                        # A hair pin stored as a float attribute carries a
-                        # weight per point, which scales the pull. Nothing
-                        # else on the row shows that the pin is weighted, and
-                        # the weights do nothing until the pin pulls.
-                        if _pin_is_hair and _hair_pin_weighted(
-                            _pin_obj, decode_vertex_group_identifier(pin_item.name)[1]
+                        for note in (
+                            status_notes.pin_weight_note(pin_item, _pin_obj),
+                            status_notes.pin_order_note(
+                                group, pin_idx, pin_item, _pin_obj),
                         ):
-                            col.label(
-                                text="Each point is pulled with Strength x its weight"
-                                if pin_item.use_pull
-                                else "Weighted pin: turn on Pull for the weights to count",
-                                icon="INFO",
-                            )
-                        # The later pin wins a point two pins share, and hair
-                        # gets its Roots pin first. A pull pin added after it
-                        # that reaches the roots would hold them softly, so
-                        # say which way the order cuts while it stands so.
-                        if (
-                            _pin_is_hair and pin_item.use_pull
-                            and _exact_pin_above(group, pin_idx, pin_item)
-                        ):
-                            col.label(
-                                text="Pins above lose shared points to this one: move Roots below",
-                                icon="INFO",
-                            )
+                            if note is not None:
+                                status_notes.draw_note(col, note)
 
                         # Fix weight threshold (SOLID hard pins only). Tet
                         # verts whose diffused pin weight reaches this become
@@ -2348,16 +2185,9 @@ class DYNAMICS_PT_Groups(Panel):
                         _draw_stitch_stiffness(param_box, group)
                     elif group.object_type == "SHELL":
                         param_box.prop(group, "shell_model")
-                        # A .blend or profile can still load a model the
-                        # picker withdrew, which draws as a blank row; say
-                        # what the transfer will do, from the predicate the
-                        # encoder asks.
-                        if withdrawn_shell_model_refusal(group) is not None:
-                            param_box.label(
-                                text="Stable NeoHookean is not offered for "
-                                "shells; Transfer will refuse",
-                                icon="ERROR",
-                            )
+                        note = status_notes.shell_model_note(group)
+                        if note is not None:
+                            status_notes.draw_note(param_box, note)
                         _material_prop(param_box, group, "shell_density")
                         ym_box = param_box.box()
                         _material_prop(
@@ -2376,24 +2206,18 @@ class DYNAMICS_PT_Groups(Panel):
                         aniso_col = param_box.column(align=True)
                         _material_prop(aniso_col, group, "bend_warp")
                         _material_prop(aniso_col, group, "bend_weft")
-                        if wants_anisotropic_bending(group):
-                            missing_uv = group_missing_uv_object(group)
-                            if missing_uv is not None:
-                                param_box.label(
-                                    text=f"{missing_uv.name} has no UV map",
-                                    icon="ERROR",
-                                )
+                        note = status_notes.missing_uv_note(group)
+                        if note is not None:
+                            status_notes.draw_note(param_box, note)
                         row = param_box.row(align=True)
                         _material_prop(row, group, "shrink_x")
                         _material_prop(row, group, "shrink_y")
                         sl_box = param_box.box()
                         sl_box.prop(group, "enable_strain_limit")
                         if group.enable_strain_limit:
-                            if group.shrink_x != 1.0 or group.shrink_y != 1.0:
-                                sl_box.label(
-                                    text="Shrink/extend disables strain limiting",
-                                    icon="ERROR",
-                                )
+                            note = status_notes.shrink_strain_note(group)
+                            if note is not None:
+                                status_notes.draw_note(sl_box, note)
                             _material_prop(sl_box, group, "strain_limit_percent")
                         inf_box = param_box.box()
                         inf_box.prop(group, "enable_inflate")
@@ -2493,10 +2317,7 @@ class DYNAMICS_PT_Groups(Panel):
                         # non-overlapping seed spacing is derived from it, so it
                         # is shown read-only here: editing it after seeding could
                         # push grains inside each other's contact skin.
-                        from ...models.groups import (
-                            sand_radius_conflict,
-                            sand_radius_source_object,
-                        )
+                        from ...models.groups import sand_radius_source_object
 
                         # Draw the locked grain radius as a read-only (disabled)
                         # field, mirroring the editable Particle Mass field
@@ -2518,15 +2339,9 @@ class DYNAMICS_PT_Groups(Panel):
                         param_box.label(
                             text="Grain radius is locked at convert", icon="INFO"
                         )
-                        # The group is solved at one radius, so the transfer
-                        # refuses grains converted at several; say so here,
-                        # from the predicate the encoder asks.
-                        if sand_radius_conflict(group) is not None:
-                            param_box.label(
-                                text="Grains were converted at different "
-                                "radii; Transfer will refuse",
-                                icon="ERROR",
-                            )
+                        note = status_notes.sand_radius_note(group)
+                        if note is not None:
+                            status_notes.draw_note(param_box, note)
                         _material_prop(param_box, group, "sand_particle_mass")
                         _material_prop(param_box, group, "sand_friction")
                         # The grain radius doubles as the contact offset (the

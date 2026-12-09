@@ -29,6 +29,10 @@
 #   H. ``removal_and_clear_solver`` -- removing an object twice refuses the
 #      second time, remove_all reports the count, and clear_solver leaves no
 #      active group.
+#   I. ``keyframes_leave_with_their_group`` -- deleting a group takes its
+#      material keyframes, so the next group made in its slot is not animated;
+#      another group's keyframes stay; delete_all_groups takes theirs, and
+#      clear_solver takes the scene settings' keyframes too.
 
 from __future__ import annotations
 
@@ -202,6 +206,45 @@ try:
               and rm_all.get("status") == "success" and rm_all.get("objects_removed") == 1
               and final.get("group_count") == 0 and final.get("groups") == [],
               {"removed": rm, "again": rm_again, "removed_all": rm_all, "final": final})
+
+    # ----- I --------------------------------------------------------
+    scene = bpy.context.scene
+    core_utils = __import__(pkg + ".core.utils", fromlist=["get_id_fcurves"])
+
+    def curve_paths():
+        return sorted(f.data_path for f in core_utils.get_id_fcurves(scene))
+
+    def keyed_group():
+        uuid = call("create_group", {"type": "SHELL"})["group_uuid"]
+        call("set_group_material_keyframe",
+             {"group_uuid": uuid, "property_name": "friction",
+              "frame": 5, "value": 0.2})
+        return uuid
+
+    def keys(uuid):
+        return call("list_group_material_keyframes",
+                    {"group_uuid": uuid}).get("keyframes")
+
+    first, second = keyed_group(), keyed_group()
+    both = len(curve_paths())
+    call("delete_group", {"group_uuid": first})
+    reused = call("create_group", {"type": "SHELL"})["group_uuid"]
+    after_delete = (keys(reused), keys(second), len(curve_paths()))
+    call("delete_all_groups")
+    after_all = curve_paths()
+    keyed_group()
+    call("set_scene_keyframe",
+         {"setting": "wind_strength", "frame": 3, "value": 2.0})
+    before_clear = len(curve_paths())
+    call("clear_solver")
+    after_clear = curve_paths()
+    mcp_check(result, "I_keyframes_leave_with_their_group",
+              both == 2 and after_delete[0] == {} and after_delete[1]
+              and after_delete[2] == 1 and after_all == []
+              and before_clear == 2 and after_clear == [],
+              {"both": both, "after_delete": after_delete,
+               "after_all": after_all, "before_clear": before_clear,
+               "after_clear": after_clear})
 
     mcp_mod.stop_mcp_server()
 

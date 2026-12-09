@@ -2,6 +2,7 @@
 # Code: Claude Code and Codex
 # Review: Ryoichi Ando (ryoichi.ando@zozo.com)
 # License: GPL-3.0-or-later
+import contextlib
 import json
 import os
 
@@ -224,6 +225,11 @@ def windows_long_paths_enabled() -> bool:
     return _windows_long_paths_enabled
 
 
+_WINDOWS_DEVICE_NAMES = frozenset(
+    ["CON", "PRN", "AUX", "NUL"]
+    + [f"{port}{n}" for port in ("COM", "LPT") for n in range(1, 10)])
+
+
 def find_invalid_name_char(name: str) -> str | None:
     """Return the first character in *name* that is not filename-safe, else ``None``.
 
@@ -239,12 +245,28 @@ def find_invalid_name_char(name: str) -> str | None:
     their own: as the project's folder they are the data root itself or its
     parent, so a Delete would remove every project, or what lies outside. The
     server refuses them too; here the whole name is returned as the offender.
+
+    Also refused, because the name would reach the server as another one:
+    surrounding space (a status query splits it off, an upload does not), a
+    leading ``--`` (read as an option), a trailing ``.`` (Windows drops it, so
+    ``a.`` is the folder ``a``, and ``...`` the data root) and a Windows
+    device name.
     """
     if name.strip() in (".", ".."):
         return name.strip()
-    for ch in name.strip():
-        if not (ch.isalnum() or ch in "._-"):
+    if name.strip() and name != name.strip():
+        return " "
+    for ch in name:
+        if ch.strip() and not (ch.isalnum() or ch in "._-"):
             return ch
+        if not ch.strip() and name.strip():
+            return ch
+    if name.startswith("--"):
+        return "--"
+    if name.endswith("."):
+        return "."
+    if name.split(".")[0].upper() in _WINDOWS_DEVICE_NAMES:
+        return name
     return None
 
 
@@ -691,8 +713,32 @@ def get_timer_wait_time():
     return 0.25
 
 
+def attach_modal(operator, context, interval: float):
+    """Give *operator* its event timer and its modal handler; return the timer.
+
+    A file loaded from a script or a timer leaves the context with no window
+    until Blender's event loop runs again, and ``modal_handler_add`` raises
+    there. Every caller has already started what the handler is to run (a
+    capture, a bake, a request), which would then be left started with nothing
+    to run it or to end it, so such a call is given the first window.
+    """
+    wm = context.window_manager
+    # Overridden only when missing: an override resets the area and region the
+    # handler records.
+    window = (contextlib.nullcontext() if context.window is not None
+              else context.temp_override(window=wm.windows[0]))
+    with window:
+        timer = wm.event_timer_add(interval, window=context.window)
+        wm.modal_handler_add(operator)
+    return timer
+
+
 def redraw_all_areas(context):
     """Tag all screen areas for redraw."""
+    # None for the rest of a script that has just loaded a file.
+    if context.screen is None:
+        redraw_all_windows()
+        return
     for area in context.screen.areas:
         area.tag_redraw()
 
@@ -1446,6 +1492,25 @@ def _has_nonfcurve_motion_source(obj) -> bool:
     return False
 
 
+def has_animated_mesh_data(obj) -> bool:
+    """Cheap (no depsgraph, no writes) check for animation that can move
+    *obj*'s vertices without a deformer or a keyed shape key to show for it:
+    drivers or curves on the mesh, drivers or NLA strips on its shape keys,
+    and curves or drivers on its modifiers' settings. Whether the mesh does
+    move is only known by evaluating the timeline, which the capture does."""
+    if obj is None or obj.type != "MESH" or obj.data is None:
+        return False
+    for block in (obj.data, obj.data.shape_keys):
+        ad = getattr(block, "animation_data", None)
+        if ad is not None and (len(ad.drivers) or len(ad.nla_tracks)):
+            return True
+    if get_id_fcurves(obj.data):
+        return True
+    ad = obj.animation_data
+    curves = get_id_fcurves(obj) + (list(ad.drivers) if ad is not None else [])
+    return any(c.data_path.startswith("modifiers[") for c in curves)
+
+
 def _mesh_shape_could_animate(obj) -> bool:
     """Cheap (no depsgraph, no writes) over-approximation of whether *obj*'s
     evaluated mesh SHAPE can change across the timeline.
@@ -1707,6 +1772,29 @@ def get_id_fcurves(id_block) -> list:
                 out.extend(bag.fcurves)
     out.extend(getattr(action, "fcurves", []) or [])
     return out
+
+
+def remove_id_curves(id_block, path_prefix: str) -> None:
+    """Remove the F-curves and drivers of *id_block* whose data path starts
+    with *path_prefix*, from the slot it is assigned."""
+    ad = getattr(id_block, "animation_data", None)
+    if ad is None:
+        return
+    for driver in [d for d in ad.drivers if d.data_path.startswith(path_prefix)]:
+        ad.drivers.remove(driver)
+    action = ad.action
+    slot = ad.action_slot
+    if action is None or slot is None:
+        return
+    for layer in action.layers:
+        for strip in layer.strips:
+            bag = strip.channelbag(slot)
+            if bag is None:
+                continue
+            for fcurve in [
+                f for f in bag.fcurves if f.data_path.startswith(path_prefix)
+            ]:
+                bag.fcurves.remove(fcurve)
 
 
 def _may_move(obj) -> bool:

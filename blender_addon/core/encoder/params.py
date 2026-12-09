@@ -842,7 +842,8 @@ def _encode_group_params(context, groups, state, fps, start_frame):
             # strip loop keeps both keys for SOLID groups only.
             #
             # Credit: Shape-shifting soft bodies were requested by
-            # PhysicalTesting (GitHub discussion #168).
+            # PhysicalTesting (GitHub discussion #168), who then reported
+            # collapsing tetrahedra under them (GitHub issue #172).
             "skin-young-mod": np.float32(
                 group.skin_young_modulus if group.enable_skin else 0.0),
             "skin-poiss-rat": np.float32(group.skin_poisson_ratio),

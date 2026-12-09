@@ -15,7 +15,7 @@ pub const HEADER_TCMD: &[u8; 4] = b"TCMD";
 
 /// 4-byte JSON header. Followed by a single newline-terminated JSON
 /// document; `request` field selects the sub-handler (upload_atomic,
-/// upload_notify, data_send, data_receive, notebook_send,
+/// upload_notify_staged, data_send, data_receive, notebook_send,
 /// notebook_delete).
 pub const HEADER_JSON: &[u8; 4] = b"JSON";
 
@@ -26,13 +26,47 @@ pub const HEADER_BDAT: &[u8; 4] = b"BDAT";
 
 /// Read exactly 4 bytes from the connection. Returns `None` on
 /// clean disconnect (e.g. client closed before sending the header).
+/// How long a request waits for its client's next bytes. A connection that
+/// sends nothing was held for good, and an open connection keeps the server
+/// from stopping when idle.
+pub const READ_IDLE: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// One read, refused once the client has sent nothing for [`READ_IDLE`].
+async fn read_some<R>(reader: &mut R, buf: &mut [u8]) -> std::io::Result<usize>
+where
+    R: AsyncReadExt + Unpin,
+{
+    match tokio::time::timeout(READ_IDLE, reader.read(buf)).await {
+        Ok(read) => read,
+        Err(_) => Err(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            format!("nothing received for {} s", READ_IDLE.as_secs()),
+        )),
+    }
+}
+
+/// Fill `buf` through [`read_some`].
+pub(crate) async fn read_full<R>(reader: &mut R, buf: &mut [u8]) -> std::io::Result<()>
+where
+    R: AsyncReadExt + Unpin,
+{
+    let mut at = 0;
+    while at < buf.len() {
+        match read_some(reader, &mut buf[at..]).await? {
+            0 => return Err(std::io::ErrorKind::UnexpectedEof.into()),
+            n => at += n,
+        }
+    }
+    Ok(())
+}
+
 pub async fn read_header<R>(reader: &mut R) -> std::io::Result<Option<[u8; 4]>>
 where
     R: AsyncReadExt + Unpin,
 {
     let mut buf = [0u8; 4];
-    match reader.read_exact(&mut buf).await {
-        Ok(_) => Ok(Some(buf)),
+    match read_full(reader, &mut buf).await {
+        Ok(()) => Ok(Some(buf)),
         Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => Ok(None),
         Err(e) => Err(e),
     }
@@ -47,7 +81,7 @@ where
     let mut out = Vec::with_capacity(256);
     let mut byte = [0u8; 1];
     while out.len() < max {
-        let n = reader.read(&mut byte).await?;
+        let n = read_some(reader, &mut byte).await?;
         if n == 0 {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::UnexpectedEof,
@@ -90,7 +124,7 @@ where
     let mut buf = [0u8; RECV_CHUNK];
     while remaining > 0 {
         let want = remaining.min(buf.len());
-        let n_read = reader.read(&mut buf[..want]).await?;
+        let n_read = read_some(reader, &mut buf[..want]).await?;
         if n_read == 0 {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::UnexpectedEof,
@@ -169,5 +203,17 @@ mod tests {
         let huge = 1usize << 50;
         let err = read_exact_n_chunked(&mut r, huge).await.unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::UnexpectedEof);
+    }
+}
+
+#[cfg(test)]
+mod idle_tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_silent_client_is_given_up_on() {
+        let (_client, mut server) = tokio::io::duplex(64);
+        let err = read_header(&mut server).await.unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
     }
 }

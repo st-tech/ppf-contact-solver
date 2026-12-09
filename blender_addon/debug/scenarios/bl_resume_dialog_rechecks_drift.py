@@ -95,6 +95,7 @@ try:
 
     def fake_resume(context=None, from_frame=None):
         resumed.append(from_frame)
+        return True
 
     def connect():
         resumed.clear()

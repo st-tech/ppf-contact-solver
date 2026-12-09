@@ -42,9 +42,10 @@
 #   F. ``export_names_the_preflight_reason`` -- export_usd and export_alembic
 #      refuse with the export preflight's own reason, which is the same one
 #      get_fetch_status reports, so the two agree.
-#   G. ``local_only_tools_still_work`` -- git_pull_local, abort_operation and
-#      refresh_ui do not need the connection and succeed, which is what makes
-#      the refusals above meaningful rather than a blanket failure.
+#   G. ``local_only_tools_still_work`` -- git_pull_local and refresh_ui do
+#      not need the connection and succeed, which is what makes the refusals
+#      above meaningful rather than a blanket failure. abort_operation, with
+#      nothing in flight, is refused.
 #   H. ``session_tools_report_the_disconnected_state`` -- update_remote_status
 #      refuses, resume_simulation_from names the status it saw, the two
 #      teardown tools refuse and name it too (with no connection nothing
@@ -194,12 +195,15 @@ try:
     # ----- G --------------------------------------------------------
     local = {
         "git_pull_local": call("git_pull_local"),
-        "abort_operation": call("abort_operation"),
         "refresh_ui": call("refresh_ui"),
     }
+    abort = call("abort_operation")
     mcp_check(result, "G_local_only_tools_still_work",
-              all(v.get("status") == "success" for v in local.values()),
-              {k: v.get("message") for k, v in local.items()})
+              all(v.get("status") == "success" for v in local.values())
+              and abort.get("status") == "error"
+              and "Nothing in progress" in abort.get("message", ""),
+              {**{k: v.get("message") for k, v in local.items()},
+               "abort_operation": abort.get("message")})
 
     # ----- H --------------------------------------------------------
     update = call("update_remote_status")
@@ -233,8 +237,15 @@ try:
                "console": console.get("message")})
 
     # ----- I --------------------------------------------------------
-    first_install = call("install_paramiko")
-    second_install = call("install_docker")
+    # A library already there is refused, so both are reported missing.
+    module_mod = __import__(pkg + ".core.module", fromlist=["module_exists"])
+    present = module_mod.module_exists
+    module_mod.module_exists = lambda packages: False
+    try:
+        first_install = call("install_paramiko")
+        second_install = call("install_docker")
+    finally:
+        module_mod.module_exists = present
     mcp_check(result, "I_one_install_at_a_time",
               first_install.get("status") == "success"
               and "initiated" in first_install.get("message", "")

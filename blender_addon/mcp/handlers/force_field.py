@@ -81,6 +81,12 @@ def get_force_field_settings():
       (this frame's file), `sequence`, `velocity_grids` (the grids its
       Velocity settings name, as Transfer reads them) and `density_grid`.
 
+    `settings.script_source` is the chosen script's text. `available_texts`
+    and `available_collections` are what the Script and Collection pickers
+    offer. `check_unavailable_reason` is why Compile and Check cannot run now,
+    or null. `preview_errors` names the fields the Visualize arrows leave out
+    and why, as last drawn.
+
     `check` is the last server answer for the current script text, or null
     when the text changed since, or was never checked. `script_builtins`
     lists every function and constant a script may use, each with its
@@ -92,6 +98,8 @@ def get_force_field_settings():
     from ...core import force_field as ff
     from ...core import script_api
     from ...ui.dynamics import force_field_status as status
+    from ...ui.dynamics.force_field_ops import check_unavailable_reason
+    from ...ui.dynamics.overlay_geometry.force_field import preview_errors
 
     scene = bpy.context.scene
     state = get_addon_data(scene).state
@@ -99,7 +107,14 @@ def get_force_field_settings():
     from ...models import force_field_targets as targets
 
     return {
-        "settings": _settings(state),
+        "settings": {
+            **_settings(state),
+            "script_source": text.as_string() if text is not None else None,
+        },
+        "available_texts": [t.name for t in bpy.data.texts],
+        "available_collections": [c.name for c in bpy.data.collections],
+        "check_unavailable_reason": check_unavailable_reason(bpy.context) or None,
+        "preview_errors": list(preview_errors()),
         "fields": status.field_rows(scene, state),
         "script_groups": targets.target_group_uuids(state, targets.SCRIPT),
         "check": ff.check_result_for(text.as_string()) if text is not None else None,
@@ -116,6 +131,7 @@ def set_force_field_settings(
     script_source: Optional[str] = None,
     visualize: Optional[bool] = None,
     preview_resolution: Optional[list[int]] = None,
+    new_script: bool = False,
 ):
     """Set the scene's force field settings.
 
@@ -245,7 +261,11 @@ def set_force_field_settings(
         collection: Take field objects only from this collection
         script_text: Name of the Text to use as the script
         script_source: Replace the chosen script's text with this source, or
-            create a Text named force_field.py holding it when none is chosen
+            create a Text named force_field.py holding it when none is chosen.
+            Refused for a Text linked from another .blend
+        new_script: Create a Text holding the script template and choose it,
+            as the New Script button does. Not with script_text; script_source
+            given as well replaces the template in the new Text
         visualize: Draw the field as arrows in the viewport
         preview_resolution: Arrows drawn along X, Y and Z (drawing only), at
             the timeline's current frame
@@ -260,14 +280,31 @@ def set_force_field_settings(
             raise MCPError(f"no {kind[:-1]} named {name!r}")
         return found
 
+    if preview_resolution is not None and (
+        len(preview_resolution) != 3 or any(int(v) < 2 for v in preview_resolution)
+    ):
+        raise MCPError("preview_resolution takes three counts, each at least 2")
+    if new_script and script_text is not None:
+        raise MCPError("new_script creates the script, so script_text cannot name one")
+    chosen_collection = None if collection is None else lookup("collections", collection)
+    chosen_text = None if script_text is None else lookup("texts", script_text)
+    if script_source is not None and not new_script:
+        target = state.force_field_script if script_text is None else chosen_text
+        if target is not None and target.library is not None:
+            raise MCPError(
+                f"Text {target.name!r} is linked from another .blend, so source "
+                "written into it is lost when the file is reopened; edit it in "
+                "that file, or pass new_script"
+            )
+
     if collection is not None:
-        state.force_field_collection = lookup("collections", collection)
+        state.force_field_collection = chosen_collection
     if preview_resolution is not None:
-        if len(preview_resolution) != 3 or any(int(v) < 2 for v in preview_resolution):
-            raise MCPError("preview_resolution takes three counts, each at least 2")
         state.force_field_preview_resolution = [int(v) for v in preview_resolution]
     if script_text is not None:
-        state.force_field_script = lookup("texts", script_text)
+        state.force_field_script = chosen_text
+    if new_script:
+        bpy.ops.scene.force_field_new_script()
     if script_source is not None:
         text = state.force_field_script
         if text is None:
@@ -295,8 +332,18 @@ def check_force_field_script():
     reason = check_unavailable_reason(bpy.context)
     if reason:
         raise MCPError(reason)
+    if ff.check_state()["running"]:
+        # A second request is dropped, and the answer that arrives belongs to
+        # the text the first one sent.
+        raise MCPError(
+            "A check is already running; read its answer with "
+            "get_force_field_settings and call again once check_running is false"
+        )
     text = get_addon_data(bpy.context.scene).state.force_field_script
-    ff.request_check(com.channel_opener(), text.as_string(), text.name)
+    try:
+        ff.request_check(com.channel_opener(), text.as_string(), text.name)
+    except RuntimeError as e:
+        raise MCPError(str(e)) from e
     return {"message": "check started"}
 
 

@@ -356,10 +356,17 @@ try:
     expected_h = dict(expected_g)
     expected_h["lock_rotation_all"] = True
     expected_h["lock_rotation_axis"] = [0.0, 0.0, 0.0]
-    set_h, _ = locks_call(
+    # The panel greys the axis out under the all-axes mode, so the zero axis
+    # is stored while the lock is off and the mode is turned on over it.
+    locks_call(
         10,
-        lock_rotation_all=True,
+        lock_rotation_enable=False,
         lock_rotation_axis=[0.0, 0.0, 0.0],
+    )
+    set_h, _ = locks_call(
+        12,
+        lock_rotation_enable=True,
+        lock_rotation_all=True,
     )
     stored_h = rna_locks()
     mcp_check(

@@ -46,6 +46,10 @@ def record(name, ok, details=None):
 try:
     ts = __import__(pkg + ".mcp.task_system", fromlist=["post_mcp_task"])
     deco = __import__(pkg + ".mcp.decorators", fromlist=["mcp_handler"])
+    # A tool in no undo class is refused and not run.
+    undo = __import__(pkg + ".mcp.undo_steps", fromlist=["READS"])
+    undo.READS = undo.READS | {"_rig_cancel_next", "_rig_cancel_target",
+                               "_rig_cancel_self"}
 
     ran = []
     pending = {}

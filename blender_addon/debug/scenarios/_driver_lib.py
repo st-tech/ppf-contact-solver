@@ -980,7 +980,10 @@ class DriverHelpers:
                 queued = len(runner._anim_frames)
                 applied = runner._anim_applied
                 total = runner._anim_total
-            if queued == 0 and total > 0 and applied >= total:
+            # The engine leaves APPLYING on a later pump when the last frame
+            # went in before it had left FETCHING.
+            if (queued == 0 and total > 0 and applied >= total
+                    and self.facade.engine.state.activity.name == "IDLE"):
                 return applied, total
             time.sleep(0.1)
         return applied, total
@@ -1033,6 +1036,7 @@ class StagedStub:
     # -- the operator's own execute()/_stage_*()/is_complete() then run
     # with self=stub while resolving their module globals normally.
     auto_redraw = False
+    at_once = False
     _stages = None
     _stage_index = 0
     _timer = None
@@ -1071,8 +1075,9 @@ class StagedStub:
     # start_stages / _run_stage_tick / _end_stages / cleanup_modal are
     # called as ``self.<name>(...)`` from the operator's execute() and from
     # drain_stages; delegate each to the real unbound AsyncOperator method.
-    def start_stages(self, context, stages):
-        return self._aop.AsyncOperator.start_stages(self, context, stages)
+    def start_stages(self, context, stages, at_once=False):
+        return self._aop.AsyncOperator.start_stages(
+            self, context, stages, at_once=at_once)
 
     def _end_stages(self):
         return self._aop.AsyncOperator._end_stages(self)

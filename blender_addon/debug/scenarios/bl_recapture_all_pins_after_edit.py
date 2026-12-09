@@ -73,7 +73,8 @@ class _WindowManager:
 
 class _Context:
     window_manager = _WindowManager()
-    window = None
+    # A button's context has a window; the stand-in manager has no list of them.
+    window = object()
     screen = SimpleNamespace(areas=[])
 
     def __getattr__(self, name):

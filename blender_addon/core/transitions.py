@@ -74,6 +74,7 @@ from .events import (
     SendDataComplete,
     SendDataRequested,
     ServerLaunched,
+    LocalError,
     ServerLost,
     ServerPolled,
     ServerStopped,
@@ -186,6 +187,12 @@ def _start_refusal_in(r: dict) -> str:
     return str(r.get("start_refused", "") or "")
 
 
+def _error_only(r: dict) -> bool:
+    """The answer carries an error and no status (a busy server's among them):
+    the server gives it before it applies the request."""
+    return not r.get("status") and bool(r.get("error"))
+
+
 def _busy_refusal(r: dict) -> bool:
     """The answer is the refusal of a server busy with another project: an
     error-only answer that names that project."""
@@ -197,11 +204,17 @@ def _start_turned_down(state: AppState, event: Event) -> bool:
     """*event* is the server's answer to this add-on's start request, taken
     over the connection, saying the server took no run up for it: refused
     (``start_refused``) or busy with another project."""
+    if isinstance(event, ServerLost):
+        # The request never left, so the server cannot have started the run.
+        return event.answers_start and event.unsent
+    if isinstance(event, (DisconnectRequested, ConnectionLost)):
+        # The connection ended with the start still queued.
+        return event.unsent
     if not (isinstance(event, ServerPolled) and event.answers_start
             and state.phase == Phase.ONLINE and event.response):
         return False
     r = event.response
-    return bool(_start_refusal_in(r)) or _busy_refusal(r)
+    return bool(_start_refusal_in(r)) or _error_only(r)
 
 
 def _cancel_build(state: AppState) -> list[Effect]:
@@ -441,7 +454,10 @@ def _transition(state: AppState, event: Event) -> tuple[AppState, list[Effect]]:
                 )],
             )
 
-        case ServerLaunched():
+        # Only while the launch is waited on: its report arriving after a
+        # Cancel had asked for the stop showed the server running again, and
+        # a Run accepted then was settled by the stop that followed.
+        case ServerLaunched() if state.server == Server.LAUNCHING:
             return (
                 replace(state, server=Server.RUNNING),
                 [DoQuery(), DoLog("Server ready.")],
@@ -598,11 +614,7 @@ def _transition(state: AppState, event: Event) -> tuple[AppState, list[Effect]]:
             # Without this branch the addon stays stuck at "Waiting for
             # Server Start..." with a live server until the user
             # manually disconnects and reconnects.
-            if (
-                state.phase == Phase.ONLINE
-                and state.server == Server.UNKNOWN
-                and state.activity == Activity.IDLE
-            ):
+            if state.unheard:
                 return state, [DoQuery()]
             return state, []
 
@@ -714,7 +726,12 @@ def _transition(state: AppState, event: Event) -> tuple[AppState, list[Effect]]:
                  DoTerminate()],
             )
 
-        case SaveAndQuitRequested():
+        # Only a run can save and quit. Asked for with none at work, the
+        # server left the request lying for no run to read. A server known to
+        # be running is one over a live connection.
+        case SaveAndQuitRequested() \
+                if state.server == Server.RUNNING \
+                and state.solver in (Solver.STARTING, Solver.RUNNING, Solver.SAVING):
             return state, [DoSaveAndQuit()]
 
         # ── Abort ──────────────────────────────────────────
@@ -1016,7 +1033,8 @@ def _transition(state: AppState, event: Event) -> tuple[AppState, list[Effect]]:
                     [],
                 )
             return (
-                replace(state, activity=Activity.IDLE, progress=0.0, message=""),
+                replace(state, activity=Activity.IDLE, progress=0.0, message="",
+                        completed_fetch=f),
                 [DoRedrawUI()],
             )
 
@@ -1024,6 +1042,7 @@ def _transition(state: AppState, event: Event) -> tuple[AppState, list[Effect]]:
             return (
                 replace(
                     state,
+                    completed_fetch=state.fetch_id,
                     activity=Activity.IDLE,
                     progress=0.0,
                     message="",
@@ -1103,8 +1122,7 @@ def _transition(state: AppState, event: Event) -> tuple[AppState, list[Effect]]:
         # queued ahead of the click (a ConnectionLost or a ServerLost the
         # worker reported) is processed first, by the same tick.
         case QueryRequested(request=req, message=m) \
-                if state.phase == Phase.ONLINE and state.server == Server.RUNNING \
-                and not state.busy:
+                if state.server == Server.RUNNING and not state.busy:
             return (
                 replace(state, activity=Activity.EXECUTING, message=m),
                 [DoQuery(req)],
@@ -1129,6 +1147,9 @@ def _transition(state: AppState, event: Event) -> tuple[AppState, list[Effect]]:
             )
 
         # ── Errors ─────────────────────────────────────────
+        case LocalError(error=e):
+            return replace(state, error=e), ([DoLog(e)] if e else [])
+
         case ErrorOccurred(error=e, source=src, answers_start=start_failed,
                            answers_build=build_failed):
             msg = f"[{src}] {e}" if src else e
@@ -1139,8 +1160,9 @@ def _transition(state: AppState, event: Event) -> tuple[AppState, list[Effect]]:
             # effect fails, so drop it back to SERVER_NOT_RUNNING; the error is
             # shown and the user can retry. A RUNNING server that hit an
             # unrelated error (a failed data send, say) keeps its state.
+            # STOPPING likewise: a stop job that raises reports only this.
             server = (
-                Server.UNKNOWN if state.server == Server.LAUNCHING
+                Server.UNKNOWN if state.server in (Server.LAUNCHING, Server.STOPPING)
                 else state.server
             )
             # A start request that fails while no server is known to run (a
@@ -1179,7 +1201,11 @@ def _transition(state: AppState, event: Event) -> tuple[AppState, list[Effect]]:
                     own_start=state.own_start and not start_failed,
                     build_requests=_build_answer(state, build_failed)[1],
                 ),
-                [DoLog(msg)],
+                # An abort that failed leaves the run at work: with the flag
+                # still raised, none of its frames were fetched.
+                ([DoClearInterrupt()]
+                 if state.activity == Activity.ABORTING and not start_failed else [])
+                + [DoLog(msg)],
             )
 
         # ── Guard-rejected or unknown events ───────────────
@@ -1371,15 +1397,19 @@ def _interpret_response(
             answers_build=answers_build,
         ))
     # The server names a scene description it could not read, instead of
-    # leaving the answer without one: the exchange failed in the same way.
+    # leaving the answer without one. The error shows over the status the
+    # answer carries: discarded with it, a project whose summary is damaged
+    # never showed its server running, so the Transfer that rewrites the
+    # summary was refused for good.
     scene_info_error = r.get("scene_info_error")
     if scene_info_error is not None:
-        return _transition(state, ErrorOccurred(
+        status = {k: v for k, v in r.items() if k != "scene_info_error"}
+        new_state, effects = _interpret_response(
+            state, status, answers_start, answers_build)
+        return replace(
+            new_state,
             error=f"Server could not read the scene description: {scene_info_error}",
-            source="server",
-            answers_start=answers_start,
-            answers_build=answers_build,
-        ))
+        ), effects
     other_solver_projects = tuple(
         str(p) for p in (r.get("other_solver_projects") or ()) if p
     )
@@ -1447,6 +1477,21 @@ def _interpret_response(
         )
     if not status_str and error_msg:
         log_effects = _remote_log_lines(error_msg)
+        if answers_start or answers_build:
+            # The request this answers was not applied, so the wait for it
+            # ends here: later answers are of a server that never had it.
+            settled, effects = _transition(
+                replace(state, server=Server.RUNNING),
+                ErrorOccurred(
+                    error=error_msg,
+                    source="server",
+                    answers_start=answers_start,
+                    answers_build=answers_build,
+                ),
+            )
+            if answers_start and settled.solver == Solver.STARTING:
+                settled = replace(settled, solver=Solver.NO_DATA)
+            return replace(settled, version_ok=True), effects
         return (
             replace(
                 state,

@@ -332,15 +332,13 @@ solver.clear()               # the add-on's state in this file
 script that must start from default settings. It:
 
 - deletes every group and its pins, and empties the merge pairs, the
-  invisible colliders, the dynamic-parameter list and the fetched frames;
+  invisible colliders, the dynamic-parameter list, the **Save Checkpoints**
+  frames and the fetched frames;
 - resets every scene setting to its default, the force field settings
-  included, and also the **Project Name** (to `unnamed`), the **Port** fields
-  of the **MCP Server** and **JupyterLab** boxes and the **Console Log
-  Export** path. The connection settings (type, host, user, key, paths,
-  container, **Compute Device** and **GPU Backend**) are kept. If the MCP
-  server runs on a substituted port when you call `solver.clear()` or the
-  `clear_solver` tool, the **MCP Server (Running :port)** header then shows
-  the default port, not the port the server listens on;
+  included, and removes the keyframes of the scene settings and material
+  parameters. The backend is kept: the connection and its settings, the
+  **Project Name**, and the fields of the **Backend Communicator**, **MCP
+  Server** and **JupyterLab** panels;
 - removes the **ContactSolverCache** Mesh Cache modifier and its cache file
   from every mesh object;
 - deletes the animation data stored on the mesh data of every mesh object in
@@ -351,9 +349,6 @@ The last step also affects meshes that are in no group. A keyframe stored on
 mesh data, such as a vertex keyframe, is removed from every mesh object in
 the file, whether or not it belongs to a group.
 :::
-
-`solver.clear()` leaves the animation curves on the scene settings, such as a
-keyframed **Gravity**, in place. Delete them in the Graph Editor.
 
 ## Pins and Operations
 

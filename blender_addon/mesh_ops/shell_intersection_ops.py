@@ -117,6 +117,14 @@ _MAX_PASSES = 4
 _last_report = None
 
 
+# Whether the last run moved an object or wrote a mesh, however it ended.
+_wrote_geometry = False
+
+
+def wrote_geometry() -> bool:
+    return _wrote_geometry
+
+
 def get_last_report():
     """The outcome of the last Resolve All Intersections run, or None."""
     return _last_report
@@ -555,7 +563,8 @@ class OBJECT_OT_ResolveAllIntersections(Operator):
         Returns ``(plan, status)``: ``plan`` is None when there is nothing more
         to run and ``status`` is then what the operator returns.
         """
-        global _last_report
+        global _last_report, _wrote_geometry
+        _wrote_geometry = False
         # Both reports of the Mesh Repair panel describe the last press: a
         # press that is refused or fails leaves no earlier run's outcome.
         _last_report = None
@@ -566,6 +575,7 @@ class OBJECT_OT_ResolveAllIntersections(Operator):
                 context, selected_only=self.selected_only,
                 clearance=self.clearance, max_iterations=self.max_iterations,
             )
+            _wrote_geometry = bool(rigid and rigid["moved"])
             scene = collect_scene(
                 context, selected_only=self.selected_only,
                 clearance=self.clearance,
@@ -627,7 +637,9 @@ class OBJECT_OT_ResolveAllIntersections(Operator):
                 "not written. Run again"
             ).format(name=edited)
             return False
+        global _wrote_geometry
         moved = write_back(plan.scene, positions)
+        _wrote_geometry = _wrote_geometry or bool(moved)
         context.view_layer.update()
         plan.accept(positions, rep, moved)
         if (
