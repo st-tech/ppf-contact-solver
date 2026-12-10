@@ -409,6 +409,17 @@ impl ServerEngine {
         if guard.version != version {
             return None;
         }
+        // A bare status check of a project whose folder is being removed
+        // leaves the state alone: selecting it would read the half-removed
+        // files, and move the state's root back, which the delete's failure
+        // is told against.
+        if request.is_none() {
+            if let Event::ProjectSelected { root, .. } = &select {
+                if guard.deleting.iter().any(|r| r == root) {
+                    return Some((Vec::new(), guard.state.clone(), None));
+                }
+            }
+        }
         let mut effects = Vec::new();
         if terminate_first {
             effects.extend(guard.apply(Event::TerminateRequested));
@@ -733,6 +744,32 @@ mod tests {
             h.is_cancelled(),
             "cancel latched before install must apply to the new handle"
         );
+    }
+
+    #[test]
+    fn a_status_check_during_a_delete_leaves_the_state_alone() {
+        let engine = ServerEngine::new(EngineConfig::default());
+        engine.dispatch(select_project("p", "/tmp/p"));
+        engine.dispatch(Event::DeleteRequested);
+        let after_delete = engine.state();
+        assert_eq!(after_delete.root, "");
+        // The delete is on its way: the root is in the deleting list.
+        assert!(engine.is_deleting("/tmp/p"));
+        let (state, version) = engine.state_and_version();
+        let (effects, answered, _) = engine
+            .select_and_request(version, false, select_project("p", "/tmp/p"), "p", None)
+            .unwrap();
+        assert!(effects.is_empty());
+        assert_eq!(answered.root, "");
+        assert_eq!(engine.state(), state);
+        // A request is refused by the wire before it gets here; with the
+        // delete over, the same check selects the project again.
+        engine.delete_done("/tmp/p");
+        let (_, version) = engine.state_and_version();
+        let (_, answered, _) = engine
+            .select_and_request(version, false, select_project("p", "/tmp/p"), "p", None)
+            .unwrap();
+        assert_eq!(answered.root, "/tmp/p");
     }
 
     #[test]

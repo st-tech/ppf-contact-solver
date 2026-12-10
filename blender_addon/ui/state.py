@@ -1803,6 +1803,11 @@ def _carry_records(*_args):
     from .dynamics.static_deform_ops import interrupt_capture_for_undo
     interrupt_capture_for_undo()
     interrupt_pin_capture_for_undo()
+    # A Resolve run moves what the step replaces, and holds the scene's other
+    # jobs off until it ends.
+    from ..mesh_ops.intersection_ops import get_busy, request_abort
+    if get_busy() is not None:
+        request_abort()
     _carried.clear()
     for scene in bpy.data.scenes:
         if has_addon_data(scene):

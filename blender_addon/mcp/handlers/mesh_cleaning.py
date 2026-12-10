@@ -74,6 +74,17 @@ def _resolve_meshes(object_names: list[str]) -> list:
     return objects
 
 
+def _refuse_scene_job() -> None:
+    """Refuse while a bake, a capture, an encode or Render Animation reads the
+    scene's meshes across timer ticks. The cleaning and Resolve operators' polls
+    fail then, which bpy.ops would report only as an incorrect context."""
+    from ...ui.dynamics.static_deform_ops import capture_refusal
+
+    reason = capture_refusal("BAKE")
+    if reason:
+        raise MCPError(reason)
+
+
 @contextlib.contextmanager
 def _selected_exactly(objects):
     """Select exactly *objects* for the duration, then restore.
@@ -97,6 +108,7 @@ def _selected_exactly(objects):
     and it runs while an error is propagating, so raising there would replace
     the reason the call failed.
     """
+    _refuse_scene_job()
     view_layer = bpy.context.view_layer
 
     # Settle the view layer before reading anything off it. Both the membership
@@ -598,6 +610,7 @@ def _object_mode():
     have to run from Object Mode. The restore runs while an error is
     propagating, so raising there would replace the reason the call failed.
     """
+    _refuse_scene_job()
     view_layer = bpy.context.view_layer
     saved_active = view_layer.objects.active
     saved_mode = saved_active.mode if saved_active is not None else "OBJECT"

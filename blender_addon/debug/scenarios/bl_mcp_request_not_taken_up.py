@@ -52,6 +52,11 @@ try:
     PROJECT = "rig-not-taken-up"
     ROOT = "/tmp/_rig_not_taken_up"
     sent = []
+    # What the stub answers a status poll with: the response the case staged.
+    # A poll still in flight when a case is staged lands after it, and an
+    # answer that differed (no data="READY") made the state read as not ready
+    # to the poll of the call under test, on a slow host.
+    answering = {}
 
     class _Stub:
         backend_type = "linux_native"
@@ -67,6 +72,7 @@ try:
                 "frame": 3, "initialized": True, "loaded": True,
                 "other_solvers": 0, "root": ROOT,
                 "data_hash": "", "param_hash": "",
+                **answering,
             }, True)
 
         def exec_command(self, command, *a, **kw):
@@ -110,6 +116,8 @@ try:
                 server=server, solver=stm.Solver.READY,
                 activity=stm.Activity.IDLE, remote_root=ROOT,
                 other_solvers=other_solvers)
+        answering.clear()
+        answering.update(response)
         runner._response_cache.clear()
         runner._response_cache.record(response)
 

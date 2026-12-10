@@ -315,13 +315,9 @@ async fn serve(args: Args) -> anyhow::Result<()> {
     // file and dispatches ServerLaunched only after seeing the marker
     // *and* a successful TCP query, so writing it before bind would
     // race the polling loop in the docker-misconfig branch.
-    let (listener, bound) = match bind_listener(addr).await {
-        Ok(bound) => bound,
-        Err(e) => {
-            write_progress(&args.progress_file, &format!("SERVER_FAILED: {e}"));
-            return Err(e.into());
-        }
-    };
+    // A failed bind is not written to the progress file: the launcher reads
+    // it from the server log, and names the port and what to do about it.
+    let (listener, bound) = bind_listener(addr).await?;
     log::info!(target: "ppf::serve", "ppf-cts-server listening on {bound}");
     write_progress(&args.progress_file, "SERVER_READY");
 

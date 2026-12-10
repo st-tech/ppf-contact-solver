@@ -280,7 +280,7 @@ where
         // looks again.
         if event.is_some() && engine.is_deleting(&root) {
             let why = format!("The project {name} is still being deleted; send it again.");
-            let mut resp = ServerError::BadRequest(why).into_response();
+            let mut resp = ServerError::ProjectDeleting(why).into_response();
             if let Value::Object(ref mut obj) = resp {
                 crate::response::insert_identity(obj, engine.config());
             }
@@ -988,6 +988,10 @@ mod tests {
         tcmd(&engine, "--name p --request delete").await;
         let refused = tcmd(&engine, "--name p --request build").await;
         assert!(refused.to_string().contains("still being deleted"), "{refused}");
+        // The envelope of every other refusal: the add-on reads an answer
+        // without these as a malformed reply.
+        assert_eq!(refused["upload_id"], "", "{refused}");
+        assert_eq!(refused["status"], "", "{refused}");
         assert_ne!(engine.state().build, ppf_cts_core::state::Build::Building);
         assert!(!tcmd(&engine, "--name p").await.to_string().contains("still being deleted"));
         engine.delete_done(&root.to_string_lossy());

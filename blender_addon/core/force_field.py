@@ -2158,6 +2158,11 @@ def check_result_for(source: str) -> dict | None:
     return None
 
 
+# The longest JSON header line the server reads (its MAX_JSON_LINE_BYTES;
+# addon_host_tests/_force_field_check_abandoned_.py holds the two equal).
+JSON_LINE_LIMIT = 64 * 1024
+
+
 def request_check(open_channel, source: str, text_name: str) -> None:
     """Ask the server to compile ``source``, on a thread of its own.
 
@@ -2168,6 +2173,15 @@ def request_check(open_channel, source: str, text_name: str) -> None:
     Raises ``RuntimeError`` while an earlier check is running: its answer is
     of that script, and the caller would have read it as this one's.
     """
+    # The source travels inside the header line, escaped (json.dumps writes a
+    # non-ASCII character as six bytes); a line past the server's limit would
+    # come back as "JSON header read: line exceeds ...", naming nothing.
+    line = len(json.dumps({"request": "force_field_check", "source": source,
+                           "z_up": True}).encode()) + 1
+    if line > JSON_LINE_LIMIT:
+        raise RuntimeError(
+            f"the script '{text_name}' is too long to check: {line} bytes "
+            f"with its escapes, and the server reads at most {JSON_LINE_LIMIT}")
     with _check_lock:
         if _check_state["running"]:
             raise RuntimeError(

@@ -64,3 +64,22 @@ def test_abandoning_with_no_check_changes_nothing(ff):
     before = ff.check_state()
     assert not before["running"]
     assert ff.check_state() == before
+
+
+def test_a_script_too_long_for_the_json_line_is_refused_by_name(ff):
+    # Escaped, a non-ASCII character is six bytes: 12000 of them pass 64 KiB.
+    source = "# " + "あ" * 12000
+    with pytest.raises(RuntimeError, match="too long to check"):
+        ff.request_check(lambda: None, source, "long")
+    assert not ff.check_state()["running"]
+
+
+def test_the_line_limit_is_the_servers():
+    import os
+    import re
+
+    wire = open(os.path.join(os.path.dirname(__file__), "..", "crates",
+                             "ppf-cts-server", "src", "wire", "mod.rs")).read()
+    want = re.search(r"const MAX_JSON_LINE_BYTES: usize = (\d+) \* 1024;", wire)
+    assert want, "the server's JSON line limit moved"
+    assert load_addon_module("core.force_field").JSON_LINE_LIMIT == int(want.group(1)) * 1024

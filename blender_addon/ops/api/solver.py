@@ -470,6 +470,7 @@ class _Solver:
         deadline = time.time() + timeout
         while ff.check_state()["running"]:
             if time.time() > deadline:
+                ff.abandon_check(f"the server gave no answer in {timeout:g} s")
                 raise RuntimeError(f"the server gave no answer in {timeout:g} s")
             time.sleep(0.05)
         return dict(ff.check_state()["result"] or {})

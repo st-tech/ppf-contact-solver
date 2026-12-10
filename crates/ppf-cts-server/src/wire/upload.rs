@@ -117,6 +117,9 @@ where
     if let Some(resp) = busy_with_another(engine, name) {
         return write_response(writer, &resp).await;
     }
+    if let Some(resp) = deleting_response(engine, name, &project_root) {
+        return write_response(writer, &resp).await;
+    }
 
     if let Err(e) = ppf_cts_disk::tokio::create_dir_all(&project_root).await {
         let resp = ServerError::Internal(format!(
@@ -245,6 +248,9 @@ where
     if let Some(resp) = busy_with_another(engine, name) {
         return write_response(writer, &resp).await;
     }
+    if let Some(resp) = deleting_response(engine, name, &project_root) {
+        return write_response(writer, &resp).await;
+    }
 
     // The addon staged the pickles beside their places, under the upload's id;
     // they are moved in as the upload lands, so a refused one changes nothing.
@@ -368,6 +374,19 @@ fn busy_with_another(engine: &ServerEngine, name: &str) -> Option<Value> {
     (s.is_busy() && s.name != name).then(|| busy_response(name, &s.name))
 }
 
+/// The refusal for an upload of a project whose folder is being removed, or
+/// None. Checked before the folder is made or a payload streams in, as the
+/// landing checks again ([`ServerEngine::land_upload`]): else the upload makes
+/// files beside the removal and sends the whole payload for a refusal.
+fn deleting_response(engine: &ServerEngine, name: &str, root: &std::path::Path) -> Option<Value> {
+    root.to_str().filter(|r| engine.is_deleting(r)).map(|_| {
+        ServerError::BadRequest(format!(
+            "The project {name} is still being deleted; send it again."
+        ))
+        .into_response()
+    })
+}
+
 /// The refusal for an upload while a build runs. Checked before the payload
 /// streams in, and again as it lands ([`ServerEngine::land_upload`]).
 fn building_response() -> Value {
@@ -419,6 +438,28 @@ mod tests {
             .collect();
         names.sort();
         names
+    }
+
+    // An upload of a project whose folder is being removed is refused before
+    // it makes a file there or reads the payload.
+    #[tokio::test]
+    async fn an_upload_of_a_project_being_deleted_is_refused_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = crate::EngineConfig {
+            data_root: Some(dir.path().to_path_buf()),
+            ..Default::default()
+        };
+        let engine = ServerEngine::new(config);
+        assert_eq!(upload(&engine, "p", b"old", b"old").await, "OK\n");
+        let root = dir.path().join("p");
+        engine.dispatch(Event::DeleteRequested);
+        assert!(engine.is_deleting(root.to_str().unwrap()));
+        ppf_cts_disk::remove_dir_all(&root).unwrap();
+        let answer = upload(&engine, "p", b"new", b"new").await;
+        assert!(answer.contains("still being deleted"), "{answer}");
+        assert!(!ppf_cts_disk::exists(&root), "the refused upload made the folder again");
+        engine.delete_done(root.to_str().unwrap());
+        assert_eq!(upload(&engine, "p", b"new", b"new").await, "OK\n");
     }
 
     // Project p's payload "old" is uploaded. A second upload of p, "new",

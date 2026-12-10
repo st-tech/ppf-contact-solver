@@ -19,6 +19,9 @@
 #   C. jobs_wait_for_resolve: a capture and a Transfer are refused while a
 #      Resolve is busy.
 #   D. edit_mode_counts_as_edited: a target in Edit Mode is a changed target.
+#   E. mcp_tools_say_why: the MCP repair and Resolve tools refuse with the
+#      job's reason, not a bare incorrect-context error.
+#   F. undo_stops_a_resolve: an undo step asks a running Resolve to stop.
 #
 # No server, no solver.
 
@@ -99,6 +102,33 @@ try:
         bpy.ops.object.mode_set(mode="OBJECT")
     check("D_edit_mode_counts_as_edited", clean is None and editing == "cube",
           {"clean": clean, "editing": editing})
+    mcp_mod = imp(".mcp.handlers.mesh_cleaning")
+    pins._capture_job["active"] = True
+    try:
+        try:
+            with mcp_mod._selected_exactly([cube]):
+                refused = ""
+        except Exception as exc:
+            refused = str(exc)
+    finally:
+        pins._reset_job()
+    try:
+        with mcp_mod._selected_exactly([cube]):
+            free = "ok"
+    except Exception as exc:
+        free = str(exc)
+    check("E_mcp_tools_say_why", "pin" in refused.lower() and free == "ok",
+          {"refused": refused, "free": free})
+
+    state_mod = imp(".ui.state")
+    inter.set_busy({"canceling": False})
+    try:
+        state_mod._carry_records()
+        asked = inter.abort_requested()
+    finally:
+        inter.set_busy(None)
+        inter.clear_abort()
+    check("F_undo_stops_a_resolve", asked, {"abort_requested": asked})
     bpy.data.objects.remove(cube)
 except Exception as exc:
     result["errors"].append(type(exc).__name__ + ": " + str(exc))

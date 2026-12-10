@@ -87,6 +87,12 @@ pub(crate) enum ServerError {
     #[error("{0}")]
     SessionUnreadable(String),
 
+    /// TCMD request for a project whose folder is still being removed.
+    /// TCMD-Full: an answer without `upload_id` and `status` reads to the
+    /// add-on as a malformed reply (a protocol mismatch), not as a refusal.
+    #[error("{0}")]
+    ProjectDeleting(String),
+
     /// TCMD body wasn't valid UTF-8.
     #[error("Text decode error: {0}")]
     TextDecode(String),
@@ -128,6 +134,7 @@ impl ServerError {
             ServerError::TextDecode(_)
             | ServerError::ProjectBusy(_)
             | ServerError::BadName(_)
+            | ServerError::ProjectDeleting(_)
             | ServerError::SessionUnreadable(_) => {
                 Shape::TcmdFull
             }
