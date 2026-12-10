@@ -67,6 +67,12 @@ struct EngineInner {
     activity: Mutex<ActivityClock>,
     /// Woken when a launch's outcome is told.
     launch_told: tokio::sync::Notify,
+    /// Held while a launch makes the project's session (its folder, logs and
+    /// a save request carried over) up to the spawn, and while a kill or a
+    /// delete of the project's files is carried out. A Delete accepted in a
+    /// launch's last look and its spawn otherwise had its folder made again
+    /// under it, or failed to remove it as the logs were written.
+    project_files: tokio::sync::Mutex<()>,
 }
 
 /// The state, and which run it speaks of. `epoch` moves whenever the state
@@ -183,10 +189,17 @@ impl Held {
             if let Effect::DoSpawnBuild { .. } = fx {
                 // The build before has given its verdict. A Cancel of it
                 // still on its way must neither trip its handle in place of
-                // this one's nor stay latched for this one.
+                // this one's nor stay latched for this one: it names that
+                // build (`cancel_for`), not this one.
                 let mut cancel = self.cancel.lock();
                 cancel.handle = None;
-                cancel.pending = false;
+                cancel.requested += 1;
+            }
+            if let Effect::DoCancelBuild = fx {
+                // The build this Cancel was accepted for: the one building
+                // now, the last asked for.
+                let mut cancel = self.cancel.lock();
+                cancel.cancel_for = cancel.requested;
             }
             if let Effect::DoDeleteProjectData { root } = fx {
                 // The removal runs after this lock is released and takes a
@@ -275,13 +288,22 @@ struct CancelState {
     /// by dispatching its verdict, which frees the state for the next one,
     /// and only then clears; by then the next build may hold the slot.
     owner: u64,
-    /// The last build ticket handed out.
+    /// The last build ticket handed out. Builds install their handles in
+    /// the order they were asked for, one each, so the ticket is the build's
+    /// number in `requested`.
     issued: u64,
-    /// Sticky "cancel pending" latch: set when `cancel_active_build`
-    /// runs while no handle is installed yet. The next
-    /// `install_cancel_handle` consumes the latch and returns an
-    /// already-cancelled handle.
-    pending: bool,
+    /// The builds asked for (a `DoSpawnBuild` applied), counted from 1.
+    requested: u64,
+    /// The build the last accepted Cancel was for (its number in
+    /// `requested`), 0 for none. Its `DoCancelBuild` runs after the state
+    /// lock is released, by when that build may have ended and the next one
+    /// begun: read as "the build in the slot", it tripped the ended build's
+    /// handle, which nothing reads, or latched onto the next build.
+    cancel_for: u64,
+    /// A Cancel of a build whose handle is not installed yet: the build it
+    /// names (0 for none). That build's install takes it and returns an
+    /// already-cancelled handle; any other build's install ignores it.
+    pending_for: u64,
 }
 
 impl ServerEngine {
@@ -305,6 +327,7 @@ impl ServerEngine {
                 executor: OnceLock::new(),
                 activity: Mutex::new(ActivityClock { last: Instant::now(), open: 0 }),
                 launch_told: tokio::sync::Notify::new(),
+                project_files: tokio::sync::Mutex::new(()),
             }),
         }
     }
@@ -456,6 +479,21 @@ impl ServerEngine {
         landed: Event,
         commit: impl FnOnce() -> std::io::Result<()>,
     ) -> Result<Vec<Effect>, LandRefused> {
+        self.land_upload_with(name, root, || {
+            commit()?;
+            Ok(landed)
+        })
+    }
+
+    /// [`Self::land_upload`], the landing's `UploadLanded` made by `commit`
+    /// once it has put the files in place, under the same lock: what the
+    /// event says of the disk is then what the disk holds as it lands.
+    pub fn land_upload_with(
+        &self,
+        name: &str,
+        root: &str,
+        commit: impl FnOnce() -> std::io::Result<Event>,
+    ) -> Result<Vec<Effect>, LandRefused> {
         let mut guard = self.inner.state.write();
         if guard.state.is_busy() && guard.state.name != name {
             return Err(LandRefused::Busy(guard.state.name.clone()));
@@ -466,7 +504,9 @@ impl ServerEngine {
         if guard.deleting.iter().any(|r| r == root) {
             return Err(LandRefused::Deleting);
         }
-        if let Err(e) = commit() {
+        let landed = match commit() {
+            Ok(landed) => landed,
+            Err(e) => {
             // A commit that failed part way has removed the build marker
             // before a rename failed, and some files may have landed. The
             // project is then not built, whatever the state still says: a
@@ -480,7 +520,8 @@ impl ServerEngine {
                 guard.replace(unbuilt);
             }
             return Err(LandRefused::Commit(e));
-        }
+            }
+        };
         let new = ppf_cts_core::transitions::upload_context(guard.state.clone(), name, root);
         guard.replace(new);
         Ok(guard.apply(landed))
@@ -600,6 +641,12 @@ impl ServerEngine {
             || state.build == Build::Building
     }
 
+    /// The lock a launch holds while it makes the project's session, and a
+    /// kill or a delete of the project's files while it is carried out.
+    pub(crate) fn project_files(&self) -> &tokio::sync::Mutex<()> {
+        &self.inner.project_files
+    }
+
     /// Whether the folder of the project at `root` is still being removed.
     pub fn is_deleting(&self, root: &str) -> bool {
         self.inner.state.read().deleting.iter().any(|r| r == root)
@@ -625,12 +672,12 @@ impl ServerEngine {
     pub fn install_build_cancel(&self) -> (CancelHandle, u64) {
         let h = CancelHandle::new();
         let mut guard = self.inner.cancel.lock();
-        if guard.pending {
-            h.cancel();
-            guard.pending = false;
-        }
         guard.issued += 1;
         guard.owner = guard.issued;
+        if guard.pending_for == guard.owner {
+            h.cancel();
+            guard.pending_for = 0;
+        }
         guard.handle = Some(h.clone());
         (h, guard.owner)
     }
@@ -643,15 +690,37 @@ impl ServerEngine {
         }
     }
 
-    /// Trip the active cancel token if there is one. If no build is
-    /// in flight yet, latches the cancel so the next
-    /// `install_cancel_handle` returns an already-cancelled handle.
+    /// Cancel the last build asked for (a shutdown's cancel): trip its
+    /// handle, or latch the cancel for its install when it has none yet.
     pub fn cancel_active_build(&self) {
         let mut guard = self.inner.cancel.lock();
-        match guard.handle.as_ref() {
-            Some(h) => h.cancel(),
-            None => guard.pending = true,
+        let target = guard.requested;
+        Self::cancel_build_number(&mut guard, target);
+    }
+
+    /// Carry out an accepted Cancel (`DoCancelBuild`): cancel the build it
+    /// was accepted for, and no other, however late this runs.
+    pub fn cancel_requested_build(&self) {
+        let mut guard = self.inner.cancel.lock();
+        let target = guard.cancel_for;
+        Self::cancel_build_number(&mut guard, target);
+    }
+
+    fn cancel_build_number(guard: &mut CancelState, target: u64) {
+        if target == 0 {
+            return;
         }
+        if guard.owner == target {
+            // Installed: trip it. Already cleared, the build has ended.
+            if let Some(h) = guard.handle.as_ref() {
+                h.cancel();
+            }
+        } else if guard.owner < target {
+            // Asked for and not installed yet: its install takes it.
+            guard.pending_for = target;
+        }
+        // An older build's Cancel, once a later build has installed: its
+        // build has ended, and the later one is not what it asked to stop.
     }
 
     /// Drop the cancel handle of the build `ticket` names when it finishes
@@ -710,40 +779,100 @@ mod tests {
         assert!(effects.iter().any(|e| matches!(e, Effect::DoSpawnBuild { .. })));
     }
 
+    /// A project with data uploaded, built once: what a Build can be asked of.
+    fn uploaded_engine() -> ServerEngine {
+        let engine = ServerEngine::new(EngineConfig::default());
+        engine.land_upload("p", "/tmp/p", Event::upload_landed("uid"), || Ok(())).unwrap();
+        engine
+    }
+
+    /// Ask for a build, as a TCMD build does; true when it was taken up.
+    fn ask_build(engine: &ServerEngine) -> bool {
+        engine
+            .dispatch(Event::BuildRequested { preserve_output: false })
+            .iter()
+            .any(|e| matches!(e, Effect::DoSpawnBuild { .. }))
+    }
+
+    /// Ask for a cancel, as a TCMD cancel_build does; true when taken up.
+    fn ask_cancel(engine: &ServerEngine) -> bool {
+        engine.dispatch(Event::CancelBuildRequested).iter().any(|e| matches!(e, Effect::DoCancelBuild))
+    }
+
     #[test]
     fn cancel_handle_lifecycle() {
-        let engine = ServerEngine::new(EngineConfig::default());
+        let engine = uploaded_engine();
+        assert!(ask_build(&engine));
         let (h, first) = engine.install_build_cancel();
         assert!(!h.is_cancelled());
-
-        engine.cancel_active_build();
+        assert!(ask_cancel(&engine));
+        engine.cancel_requested_build();
         assert!(h.is_cancelled(), "cancel propagates to held handle");
-
-        // The next build installs its handle before the first one clears.
+        // A second Cancel of the same build changes nothing more.
+        engine.cancel_requested_build();
+        // The build ends; the next one installs before the first clears.
+        engine.dispatch(Event::BuildCancelledEvent);
+        assert!(ask_build(&engine));
         let (h2, second) = engine.install_build_cancel();
         engine.clear_cancel_handle(first);
-        engine.cancel_active_build();
+        assert!(!h2.is_cancelled(), "the first build's Cancel reached the second");
+        assert!(ask_cancel(&engine));
+        engine.cancel_requested_build();
         assert!(h2.is_cancelled(), "the first build's clear took the second's handle");
-
-        // Its own clear drops it: a cancel now latches for the build to come.
         engine.clear_cancel_handle(second);
+    }
+
+    // A Cancel accepted for build 1 whose effect runs only once build 1 has
+    // ended and build 2 has been asked for: it stops neither build 2's
+    // handle nor its install. A Cancel of build 2 still reaches it.
+    #[test]
+    fn a_late_cancel_reaches_only_its_own_build() {
+        let engine = uploaded_engine();
+        assert!(ask_build(&engine));
+        let (h1, first) = engine.install_build_cancel();
+        assert!(ask_cancel(&engine));
+        // Build 1 ends on its own before the Cancel is carried out.
+        engine.dispatch(Event::BuildCompleted { exemptions: vec![] });
+        engine.clear_cancel_handle(first);
+        assert!(ask_build(&engine));
+        // Before build 2 installs, and after.
+        engine.cancel_requested_build();
+        let (h2, second) = engine.install_build_cancel();
+        engine.cancel_requested_build();
+        assert!(!h1.is_cancelled() && !h2.is_cancelled(), "a Cancel of build 1 stopped build 2");
+        assert!(ask_cancel(&engine));
+        engine.cancel_requested_build();
+        assert!(h2.is_cancelled());
+        engine.clear_cancel_handle(second);
+    }
+
+    #[test]
+    fn cancel_before_install_latches_into_its_builds_handle() {
+        // A cancel arrives between `BuildRequested` dispatch and the
+        // executor's call to `install_cancel_handle`. That build's install
+        // must observe it rather than silently dropping it.
+        let engine = uploaded_engine();
+        assert!(ask_build(&engine));
+        assert!(ask_cancel(&engine));
+        engine.cancel_requested_build();
+        let h = engine.install_cancel_handle();
+        assert!(h.is_cancelled(), "cancel latched before install must apply to the new handle");
+        // A shutdown's cancel, with nothing installed, latches the same way.
+        engine.dispatch(Event::BuildCancelledEvent);
+        assert!(ask_build(&engine));
         engine.cancel_active_build();
         assert!(engine.install_cancel_handle().is_cancelled());
     }
 
+    // The none case: no build was ever asked for, so a cancel latches nothing
+    // and the first build's install is not cancelled.
     #[test]
-    fn cancel_before_install_latches_into_next_handle() {
-        // Simulates the TOCTOU window the audit called out: a cancel
-        // arrives between `BuildRequested` dispatch and the executor's
-        // call to `install_cancel_handle`. The next install must
-        // observe the cancel rather than silently dropping it.
-        let engine = ServerEngine::new(EngineConfig::default());
+    fn a_cancel_with_no_build_asked_for_latches_nothing() {
+        let engine = uploaded_engine();
         engine.cancel_active_build();
-        let h = engine.install_cancel_handle();
-        assert!(
-            h.is_cancelled(),
-            "cancel latched before install must apply to the new handle"
-        );
+        engine.cancel_requested_build();
+        assert!(ask_build(&engine));
+        assert!(!engine.install_cancel_handle().is_cancelled());
     }
 
     #[test]
@@ -949,6 +1078,31 @@ mod delete_and_cancel_tests {
         let engine = ServerEngine::new(Default::default());
         engine.land_upload("p", root, Event::upload_landed("uid"), || Ok(())).unwrap();
         engine
+    }
+
+    /// A partial upload lands with the payload files as on the disk at its
+    /// landing, not as read before it.
+    #[test]
+    fn a_partial_upload_lands_with_the_files_on_disk() {
+        use ppf_cts_core::state::Data;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_str().unwrap();
+        let engine = ServerEngine::new(crate::config::EngineConfig::default());
+        // The parameters an upload landing just before put on the disk; this
+        // upload sent the scene only, and read the disk before that one.
+        ppf_cts_disk::write(dir.path().join(ppf_cts_formats::files::DATA_PICKLE), b"d").unwrap();
+        ppf_cts_disk::write(dir.path().join(ppf_cts_formats::files::PARAM_PICKLE), b"p").unwrap();
+        let scene_only = Event::UploadLanded {
+            upload_id: "u2".into(),
+            data_hash: "h".into(),
+            param_hash: String::new(),
+            has_data: true,
+            has_param: false,
+        };
+        engine
+            .land_upload_with("p", root, || Ok(crate::wire::upload::landed_as_on_disk(scene_only, root)))
+            .unwrap();
+        assert_eq!(engine.state().data, Data::Uploaded, "{:?}", engine.state());
     }
 
     /// An upload of a project still being deleted is refused, and lands once

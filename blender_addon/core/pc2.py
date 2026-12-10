@@ -1234,11 +1234,15 @@ def _ensure_curve_caches():
     in-memory cache is lost.  Scans curve objects and loads any PC2
     files that aren't already cached.
     """
+    # Read-only key: this runs from frame_change_post (through
+    # ``_apply_curves_at_current_frame``), where stamping a UUID on a curve,
+    # or migrating its file, wrote to the scene during playback. A curve
+    # with no UUID owns no cache.
     for obj in bpy.data.objects:
         if obj.type not in _HANDLER_PLAYED_TYPES:
             continue
-        key = object_pc2_key(obj)
-        if key in _curve_cache:
+        key = object_pc2_key_readonly(obj)
+        if not key or key in _curve_cache:
             continue
         if os.path.exists(get_pc2_path(key)):
             if obj.type == "CURVES":

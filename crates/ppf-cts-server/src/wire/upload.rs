@@ -324,6 +324,27 @@ where
     land(writer, engine, executor, name, &project_root, landed, staged).await
 }
 
+/// An upload's landing, with the payload files it names as on the disk now,
+/// under the lock every landing takes: read before it, two partial uploads
+/// of a project landing together (the scene, then the parameters) each
+/// missed the other's file, and the one landing last said the payload half
+/// empty though both files were there.
+pub(crate) fn landed_as_on_disk(landed: Event, root: &str) -> Event {
+    match landed {
+        Event::UploadLanded { upload_id, data_hash, param_hash, has_data, has_param } => {
+            let on_disk = |file: &str| ppf_cts_disk::exists(std::path::Path::new(root).join(file));
+            Event::UploadLanded {
+                upload_id,
+                data_hash,
+                param_hash,
+                has_data: has_data || on_disk(ppf_cts_formats::files::DATA_PICKLE),
+                has_param: has_param || on_disk(ppf_cts_formats::files::PARAM_PICKLE),
+            }
+        }
+        other => other,
+    }
+}
+
 /// Land an upload whose files are `staged` ([`ServerEngine::land_upload`]),
 /// carry out what it asks for, and answer.
 async fn land<W>(
@@ -340,7 +361,10 @@ where
 {
     let root = project_root.to_str().unwrap_or("");
     staged.supersede_build(project_root);
-    match engine.land_upload(name, root, landed, || staged.commit()) {
+    match engine.land_upload_with(name, root, || {
+        staged.commit()?;
+        Ok(landed_as_on_disk(landed, root))
+    }) {
         Ok(effects) => {
             for fx in effects {
                 executor.execute(fx, engine).await;

@@ -85,9 +85,13 @@ class Channel:
 class Backend:
     """The real query code over a stand-in channel."""
 
-    def __init__(self, backends, server):
+    def __init__(self, backends, server, alive=True):
         self.backends = backends
         self.server = server  # "answers", "refuses", "stalls", "closes", "resets"
+        self.alive = alive  # the transport to the solver host (an ssh session)
+
+    def is_alive(self):
+        return self.alive
 
     def open_channel(self):
         if self.server == "refuses":
@@ -100,7 +104,7 @@ class Backend:
                                                 project, chunk)
 
 
-def dispatched(mods, server, behaviour, request, terminate=False):
+def dispatched(mods, server, behaviour, request, terminate=False, alive=True):
     state, _, _, runner_mod, backends = mods
 
     class Engine:
@@ -115,7 +119,7 @@ def dispatched(mods, server, behaviour, request, terminate=False):
     engine = Engine()
     runner = runner_mod.EffectRunner(engine)
     runner.stop()  # no ping thread or worker: _do_query is called directly
-    runner._backend = Backend(backends, behaviour)
+    runner._backend = Backend(backends, behaviour, alive)
     runner._project_name = "p"
     if terminate:
         runner._do_terminate()
@@ -152,6 +156,17 @@ def test_an_answered_poll_is_not_a_loss_and_resets_the_record(mods):
     assert dispatched(mods, running, "answers", None) == ["ServerPolled"]
     assert dispatched(mods, running, "stalls", None) == []
     assert dispatched(mods, running, "refuses", None) == ["ServerLost"]
+
+
+# The transport itself is closed: whatever the server was thought to be, and
+# poll or request, the query reports the loss, marked so the add-on goes
+# offline rather than asking again over a connection that is gone.
+@pytest.mark.parametrize("server", ["RUNNING", "UNKNOWN"])
+@pytest.mark.parametrize("request_", [None, {"request": "delete"}])
+def test_a_closed_transport_is_reported_as_lost(mods, server, request_):
+    state = mods[0]
+    assert dispatched(mods, getattr(state.Server, server), "stalls", request_,
+                      alive=False) == ["ServerLost"]
 
 
 def test_a_lost_server_ends_the_shown_run(mods):
@@ -249,3 +264,19 @@ def test_stop_server_looks_at_the_port_once_ours_is_gone(mods, monkeypatch,
 
     assert backends._native_stop_server(Native()) == "killed"
     assert asked == [9090]
+
+
+# A run starting when the transport is found closed: the start is settled
+# once. Delegated through the public ``transition``, the loss settled it
+# twice, running the run's clearing effects a second time.
+def test_a_closed_transport_settles_a_starting_run_once(mods):
+    state, events, transitions, _, _ = mods
+    s = state.AppState(phase=state.Phase.ONLINE, server=state.Server.RUNNING,
+                       remote_root="/r", solver=state.Solver.STARTING,
+                       run_clears_record=True, start_drops_buffer=True,
+                       starting_poll_guard=1)
+    s2, effects = transitions.transition(s, events.ServerLost(transport_dead=True))
+    names = [type(e).__name__ for e in effects]
+    assert names.count("DoRunTakenUp") == 1, names
+    assert names.count("DoDisconnect") == 1, names
+    assert s2.phase == state.Phase.OFFLINE

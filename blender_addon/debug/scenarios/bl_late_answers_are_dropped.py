@@ -13,6 +13,12 @@
 #   A. late_probe_writes_nothing.
 #   B. failed_kill_is_not_a_stop: and a clean one still is.
 #   C. second_check_is_refused.
+#   D. refresh_keeps_the_answer: while a Refresh asks again, the earlier GPU
+#      list and build listing stay, so a GPU index the host lacks is still
+#      refused; the new answer replaces them.
+#   E. unlisted_host_refuses_by_cause: with no listing yet, Start Server's
+#      resolver says so rather than "no solver"; after a failed listing it
+#      gives the failure, and list_solver_builds gives the same.
 #
 # No server, no solver.
 
@@ -81,6 +87,63 @@ try:
     finally:
         runner._backend, runner._report = saved
         builds.forget_builds()
+
+    gpu = imp(".core.gpu_devices")
+    ONE = "0, GPU-aaaa, Rig Card A"
+    TWO = "0, GPU-aaaa, Rig Card A\n1, GPU-bbbb, Rig Card B"
+    seen = {}
+
+    class _Refreshing:
+        backend_type = "ssh"
+        current_directory = "/tmp/rig-root"
+
+        def exec_command(self, command, shell=False, timeout=None):
+            if "nvidia-smi" in str(command):
+                seen["gpus"] = [d.index for d in gpu.cached_gpu_devices()]
+                try:
+                    gpu.validate_selection(5)
+                    seen["gpu5"] = "accepted"
+                except ValueError as e:
+                    seen["gpu5"] = str(e)
+                return {"exit_code": 0, "stdout": TWO.split("\n"), "stderr": []}
+            seen["builds"] = dict(builds.cached_builds())
+            return {"exit_code": 1, "stdout": [], "stderr": ["rig: refused"]}
+
+    saved = runner._backend
+    try:
+        gpu.load_devices(ONE)
+        builds.load_builds([], "/tmp/rig-root")
+        runner._backend = host = _Refreshing()
+        runner._probe_solver_host_gpus(host)
+        gpus_after = [d.index for d in gpu.cached_gpu_devices()]
+        builds.load_builds([], "/tmp/rig-root")
+        listed_before = builds.has_probed()
+        runner._probe_solver_host_builds(host)
+        check("D_refresh_keeps_the_answer",
+              seen.get("gpus") == [0] and "not present" in seen.get("gpu5", "")
+              and gpus_after == [0, 1] and listed_before
+              and "rig: refused" in builds.probe_error(),
+              {"seen": seen, "after": gpus_after, "error": builds.probe_error()})
+
+        builds.forget_builds()
+        try:
+            runner._remote_server_binary("/tmp/rig-root", "GPU")
+            unlisted = "accepted"
+        except FileNotFoundError as e:
+            unlisted = str(e)
+        builds.record_probe_failure("rig: listing failed")
+        try:
+            runner._remote_server_binary("/tmp/rig-root", "GPU")
+            failed = "accepted"
+        except FileNotFoundError as e:
+            failed = str(e)
+        check("E_unlisted_host_refuses_by_cause",
+              "not been listed" in unlisted and failed == "rig: listing failed",
+              {"unlisted": unlisted, "failed": failed})
+    finally:
+        runner._backend = saved
+        builds.forget_builds()
+        gpu.forget_devices()
 
     with ff._check_lock:
         before = dict(ff._check_state)

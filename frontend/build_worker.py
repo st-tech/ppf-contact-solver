@@ -41,6 +41,7 @@ import json
 import os
 import signal
 import sys
+import threading
 import traceback
 
 from typing import Optional
@@ -596,7 +597,83 @@ def _emit_error(exc: BaseException) -> None:
         _emit(f"ERRORDETAIL {text[:MAX_DETAIL_LINE_CHARS]}")
 
 
+# Set by the server that spawns the worker: its stdin is a pipe the server
+# holds open for as long as it waits on the build.
+_SERVER_PIPE_ENV = "PPF_BUILD_SERVER_PIPE"
+
+
+def _end_with_the_server() -> None:
+    """End this worker when the server that spawned it is gone.
+
+    The server holds the write end of our stdin and never writes to it, so
+    the read below returns end-of-file only when that end is closed: by the
+    server, or by the system when the server dies however it dies (a
+    SIGKILL, a crash, Task Manager). The worker runs in a process group of
+    its own, so a killed server left it building into the project, and the
+    next server reported no build and started a second one over it."""
+    if os.environ.get(_SERVER_PIPE_ENV) != "1":
+        return
+
+    # Nothing is reported on the way out: whoever would read it is gone.
+    # The descriptor is read raw: ``sys.stdin.buffer`` takes the reader's
+    # lock, and a daemon thread blocked holding it aborts the interpreter
+    # at its shutdown (``_enter_buffered_busy``), so every build that
+    # finished died of SIGABRT on its way out.
+    fd = sys.stdin.fileno()
+
+    def watch() -> None:
+        try:
+            if sys.platform == "win32":
+                _wait_for_pipe_to_break(fd)
+            else:
+                while os.read(fd, 65536):
+                    pass
+        finally:
+            os._exit(3)
+
+    threading.Thread(target=watch, name="ppf-build-server-pipe", daemon=True).start()
+
+
+def _wait_for_pipe_to_break(fd: int) -> None:
+    """Return when the write end of the pipe at ``fd`` is closed (Windows).
+
+    A thread blocked in a read of the pipe holds the descriptor's lock in the C
+    runtime, and the interpreter's own shutdown needs that lock, so a worker
+    that finished never exited and its build stayed BUILDING for good. This
+    polls instead: nothing is held between the polls."""
+    import ctypes
+    import msvcrt
+    import time
+    from ctypes import wintypes
+
+    ERROR_BROKEN_PIPE = 109
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.PeekNamedPipe.argtypes = [
+        wintypes.HANDLE, wintypes.LPVOID, wintypes.DWORD, wintypes.LPDWORD,
+        wintypes.LPDWORD, wintypes.LPDWORD]
+    kernel32.PeekNamedPipe.restype = wintypes.BOOL
+    handle = msvcrt.get_osfhandle(fd)
+    available = wintypes.DWORD(0)
+    while True:
+        if not kernel32.PeekNamedPipe(
+                handle, None, 0, None, ctypes.byref(available), None):
+            error = ctypes.get_last_error()
+            if error == ERROR_BROKEN_PIPE:
+                return
+            # Not a pipe, or a handle that does not work: end rather than run
+            # unwatched, and say why.
+            sys.stderr.write(
+                f"build worker: the server pipe cannot be watched (error {error})\n")
+            sys.stderr.flush()
+            return
+        if available.value:
+            # The server never writes; take whatever came so it is not left.
+            os.read(fd, available.value)
+        time.sleep(0.25)
+
+
 def main(argv: list[str]) -> int:
+    _end_with_the_server()
     if len(argv) < 3:
         _emit("ERROR usage: build_worker.py <name> <root>")
         return 2

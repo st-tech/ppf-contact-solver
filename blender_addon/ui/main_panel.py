@@ -402,7 +402,8 @@ def _draw_connection_advanced(layout, state, props) -> None:
     idle stop is applied at Start Server and the ping interval at once, so
     both are reachable while connected.
     """
-    from ..core.connection import ping_outlasts_idle_stop
+    from ..core.client import communicator as com
+    from ..core.connection import idle_stop_in_force, ping_outlasts_idle_stop
 
     box = layout.box()
     row = box.row()
@@ -418,7 +419,12 @@ def _draw_connection_advanced(layout, state, props) -> None:
         return
     box.prop(props, "server_idle_timeout")
     box.prop(props, "ping_interval")
-    if ping_outlasts_idle_stop(props.server_idle_timeout, props.ping_interval):
+    try:
+        idle = idle_stop_in_force(props.server_idle_timeout, com.response)
+    except ValueError as exc:
+        box.label(text=str(exc), icon="ERROR")
+        return
+    if ping_outlasts_idle_stop(idle, props.ping_interval):
         box.label(
             text="Ping Interval must be shorter than the idle time",
             icon="ERROR",

@@ -257,16 +257,31 @@ try:
               {"fetch": fetch, "delete": delete, "after": after})
 
     # ----- K -----------------------------------------------------------------
-    # The warning lines of the connection box, read from the settings.
+    # The warning lines of the connection box, read from the settings. The
+    # ping warning weighs the idle stop in force: the connected server's when
+    # its answer reports one, else the setting a Start Server would use.
     utils = __import__(pkg + ".core.utils", fromlist=["x"])
     quiet = tool("get_connection_settings").get("warnings")
     props = root.ssh_state
     kept_type, kept_path = props.server_type, props.win_native_path
     kept_ping, kept_idle = props.ping_interval, props.server_idle_timeout
     real_long = utils.windows_long_paths_enabled
+    com_cls = type(__import__(pkg + ".core.client", fromlist=["x"]).communicator)
+    real_response = com_cls.response
+
+    def answered(response):
+        com_cls.response = property(lambda self: dict(response))
+        try:
+            return tool("get_connection_settings").get("warnings")
+        finally:
+            com_cls.response = real_response
+
     try:
         props.ping_interval, props.server_idle_timeout = 60, 30
-        pinged = tool("get_connection_settings").get("warnings")
+        pinged = answered({})
+        server_off = answered({"idle_timeout_s": 0})
+        props.server_idle_timeout = 0
+        server_stops = answered({"idle_timeout_s": 30})
         props.ping_interval, props.server_idle_timeout = kept_ping, kept_idle
         utils.windows_long_paths_enabled = lambda: False
         props.server_type = "WIN_NATIVE"
@@ -278,14 +293,19 @@ try:
         props.win_native_path = "C:\\" + "a" * 250
         enabled = tool("get_connection_settings").get("warnings")
     finally:
+        com_cls.response = real_response
         utils.windows_long_paths_enabled = real_long
         props.server_type, props.win_native_path = kept_type, kept_path
         props.ping_interval, props.server_idle_timeout = kept_ping, kept_idle
     dh.record("K_connection_warnings_are_readable",
               quiet == [] and short_path == [] and enabled == []
-              and len(pinged or []) == 1 and "ping_interval" in pinged[0]
+              and server_off == []
+              and len(pinged or []) == 1 and "server_idle_timeout" in pinged[0]
+              and len(server_stops or []) == 1
+              and "connected server's idle stop" in server_stops[0]
               and len(long_path or []) == 1 and "too long" in long_path[0],
-              {"quiet": quiet, "pinged": pinged, "long": long_path,
+              {"quiet": quiet, "pinged": pinged, "server_off": server_off,
+               "server_stops": server_stops, "long": long_path,
                "short": short_path, "enabled": enabled})
 
     # ----- L -----------------------------------------------------------------

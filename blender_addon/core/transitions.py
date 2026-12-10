@@ -193,6 +193,11 @@ def _error_only(r: dict) -> bool:
     return not r.get("status") and bool(r.get("error"))
 
 
+def _build_refusal_in(r: dict) -> str:
+    """The reason an answer gives for taking up no build (``request_refused``)."""
+    return str(r.get("request_refused", "") or "")
+
+
 def _busy_refusal(r: dict) -> bool:
     """The answer is the refusal of a server busy with another project: an
     error-only answer that names that project."""
@@ -492,6 +497,14 @@ def _transition(state: AppState, event: Event) -> tuple[AppState, list[Effect]]:
                 [DoClearInterrupt(), DoLog("Server stopped.")],
             )
 
+        case ServerLost(transport_dead=True):
+            # A poll found the transport itself gone: the connection is lost,
+            # and torn down as ``ConnectionLost`` tears it down. Through the
+            # arms, not ``transition``: the start this loss settles is settled
+            # once, by the ``transition`` already running for it.
+            return _transition(state, ConnectionLost(
+                cause="the connection to the solver host is closed"))
+
         case ServerLost(answers_start=start_lost, answers_build=build_lost):
             own_build, build_requests = _build_answer(state, build_lost)
             return (
@@ -524,12 +537,26 @@ def _transition(state: AppState, event: Event) -> tuple[AppState, list[Effect]]:
             # answer of a poll already in flight when it was asked for, it
             # was shown done while it ran, and a caller waiting for it read
             # the output of the command before it.
+            build_refusal = _build_refusal_in(r) if own_build else ""
             if state.activity == Activity.EXECUTING and not state.command_id:
                 new_state = replace(new_state, activity=Activity.IDLE, message="")
             elif new_state.activity == Activity.IDLE:
                 # Activity already cleared by _interpret_response (desync
                 # path). Nothing further to do.
                 pass
+            elif state.activity == Activity.BUILDING and build_refusal:
+                # The server did not take up the build waited on
+                # (``request_refused``): no build of this request will ever
+                # answer, so the wait ends with its reason. Waited on, it
+                # ended only when the project's status happened to be
+                # terminal, and over NO_DATA or a live run never did.
+                new_state = replace(
+                    new_state,
+                    activity=Activity.IDLE,
+                    message="",
+                    active_upload_id="",
+                    error=build_refusal,
+                )
             else:
                 # Truly terminal solver states — the build/abort definitely
                 # resolved. NO_DATA / NO_BUILD are NOT in this set when

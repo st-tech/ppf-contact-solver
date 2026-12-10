@@ -490,6 +490,12 @@ class ReloadServer:
         # Save which servers are running so register() can restart them
         _save_server_state_before_reload()
 
+        # The runner is dropped with the modules below, and the next one
+        # starts offline: its connection is closed now, while something can
+        # still reach it. A failure stops the reload here, add-on enabled.
+        from . import facade
+        facade.runner.close_for_reload()
+
         print(f"Reloading add-on: {actual_addon_name}")
         disable_result = bpy.ops.preferences.addon_disable(
             module=actual_addon_name

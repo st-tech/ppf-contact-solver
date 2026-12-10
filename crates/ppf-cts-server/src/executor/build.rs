@@ -60,6 +60,15 @@ const WORKER_EXIT_POLL_INTERVAL: Duration = Duration::from_millis(50);
 /// the exit, so a worker still flushing is never cut off mid-report.
 const POST_EXIT_DRAIN_GRACE: Duration = Duration::from_millis(500);
 
+/// How long a worker asked to stop by a cancel may go on before the build's
+/// status says it has not stopped, naming its pid. The worker is not killed
+/// (see `run_build_pipeline`): the hang is shown instead of left silent, the
+/// build sitting in BUILDING with nothing to say why a Delete or an upload
+/// is refused.
+/// Short under test, where a worker made to ignore its cancel waits it out.
+const CANCEL_STOP_GRACE: Duration =
+    if cfg!(test) { Duration::from_millis(300) } else { Duration::from_secs(30) };
+
 /// Cap on the `ERRORDETAIL` traceback appended to a failure reason. The
 /// reason is re-serialized into every status response, so the server
 /// bounds it in bytes; the worker separately bounds it in lines for
@@ -93,9 +102,10 @@ async fn run_holds_project(root: &str) -> Option<String> {
 /// `BuildFailed` events and forwarding a SIGTERM on cooperative cancel.
 pub(super) fn spawn_build_task(engine: &ServerEngine, preserve_output: bool) {
     let (cancel, ticket) = engine.install_build_cancel();
+    let supervisor = engine.clone();
     let engine = engine.clone();
 
-    tokio::spawn(async move {
+    let task = tokio::spawn(async move {
         // Clear any sidecar left by a previous build so a later failure
         // that produces no structured violations (e.g. a tetwild crash)
         // can't inherit stale geometry. `root` is the project dir the
@@ -216,6 +226,35 @@ pub(super) fn spawn_build_task(engine: &ServerEngine, preserve_output: bool) {
             }
         }
 
+        engine.clear_cancel_handle(ticket);
+    });
+    supervise_build(supervisor, ticket, task);
+}
+
+/// Watch the build task: one that panics gives no verdict, and the project
+/// stayed Building for good, refusing every later Build, Delete and upload.
+/// Its end is reported as the build failing, with the panic's message.
+fn supervise_build(engine: ServerEngine, ticket: u64, task: tokio::task::JoinHandle<()>) {
+    tokio::spawn(async move {
+        let Err(e) = task.await else {
+            return;
+        };
+        let why = if e.is_panic() {
+            let panic = e.into_panic();
+            if let Some(text) = panic.downcast_ref::<String>() {
+                format!("it panicked: {text}")
+            } else if let Some(text) = panic.downcast_ref::<&str>() {
+                format!("it panicked: {text}")
+            } else {
+                "it panicked, with a payload that is not text".to_string()
+            }
+        } else {
+            "it was cancelled".to_string()
+        };
+        let error = format!("The build stopped without a verdict ({why}); build again.");
+        log::error!(target: "ppf::build", "{error}");
+        dispatch_re_entrant(&engine, Event::BuildFailed { error, violations: vec![], exiting_run: false })
+            .await;
         engine.clear_cancel_handle(ticket);
     });
 }
@@ -476,7 +515,13 @@ pub(super) async fn drive_build_worker(
     cmd.arg(worker)
         .arg(name)
         .arg(root)
-        .stdin(Stdio::null())
+        // A pipe this server holds and never writes: the worker ends when it
+        // closes, which the system does when the server dies however it dies
+        // (the worker is in a process group of its own, and outlived a
+        // killed server, building into the project the next server read as
+        // unbuilt). `child` keeps it open until the worker is waited on.
+        .stdin(Stdio::piped())
+        .env("PPF_BUILD_SERVER_PIPE", "1")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         // Line-buffer Python so PROGRESS lines arrive promptly.
@@ -635,6 +680,11 @@ pub(super) async fn drive_build_worker(
     let mut error_detail_bytes: usize = 0;
     let mut last_stage: Option<String> = None;
     let mut sigterm_sent = false;
+    // When the cancel was signalled, and whether the worker's not stopping
+    // since has been told; the last progress, which that telling keeps.
+    let mut cancel_sent_at: Option<std::time::Instant> = None;
+    let mut hang_told = false;
+    let mut last_progress = 0.0;
     // EOF on this pipe means every process holding its write end has
     // closed it, which is not the same question as whether the worker
     // has exited: a descendant that inherited stdout holds it open, and
@@ -662,6 +712,7 @@ pub(super) async fn drive_build_worker(
                     ));
                 }
                 sigterm_sent = true;
+                cancel_sent_at = Some(std::time::Instant::now());
                 // Don't return yet: keep draining stdout so the
                 // worker has a chance to flush a final ERROR line
                 // and exit code 130 cleanly.
@@ -697,6 +748,7 @@ pub(super) async fn drive_build_worker(
                     if !info.is_empty() {
                         last_stage = Some(info.clone());
                     }
+                    last_progress = progress;
                     dispatch_re_entrant(
                         engine,
                         Event::BuildProgress { progress, info },
@@ -739,7 +791,25 @@ pub(super) async fn drive_build_worker(
                 if worker_exit.is_none() {
                     match child.try_wait() {
                         Ok(Some(status)) => worker_exit = Some(status),
-                        Ok(None) => {}
+                        Ok(None) => {
+                            let overdue = cancel_sent_at
+                                .is_some_and(|at| at.elapsed() >= CANCEL_STOP_GRACE);
+                            if overdue && !hang_told {
+                                hang_told = true;
+                                let pid = child.id().map_or_else(|| "?".to_string(), |p| p.to_string());
+                                let info = format!(
+                                    "Cancelling: the build worker (pid {pid}) has not stopped {}s \
+                                     after it was asked to. End that process to free the project.",
+                                    CANCEL_STOP_GRACE.as_secs_f32()
+                                );
+                                log::warn!(target: "ppf::build", "[BUILD] {name}: {info}");
+                                dispatch_re_entrant(
+                                    engine,
+                                    Event::BuildProgress { progress: last_progress, info },
+                                )
+                                .await;
+                            }
+                        }
                         Err(e) => {
                             let stopped = stop_worker_note(&mut child);
                             return BuildOutcome::Failed(format!(
@@ -1380,6 +1450,41 @@ async fn send_cancel_signal(child: &mut Child) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    // A build task that panics: the project leaves Building, failed with the
+    // panic's message, and its cancel handle is cleared. A task that ends
+    // normally is left to its own verdict.
+    #[tokio::test]
+    async fn a_build_task_that_panics_fails_the_build() {
+        use ppf_cts_core::state::Build;
+        let engine = crate::engine::ServerEngine::new(crate::config::EngineConfig::default());
+        engine
+            .land_upload("p", "/tmp/p", ppf_cts_core::events::Event::upload_landed("uid"), || Ok(()))
+            .unwrap();
+        engine.dispatch(ppf_cts_core::events::Event::BuildRequested { preserve_output: false });
+        let (_h, ticket) = engine.install_build_cancel();
+        let task = tokio::spawn(async { panic!("rig: the pipeline panicked") });
+        super::supervise_build(engine.clone(), ticket, task);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while engine.state().build == Build::Building && std::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        let s = engine.state();
+        assert_eq!(s.build, Build::Failed, "{s:?}");
+        assert!(s.error.contains("rig: the pipeline panicked"), "{}", s.error);
+
+        // Built again, a task that ends on its own adds nothing.
+        engine.dispatch(ppf_cts_core::events::Event::BuildRequested { preserve_output: false });
+        let (_h, ticket) = engine.install_build_cancel();
+        let quiet = engine.clone();
+        let task = tokio::spawn(async move {
+            quiet.dispatch(ppf_cts_core::events::Event::BuildCompleted { exemptions: vec![] });
+        });
+        super::supervise_build(engine.clone(), ticket, task);
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        assert_eq!(engine.state().build, Build::Built);
+        assert!(engine.state().error.is_empty());
+    }
+
     #[tokio::test]
     async fn a_build_that_ends_without_its_exit_stops_its_worker() {
         let mut child = tokio::process::Command::new("sleep")
@@ -1399,6 +1504,10 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
     async fn a_cancel_does_not_wait_for_a_blocking_step() {
         let engine = crate::engine::ServerEngine::new(crate::config::EngineConfig::default());
+        engine
+            .land_upload("p", "/tmp/p", ppf_cts_core::events::Event::upload_landed("uid"), || Ok(()))
+            .unwrap();
+        engine.dispatch(ppf_cts_core::events::Event::BuildRequested { preserve_output: false });
         let cancel = engine.install_cancel_handle();
         let (release, held) = std::sync::mpsc::channel::<()>();
         let step = super::unless_cancelled(&cancel, move || held.recv().is_ok());
@@ -2169,6 +2278,46 @@ mod tests {
         }
         let second = next.lock().clone().unwrap();
         assert!(second.is_cancelled(), "the cancel of the second build was lost");
+    }
+
+    /// A worker that does not stop when cancelled is not killed, and the
+    /// build's status says so, naming its pid, once it has gone on past the
+    /// grace: before, the build sat in BUILDING with no word of why.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_worker_that_ignores_its_cancel_is_told() {
+        use crate::config::EngineConfig;
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("mock_deaf_worker.sh");
+        ppf_cts_disk::write(
+            &script,
+            "#!/bin/sh\n\
+             trap '' TERM\n\
+             echo 'PROGRESS percent=40 info=Decoding'\n\
+             i=0; while [ $i -lt 30 ]; do sleep 0.1; i=$((i+1)); done\n\
+             exit 0\n",
+        )
+        .unwrap();
+        let engine = ServerEngine::new(EngineConfig::default());
+        engine
+            .land_upload("demo", "/tmp/demo", ppf_cts_core::events::Event::upload_landed("uid"), || Ok(()))
+            .unwrap();
+        engine.dispatch(ppf_cts_core::events::Event::BuildRequested { preserve_output: false });
+        let cancel = engine.install_cancel_handle();
+        let canceller = engine.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            canceller.cancel_active_build();
+        });
+        let outcome = tokio::time::timeout(
+            Duration::from_secs(20),
+            drive_build_worker(&engine, cancel, Path::new("/bin/sh"), &script, "demo", "/tmp/demo", false),
+        )
+        .await
+        .expect("the deaf worker's build never returned");
+        assert!(matches!(outcome, BuildOutcome::Cancelled), "the deaf worker's build did not end cancelled");
+        let info = engine.state().build_info;
+        assert!(info.contains("has not stopped") && info.contains("pid"), "{info}");
     }
 
     /// A descendant that inherited the worker's stderr holds the write

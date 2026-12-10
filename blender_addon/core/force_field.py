@@ -2225,6 +2225,22 @@ def abandon_check(reason: str) -> None:
             result={"ok": False, "error": reason, "line": None, "transport": True})
 
 
+def forget_verdict() -> None:
+    """Drop a finished check's verdict when the connection moves on: it was
+    the answer of that server's compiler, and a server reached next (another
+    machine, another build) may answer otherwise, so the panel and MCP must
+    not show it as this text's verdict. A running check is left to
+    ``abandon_check``; a transport failure says nothing of the script and is
+    kept, so its reason stays on screen."""
+    with _check_lock:
+        if _check_state["running"]:
+            return
+        result = _check_state["result"]
+        if result is not None and result.get("transport"):
+            return
+        _check_state.update(result=None, digest=None, text="")
+
+
 def json_request(open_channel, request: dict, timeout: float = 60.0) -> dict:
     """Send one JSON request and read the one-line JSON answer."""
     from .protocol import _send_json_header

@@ -141,3 +141,50 @@ if __name__ == "__main__":
     test_a_tool_annotated_read_only_is_classed_as_reading()
     test_an_unclassed_tool_is_refused_and_not_run()
     print("OK")
+
+
+def _edit_tool(undo_steps) -> str:
+    return sorted(undo_steps.EDITS - undo_steps.FIELDS_THEN_ACTS
+                  - undo_steps.NEW_CURVE - undo_steps.SCRIPT)[0]
+
+
+def _failing_push(monkeypatch, undo_steps):
+    def push(tool):
+        raise RuntimeError("Operator bpy.ops.ed.undo_push.poll() failed")
+    monkeypatch.setattr(undo_steps, "_record_undo_step", push)
+    monkeypatch.setattr(undo_steps, "user_operator_running", lambda: None)
+    monkeypatch.setattr(undo_steps, "operator_pushes_undo", lambda tool: False)
+
+
+def test_a_step_that_cannot_be_recorded_keeps_the_answer(monkeypatch):
+    """A failed undo push leaves the call's answer and says no step was made."""
+    undo_steps = _undo_steps()
+    _failing_push(monkeypatch, undo_steps)
+    tool = _edit_tool(undo_steps)
+    reply = undo_steps.run_recorded(tool, lambda args: {"status": "success", "x": 1}, {})
+    assert reply["status"] == "success" and reply["x"] == 1
+    assert "no undo step was recorded" in reply["undo_step_error"]
+    assert "undo_push.poll() failed" in reply["undo_step_error"]
+
+
+def test_a_recorded_step_adds_nothing(monkeypatch):
+    undo_steps = _undo_steps()
+    pushed = []
+    monkeypatch.setattr(undo_steps, "_record_undo_step", pushed.append)
+    monkeypatch.setattr(undo_steps, "user_operator_running", lambda: None)
+    monkeypatch.setattr(undo_steps, "operator_pushes_undo", lambda tool: False)
+    tool = _edit_tool(undo_steps)
+    reply = undo_steps.run_recorded(tool, lambda args: {"status": "success"}, {})
+    assert reply == {"status": "success"} and pushed == [tool]
+
+
+def test_a_failed_call_whose_step_failed_reports_both(monkeypatch):
+    undo_steps = _undo_steps()
+    _failing_push(monkeypatch, undo_steps)
+    tool = _edit_tool(undo_steps)
+
+    def handler(args):
+        undo_steps.mark_written()
+        raise ValueError("half done")
+    with pytest.raises(RuntimeError, match="half done.*no undo step was recorded"):
+        undo_steps.run_recorded(tool, handler, {})

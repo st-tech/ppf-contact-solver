@@ -68,7 +68,7 @@ use crate::response::build_response;
 mod data;
 mod force_field;
 mod notebook;
-mod upload;
+pub(crate) mod upload;
 
 const MAX_TCMD_BYTES: usize = 64 * 1024;
 const MAX_JSON_LINE_BYTES: usize = 64 * 1024;
@@ -275,6 +275,14 @@ where
     // meanwhile, the files are read again.
     let (effects, answered, launch) = loop {
         let (s, version) = engine.state_and_version();
+        // A status ping of the project being deleted is answered with the
+        // state as the Delete left it, its files not read: read half
+        // removed, they could not be examined, and the ping was answered
+        // with that error instead of the project's status. The selection is
+        // left alone as well (`select_and_request`).
+        if event.is_none() && s.name == name && engine.is_deleting(&root) {
+            break (vec![], s, None);
+        }
         // A request acts on the project's files, which are going away. A
         // Delete accepted after this check changes the version, and the loop
         // looks again.
@@ -322,6 +330,12 @@ where
             break done;
         }
     };
+    // A Build, Cancel Build or Delete the state machine did not take up says
+    // why: answered as a plain status, the client read the project's status
+    // with no word of its request, and waited on a build that never began.
+    let request_refused = event
+        .as_ref()
+        .and_then(|e| refused_request_reason(e, &effects, &answered));
     // A Start or Resume that starts nothing says so in its answer.
     let mut start_refused = effects.iter().find_map(|fx| match fx {
         Effect::DoRefuseLaunch { reason } => Some(reason.clone()),
@@ -358,11 +372,82 @@ where
     let config = engine.config().clone();
     let killed = request == Some(KILL_OTHER_SOLVERS);
     let refusal = start_refused.unwrap_or_default();
-    let response =
-        tokio::task::spawn_blocking(move || status_answer(&state, &config, &root, killed, &refusal))
-            .await
-            .map_err(std::io::Error::other)?;
+    // None: the request was taken up, or was not one of those three.
+    let request_refusal = match request_refused {
+        Some(reason) => reason,
+        None => String::new(),
+    };
+    let response = tokio::task::spawn_blocking(move || {
+        status_answer(&state, &config, &root, killed, &refusal, &request_refusal)
+    })
+    .await
+    .map_err(std::io::Error::other)?;
     write_response(writer, &response).await
+}
+
+/// Response field: on the answer to a build, cancel_build or delete request
+/// the server did not take up, why; empty when it took it up, and on every
+/// other answer. The answer's `error` carries it too when it has no error of
+/// its own, as `start_refused` does for a start.
+const REQUEST_REFUSED: &str = "request_refused";
+
+/// Why the server did not take up `event`, a Build, Cancel Build or Delete,
+/// given the `effects` it produced and the `state` it was judged on; None
+/// when it was taken up or is another request. The reasons are the guards of
+/// those three transitions, in the order the reducer tests them.
+pub(crate) fn refused_request_reason(
+    event: &Event,
+    effects: &[Effect],
+    state: &ServerState,
+) -> Option<String> {
+    use ppf_cts_core::state::{Build, Data};
+    let building = state.build == Build::Building;
+    match event {
+        Event::BuildRequested { .. } => {
+            if effects.iter().any(|f| matches!(f, Effect::DoSpawnBuild { .. })) {
+                return None;
+            }
+            Some(if state.data != Data::Uploaded {
+                "The build was refused: no data of this project has been transferred; transfer it first.".to_string()
+            } else if building {
+                "The build was refused: a build of this project is already running.".to_string()
+            } else if matches!(state.solver, Solver::Running | Solver::Saving) {
+                "The build was refused: a run of this project is live; stop it first.".to_string()
+            } else {
+                "The build was refused.".to_string()
+            })
+        }
+        Event::CancelBuildRequested => {
+            if effects.iter().any(|f| matches!(f, Effect::DoCancelBuild)) {
+                return None;
+            }
+            Some("The cancel was refused: no build of this project is running.".to_string())
+        }
+        Event::DeleteRequested => {
+            if effects.iter().any(|f| matches!(f, Effect::DoDeleteProjectData { .. })) {
+                return None;
+            }
+            Some(if state.root.is_empty() {
+                "The delete was refused: this project has no data on the server.".to_string()
+            } else if building {
+                "The delete was refused: a build of this project is running; cancel it first.".to_string()
+            } else {
+                "The delete was refused.".to_string()
+            })
+        }
+        _ => None,
+    }
+}
+
+/// Put `reason` in an answer as [`REQUEST_REFUSED`], and in its `error` when
+/// it has none of its own.
+pub(crate) fn insert_request_refusal(response: &mut Value, reason: &str) {
+    if let Value::Object(obj) = response {
+        if !reason.is_empty() && obj.get("error").and_then(Value::as_str).is_none_or(str::is_empty) {
+            obj.insert("error".into(), json!(reason));
+        }
+        obj.insert(REQUEST_REFUSED.into(), json!(reason));
+    }
 }
 
 /// The answer to a TCMD whose project the server did not move to, because it
@@ -402,6 +487,7 @@ pub(crate) fn status_answer(
     root: &str,
     killed: bool,
     refusal: &str,
+    request_refusal: &str,
 ) -> Value {
     let mut response = build_response(state, config);
     if let Value::Object(ref mut obj) = response {
@@ -415,6 +501,7 @@ pub(crate) fn status_answer(
         }
         obj.insert(START_REFUSED.into(), json!(refusal));
     }
+    insert_request_refusal(&mut response, request_refusal);
     response
 }
 
@@ -648,6 +735,8 @@ fn reconcile_for_request(
     } else {
         match crate::executor::read_build_exemptions(root) {
             Ok(records) => records,
+            // Every answer over the built project names the damage
+            // (`scene_info_error`), as for an unusable scene description.
             Err(e) if leaves_build => {
                 log::warn!(target: "ppf::wire", "{e}; this request does not use it");
                 vec![]
@@ -872,6 +961,50 @@ mod tests {
 
     use super::*;
 
+    // Every reason refused_request_reason gives, and its accept side: a
+    // request taken up (its effect present) and a request of another kind
+    // are given none.
+    #[test]
+    fn a_build_cancel_or_delete_not_taken_up_says_why() {
+        use ppf_cts_core::state::{Build, Data};
+        let none = ServerState::default();
+        let uploaded = ServerState { data: Data::Uploaded, root: "/r".into(), ..none.clone() };
+        let building = ServerState { build: Build::Building, ..uploaded.clone() };
+        let running = ServerState { solver: Solver::Running, build: Build::Built, ..uploaded.clone() };
+        let build = Event::BuildRequested { preserve_output: false };
+        let why = |e: &Event, s: &ServerState| refused_request_reason(e, &[], s).unwrap_or_default();
+        assert!(why(&build, &none).contains("no data"), "{}", why(&build, &none));
+        assert!(why(&build, &building).contains("already running"));
+        assert!(why(&build, &running).contains("run of this project is live"));
+        assert!(why(&Event::CancelBuildRequested, &uploaded).contains("no build"));
+        assert!(why(&Event::DeleteRequested, &none).contains("no data on the server"));
+        assert!(why(&Event::DeleteRequested, &building).contains("cancel it first"));
+        // Taken up: no reason.
+        let spawn = [Effect::DoSpawnBuild { preserve_output: false }];
+        assert_eq!(refused_request_reason(&build, &spawn, &uploaded), None);
+        assert_eq!(refused_request_reason(&Event::CancelBuildRequested, &[Effect::DoCancelBuild], &building), None);
+        let delete = [Effect::DoDeleteProjectData { root: "/r".into() }];
+        assert_eq!(refused_request_reason(&Event::DeleteRequested, &delete, &uploaded), None);
+        // Another request, refused or not: no reason of this kind.
+        assert_eq!(refused_request_reason(&Event::StartRequested, &[], &none), None);
+        assert_eq!(refused_request_reason(&Event::TerminateRequested, &[], &none), None);
+    }
+
+    // The reason goes in `request_refused` and in an error the answer has not
+    // got; an error of the answer's own is kept; no reason writes an empty field.
+    #[test]
+    fn a_request_refusal_is_the_answers_error_only_when_it_has_none() {
+        let mut bare = json!({"status": "NO_DATA", "error": ""});
+        insert_request_refusal(&mut bare, "why");
+        assert_eq!((bare["error"].as_str(), bare[REQUEST_REFUSED].as_str()), (Some("why"), Some("why")));
+        let mut own = json!({"status": "FAILED", "error": "crashed"});
+        insert_request_refusal(&mut own, "why");
+        assert_eq!((own["error"].as_str(), own[REQUEST_REFUSED].as_str()), (Some("crashed"), Some("why")));
+        let mut taken = json!({"status": "BUILDING", "error": ""});
+        insert_request_refusal(&mut taken, "");
+        assert_eq!((taken["error"].as_str(), taken[REQUEST_REFUSED].as_str()), (Some(""), Some("")));
+    }
+
     // A byte count that is there and is not a count is refused: read as 0 it
     // would leave the payload that follows in the stream.
     #[test]
@@ -994,6 +1127,18 @@ mod tests {
         assert_eq!(refused["status"], "", "{refused}");
         assert_ne!(engine.state().build, ppf_cts_core::state::Build::Building);
         assert!(!tcmd(&engine, "--name p").await.to_string().contains("still being deleted"));
+        // The poll did not select the half-removed folder again: the Delete's
+        // failure, told on the root it left empty, still reaches the state.
+        assert_eq!(engine.state().root, "", "a poll re-selected the project being deleted");
+        engine.dispatch_on_root(Event::ErrorOccurred { error: "rig: not deleted".into() }, "").unwrap();
+        assert_eq!(engine.state().error, "rig: not deleted");
+        // Half removed, the folder's files cannot be examined: the ping is
+        // still answered with the status, its files not read.
+        let hash = root.join(ppf_cts_formats::files::DATA_HASH_FILE);
+        ppf_cts_disk::create_dir_all(&hash).unwrap();
+        let polled = tcmd(&engine, "--name p").await;
+        assert!(!polled.to_string().contains("cannot be examined"), "{polled}");
+        ppf_cts_disk::remove_dir_all(&hash).unwrap();
         engine.delete_done(&root.to_string_lossy());
         let taken = tcmd(&engine, "--name p --request build").await;
         assert!(!taken.to_string().contains("still being deleted"), "{taken}");

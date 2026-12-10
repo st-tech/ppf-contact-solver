@@ -155,6 +155,10 @@ class ServerLost(Event):
     # No connection could be opened for the request, so the server never had
     # it: a start lost this way started no run.
     unsent: bool = False
+    # The transport itself is gone (``backend.is_alive()`` is false: an SSH
+    # session closed, a container stopped), not only the server: the
+    # connection is lost, as ``ConnectionLost`` says.
+    transport_dead: bool = False
 
 
 # ---------------------------------------------------------------------------

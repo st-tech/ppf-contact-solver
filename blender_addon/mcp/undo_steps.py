@@ -398,13 +398,18 @@ def run_recorded(tool: str, handler: Callable, args: dict) -> dict:
     moves = _history_moves
     _wrote = False
     result = None
+    raised = None
     try:
         result = handler(args)
+    except BaseException as exc:
+        raised = exc
+        raise
     finally:
         # Also on the way out of a SystemExit, which leaves the writes made
         # before it. An undo, redo or file load during the call (a script can
         # do each) has moved the history; a step pushed now would cut off its
         # redo side.
+        unrecorded = None
         if _history_moves == moves:
             succeeded = result is not None and result.get("status") != "error"
             if tool in EDITS:
@@ -418,5 +423,22 @@ def run_recorded(tool: str, handler: Callable, args: dict) -> dict:
             else:
                 changed = False
             if changed:
-                _record_undo_step(tool)
+                # A step that cannot be pushed does not undo what the call
+                # did: the call's own answer is kept and says so.
+                try:
+                    _record_undo_step(tool)
+                except Exception as exc:  # noqa: BLE001 - reported below
+                    unrecorded = (
+                        f"no undo step was recorded for what {tool} changed "
+                        f"({type(exc).__name__}: {exc}); Ctrl+Z will not "
+                        "take it back as one step")
+        if unrecorded is not None:
+            if raised is None:
+                result = {**result, "undo_step_error": unrecorded}
+            elif isinstance(raised, Exception):
+                raise RuntimeError(
+                    f"{type(raised).__name__}: {raised}; and {unrecorded}"
+                ) from raised
+            else:
+                raised.add_note(unrecorded)
     return result

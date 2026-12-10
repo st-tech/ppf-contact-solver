@@ -91,9 +91,16 @@ pub fn launch(engine: &ServerEngine) -> Option<&'static str> {
 
 /// The status answer a TCMD about the project at `root` gets in `state`, as
 /// the wire writes it: `killed` after a kill_other_solvers request, `refusal`
-/// why a Start or Resume started nothing ("" otherwise).
-pub fn status_answer(state: &ppf_cts_core::state::ServerState, root: &str, killed: bool, refusal: &str) -> serde_json::Value {
-    crate::wire::status_answer(state, &crate::EngineConfig::default(), root, killed, refusal)
+/// why a Start or Resume started nothing, `request_refusal` why a Build,
+/// Cancel Build or Delete was not taken up ("" otherwise).
+pub fn status_answer(
+    state: &ppf_cts_core::state::ServerState,
+    root: &str,
+    killed: bool,
+    refusal: &str,
+    request_refusal: &str,
+) -> serde_json::Value {
+    crate::wire::status_answer(state, &crate::EngineConfig::default(), root, killed, refusal, request_refusal)
 }
 
 /// The ProjectBusy answer a TCMD naming the project at `root` gets while the

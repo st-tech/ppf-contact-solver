@@ -382,6 +382,9 @@ from . import bl_render_step_failure_ends_render
 from . import bl_dropdowns_keep_their_choice
 from . import bl_lost_requests_are_reported
 from . import bl_late_answers_are_dropped
+from . import bl_reload_closes_the_connection
+from . import bl_dead_transport_goes_offline
+from . import bl_curve_playback_writes_nothing
 from . import bl_server_reads_damaged_scene_info
 from . import bl_timing_refusals
 from . import bl_fallback_refusals
@@ -1039,6 +1042,9 @@ REGISTRY = {
     "bl_dropdowns_keep_their_choice": bl_dropdowns_keep_their_choice,
     "bl_lost_requests_are_reported": bl_lost_requests_are_reported,
     "bl_late_answers_are_dropped": bl_late_answers_are_dropped,
+    "bl_reload_closes_the_connection": bl_reload_closes_the_connection,
+    "bl_dead_transport_goes_offline": bl_dead_transport_goes_offline,
+    "bl_curve_playback_writes_nothing": bl_curve_playback_writes_nothing,
     "bl_server_reads_damaged_scene_info": bl_server_reads_damaged_scene_info,
     "bl_timing_refusals": bl_timing_refusals,
     "bl_fallback_refusals": bl_fallback_refusals,

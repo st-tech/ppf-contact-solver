@@ -771,6 +771,22 @@ def ping_outlasts_idle_stop(idle_timeout, ping_interval) -> bool:
     return int(idle_timeout) > 0 and int(ping_interval) >= int(idle_timeout)
 
 
+def idle_stop_in_force(setting, response) -> int:
+    """The idle stop the pings must beat: the one the connected server
+    reports (``idle_timeout_s`` in its status answer), else the add-on's
+    setting, which is what Start Server passes. A server started elsewhere,
+    or before the setting changed, stops after its own time, so a warning
+    judged on the setting alone would miss it. A reported value that is not
+    a whole number of seconds is refused, not read as the setting."""
+    if "idle_timeout_s" not in response:
+        return int(setting)
+    reported = response["idle_timeout_s"]
+    if isinstance(reported, bool) or not isinstance(reported, int):
+        raise ValueError(
+            f"the server reported idle_timeout_s {reported!r}, not seconds")
+    return reported
+
+
 def spawn_win_native_server(
     root,
     port,

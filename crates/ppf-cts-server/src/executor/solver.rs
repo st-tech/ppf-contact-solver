@@ -668,9 +668,29 @@ pub(super) async fn launch_solver(
         }
     }
 
+    // A fresh start's live summary is this run's from its first number: the
+    // earlier run's channel logs stay until the solver wipes its output at
+    // setup, and the summary read them as this run's beside frame 0 (its
+    // time per step, Newton steps, contact count). A resume continues the
+    // same run, whose numbers they are.
+    if resume_from.is_none() {
+        let data_dir = ppf_cts_formats::files::session_data_dir(&root_path);
+        for (_, file) in crate::response::summary::LIVE_SUMMARY_CHANNELS {
+            if let Err(e) = remove_sentinel(&data_dir.join(file)) {
+                end(format!("the earlier run's {file} could not be removed: {e}; this run was not started")).await;
+                return LaunchOutcome::NotStarted;
+            }
+        }
+    }
+
     let load = resume_from.unwrap_or(0);
     let log_path = session_dir.join(STDOUT_LOG);
     let err_path = session_dir.join(ERROR_LOG);
+    // From here to the spawn the launch makes files in the project: a kill
+    // or a delete of them waits for it, and finds what it made. The lock is
+    // let go before the run is ended (`end`), whose dispatch may carry out
+    // effects of its own.
+    let files = engine.project_files().lock().await;
     // A request handled while the launch was on its way (a Delete, which
     // removed the session, or a Terminate) ended the run it was for: the
     // launch makes nothing, neither the session nor its logs. Made first, a
@@ -685,6 +705,7 @@ pub(super) async fn launch_solver(
         }
     }
     if let Err(e) = ppf_cts_disk::create_dir_all(&session_dir) {
+        drop(files);
         end(format!("session dir create failed: {e}")).await;
         return LaunchOutcome::NotStarted;
     }
@@ -730,6 +751,7 @@ pub(super) async fn launch_solver(
     };
 
     if !cmd_path.disk_exists() {
+        drop(files);
         end(format!("solver run script not found: {}", cmd_path.display())).await;
         return LaunchOutcome::NotStarted;
     }
@@ -737,6 +759,7 @@ pub(super) async fn launch_solver(
     let stdout_file = match ppf_cts_disk::File::create(&log_path) {
         Ok(f) => f,
         Err(e) => {
+            drop(files);
             end(format!("stdout open: {e}")).await;
             return LaunchOutcome::NotStarted;
         }
@@ -744,6 +767,7 @@ pub(super) async fn launch_solver(
     let stderr_file = match ppf_cts_disk::File::create(&err_path) {
         Ok(f) => f,
         Err(e) => {
+            drop(files);
             end(format!("stderr open: {e}")).await;
             return LaunchOutcome::NotStarted;
         }
@@ -791,7 +815,9 @@ pub(super) async fn launch_solver(
         let (s, e) = engine.state_and_epoch();
         in_run(&s, e)
     };
-    let Some((launch, spawned)) = exit_watch::spawn(&root, &mut cmd, current) else {
+    let spawned_at = exit_watch::spawn(&root, &mut cmd, current);
+    drop(files);
+    let Some((launch, spawned)) = spawned_at else {
         // A request handled meanwhile (a Terminate, a Delete) ended the run
         // this launch was for.
         log::info!(target: "ppf::solver", "DoLaunchSolver: the run was ended before its launch; nothing started");
@@ -848,6 +874,58 @@ pub(super) async fn launch_solver(
 /// cause with a report of a solver that exited before it started. Only
 /// while the state still tracks that run (`epoch`): a run begun since is
 /// not this launch's to end.
+/// [`launch_solver`], watched: a launch that panics gives no outcome, and
+/// the run it was for stayed starting for good, with no solver and no
+/// `SolverLaunched` for the monitor to judge it by. Its run is ended with
+/// the panic's message, as a launch that fails is, and nothing was started.
+pub(super) async fn launch_solver_supervised(
+    engine: &ServerEngine,
+    state: &ppf_cts_core::state::ServerState,
+    epoch: u64,
+    resume_from: Option<i32>,
+) -> LaunchOutcome {
+    let task = {
+        let engine = engine.clone();
+        let state = state.clone();
+        tokio::spawn(async move { launch_solver(&engine, &state, epoch, resume_from).await })
+    };
+    supervised_outcome(engine, epoch, state.resumable, task).await
+}
+
+/// The outcome of the launch `task`, or, for one that ended without one,
+/// its run ended with why.
+async fn supervised_outcome(
+    engine: &ServerEngine,
+    epoch: u64,
+    resumable: bool,
+    task: tokio::task::JoinHandle<LaunchOutcome>,
+) -> LaunchOutcome {
+    let e = match task.await {
+        Ok(outcome) => return outcome,
+        Err(e) => e,
+    };
+    let why = if e.is_panic() {
+        let panic = e.into_panic();
+        if let Some(text) = panic.downcast_ref::<String>() {
+            format!("it panicked: {text}")
+        } else if let Some(text) = panic.downcast_ref::<&str>() {
+            format!("it panicked: {text}")
+        } else {
+            "it panicked, with a payload that is not text".to_string()
+        }
+    } else {
+        "it was cancelled".to_string()
+    };
+    end_unlaunched_run(
+        engine,
+        epoch,
+        resumable,
+        format!("The solver's launch stopped without an outcome ({why}); start again."),
+    )
+    .await;
+    LaunchOutcome::NotStarted
+}
+
 async fn end_unlaunched_run(engine: &ServerEngine, epoch: u64, resumable: bool, error: String) {
     log::error!(target: "ppf::solver", "DoLaunchSolver: {error}");
     dispatch_re_entrant_in_epoch(engine, Event::ErrorOccurred { error }, epoch).await;
@@ -1033,5 +1111,27 @@ mod tests {
         engine.dispatch(Event::TerminateRequested);
         let root = dir.path().to_str().unwrap().to_string();
         assert!(!session_released(&engine, &root, &out, running).await.unwrap());
+    }
+
+    // A launch that panics ends its run with the panic's message, so the run
+    // does not stay starting with no solver; one with an outcome is left to it.
+    #[tokio::test]
+    async fn a_launch_that_panics_ends_its_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = launching_engine(dir.path());
+        let (_, epoch) = engine.state_and_epoch();
+        let task = tokio::spawn(async { panic!("rig: the launch panicked") });
+        let outcome = super::supervised_outcome(&engine, epoch, false, task).await;
+        assert_eq!(outcome, LaunchOutcome::NotStarted);
+        let s = engine.state();
+        assert!(!running(&s, 0), "{s:?}");
+        assert!(s.error.contains("rig: the launch panicked"), "{}", s.error);
+
+        let engine = launching_engine(dir.path());
+        let (_, epoch) = engine.state_and_epoch();
+        let task = tokio::spawn(async { LaunchOutcome::Spawned });
+        let outcome = super::supervised_outcome(&engine, epoch, false, task).await;
+        assert_eq!(outcome, LaunchOutcome::Spawned);
+        assert!(running(&engine.state(), 0));
     }
 }

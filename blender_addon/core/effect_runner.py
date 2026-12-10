@@ -376,6 +376,23 @@ class EffectRunner:
         # runner the add-on has already torn down.
         self._stop_ticket = self._take_connect_ticket()
 
+    def close_for_reload(self) -> None:
+        """Close the connection before a reload drops this runner.
+
+        A reload removes the add-on's modules and imports them again: the
+        next runner starts offline, and nothing reaches this one after it.
+        Its backend (an SSH session, a container's exec channel, a native
+        server's socket) stayed open for the life of Blender, beside the new
+        connection the artist made. The server is left running, as a
+        disconnect leaves it. The worker is stopped first, so no job opens a
+        channel on the backend being closed."""
+        self.stop()
+        with self._connect_lock:
+            backend, self._backend = self._backend, None
+        self._next_connection()
+        if backend is not None:
+            backend.disconnect()
+
     def restart(self) -> None:
         """Resume the worker thread after a prior stop().
 
@@ -738,6 +755,17 @@ class EffectRunner:
             self._conn_gen += 1
         # The reports the hooks wait for are dropped with the connection.
         self.upload_hooks.clear()
+        # What the earlier connection's host answered goes with it: the next
+        # connection may reach a different machine, where its GPU list or
+        # build listing would name devices or directories that are not there,
+        # and its compiler may judge a force-field script otherwise. Forgotten
+        # here, on every change of connection (a disconnect, a loss, a new
+        # backend adopted), and never at a probe's start: a Refresh keeps the
+        # earlier answer until its own replaces it.
+        from . import force_field, gpu_devices, remote_builds
+        gpu_devices.forget_devices()
+        remote_builds.forget_builds()
+        force_field.forget_verdict()
 
     def _report(self, event, response: dict | None = None) -> None:
         """Dispatch *event* for the job the worker runs, unless the
@@ -1217,8 +1245,11 @@ class EffectRunner:
         """
         from . import remote_builds
 
+        # The earlier answer stays until this one replaces it: emptied here,
+        # a Start Server during a Refresh found no listing and refused with
+        # "holds no solver", and the panel's checks had nothing to check.
+        # A new connection begins empty, since ``_do_disconnect`` forgot it.
         generation = self._conn_gen
-        remote_builds.forget_builds()
         if backend.backend_type in NATIVE_BACKENDS:
             return
         root = remote_builds.normalize_root(backend.current_directory)
@@ -1263,8 +1294,11 @@ class EffectRunner:
         """
         from . import gpu_devices
 
+        # The earlier list stays until this answer replaces it: emptied here,
+        # ``validate_selection`` had no list during a Refresh and passed any
+        # GPU index to the launch. A new connection begins empty, since
+        # ``_do_disconnect`` forgot it.
         generation = self._conn_gen
-        gpu_devices.forget_devices()
         # The macOS native solver runs on the system default Metal device and
         # offers no way to select another, and macOS carries no nvidia-smi to
         # enumerate with. An empty cache is what the panel reads as "no
@@ -1298,8 +1332,6 @@ class EffectRunner:
         self._install_probe(generation, gpu_devices.load_devices, "\n".join(result.get("stdout") or []))
 
     def _do_disconnect(self) -> None:
-        from . import gpu_devices, remote_builds
-
         # ABANDON ANY ATTEMPT STILL HANDSHAKING, which is what Cancel is. The
         # attempt runs on its own thread and cannot be interrupted, so taking
         # the ticket is the whole of the cancellation: whatever that thread
@@ -1311,11 +1343,7 @@ class EffectRunner:
         # job still running reports (see ``_report``).
         self._next_connection()
         self._leave_command()
-        # The next connection may reach a different machine, where a list left
-        # over from this one would name GPUs, or build directories, that are
-        # not there.
-        gpu_devices.forget_devices()
-        remote_builds.forget_builds()
+        # (``_next_connection`` forgot this connection's GPU and build lists.)
         if self._backend:
             self._backend.disconnect()
             self._backend = None
@@ -1466,6 +1494,13 @@ class EffectRunner:
         response, alive = self._backend.query(
             request or {}, self._project_name, self._chunk_size
         )
+        # THE TRANSPORT IS GONE, not only the server: an SSH session the network
+        # or the host closed, a container that stopped. Reported as a server
+        # loss alone (or not at all, for a server not known to run), the
+        # add-on stayed connected over a dead transport, polling it for ever,
+        # and only Disconnect ended it. It is reported whatever the server
+        # was, with ``transport_dead``.
+        transport_alive = alive or self._backend.is_alive()
         if alive:
             # Mirrored into the cache with the event, in one step (see
             # ``_report``).
@@ -1474,7 +1509,7 @@ class EffectRunner:
                 answers_start=(request or {}).get("request") in ("start", "resume"),
                 answers_build=(request or {}).get("request") == "build",
             ), response=response)
-        elif request and not (last_query_unreachable() or last_query_closed()):
+        elif request and transport_alive and not (last_query_unreachable() or last_query_closed()):
             # A user-initiated query (a non-empty request payload) reached a
             # server that accepted the connection and gave no usable answer,
             # typically a stall past the channel timeout while it finalizes a
@@ -1490,8 +1525,9 @@ class EffectRunner:
                 answers_start=request.get("request") in ("start", "resume"),
                 answers_build=request.get("request") == "build",
             ))
-        elif request or (self._engine.state.server == Server.RUNNING
-                         and (last_query_unreachable() or last_query_closed())):
+        elif (request or not transport_alive
+              or (self._engine.state.server == Server.RUNNING
+                  and (last_query_unreachable() or last_query_closed()))):
             # The server could not be reached. A user-initiated query always
             # reports it: without that, ``Activity.EXECUTING`` never clears
             # and the modal hangs on its status message ("Deleting Remote
@@ -1514,6 +1550,7 @@ class EffectRunner:
                 answers_start=(request or {}).get("request") in ("start", "resume"),
                 answers_build=(request or {}).get("request") == "build",
                 unsent=bool(request) and last_query_unreachable(),
+                transport_dead=not transport_alive,
             ))
 
     def _launch_device(self, device: str = "") -> str:
@@ -1566,6 +1603,10 @@ class EffectRunner:
         listing = remote_builds.cached_builds()
         if not listing and remote_builds.probe_error():
             raise FileNotFoundError(remote_builds.probe_error())
+        if not remote_builds.has_probed():
+            raise FileNotFoundError(
+                "The solver host's builds have not been listed on this "
+                "connection yet; wait for the listing, or Refresh")
         found = remote_server_binary(directory, listing, device, gpu_backend)
         if found is None:
             raise FileNotFoundError(

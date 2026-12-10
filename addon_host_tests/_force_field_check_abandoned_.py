@@ -83,3 +83,31 @@ def test_the_line_limit_is_the_servers():
     want = re.search(r"const MAX_JSON_LINE_BYTES: usize = (\d+) \* 1024;", wire)
     assert want, "the server's JSON line limit moved"
     assert load_addon_module("core.force_field").JSON_LINE_LIMIT == int(want.group(1)) * 1024
+
+
+
+def test_a_verdict_is_forgotten_when_the_connection_moves_on(ff):
+    ff._check_state.update(running=False, digest=ff._digest("S"),
+                           result={"ok": True, "error": "", "line": None})
+    assert ff.check_result_for("S")["ok"] is True
+    ff.forget_verdict()
+    assert ff.check_result_for("S") is None
+
+
+def test_a_transport_failure_is_kept_and_a_running_check_left(ff):
+    ff.abandon_check("ignored: nothing runs")
+    ff._check_state.update(running=False, result={"ok": False, "error": "lost", "line": None, "transport": True}, digest=ff._digest("S"))
+    ff.forget_verdict()
+    assert ff.check_result_for("S")["error"] == "lost"
+    ff._check_state.update(running=True, result=None, digest=ff._digest("R"))
+    ff.forget_verdict()
+    assert ff.check_state()["running"] and ff.check_state()["digest"] == ff._digest("R")
+    ff.abandon_check("cleanup")
+
+
+def test_every_new_connection_forgets_the_verdict():
+    import os
+    src = open(os.path.join(os.path.dirname(__file__), "..", "blender_addon",
+                            "core", "effect_runner.py"), encoding="utf-8").read()
+    body = src[src.index("def _next_connection"):src.index("def _report(")]
+    assert "force_field.forget_verdict()" in body

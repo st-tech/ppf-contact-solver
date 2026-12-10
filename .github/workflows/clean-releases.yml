@@ -1,0 +1,215 @@
+# Deletes older ephemeral releases in this repository, along with their
+# uploaded assets (compiled binaries, zips) and their git tags. The most
+# recent ones are kept (count set by the keep_latest input, default 5), so
+# this trims the noise. Run it by hand from the Actions tab.
+#
+# A release is a candidate ONLY if its tag matches one of the ephemeral
+# build-product patterns:
+#
+#   YYYY-MM-DD-HH-MM        the self-contained distributions, created by release.yml
+#   test-YYYY-MM-DD-HH-MM   placeholder releases from release.yml target=Test
+#   addon-YYYY-MM-DD-HHMM   Blender add-on, created by release-extension.yml
+#
+# Every other release is kept, whatever its age. Two of them are permanent
+# and must never be deleted: `v1.0-assets`, which stores meshes the examples
+# download at run time (examples/fishingknot.ipynb fetches fishingknot.ply
+# from it), and `addon-latest`, whose index.json sits at the fixed URL users
+# have entered as a Blender extension repository. Deleting a release takes
+# its assets with it and cannot be undone, which is why the rule is an
+# allowlist: a release tagged in a way this file does not name is kept, and
+# stays kept until someone adds its pattern here.
+#
+# dry_run defaults to true: a plain dispatch prints the plan and deletes
+# nothing, so removing anything is an explicit opt-out.
+name: Clean Releases
+
+on:
+  workflow_dispatch:
+    inputs:
+      keep_latest:
+        description: "Number of most recent ephemeral releases to keep (0 deletes all of them)"
+        required: false
+        default: "5"
+        type: number
+      dry_run:
+        description: "Dry run (list what would be deleted, delete nothing)"
+        required: true
+        type: boolean
+        default: true
+
+# Never let two cleanups run at once against the same releases.
+concurrency:
+  group: clean-releases
+  cancel-in-progress: false
+
+jobs:
+  clean:
+    runs-on: ubuntu-latest
+    # Deleting releases and tags needs write access to repository contents.
+    permissions:
+      contents: write
+    steps:
+      - name: Clean old ephemeral releases and their tags
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          KEEP: ${{ inputs.keep_latest }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+
+          # Validate the inputs up front so a bad one fails loudly. dry_run is
+          # matched exactly, never by "anything that is not true": an
+          # unrecognized value there would otherwise decide, on its own, to
+          # start deleting.
+          if ! [[ "$KEEP" =~ ^[0-9]+$ ]]; then
+            echo "keep_latest must be a non-negative integer, got: '$KEEP'" >&2
+            exit 1
+          fi
+          KEEP=$((10#$KEEP))
+
+          if [ "$DRY_RUN" != "true" ] && [ "$DRY_RUN" != "false" ]; then
+            echo "dry_run must be true or false, got: '$DRY_RUN'" >&2
+            exit 1
+          fi
+          if [ "$DRY_RUN" = "true" ]; then
+            echo "DRY RUN: nothing will be deleted."
+          else
+            echo "LIVE RUN: releases, assets and tags will be deleted."
+          fi
+
+          # The one thing that makes a release deletable. Written so both jq
+          # and bash read it as the same ERE; see the header for the two tag
+          # formats it names and why it is an allowlist.
+          EPHEMERAL='^(test-)?[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{2}-[0-9]{2}$|^addon-[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{4}$'
+
+          echo "Collecting releases for $GH_REPO (keeping the $KEEP most recent ephemeral)"
+          # --paginate merges every page into one JSON array, so the sort below
+          # sees all releases at once (published and draft).
+          releases_json="$(gh api --paginate "repos/$GH_REPO/releases")"
+          total="$(echo "$releases_json" | jq 'length')"
+          echo "Found $total release(s) total."
+
+          # Name the spared releases in the log, so a run reports what it
+          # preserved and not only what it removed. A draft can carry an empty
+          # tag_name, which matches nothing and is therefore spared as well.
+          echo "Protected (not an ephemeral build product):"
+          echo "$releases_json" | jq -r --arg pat "$EPHEMERAL" '
+            .[] | select(((.tag_name // "") | test($pat)) | not)
+                | "  \(if (.tag_name // "") == "" then "<untagged draft>" else .tag_name end) (id=\(.id))"
+          '
+
+          # Command substitution rather than a pipe into mapfile, so a jq
+          # failure aborts the run instead of reading as an empty candidate
+          # list and reporting success.
+          deletable_json="$(
+            echo "$releases_json" | jq --arg pat "$EPHEMERAL" '
+              map(select((.tag_name // "") | test($pat)))
+            '
+          )"
+          echo "Ephemeral: $(echo "$deletable_json" | jq 'length') release(s) eligible for deletion."
+
+          # Newest first by creation time, then drop the ones we keep; whatever
+          # remains is deleted.
+          mapfile -t to_delete < <(
+            echo "$deletable_json" | jq -r --argjson keep "$KEEP" '
+              sort_by(.created_at) | reverse | .[$keep:] | .[] | "\(.id)\t\(.tag_name)"
+            '
+          )
+
+          if [ "${#to_delete[@]}" -eq 0 ]; then
+            echo "Nothing to delete (kept the $KEEP most recent ephemeral release(s))."
+            exit 0
+          fi
+
+          if [ "$DRY_RUN" = "true" ]; then
+            echo "Would delete ${#to_delete[@]} release(s), keeping the $KEEP most recent."
+          else
+            echo "Deleting ${#to_delete[@]} release(s), keeping the $KEEP most recent."
+          fi
+          for entry in "${to_delete[@]}"; do
+            id="${entry%%$'\t'*}"
+            tag="${entry#*$'\t'}"
+
+            # Re-test the tag against the allowlist immediately before the
+            # irreversible call. A defect in the selection above then stops the
+            # run rather than destroying a permanent release and its assets.
+            # This runs on a dry run too, so the rehearsal exercises the same
+            # guard the live run relies on.
+            if ! [[ "$tag" =~ $EPHEMERAL ]]; then
+              echo "Refusing to delete '$tag' (id=$id): not an ephemeral build product." >&2
+              exit 1
+            fi
+
+            if [ "$DRY_RUN" = "true" ]; then
+              echo "Would delete release '$tag' (id=$id), its assets and its tag"
+              continue
+            fi
+
+            echo "Deleting release '$tag' (id=$id) and its assets"
+            gh api -X DELETE "repos/$GH_REPO/releases/$id"
+
+            # Remove the tag ref too. A draft release has no tag ref yet, so a
+            # missing tag is tolerated rather than failing the run.
+            echo "Deleting tag '$tag'"
+            gh api -X DELETE "repos/$GH_REPO/git/refs/tags/$tag" \
+              || echo "Tag '$tag' has no ref to delete (skipped)."
+          done
+
+          if [ "$DRY_RUN" = "true" ]; then
+            echo "Dry run complete: ${#to_delete[@]} release(s) would be deleted; kept the $KEEP most recent."
+            echo "Re-run with dry_run unchecked to delete them."
+          else
+            echo "Deleted ${#to_delete[@]} release(s); kept the $KEEP most recent."
+          fi
+
+          # ----------------------------------------------------------------
+          # ORPHAN TAGS: an ephemeral tag that no release carries.
+          #
+          # release.yml takes its tag at the run's START, because GITHUB_TOKEN
+          # cannot tag a commit the branch has moved past, and it KEEPS that tag
+          # when the publish step fails so the failed job can simply be re-run.
+          # A run nobody re-runs therefore leaves a tag behind, and this is where
+          # those are collected rather than at the cost of a full rebuild.
+          #
+          # The pass above walks RELEASES and cannot see these, because a tag
+          # with no release is absent from that list entirely.
+          #
+          # THE SAME ALLOWLIST GUARDS THIS PASS. A tag is a candidate only if it
+          # matches the ephemeral patterns AND carries no release, so a permanent
+          # tag is untouched even if the release lookup misbehaves.
+          echo
+          echo "Orphan ephemeral tags (no release carries them):"
+          mapfile -t all_tags < <(
+            gh api --paginate "repos/$GH_REPO/git/refs/tags" \
+              --jq '.[] | .ref | sub("^refs/tags/"; "")' 2>/dev/null || true
+          )
+          orphans=()
+          for tag in "${all_tags[@]}"; do
+            [[ "$tag" =~ $EPHEMERAL ]] || continue
+            # A release lookup, not a list membership test: the list above was
+            # fetched before these deletions and would now be stale.
+            if gh release view "$tag" --repo "$GH_REPO" >/dev/null 2>&1; then
+              continue
+            fi
+            orphans+=("$tag")
+          done
+
+          if [ "${#orphans[@]}" -eq 0 ]; then
+            echo "  none"
+          else
+            for tag in "${orphans[@]}"; do
+              # Re-test immediately before the irreversible call, as above.
+              if ! [[ "$tag" =~ $EPHEMERAL ]]; then
+                echo "Refusing to delete tag '$tag': not an ephemeral build product." >&2
+                exit 1
+              fi
+              if [ "$DRY_RUN" = "true" ]; then
+                echo "  Would delete orphan tag '$tag'"
+              else
+                echo "  Deleting orphan tag '$tag'"
+                gh api -X DELETE "repos/$GH_REPO/git/refs/tags/$tag" \
+                  || echo "  Tag '$tag' has no ref to delete (skipped)."
+              fi
+            done
+          fi

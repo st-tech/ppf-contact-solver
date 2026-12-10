@@ -868,14 +868,22 @@ def _connection_setting_lock(name: str) -> str | None:
 
 def _setting_warnings(props) -> list[str]:
     """What the panel warns about the connection settings as they stand."""
-    from ...core.connection import ping_outlasts_idle_stop
+    from ...core.connection import idle_stop_in_force, ping_outlasts_idle_stop
     from ...core import utils
 
     warnings = []
-    if ping_outlasts_idle_stop(props.server_idle_timeout, props.ping_interval):
+    response = com.response
+    try:
+        idle = idle_stop_in_force(props.server_idle_timeout, response)
+    except ValueError as exc:
+        warnings.append(str(exc))
+        idle = None
+    if idle is not None and ping_outlasts_idle_stop(idle, props.ping_interval):
+        source = ("the connected server's idle stop"
+                  if "idle_timeout_s" in response else "server_idle_timeout")
         warnings.append(
             f"ping_interval ({props.ping_interval} s) is not shorter than "
-            f"server_idle_timeout ({props.server_idle_timeout} s): a server "
+            f"{source} ({idle} s): a server "
             "would stop while Blender is connected, and Start Server refuses "
             "this pair"
         )
@@ -1122,11 +1130,16 @@ def list_solver_builds():
         "probe_error": error,
         "builds": (
             {d: remote_server_binary(root, listing, d) for d in (DEVICE_GPU, DEVICE_CPU)}
-            if probed else None
+            if probed and error is None else None
         ),
-        "gpu_backends": dict(remote_gpu_builds(root, listing)) if probed else None,
+        "gpu_backends": (dict(remote_gpu_builds(root, listing))
+                         if probed and error is None else None),
+        # A failed listing is the refusal Start Server gives (it names the
+        # probe's failure), not "no solver under ''" judged on an empty one.
         "selection_refused": (
-            remote_not_found_message(root, listing, device, gpu_backend) if probed else None
+            error if error is not None
+            else remote_not_found_message(root, listing, device, gpu_backend)
+            if probed else None
         ),
     })
     return answer

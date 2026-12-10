@@ -18,7 +18,7 @@ mod scene_info;
 mod shape;
 
 pub use shape::insert_identity;
-mod summary;
+pub(crate) mod summary;
 
 /// Build the full status response value.
 ///
@@ -44,14 +44,25 @@ pub fn build_response(state: &ServerState, config: &EngineConfig) -> Value {
         if state.build == Build::Built {
             // A file that is there and unusable is named in the answer as
             // `scene_info_error`, never reported as no file.
+            let mut unusable = vec![];
             match scene_info::load_scene_info(&state.root) {
                 Ok(Some(v)) => {
                     m.insert("scene_info".into(), v);
                 }
                 Ok(None) => {}
-                Err(e) => {
-                    m.insert("scene_info_error".into(), Value::String(e));
-                }
+                Err(e) => unusable.push(e),
+            }
+            // So is the build's record of what it exempted. A request that
+            // does not use it (a Terminate, a Cancel, ending the other
+            // solvers) selects the project over it, and the state then holds
+            // no exemptions: named only in the server's log, the damage was
+            // never shown, and a reconnect drew the build as exempting
+            // nothing.
+            if let Err(e) = crate::executor::read_build_exemptions(&state.root) {
+                unusable.push(e);
+            }
+            if !unusable.is_empty() {
+                m.insert("scene_info_error".into(), Value::String(unusable.join("; ")));
             }
         }
 
@@ -557,6 +568,17 @@ mod tests {
         ppf_cts_disk::write(dir.path().join("scene_info.json"), "[1]").unwrap();
         let r = build_response(&s, &EngineConfig::default());
         assert!(r["scene_info_error"].as_str().unwrap().contains("not an object"));
+
+        // The build's record of its exemptions, damaged, is named too, beside
+        // a usable description; it is not read for a project not built.
+        ppf_cts_disk::write(dir.path().join("scene_info.json"), "{}").unwrap();
+        ppf_cts_disk::write(dir.path().join("build_exemptions.json"), "{oops").unwrap();
+        let r = build_response(&s, &EngineConfig::default());
+        assert!(r.get("scene_info").is_some());
+        let named = r["scene_info_error"].as_str().unwrap();
+        assert!(named.contains("build_exemptions.json"), "{named}");
+        let unbuilt = ServerState { build: Build::None, ..s.clone() };
+        assert!(build_response(&unbuilt, &EngineConfig::default()).get("scene_info_error").is_none());
     }
 
     #[test]

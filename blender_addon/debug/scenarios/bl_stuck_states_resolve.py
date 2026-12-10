@@ -93,6 +93,10 @@ try:
         def query(self, request, project, chunk_size=None):
             return {}, False
 
+        def is_alive(self):
+            # The transport is up; the server behind it does not answer.
+            return True
+
     s = tr.transition(online, events.ServerLost())[0]
     engine = _Engine(s)
     runner = runner_mod.EffectRunner(engine)

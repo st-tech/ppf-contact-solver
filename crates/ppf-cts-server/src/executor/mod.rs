@@ -76,6 +76,8 @@ impl EffectExecutor for DefaultExecutor {
                 if root.is_empty() {
                     return;
                 }
+                // After a launch on its way has made what it makes.
+                let _files = engine.project_files().lock().await;
                 let removed = ppf_cts_disk::remove_dir_all(std::path::Path::new(&root));
                 match &removed {
                     Ok(()) => log::info!(target: "ppf::executor", "Deleted project data at {root}"),
@@ -105,9 +107,11 @@ impl EffectExecutor for DefaultExecutor {
                 engine.delete_done(&root);
             }
             Effect::DoCancelBuild => {
-                engine.cancel_active_build();
+                engine.cancel_requested_build();
             }
             Effect::DoKillSolver { root } => {
+                // After a launch on its way has spawned what it spawns.
+                let _files = engine.project_files().lock().await;
                 // Stamp a durable record of intent before the kill: a
                 // reconnecting server has no in-memory Idle, so it reads
                 // terminate_request to report a clean Terminated instead of
@@ -186,7 +190,8 @@ impl EffectExecutor for DefaultExecutor {
                     return;
                 };
                 let outcome =
-                    solver::launch_solver(engine, &launch.state, launch.epoch, launch.resume_from).await;
+                    solver::launch_solver_supervised(engine, &launch.state, launch.epoch, launch.resume_from)
+                        .await;
                 engine.launch_done(launch.seq);
                 // The previous run's files are gone and the solver is
                 // spawned (or the launch was refused and the run ended):
@@ -286,6 +291,35 @@ mod tests {
         assert_eq!(engine.state().error, "");
     }
 
+    /// A delete waits for a launch making the project's session, then removes
+    /// what it made: carried out in between, the folder was made again under
+    /// it, logs and all. The same holds for a kill, which then finds the
+    /// solver the launch spawned.
+    #[tokio::test]
+    async fn a_delete_waits_for_a_launch_making_the_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("p");
+        ppf_cts_disk::create_dir_all(&project).unwrap();
+        let engine = ServerEngine::new(Default::default());
+        let launch = engine.project_files().lock().await;
+        let deleting = {
+            let engine = engine.clone();
+            let root = project.to_str().unwrap().to_string();
+            tokio::spawn(async move {
+                DefaultExecutor::new().execute(Effect::DoDeleteProjectData { root }, &engine).await;
+            })
+        };
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        assert!(!deleting.is_finished(), "the delete went ahead of the launch");
+        // What the launch makes before its spawn.
+        let session = ppf_cts_formats::files::session_dir(&project);
+        ppf_cts_disk::create_dir_all(&session).unwrap();
+        ppf_cts_disk::write(&session.join("stdout.log"), b"").unwrap();
+        drop(launch);
+        tokio::time::timeout(std::time::Duration::from_secs(10), deleting).await.unwrap().unwrap();
+        assert!(!ppf_cts_disk::exists(&project), "the launch's session outlived the delete");
+    }
+
     /// A delete that leaves files behind says so.
     #[cfg(unix)]
     #[tokio::test]
@@ -340,8 +374,12 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn cancel_build_via_executor_trips_token() {
         let engine = ServerEngine::new(EngineConfig::default());
+        engine.land_upload("p", "/tmp/p", Event::upload_landed("uid"), || Ok(())).unwrap();
+        engine.dispatch(Event::BuildRequested { preserve_output: false });
         let exec = DefaultExecutor::new();
         let h = engine.install_cancel_handle();
+        let effects = engine.dispatch(Event::CancelBuildRequested);
+        assert!(effects.iter().any(|e| matches!(e, Effect::DoCancelBuild)));
         exec.execute(Effect::DoCancelBuild, &engine).await;
         assert!(h.is_cancelled());
     }
@@ -920,6 +958,71 @@ mod tests {
             super::solver::exit_watch::disarm(&root);
         }
         assert_eq!(seen, ["earlier00000", ""]);
+    }
+
+    // The earlier run's live-summary logs are gone when a fresh start's solver
+    // spawns, so the summary shows nothing of that run beside frame 0; a
+    // resume, which continues that run, keeps them.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_fresh_start_leaves_no_earlier_summary_and_a_resume_keeps_it() {
+        use ppf_cts_formats::files::{session_data_dir, session_output_dir};
+        use ppf_cts_formats::status::{self, Outcome, Phase, RunStatus};
+        let _slot = super::solver::exit_watch::TEST_LOCK.lock().await;
+        let p = tempfile::tempdir().unwrap();
+        let told = p.path().join("told");
+        let data = session_data_dir(p.path());
+        let logs: Vec<_> = crate::response::summary::LIVE_SUMMARY_CHANNELS
+            .iter()
+            .map(|(_, f)| data.join(f))
+            .collect();
+        let (engine, root, _bin) = project_with_a_run_script(
+            p.path(),
+            &format!(
+                "if [ -e '{l}' ]; then r=kept; else r=gone; fi; printf '%s' $r > '{t}.part' && mv '{t}.part' '{t}'\n",
+                l = logs[0].display(),
+                t = told.display()
+            ),
+        );
+        let out = session_output_dir(p.path());
+        ppf_cts_disk::create_dir_all(&data).unwrap();
+        let earlier = RunStatus {
+            phase: Phase::Ended,
+            frame: 4,
+            sim_time: 0.0,
+            resumable: true,
+            outcome: Some(Outcome::SavedAndQuit),
+            seq: 5,
+            pid: 0,
+            launch_id: "earlier00000".into(),
+            start_frame: Some(0),
+            parent_launch_id: String::new(),
+        };
+        let mut seen = Vec::new();
+        for resume in [true, false] {
+            for log in &logs {
+                ppf_cts_disk::write(log, "1 0.5\n").unwrap();
+            }
+            status::write_terminal(&out, &earlier).unwrap();
+            let _ = ppf_cts_disk::remove_file(&told);
+            engine.dispatch(Event::SolverFinished { resumable: true });
+            let event = if resume {
+                Event::ResumeRequested { from_frame: Some(2), latest_saved: 2 }
+            } else {
+                Event::StartRequested
+            };
+            dispatch_with_executor(&engine, &DefaultExecutor::new(), event).await;
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while !told.disk_exists() && std::time::Instant::now() < deadline {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            seen.push(ppf_cts_disk::read_to_string(&told).unwrap_or_else(|_| "<not run>".into()));
+            let left = logs.iter().filter(|l| l.disk_exists()).count();
+            seen.push(left.to_string());
+            dispatch_with_executor(&engine, &DefaultExecutor::new(), Event::TerminateRequested).await;
+            super::solver::exit_watch::disarm(&root);
+        }
+        assert_eq!(seen, ["kept".to_string(), logs.len().to_string(), "gone".into(), "0".into()]);
     }
 
     // p is started, and another client asks it to save and quit before the
