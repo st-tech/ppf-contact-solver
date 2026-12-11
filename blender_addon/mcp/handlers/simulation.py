@@ -29,6 +29,24 @@ def _status_detail() -> str:
     refusal = com.start_refusal
     if refusal and refusal != error:
         detail.append(f"start_refused={refusal}")
+    from ...core import encode_progress
+
+    if encode_progress.is_active():
+        # A staged encode (Transfer, Update Params, Run) greys the solver
+        # buttons before the connection is busy, which the status does not
+        # show.
+        detail.append(
+            "the scene is being encoded by a Transfer, Update Params or Run; "
+            "wait for it to finish"
+        )
+    if com.is_connected() and not com.is_server_running():
+        # The usual reason a button is greyed over an open connection: the
+        # server is gone (killed, crashed, stopped), and what the status shows
+        # is the last thing it said. A run it was holding goes on without it.
+        detail.append(
+            "the server is not running; start_remote_server starts it, and "
+            "a run it held is picked up again"
+        )
     return ", ".join(detail)
 
 
@@ -72,6 +90,16 @@ def _refuse_scene_job(action: str) -> None:
         raise MCPError(f"Cannot {action}: {reason}")
 
 
+def _refuse_frame_delivery(action: str) -> None:
+    """Name the Render Animation or capture that keeps frames off the scene:
+    Run, Resume and Fetch All rewrite the caches it plays or hides."""
+    from ...ui.solver import frame_delivery_refusal
+
+    reason = frame_delivery_refusal()
+    if reason:
+        raise MCPError(f"Cannot {action}: {reason}")
+
+
 def _press_staged(op, action: str) -> None:
     """Press Transfer or Run, its stages run inside this call.
 
@@ -98,7 +126,9 @@ def transfer_data():
 
     The encode happens inside this call, which is refused with the reason
     when the scene does not encode or the upload cannot start, and while a
-    bake or a deformation capture is running (get_modal_job_status). The upload and
+    bake, a deformation capture or a Resolve Intersections run is going
+    (get_modal_job_status) or Render Animation steps the frame
+    (get_render_animation_status). The upload and
     the build go on after it returns; poll get_remote_status, and read
     `error` and `violations` there for a refusal by the server.
     """
@@ -121,12 +151,16 @@ def run_simulation():
     animation (clear_local_animation removes it), and when the geometry or the
     parameters changed since the last transfer. The run goes on after this
     returns; poll get_remote_status, where `start_refusal` and `error` report
-    a start the server turned down.
+    a start the server turned down. Refused while Render Animation
+    (get_render_animation_status), a deformation capture, a bake or a
+    Resolve Intersections run (get_modal_job_status) is going, whose caches
+    or meshes the run's frames and its start rewrite.
     """
-    from ...ui.solver import SOLVER_OT_ClearAnimation, SOLVER_OT_Run
+    from ...ui.solver import SOLVER_OT_Run, local_animation_blocks_run
 
+    _refuse_frame_delivery("start simulation")
     if (com.is_connected() and not SOLVER_OT_Run.poll(bpy.context)
-            and SOLVER_OT_ClearAnimation.poll(bpy.context)):
+            and local_animation_blocks_run(bpy.context)):
         raise MCPError(
             "Cannot start simulation: the scene holds a solved animation, "
             "which Run does not overwrite; clear_local_animation removes it "
@@ -145,12 +179,16 @@ def resume_simulation():
     """Continue the run on the server from its latest saved checkpoint.
 
     The panel offers Resume From, with the latest checkpoint already chosen.
-    Refused when no checkpoint is saved, and when the geometry or the
+    Refused when no checkpoint is saved, when the geometry or the
     parameters changed since the last transfer (resume_simulation_from picks
-    an earlier checkpoint, list_checkpoint_frames lists them).
+    an earlier checkpoint, list_checkpoint_frames lists them), and while
+    Render Animation, a deformation capture, a bake or a Resolve
+    Intersections run is going, whose caches or meshes the resumed frames
+    rewrite.
     """
     from ...ui.solver import SOLVER_OT_Resume
 
+    _refuse_frame_delivery("resume simulation")
     _require_operator_poll(SOLVER_OT_Resume, "resume simulation")
     # Use bpy.ops for the modal timer loop
     bpy.ops.solver.resume()
@@ -167,13 +205,22 @@ def terminate_simulation():
     Accepted where the panel draws Terminate: while a run is simulating, and
     after the server refused a build because the solver of an ended run still
     holds the session (`exiting_refusal` in get_remote_status). Refused
-    otherwise; abort_operation cancels a Transfer or a build.
+    otherwise, and while the server is not running; abort_operation cancels a
+    Transfer or a build. Returns once the request has been sent; poll get_remote_status until the run is no longer
+    simulating, and read `error` there when it did not end.
     """
     from ...ui.solver_control_ops import SOLVER_OT_Terminate
 
     if not com.is_connected():
         raise MCPError(
             f"Cannot terminate the simulation: not connected ({_status_detail()})"
+        )
+    if not com.is_server_running():
+        raise MCPError(
+            "Cannot terminate the simulation: the server is not running, so "
+            "there is nothing to send the request to; start_remote_server "
+            "starts it, force_terminate_server ends a server that does not "
+            f"answer (status={com.info.status.value})"
         )
     if not SOLVER_OT_Terminate.poll(bpy.context):
         raise MCPError(
@@ -195,7 +242,9 @@ def kill_other_solvers():
     A run an earlier session left going, or a solver started outside the
     server, keeps the server from starting a run of this project.
     get_remote_status reports how many there are as `other_solvers`; this
-    ends them, and never this project's own run.
+    ends them, and never this project's own run. Returns once the request has
+    been sent; poll get_remote_status until `other_solvers` is 0, and read
+    `error` there when some were not ended.
     """
     from ...ui.solver_control_ops import SOLVER_OT_KillOtherSolvers
 
@@ -213,7 +262,9 @@ def save_and_quit_simulation():
 
     Refused where the panel offers no Save and Quit: unless a run is
     simulating on the connected server, and while another operation is in
-    flight, which the request would cut across.
+    flight, which the request would cut across. Returns once the request has
+    been sent; poll get_remote_status until the run has ended, then
+    list_checkpoint_frames lists the state it saved.
     """
     from ...ui.solver_control_ops import SOLVER_OT_SaveAndQuit
 
@@ -232,7 +283,11 @@ def update_params():
     The parameters are encoded again and uploaded, the force fields
     included, so a Fluid Flow's volume is sent again, as at Transfer, and
     read again at every solve frame when its source changed. Refused while a
-    bake or a deformation capture is running (get_modal_job_status).
+    bake, a deformation capture or a Resolve Intersections run is going
+    (get_modal_job_status), or Render Animation steps the frame
+    (get_render_animation_status). Returns
+    once the upload has started; poll get_remote_status until it is no longer
+    sending, and read `error` there for a refusal by the server.
     """
     from ...ui.solver import SOLVER_OT_UpdateParams
 
@@ -251,7 +306,9 @@ def delete_remote_data():
     """Delete data on the remote server.
 
     Refused when the scene's project name is not the project the connection
-    works on, as the panel greys the button then.
+    works on, as the panel greys the button then. Returns once the request has
+    been sent; poll get_remote_status until `current_status` is "Waiting for Data"
+    (the server holds none), and read `error` there when it does not.
     """
     from ...ui.solver import SOLVER_OT_DeleteRemoteData
 
@@ -273,11 +330,21 @@ def fetch_animation():
     when it finishes it sets the timeline to the simulated range and starts
     playback in Blender. get_fetch_status reports how it ended (`last_fetch`)
     and the frames it brought. Refused when the scene's project name is not
-    the project the connection works on.
+    the project the connection works on, while Render Animation
+    (get_render_animation_status), a deformation capture, a bake or a Resolve
+    Intersections run (get_modal_job_status) is going, whose caches or meshes
+    the fetched frames rewrite, and while frames of an earlier fetch or of a
+    run are still being applied.
     """
     from ...ui.solver import SOLVER_OT_FetchData
 
+    from ...ui.solver import frames_arriving_refusal
+
     _refuse_other_project("fetch animation")
+    _refuse_frame_delivery("fetch animation")
+    reason = frames_arriving_refusal()
+    if reason:
+        raise MCPError(f"Cannot fetch animation: {reason}")
     _require_operator_poll(SOLVER_OT_FetchData, "fetch animation")
     # Use bpy.ops for the modal timer loop
     bpy.ops.solver.fetch_remote_data()
@@ -294,10 +361,20 @@ def clear_local_animation():
     The solver cache of every object of an active group (its ContactSolverCache
     modifier and PC2 file) and the record of fetched frames are deleted, and
     the timeline returns to the starting frame. The objects' own keyframes,
-    shape keys and captured deformations stay.
-    """
-    from ...ui.solver import SOLVER_OT_ClearAnimation
+    shape keys and captured deformations stay. An object a group of another
+    scene still holds (a Linked Copy shares its objects) keeps its cache,
+    which that group plays.
 
+    Refused, as the button is, while a bake, a capture, an encode, Render
+    Animation or Resolve Intersections runs, each of which reads the caches
+    this deletes or the frame it sets back (get_modal_job_status names the
+    job), and while a fetch or a simulation is under way.
+    """
+    from ...ui.solver import SOLVER_OT_ClearAnimation, solver_cache_delete_refusal
+
+    reason = solver_cache_delete_refusal()
+    if reason:
+        raise MCPError(f"Cannot clear animation: {reason}")
     _require_operator_poll(SOLVER_OT_ClearAnimation, "clear animation")
     # Use bpy.ops since the operator contains complex clear logic
     bpy.ops.solver.clear_animation()
@@ -332,7 +409,9 @@ def resume_simulation_from(frame: int):
     re-uploading or rebuilding: frames before the checkpoint are kept, the
     rest are overwritten. Refuses if the geometry
     has drifted (transfer_data + run_simulation instead) or the parameters
-    have changed (update_params first). Use list_checkpoint_frames to see the
+    have changed (update_params first), and while Render Animation, a
+    deformation capture, a bake or a Resolve Intersections run is going. Use
+    list_checkpoint_frames to see the
     available frames; resume_simulation continues from the latest one.
 
     Args:
@@ -348,6 +427,7 @@ def resume_simulation_from(frame: int):
         saved_checkpoint_frames,
     )
 
+    _refuse_frame_delivery("resume from a checkpoint")
     _require_operator_poll(SOLVER_OT_ResumeFrom, "resume from a checkpoint")
     context = bpy.context
 
@@ -475,7 +555,8 @@ def export_usd(filepath: str):
 
     Args:
         filepath: Destination path, used as given once a leading "//"
-            blend-relative prefix is resolved. The suffix is what picks the
+            blend-relative prefix or a "~" is resolved; any other relative
+            path is refused. The suffix is what picks the
             USD flavor and it is never rewritten, so pass one of .usdc
             (crate), .usda (ASCII), .usd or .usdz (package). The parent
             directory must already exist. A file already there is replaced only
@@ -500,7 +581,8 @@ def export_alembic(filepath: str):
 
     Args:
         filepath: Destination .abc path, used as given once a leading "//"
-            blend-relative prefix is resolved. The parent directory must
+            blend-relative prefix or a "~" is resolved; any other relative
+            path is refused. The parent directory must
             already exist. A file already there is replaced only by a whole
             export; a failed one leaves it as it was, and a read-only file or
             a folder there is refused.
@@ -519,11 +601,14 @@ def get_fetch_status():
     only a canceled status without the reason, so this reports the export
     preflight verdict alongside the frame list.
 
-    `fetched_frames` is what landed locally, which is a different question from
-    `list_checkpoint_frames` (frames saved on the remote), from
-    `get_remote_status` (how the run itself is doing), and from
+    `fetched_frames` is what landed locally, as Blender frames, which is a
+    different question from `list_checkpoint_frames` (frames saved on the
+    remote), from `get_remote_status` (how the run itself is doing), and from
     `get_modal_job_status` (whether a bake or a deformation capture is still
-    running inside Blender).
+    running inside Blender). `expected_frame_count` is the scene's Frame
+    Count, which counts the starting frame: that frame is the objects' own
+    pose and is never fetched, so a complete fetch lists the
+    `expected_frame_count - 1` frames after it.
 
     `last_fetch` is how the latest Fetch All (this tool's or the button's)
     ended, with the `level` (INFO or ERROR) and `message` the status bar
@@ -540,6 +625,7 @@ def get_fetch_status():
     export_usd and export_alembic leave out, since those formats carry no
     curve cache; bake_all_animation is the route that carries them.
     """
+    from ...core.encoder import resolve_start_frame
     from ...models.groups import get_addon_data
     from ...ui.dynamics.bake_ops import (
         bake_removed_modifiers,
@@ -553,7 +639,12 @@ def get_fetch_status():
         raise MCPError("No active Blender scene")
 
     state = get_addon_data(scene).state
-    fetched = sorted(state.convert_fetched_frames_to_list())
+    # The record holds solver frames; every frame a tool reports is a Blender
+    # frame, as the Fetch button sets the timeline end from the same record.
+    start_frame = resolve_start_frame(state)
+    fetched = sorted(
+        frame + start_frame for frame in state.convert_fetched_frames_to_list()
+    )
     blocker = preflight_error(bpy.context)
 
     return {
@@ -868,7 +959,8 @@ def get_modal_job_status():
     capture_pin_deformation or recapture_all_deformations and stopped by
     abort_pin_deformation_capture. ``resolve_intersections`` is started only
     from the panel and stopped by abort_resolve_intersections; its frame
-    counters are always null.
+    counters are always null, and get_resolve_intersections_report reads how
+    its run ended.
 
     bake_group_single_frame and bake_all_single_frame start none of the three.
     Each bakes its one frame inline and is complete when its own tool call
@@ -881,7 +973,11 @@ def get_modal_job_status():
     keyed by job name; a job that starts again drops its entry, a file load
     drops those of the file left, and a new connection drops Fetch All's. A
     job Blender canceled, as loading a file does, is held as an ERROR that
-    says so.
+    says so. An add-on reload or disable (the reload button, the debug reload
+    port) ends every running job the same way: each is held as an ERROR
+    "Cut short by an add-on reload or disable", Resolve Intersections' under
+    `resolve_intersections`, and the outcomes survive the reload, so a job
+    that is no longer running with no outcome was never started on this file.
 
     A job belongs to the scene that was active when it started. Making another
     scene active stops a capture (its outcome is an ERROR naming the scene
@@ -969,10 +1065,15 @@ def remove_stale_caches():
     Remove Stale Cache button: the modifiers go and the PC2 files stay on
     disk, because a copy's modifier normally points at the original's cache.
     get_cache_status lists them first. With none, nothing changes and
-    `removed` is empty.
+    `removed` is empty. Refused while Render Animation runs, which plays every
+    cache, these included (get_render_animation_status).
     """
     from ...core.pc2 import find_orphan_solver_caches
+    from ...ui.dynamics.group_ops import group_removal_refusal
 
+    refusal = group_removal_refusal()
+    if refusal:
+        raise MCPError(f"Cannot remove stale caches: {refusal}")
     before = [obj.name for obj in find_orphan_solver_caches()]
     if not before:
         return {"message": "No stale caches to remove", "removed": []}
@@ -1000,12 +1101,23 @@ def migrate_pc2_cache(keep_copy: bool = True):
     ContactSolverCache modifier path is rewritten to it in the same step.
     Refused when get_cache_status reports no `migration`, and when the new
     folder already holds something other than captured deformations. Those
-    are the file's own (a Save As carries them) and stay.
+    are the file's own (a Save As carries them) and stay. A rename that
+    changes only the case of the name, on a file system that ignores case
+    (Windows, macOS), renames the one folder in place, so keep_copy is
+    refused there. Refused too while a bake, a capture, a Transfer encode,
+    Render Animation or a Resolve run is in progress, all of which read the
+    folder's caches across timer ticks, and while a fetch, a simulation or
+    its start writes frames into them, as the button is greyed out then.
 
     Args:
         keep_copy: Keep data/<old name>/ as a backup and copy it; false
             renames it instead
     """
+    from ...ui.solver import cache_folder_refusal
+
+    refusal = cache_folder_refusal()
+    if refusal:
+        raise MCPError(refusal)
     context = bpy.context
     migration = _pc2_migration(context)
     if migration is None:

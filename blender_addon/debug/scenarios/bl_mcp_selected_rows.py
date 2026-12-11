@@ -253,7 +253,7 @@ try:
               "indices": [3]}).get("message"),
     ]
     pin_item = rna(uuid).pin_vertex_groups[0]
-    pc2.write_pin_anim_pc2(hair, "tip", np.zeros((3, 1, 3), np.float32))
+    pc2.write_pin_anim_pc2(hair, "tip", np.zeros((3, 1, 3), np.float32), pc2.written_capture_record(hair))
     pin_ops._ensure_embedded_move_op(pin_item)
     pin_item.has_captured_anim = True
     hair_status = status("Hair::tip")
@@ -261,7 +261,7 @@ try:
     uuid = shell
     one = {"group_uuid": shell, "vertex_group_identifier": "CubeA::One"}
     pc2.write_pin_anim_pc2(bpy.data.objects["CubeA"], "One",
-                           np.zeros((3, 1, 3), np.float32))
+                           np.zeros((3, 1, 3), np.float32), pc2.written_capture_record(bpy.data.objects["CubeA"]))
     call("remove_pin_vertex_group", one)
     call("add_pin_vertex_group", one)
     stale = status("CubeA::One")

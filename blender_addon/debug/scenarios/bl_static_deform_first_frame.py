@@ -149,7 +149,7 @@ try:
     # needs event-loop ticks the rig's Blender does not run.
     captured = capture_world_solver_frames(cube, 1, FRAME_COUNT)
     pc2 = __import__(pkg + ".core.pc2", fromlist=["write_static_deform_pc2"])
-    pc2.write_static_deform_pc2(cube, captured)
+    pc2.write_static_deform_pc2(cube, captured, pc2.written_capture_record(cube))
     dh.log(f"captured {captured.shape}")
 
     data_bytes, param_bytes = dh.encode_payload()

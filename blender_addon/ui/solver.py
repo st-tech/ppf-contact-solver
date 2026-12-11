@@ -13,9 +13,7 @@ from bpy.types import (  # pyright: ignore
     Operator,
     Panel,
 )
-from bpy.app.translations import (  # pyright: ignore
-    pgettext_iface as iface_,
-)
+from ..i18n.text import iface_, join
 
 from ..core.animation import (
     apply_animation_targets,
@@ -54,6 +52,7 @@ from ..core.pc2 import (
     object_pc2_key_readonly,
     remove_orphan_solver_cache,
 )
+from ..core.file_identity import same_file
 from ..core.uuid_registry import get_object_uuid
 from ..core.utils import (
     attach_modal,
@@ -276,7 +275,7 @@ def _detect_pc2_basename_mismatch(context):
         return None
     blend_dir = os.path.dirname(bpy.data.filepath)
     current = os.path.splitext(os.path.basename(bpy.data.filepath))[0]
-    expected_root = os.path.realpath(os.path.join(blend_dir, "data"))
+    expected_root = os.path.join(blend_dir, "data")
     active_uuids = assigned_uuids_in_active_groups(context.scene)
 
     old_names: set[str] = set()
@@ -297,9 +296,11 @@ def _detect_pc2_basename_mismatch(context):
             continue
         if object_pc2_key_readonly(obj) not in active_uuids:
             continue
-        abs_path = os.path.realpath(bpy.path.abspath(mod.filepath))
-        parent = os.path.dirname(abs_path)
-        if os.path.dirname(parent) != expected_root:
+        # The folder name as the modifier writes it: realpath would answer
+        # with the case on disk (Windows does), which hides a folder renamed
+        # only in case. Links are resolved on the root above it alone.
+        parent = os.path.dirname(os.path.normpath(bpy.path.abspath(mod.filepath)))
+        if not same_file(os.path.dirname(parent), expected_root):
             continue
         name = os.path.basename(parent)
         if name:
@@ -326,7 +327,7 @@ def _warn_if_mesh_topology_stale(op, context) -> None:
         state = get_addon_data(context.scene).state
         msg = state.validate_mesh_hash(context)
     except Exception as exc:
-        msg = f"The mesh topology check failed: {exc}"
+        msg = iface_("The mesh topology check failed: {error}").format(error=exc)
     if msg:
         op.report({"WARNING"}, msg)
         from ..models.console import console
@@ -636,7 +637,8 @@ class SOLVER_PT_SolverPanel(Panel):
         if orphans:
             names = ", ".join(repr(obj.name) for obj in orphans[:3])
             if len(orphans) > 3:
-                names += iface_(", +{count} more").format(count=len(orphans) - 3)
+                names = join("", [
+                    names, iface_(", +{count} more").format(count=len(orphans) - 3)])
             col = box.column(align=True)
             col.label(
                 text=iface_("Stale cache on {names}").format(names=names),
@@ -687,7 +689,7 @@ class SOLVER_PT_SolverPanel(Panel):
             row.label(text="Click \"Transfer\" to upload data", icon="INFO")
 
         # Warn when local animation is the only blocker for Run
-        if SOLVER_OT_ClearAnimation.poll(context):
+        if local_animation_blocks_run(context):
             status = com.info.status
             response = com.info.response
             run_ready = (
@@ -943,6 +945,8 @@ class SOLVER_OT_Run(AsyncOperator):
 
     @classmethod
     def poll(cls, context):
+        if not _poll_frame_delivery(cls):
+            return False
         if is_bake_running():
             return False
         status = com.info.status
@@ -959,7 +963,7 @@ class SOLVER_OT_Run(AsyncOperator):
             and com.is_server_running()
             and com.info.status.ready()
             and not is_running(response)
-            and not SOLVER_OT_ClearAnimation.poll(context)
+            and not local_animation_blocks_run(context)
         )
         return base
 
@@ -1040,7 +1044,10 @@ class SOLVER_OT_Run(AsyncOperator):
         if context.screen and context.screen.is_animation_playing:
             bpy.ops.screen.animation_cancel(restore_frame=False)
         scene = context.scene
-        snapshots = {}
+        # Captured BEFORE the request: the start can be settled within the
+        # tick that takes the Run up, which calls the hook inside com.run.
+        # Captured after, that hook cleared the animation and keyed nothing.
+        snapshots = capture_animation_targets(context)
 
         def clear_for_taken_up_run():
             with bpy.context.temp_override(scene=scene):
@@ -1050,7 +1057,6 @@ class SOLVER_OT_Run(AsyncOperator):
         if not com.run(context, on_taken_up=clear_for_taken_up_run):
             # What is in the way, in the words the panel shows it.
             raise StageAbort(iface_(com.info.status.value))
-        snapshots.update(capture_animation_targets(context))
 
     def is_complete(self) -> bool:
         status = com.info.status
@@ -1142,6 +1148,8 @@ class SOLVER_OT_Resume(AsyncOperator):
 
     @classmethod
     def poll(cls, _):
+        if not _poll_frame_delivery(cls):
+            return False
         if is_bake_running():
             return False
         status = com.info.status
@@ -1217,6 +1225,8 @@ class SOLVER_OT_ResumeFrom(AsyncOperator):
 
     @classmethod
     def poll(cls, _):
+        if not _poll_frame_delivery(cls):
+            return False
         if is_bake_running():
             return False
         status = com.info.status
@@ -1415,6 +1425,204 @@ class SOLVER_OT_UpdateParams(AsyncOperator):
         report_build_outcome(self)
 
 
+def local_animation_blocks_run(context) -> bool:
+    """True when the scene holds a solved animation that Clear Local
+    Animation could take away and nothing of the solver's is in flight: what
+    keeps Run (and run_simulation) greyed.
+
+    Recomputed on every redraw -- stateless, so it can never go stale the way
+    a memoized flag can. scene_has_solver_cache answers for the same set of
+    objects clear_animation_data clears, so a cache the Clear button cannot
+    reach never keeps Run disabled. The Clear button polls on this AND on
+    :func:`solver_cache_delete_refusal`; the jobs that refusal names refuse
+    Run on their own, so Run's gate stays this predicate alone.
+    """
+    if is_bake_running():
+        return False
+    if com.busy() or com.animation.frame:
+        return False
+    response = com.info.response
+    if is_running(response):
+        return False
+    from ..core.pc2 import scene_has_solver_cache
+    return scene_has_solver_cache(context.scene)
+
+
+def frame_delivery_refusal() -> str:
+    """Why frames cannot be brought onto the scene now, or "".
+
+    Render Animation plays the solver caches frame by frame and never looks
+    at them again, so a Run, a Resume or a Fetch All, whose frames rewrite
+    those caches and move the timeline, would hand it another solve part way
+    through, and it would finish and report "finished" with a mix. A capture
+    hides each recorded object's cache so that it records the deformers, and
+    a frame arriving for an object with no cache yet gives it a shown one,
+    which the capture would then record. Run, Resume, Resume From and Fetch
+    All poll on this, and so do their MCP tools and the scripting API through
+    them; Render Animation and the captures, the other way round, do not
+    start while frames arrive (:func:`frames_arriving_refusal`).
+    """
+    from .debug_ops import is_render_anim_running
+    from .dynamics.static_deform_ops import _resolve_refusal
+
+    if is_render_anim_running():
+        return iface_("Render Animation is in progress; wait for it to finish")
+    # A bake reads each object's solver cache and deletes it at the end; a
+    # staged encode (another Transfer or Run) uploads the scene the frames
+    # would come from. Their buttons were greyed with no reason, and the MCP
+    # tools answered only that the operator's conditions were not met.
+    if is_bake_running():
+        return iface_("A bake is in progress; wait for it to finish")
+    if _staged_encode_active():
+        return iface_("The scene is being encoded; wait for it to finish")
+    if is_capture_running():
+        return iface_("Static-collider capture is in progress; wait for it to finish")
+    if is_pin_capture_running():
+        return iface_("Pin-deformation capture is in progress; wait for it to finish")
+    # A Resolve run moves the meshes the frames are applied to, and a Fetch
+    # All and a Run's start key or put back every object's shape first.
+    return _resolve_refusal()
+
+
+def starting_refusal() -> str:
+    """Why the solver caches cannot be written by anything else now because a
+    run or a resume has been asked for and the server has not yet answered,
+    or "". Its frames are applied as soon as it does, and a Run's start then
+    clears the animation (:func:`run_start_refusal`); until the answer the
+    last status still reads as before the request."""
+    from ..core.state import Solver
+
+    if engine.state.solver == Solver.STARTING:
+        return iface_("A simulation is starting; wait for it to start or stop it")
+    return ""
+
+
+def run_start_refusal() -> str:
+    """Why a mesh cannot be written now because a Run waits for the server to
+    take it up, or "".
+
+    Once taken up, the Run clears the animation and puts back the shape each
+    object had when Run was pressed (``apply_animation_targets``); a vertex
+    written meanwhile is overwritten by it, and a mesh whose vertices were
+    added or removed gets the old shape on the vertices that are left. The
+    buttons and tools that rewrite a mesh refuse on it
+    (:func:`..mesh_ops.cleaning_ops.mesh_edit_refusal`).
+    """
+    if engine.state.run_clears_record:
+        return iface_(
+            "A Run is starting and puts back every object's shape once the "
+            "server takes it up; wait for it to start"
+        )
+    return ""
+
+
+def frames_arriving_refusal() -> str:
+    """Why Render Animation, a capture or a Resolve run cannot start because
+    frames are being brought onto the scene, or "": a fetch is downloading or
+    applying them, or a simulation runs or starts, whose frames are applied
+    as they come."""
+    from ..core.state import Activity
+
+    if (engine.state.activity in (Activity.FETCHING, Activity.APPLYING)
+            or com.animation.frame or com.applying):
+        return iface_(
+            "The solver is fetching or applying frames; wait for it to finish"
+        )
+    # The last status of a server that is gone (killed, crashed, stopped)
+    # still reads as running, and brings no frames: what refuses then is the
+    # stopped server, which the callers name.
+    if com.is_server_running():
+        refusal = _server_work_refusal()
+        if refusal:
+            return refusal
+    return starting_refusal()
+
+
+def _server_work_refusal() -> str:
+    """Why the server's work stands in the way, or "": a simulation running
+    (by its last answer, or by the engine, which takes an answer up on its
+    next tick and still has the run's last frames to fetch then), or a build,
+    each named as what it is."""
+    from ..core.derived import is_sim_running_from_response
+    from ..core.state import Solver
+
+    response = com.info.response
+    if is_sim_running_from_response(response) or engine.state.solver == Solver.RUNNING:
+        return iface_("A simulation is running; wait for it to finish or stop it")
+    if is_running(response):
+        return iface_("The server is building the scene; wait for it to finish")
+    return ""
+
+
+def _poll_frame_delivery(cls) -> bool:
+    """False, with the reason as the poll message, while Render Animation or
+    a capture runs (:func:`frame_delivery_refusal`)."""
+    refusal = frame_delivery_refusal()
+    if refusal:
+        cls.poll_message_set(refusal)
+        return False
+    return True
+
+
+def solver_cache_delete_refusal() -> str:
+    """Why the solver caches cannot be deleted now, or "".
+
+    Clear Local Animation and the scripting API's ``solver.clear()`` (the MCP
+    tool clear_solver) delete every solved object's ContactSolverCache and PC2
+    file and move the timeline. The jobs that run across timer ticks read
+    those: a bake reads each object's PC2 and deletes it at the end, Render
+    Animation plays the caches frame by frame, a capture and Resolve
+    Intersections step or read the current frame (and put their own back at
+    the end), and an encode reads the poses and the frame between its stages,
+    which ``capture_refusal("BAKE")`` names. A fetch writes the caches and
+    the record of fetched frames while the connection is busy or frames wait
+    to be applied, and a running simulation keeps sending frames to apply.
+    """
+    refusal = capture_refusal("BAKE")
+    if refusal:
+        return refusal
+    return solver_writes_refusal()
+
+
+def solver_writes_refusal() -> str:
+    """Why nothing else may write the solver caches now, or "": a fetch
+    writes them and the record of fetched frames while the connection is busy
+    or frames wait to be applied, and a simulation that runs or starts sends
+    frames to apply (and a Run's start clears them). A frame the frame pump
+    has taken from the queue and not finished writing is a fetch's too: the
+    queue is empty then, and the rest of the frame is written on later
+    ticks."""
+    from ..core.state import Activity
+
+    if (engine.state.activity in (Activity.FETCHING, Activity.APPLYING)
+            or com.animation.frame or com.applying):
+        return iface_(
+            "The solver is fetching or applying frames; wait for it to finish"
+        )
+    if com.busy():
+        # An upload, a build or another request in flight: named as such,
+        # where it used to read as a fetch.
+        return iface_("The connection is busy with another request; wait for it to finish")
+    refusal = _server_work_refusal()
+    if refusal:
+        return refusal
+    return starting_refusal()
+
+
+def cache_folder_refusal() -> str:
+    """Why the folder of the cache files cannot be moved now, or "".
+
+    Migrate PC2 Cache moves every solver cache, capture and record file and
+    rewrites the modifiers' paths. A bake, a capture, an encode, Render
+    Animation and a Resolve run read those files across timer ticks
+    (``capture_refusal("OTHER")``), and a fetch or a simulation writes into
+    them (:func:`solver_writes_refusal`): a frame written after the move goes
+    to the folder that is gone. Its button and the MCP tool migrate_pc2_cache
+    read this.
+    """
+    return capture_refusal("OTHER") or solver_writes_refusal()
+
+
 @refuse_when_unavailable
 class SOLVER_OT_ClearAnimation(Operator):
     """Reset the position of the object."""
@@ -1424,20 +1632,13 @@ class SOLVER_OT_ClearAnimation(Operator):
 
     @classmethod
     def poll(cls, context):
-        if is_bake_running():
+        if not local_animation_blocks_run(context):
             return False
-        if com.busy() or com.animation.frame:
+        refusal = solver_cache_delete_refusal()
+        if refusal:
+            cls.poll_message_set(refusal)
             return False
-        response = com.info.response
-        if is_running(response):
-            return False
-        # Recomputed on every redraw (and again via SOLVER_OT_Run.poll, which
-        # gates on this result) -- stateless, so it can never go stale the way
-        # a memoized flag can. scene_has_solver_cache answers for the same set
-        # of objects execute() clears below, so a cache this button cannot
-        # reach never keeps Run disabled.
-        from ..core.pc2 import scene_has_solver_cache
-        return scene_has_solver_cache(context.scene)
+        return True
 
     def execute(self, context):
         if context.screen and context.screen.is_animation_playing:
@@ -1463,6 +1664,13 @@ class SOLVER_OT_RemoveStaleCaches(Operator):
 
     @classmethod
     def poll(cls, context):
+        # Render Animation plays every cache, these included, frame by frame.
+        from .dynamics.group_ops import group_removal_refusal
+
+        refusal = group_removal_refusal()
+        if refusal:
+            cls.poll_message_set(refusal)
+            return False
         return bool(find_orphan_solver_caches())
 
     def execute(self, context):
@@ -1650,7 +1858,7 @@ class SOLVER_OT_RecaptureAllDeformations(Operator):
             parts.append(iface_("{count} object(s)").format(count=self._summary["objs"]))
         if self._summary["pins"]:
             parts.append(iface_("{count} pin(s)").format(count=self._summary["pins"]))
-        target = ", ".join(parts) if parts else iface_("nothing")
+        target = join(", ", parts) if parts else iface_("nothing")
         report_outcome(
             self, RECAPTURE_ALL, "INFO",
             iface_("Re-captured deformation for {target}").format(target=target))
@@ -1684,9 +1892,14 @@ class SOLVER_OT_ClearAllDeformations(Operator):
 
     @classmethod
     def poll(cls, context):
-        # Disabled while a capture/bake is in flight, and (the "nothing to
-        # clear" case) when no cache exists across the active groups.
-        if is_bake_running() or is_capture_running() or is_pin_capture_running():
+        # Disabled while a job that reads the captures is in flight (a bake,
+        # a capture, a Transfer encode, Render Animation, a Resolve run), and
+        # (the "nothing to clear" case) when no cache exists across the
+        # active groups.
+        from .dynamics.static_deform_ops import capture_clear_refusal
+        refusal = capture_clear_refusal()
+        if refusal:
+            cls.poll_message_set(refusal)
             return False
         # Stateless and fast: a global static-deform-cache check (in-memory +
         # one directory scan) instead of resolving every STATIC object by
@@ -1694,7 +1907,7 @@ class SOLVER_OT_ClearAllDeformations(Operator):
         from ..core.pc2 import scene_has_static_deform_cache
         from .dynamics.pin_capture_ops import collect_pins_with_captured_anim
         return bool(
-            scene_has_static_deform_cache()
+            scene_has_static_deform_cache(context.scene)
             or collect_pins_with_captured_anim(context)
         )
 
@@ -1706,21 +1919,42 @@ class SOLVER_OT_ClearAllDeformations(Operator):
             collect_pins_with_captured_anim,
         )
 
+        from ..core.pc2 import (
+            deform_files_of_other_groups,
+            get_pc2_path,
+            static_deform_pc2_key,
+        )
+
         n_objs = 0
+        # A cache file the system refuses to delete stays, and stays in use;
+        # the others are cleared and the report names what was left.
+        failed = []
+        # A collider another scene's group holds keeps its capture.
+        claimed = deform_files_of_other_groups(context.scene)
         for obj in collect_objects_with_deform_cache(context):
-            remove_static_deform_pc2(obj)
+            if os.path.basename(get_pc2_path(static_deform_pc2_key(obj))) in claimed:
+                continue
+            try:
+                remove_static_deform_pc2(obj)
+            except OSError as exc:
+                failed.append(f"'{obj.name}': {exc}")
+                continue
             n_objs += 1
         # Snapshot the pin specs before clearing (clearing only flips flags /
         # removes files, so indices stay valid, but snapshotting is clearer).
         n_pins = 0
         for gi, pi in collect_pins_with_captured_anim(context):
-            if clear_captured_pin(context, gi, pi):
-                n_pins += 1
+            try:
+                if clear_captured_pin(context, gi, pi):
+                    n_pins += 1
+            except OSError as exc:
+                failed.append(str(exc))
         # Whatever is left in the cache directory belongs to no object this
         # pass could reach: deleted objects, or objects taken out of a group.
         # poll() gates on that directory, so leaving these would keep the
         # button enabled forever while every click cleared nothing.
-        n_orphans = clear_orphan_deform_caches()
+        n_orphans, orphan_failures = clear_orphan_deform_caches(context.scene)
+        failed.extend(f"{name}: {exc}" for name, exc in orphan_failures)
 
         # One overlay refresh + invalidation after the whole batch.
         from .dynamics.overlay import apply_object_overlays
@@ -1736,7 +1970,13 @@ class SOLVER_OT_ClearAllDeformations(Operator):
             parts.append(iface_("{count} pin(s)").format(count=n_pins))
         if n_orphans:
             parts.append(iface_("{count} orphaned cache(s)").format(count=n_orphans))
-        target = ", ".join(parts) if parts else iface_("nothing")
+        target = join(", ", parts) if parts else iface_("nothing")
+        if failed:
+            self.report({"ERROR"}, iface_(
+                "Cleared deformation cache for {target}; these could not be "
+                "deleted and are still used: {failed}"
+            ).format(target=target, failed="; ".join(failed)))
+            return {"FINISHED"} if parts else {"CANCELLED"}
         self.report({"INFO"}, iface_("Cleared deformation cache for {target}").format(target=target))
         return {"FINISHED"}
 
@@ -1768,6 +2008,13 @@ class SOLVER_OT_MigratePC2Folder(Operator):
 
     @classmethod
     def poll(cls, context):
+        # The folder holds the caches a bake, a capture, an encode, Render
+        # Animation and a Resolve run read across timer ticks; moving it
+        # under one leaves it reading a folder that is gone.
+        refusal = cache_folder_refusal()
+        if refusal:
+            cls.poll_message_set(refusal)
+            return False
         return _detect_pc2_basename_mismatch(context) is not None
 
     def invoke(self, context, event):
@@ -1784,6 +2031,10 @@ class SOLVER_OT_MigratePC2Folder(Operator):
         layout.prop(self, "keep_copy")
 
     def execute(self, context):
+        refusal = cache_folder_refusal()
+        if refusal:
+            self.report({"ERROR"}, refusal)
+            return {"CANCELLED"}
         mismatch = _detect_pc2_basename_mismatch(context)
         if mismatch is None:
             self.report({"ERROR"}, iface_("No migration target detected."))
@@ -1793,12 +2044,28 @@ class SOLVER_OT_MigratePC2Folder(Operator):
         old_dir = os.path.join(blend_dir, "data", old_name)
         new_dir = os.path.join(blend_dir, "data", new_name)
 
-        from ..core.pc2 import CAPTURES_CARRIED_FILENAME
+        from ..core.pc2 import (
+            CAPTURES_CARRIED_FILENAME, move_cache_file, move_cache_folder)
 
+        # A file renamed only in case ("Scene" to "scene") on a
+        # case-insensitive file system: the new folder IS the old one, which
+        # is renamed, not merged into itself or refused as already there.
+        same = (os.path.isdir(old_dir) and os.path.isdir(new_dir)
+                and old_dir.casefold() == new_dir.casefold()
+                and os.path.samefile(old_dir, new_dir))
+        if same and self.keep_copy:
+            self.report(
+                {"ERROR"},
+                iface_("data/{old_name}/ and data/{new_name}/ are one folder on "
+                       "this file system, so a copy cannot be kept beside it: "
+                       "migrate without keeping a copy").format(
+                    old_name=old_name, new_name=new_name),
+            )
+            return {"CANCELLED"}
         # A Save As leaves the new folder holding the file's own captured
         # deformations, which stay; anything else there is not ours to merge.
         own = []
-        if os.path.exists(new_dir):
+        if os.path.exists(new_dir) and not same:
             own = os.listdir(new_dir) if os.path.isdir(new_dir) else [new_name]
             if not os.path.isdir(new_dir) or any(
                 name != CAPTURES_CARRIED_FILENAME
@@ -1811,7 +2078,7 @@ class SOLVER_OT_MigratePC2Folder(Operator):
                            "resolve manually: {path}").format(path=new_dir),
                 )
                 return {"CANCELLED"}
-        if os.path.isdir(new_dir) and not own:
+        if os.path.isdir(new_dir) and not own and not same:
             # Empty directory — remove it so rename/copytree has a clean
             # destination (both os.rename and shutil.copytree refuse to
             # overwrite an existing dir, even an empty one).
@@ -1845,13 +2112,13 @@ class SOLVER_OT_MigratePC2Folder(Operator):
                         undo.append(functools.partial(_remove_made, target))
                         shutil.copy2(source, target)
                     else:
-                        os.rename(source, target)
-                        undo.append(functools.partial(os.rename, target, source))
+                        move_cache_file(source, target)
+                        undo.append(functools.partial(move_cache_file, target, source))
             elif self.keep_copy:
                 undo.append(functools.partial(_remove_made, new_dir))
                 shutil.copytree(old_dir, new_dir)
             else:
-                os.rename(old_dir, new_dir)
+                move_cache_folder(old_dir, new_dir)
         except OSError as exc:
             error = str(exc)
             for step in reversed(undo):
@@ -1869,7 +2136,10 @@ class SOLVER_OT_MigratePC2Folder(Operator):
             mod = obj.modifiers.get(MODIFIER_NAME)
             if mod is None or not mod.filepath:
                 continue
-            abs_path = os.path.realpath(bpy.path.abspath(mod.filepath))
+            # The folder as the modifier names it, not realpath's case on
+            # disk: after a rename only in case, Windows already answers
+            # with the new name and the stale path would be left.
+            abs_path = os.path.normpath(bpy.path.abspath(mod.filepath))
             parent = os.path.dirname(abs_path)
             if os.path.basename(parent) != old_name:
                 continue
@@ -1913,9 +2183,15 @@ class SOLVER_OT_FetchData(AsyncOperator):
 
     @classmethod
     def poll(cls, context):
+        if not _poll_frame_delivery(cls):
+            return False
         if is_bake_running() or not _panel_names_connected_project(context):
             return False
-        if com.animation.frame:
+        # Frames still waiting to be applied, of an earlier fetch or of a run:
+        # greyed with the reason, which the MCP tool gives too.
+        refusal = frames_arriving_refusal()
+        if refusal:
+            cls.poll_message_set(refusal)
             return False
         response = com.info.response
         frame = response.get("frame", -1)
@@ -1943,7 +2219,8 @@ class SOLVER_OT_FetchData(AsyncOperator):
         return {"RUNNING_MODAL"}
 
     def is_complete(self) -> bool:
-        return not com.busy() and len(com.animation.frame) == 0
+        # A frame the pump holds part written is the fetch's last work.
+        return not com.busy() and len(com.animation.frame) == 0 and not com.applying
 
     def on_timeout(self, context):
         report_outcome(self, FETCH, "ERROR", iface_("Operation timed out"))
@@ -1998,8 +2275,12 @@ class SOLVER_OT_DeleteRemoteData(AsyncOperator):
         # first poll lands. status.in_progress() covers the local-side
         # window right after Run/Resume/Fetch is clicked; is_running
         # only flips once the remote echoes BUSY, which can lag a tick.
+        # A staged encode (Transfer, Update Params, Run) is not busy yet: it
+        # dispatches only on its last stage, which would then upload onto, or
+        # start a run on, the data deleted under it.
         return (
             not com.busy()
+            and not _staged_encode_active()
             and data_stat == "READY"
             and com.is_connected()
             and com.is_server_running()

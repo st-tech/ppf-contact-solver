@@ -9,7 +9,7 @@ from ...core.encoder.scene_anim import unused_list_entry_reason
 from ...core.mutation import wall_normal_refusal
 from ...models.collection_utils import collider_keyframe_states, safe_update_index, sort_keyframes_by_frame
 from ...models.groups import get_addon_data
-from ..decorators import MCPError, ValidationError, mcp_handler
+from ..decorators import MCPError, ValidationError, mcp_handler, refuse_unreadable_name
 from ._helpers import holds, refuse_unshown as _refuse_unshown
 
 
@@ -185,7 +185,9 @@ def add_dynamic_param_keyframe(
     + wind_strength for WIND; value for the scalar params).
 
     A hold (use_hold) repeats the value before it and the panel draws no
-    value field for it, so any value beside use_hold is refused.
+    value field for it, so any value beside use_hold is refused. A WIND
+    keyframe with a zero-length wind_direction and a nonzero wind_strength
+    is refused.
 
     Args:
         param_type: GRAVITY, WIND, AIR_DENSITY, AIR_FRICTION, or VERTEX_AIR_DAMP
@@ -251,6 +253,15 @@ def add_dynamic_param_keyframe(
             wind_strength = state.wind_strength
     elif value is None:
         raise ValidationError(f"{param_type} keyframe requires 'value' argument")
+    if param_type == "WIND" and not use_hold:
+        # Every keyframe after the first carries its own wind (the first is
+        # the scene's, judged by set_scene_parameters), and a hold none.
+        from ...core.direction_pairs import wind_refusal
+        from ._helpers import refuse_zero_directions
+
+        refuse_zero_directions([wind_refusal(
+            f"The wind keyframe at frame {frame}", wind_direction,
+            wind_strength)])
 
     kf = item.keyframes.add()
     kf.frame = frame
@@ -344,7 +355,9 @@ def set_collider_properties(
 
     Args:
         index: Zero-based collider index as reported by list_invisible_colliders
-        name: Display name
+        name: Display name. Refused when blank, or holding a line break, a
+            control character or a bidirectional control, as the panel's
+            field does.
         position: [x, y, z] origin
         normal: [x, y, z] outward normal (WALL only)
         radius: Sphere radius (SPHERE only)
@@ -358,6 +371,8 @@ def set_collider_properties(
     """
     state, col = _get_collider(index)
 
+    if name is not None:
+        refuse_unreadable_name("name", name)
     if normal is not None and col.collider_type != "WALL":
         raise ValidationError("'normal' is valid only for WALL colliders")
     if (radius is not None or invert is not None or hemisphere is not None) and col.collider_type != "SPHERE":

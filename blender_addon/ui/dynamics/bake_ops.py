@@ -10,12 +10,12 @@ import bpy  # pyright: ignore
 import numpy  # pyright: ignore
 
 from bpy.types import Operator  # pyright: ignore
-from bpy.app.translations import pgettext_iface as iface_  # pyright: ignore
+from ...i18n.text import iface_, join
 
 from ...core.client import communicator as com
 from ...core.derived import is_server_busy_from_response as is_running
 from ...core.curve_rod import get_curve_cv_count
-from ...core.linked_data import linked_data_refusal
+from ...core.linked_data import linked_data_refusal, shared_data_refusal
 from ...core.pc2 import (
     FRAME_VERTEX_SIZE,
     MODIFIER_NAME,
@@ -25,14 +25,17 @@ from ...core.pc2 import (
     PC2_NVERTS_OFFSET,
     _curve_cache,
     cleanup_mesh_cache,
+    current_cache_path,
     get_pc2_path,
     has_mesh_cache,
     load_curve_cache,
     modifiers_above_cache,
     object_pc2_key,
+    object_pc2_key_readonly,
     read_pc2_frame,
     read_pc2_frame_count,
     read_pc2_n_verts,
+    solve_kept_elsewhere,
 )
 from ...core.utils import (
     _get_fcurves,
@@ -390,8 +393,25 @@ def cache_misfit(obj, path: str) -> str:
 
 
 def _cache_misfit(obj) -> str:
-    """:func:`cache_misfit` of the cache a bake of *obj* reads and deletes."""
-    return cache_misfit(obj, get_pc2_path(object_pc2_key(obj)))
+    """:func:`cache_misfit` of the cache a bake of *obj* reads and deletes.
+
+    A legacy cache that cannot be renamed to its UUID name is a misfit too:
+    the bake would read nothing under the new name and delete the modifier
+    that plays the solve kept under the old one."""
+    try:
+        key = object_pc2_key(obj)
+    except OSError as exc:
+        return str(exc)
+    elsewhere = solve_kept_elsewhere(obj)
+    if elsewhere:
+        # The bake reads, then deletes, the cache under the current folder,
+        # which holds nothing: it would strip the modifier playing the solve.
+        return iface_(
+            "its solve is kept at {there}, not at {here} where a bake reads "
+            "it, since the .blend was renamed or copied. Run Migrate PC2 "
+            "Cache first"
+        ).format(there=elsewhere, here=get_pc2_path(key))
+    return cache_misfit(obj, get_pc2_path(key))
 
 
 def _misfit_refusal(misfits: list) -> str:
@@ -429,7 +449,10 @@ def _make_entry(obj, group_index: int, assigned_uuid: str, assigned_name: str):
     """
     from ...core.uuid_registry import get_or_create_object_uuid
 
-    key = object_pc2_key(obj)
+    misfit = _cache_misfit(obj)
+    # With the misfit recorded the bake is refused unread, so the key it
+    # names needs no rename (which is what failed, when it failed).
+    key = object_pc2_key_readonly(obj) if misfit else object_pc2_key(obj)
     path = get_pc2_path(key)
 
     entry = {
@@ -448,7 +471,7 @@ def _make_entry(obj, group_index: int, assigned_uuid: str, assigned_name: str):
         "start_frame": _resolve_bake_start_frame(),
     }
 
-    entry["misfit"] = _cache_misfit(obj)
+    entry["misfit"] = misfit
     pc2_n_frames = 0
     if not entry["misfit"] and os.path.exists(path):
         pc2_n_frames = read_pc2_frame_count(path)
@@ -604,7 +627,8 @@ def _shape_key_blocker(name: str, keys) -> str:
     extras = [kb.name for kb in list(keys.key_blocks)[1:]]
     preview = ", ".join(extras[:3])
     if len(extras) > 3:
-        preview += iface_(" (+{count} more)").format(count=len(extras) - 3)
+        preview = join("", [
+            preview, iface_(" (+{count} more)").format(count=len(extras) - 3)])
     return f"{name} [{preview}]"
 
 
@@ -647,16 +671,21 @@ def _check_mesh_shape_keys(queue: list) -> list[str]:
 
 
 def _solver_active() -> bool:
-    """True while a run, a fetch or a server operation is changing what a bake
-    would read."""
-    return bool(com.busy() or com.animation.frame or is_running(com.info.response))
+    """True while a run (started or asked for), a fetch or a server operation
+    is changing what a bake would read."""
+    from ..solver import starting_refusal
+
+    return bool(com.busy() or com.animation.frame or com.applying
+                or is_running(com.info.response)
+                or starting_refusal())
 
 
 def _bake_refusal() -> str:
     """Why no bake can start now, or "". Shared by every bake button's poll,
     per object or for all, and by ``_start_job``."""
     from .static_deform_ops import capture_refusal
-    refusal = capture_refusal("BAKE")
+    from ..solver import solver_writes_refusal
+    refusal = capture_refusal("BAKE") or solver_writes_refusal()
     if refusal:
         return refusal
     if _solver_active():
@@ -725,6 +754,9 @@ def _process_one_frame_mesh(entry, obj) -> None:
     f = entry["frames_done"]
     scene_frame = f + entry["start_frame"]
     n_verts = entry["n_verts"]
+    # The first save of the file moves the cache out of the temporary folder
+    # between two steps; the bake reads it where it went.
+    entry["path"] = current_cache_path(entry["path"])
     positions = read_pc2_frame(entry["path"], f, n_verts)
     flat = numpy.ascontiguousarray(positions, dtype=numpy.float32).ravel()
 
@@ -1074,12 +1106,13 @@ class _ModalBakeBase:
         # Before anything is baked: an entry with frames writes into the
         # object's data, and finishing it deletes the solve cache.
         from ...core.uuid_registry import get_object_by_uuid
-        linked = linked_data_refusal([
+        written = [
             obj for obj in (
                 get_object_by_uuid(entry["obj_uuid"])
                 for entry in queue if entry.get("n_frames", 0) > 0
             ) if obj is not None
-        ])
+        ]
+        linked = linked_data_refusal(written) or shared_data_refusal(written)
         if linked:
             self.report({"ERROR"}, linked)
             return {"CANCELLED"}
@@ -1126,7 +1159,7 @@ class _ModalBakeBase:
             self._teardown(context)
             redraw_all_areas(context)
             report_outcome(
-                self, BAKE, "ERROR", f"{iface_('Bake aborted')}: {exc}")
+                self, BAKE, "ERROR", join(": ", [iface_("Bake aborted"), str(exc)]))
             return {"CANCELLED"}
         redraw_all_areas(context)
         if not more and not _bake_job["aborted"]:
@@ -1140,10 +1173,10 @@ class _ModalBakeBase:
                 "Baked {frame_count} frame(s) for {object_count} object(s)"
             ).format(frame_count=n_frames, object_count=n_objs)
             if failures:
-                message += ". " + iface_(
+                message = join(". ", [message, iface_(
                     "The solver cache could not be cleaned up, and these "
                     "objects stay in their groups: {failures}"
-                ).format(failures="; ".join(failures))
+                ).format(failures="; ".join(failures))])
             report_outcome(
                 self, BAKE, "ERROR" if failures else "INFO", message)
             hair_left = getattr(self, "_hair_left", [])
@@ -1291,7 +1324,7 @@ class OBJECT_OT_BakeSingleFrame(Operator):
             self.report({"ERROR"}, _misfit_refusal([(obj_name, misfit)]))
             return {"CANCELLED"}
 
-        linked = linked_data_refusal([obj])
+        linked = linked_data_refusal([obj]) or shared_data_refusal([obj])
         if linked:
             self.report({"ERROR"}, linked)
             return {"CANCELLED"}
@@ -1467,9 +1500,8 @@ class SOLVER_OT_BakeAllSingleFrame(Operator):
 
         # Refused whole, before any object loses its cache.
         from ...core.uuid_registry import get_object_by_uuid
-        linked = linked_data_refusal(
-            [get_object_by_uuid(uid) for uid in captured]
-        )
+        baked = [get_object_by_uuid(uid) for uid in captured]
+        linked = linked_data_refusal(baked) or shared_data_refusal(baked)
         if linked:
             self.report({"ERROR"}, linked)
             return {"CANCELLED"}
@@ -1537,10 +1569,10 @@ class SOLVER_OT_BakeAllSingleFrame(Operator):
             return {"CANCELLED"}
         message = iface_("Baked single frame for {count} object(s)").format(count=count)
         if failures:
-            message += ". " + iface_(
+            message = join(". ", [message, iface_(
                 "The solver cache could not be cleaned up, and these "
                 "objects stay in their groups: {failures}"
-            ).format(failures="; ".join(failures))
+            ).format(failures="; ".join(failures))])
         self.report({"ERROR" if failures else "INFO"}, message)
         _report_hair_curves_left_on_cache(
             self, _hair_curves_left_on_cache(context),

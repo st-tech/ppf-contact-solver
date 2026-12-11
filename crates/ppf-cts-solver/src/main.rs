@@ -347,6 +347,18 @@ fn main() {
                 run_kinds.describe()
             );
         }
+        // THE TIMELINE-STATISTICS TRACKING, written beside every checkpoint
+        // of a scene that records statistics; `Backend::run` takes it up once
+        // the scene's statistics are loaded.
+        let path_statstate = format!(
+            "{}/{}",
+            program_args.output,
+            ppf_cts_formats::files::statstate_filename(program_args.load)
+        );
+        if std::path::Path::new(&path_statstate).disk_exists() {
+            info!("Loading timeline-statistics tracking from {path_statstate}...");
+            backend.statistics_tracking = Some(read(&read_gz(&path_statstate)));
+        }
         info!("Data loaded successfully");
         param.time = backend.state.time;
         param.time_f32 = param.time as f32;
@@ -545,6 +557,62 @@ fn remove_old_files(dirpath: &str, prefix: &str, suffix: &str, keep_number: i32,
     }
 }
 
+/// The files written beside each `state_<N>.bin.gz`, that loading it needs.
+const CHECKPOINT_COMPANIONS: [(&str, &str); 4] = [
+    (ppf_cts_formats::files::PLASTIC_PREFIX, ppf_cts_formats::files::PLASTIC_SUFFIX),
+    (ppf_cts_formats::files::FRICTION_PREFIX, ppf_cts_formats::files::FRICTION_SUFFIX),
+    (ppf_cts_formats::files::RUNSTATE_PREFIX, ppf_cts_formats::files::RUNSTATE_SUFFIX),
+    (ppf_cts_formats::files::STATSTATE_PREFIX, ppf_cts_formats::files::STATSTATE_SUFFIX),
+];
+
+/// The frames N of the files `<prefix>N<suffix>` in `dirpath`, N a run of
+/// digits. A temporary (`.tmp`) name does not end in the suffix and is not
+/// one. A folder that cannot be listed ends the run, as `prune_out_streams`
+/// does: a prune that saw nothing would keep what it was to remove.
+fn frames_on_disk(dirpath: &str, prefix: &str, suffix: &str) -> Vec<i32> {
+    let entries = ppf_cts_disk::read_dir(dirpath)
+        .unwrap_or_else(|e| panic!("cannot list {dirpath}: {e}"));
+    let mut frames = Vec::new();
+    for entry in entries {
+        let entry = entry.unwrap_or_else(|e| panic!("cannot list {dirpath}: {e}"));
+        let name = entry.file_name();
+        let Some(middle) = name.to_str().and_then(|s| s.strip_prefix(prefix)?.strip_suffix(suffix)) else {
+            continue;
+        };
+        if middle.is_empty() || !middle.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        frames.push(middle.parse::<i32>().unwrap_or_else(|e| panic!("{dirpath}/{prefix}{middle}{suffix}: {e}")));
+    }
+    frames
+}
+
+/// Keep the newest `keep_number` checkpoints (all of them when it is not
+/// positive): the older states go first, then every companion whose state is
+/// not kept, those a save cut short before its state left among them. A
+/// kept state therefore never loses a companion, and an interrupted prune
+/// leaves companions without a state, which nothing lists or loads.
+fn prune_checkpoints(dirpath: &str, keep_number: i32) {
+    use ppf_cts_formats::files::{STATE_PREFIX, STATE_SUFFIX};
+    let mut states = frames_on_disk(dirpath, STATE_PREFIX, STATE_SUFFIX);
+    states.sort_unstable();
+    if keep_number > 0 && states.len() > keep_number as usize {
+        let old = states.len() - keep_number as usize;
+        for n in states.drain(..old) {
+            info!("Removing {STATE_PREFIX}{n}{STATE_SUFFIX}...");
+            remove_existing(&format!("{dirpath}/{STATE_PREFIX}{n}{STATE_SUFFIX}"));
+        }
+    }
+    for (prefix, suffix) in CHECKPOINT_COMPANIONS {
+        for n in frames_on_disk(dirpath, prefix, suffix) {
+            if !states.contains(&n) {
+                info!("Removing {prefix}{n}{suffix}...");
+                remove_existing(&format!("{dirpath}/{prefix}{n}{suffix}"));
+            }
+        }
+    }
+}
+
 fn remove_files(dirpath: &str, base: &str, ext: &str, load: i32) {
     let mut count = load + 1;
     loop {
@@ -728,17 +796,16 @@ pub(crate) fn discard_after_resume_point(program_args: &ProgramArgs) {
     // point pushes the retention pass into deleting the OLDEST plastic
     // file, whose `state_<n>` is still on disk, and resuming from that
     // frame would then fail on a rest shape that no longer exists.
-    let output_dir = std::path::Path::new(&program_args.output);
-    for n in ppf_cts_core::datamodel::list_saved_states(output_dir) {
-        if (n as i32) > program_args.load {
-            for name in [
-                ppf_cts_formats::files::state_filename(n as i32),
-                ppf_cts_formats::files::plastic_filename(n as i32),
-                ppf_cts_formats::files::friction_filename(n as i32),
-                ppf_cts_formats::files::runstate_filename(n as i32),
-            ] {
-                let path = format!("{}/{name}", program_args.output);
-                remove_existing(&path);
+    //
+    // Each kind is enumerated on its own: a save cut short before its state
+    // leaves companions with no state, which a scan of the states misses.
+    let kinds = [(ppf_cts_formats::files::STATE_PREFIX, ppf_cts_formats::files::STATE_SUFFIX)]
+        .into_iter()
+        .chain(CHECKPOINT_COMPANIONS);
+    for (prefix, suffix) in kinds {
+        for n in frames_on_disk(&program_args.output, prefix, suffix) {
+            if n > program_args.load {
+                remove_existing(&format!("{}/{prefix}{n}{suffix}", program_args.output));
             }
         }
     }
@@ -1019,7 +1086,7 @@ fn read<'de, T: serde::Deserialize<'de>>(data: &'de [u8]) -> T {
 
 #[cfg(test)]
 mod tests {
-    use super::prune_out_streams;
+    use super::{discard_after_resume_point, prune_checkpoints, prune_out_streams};
     use std::collections::HashSet;
 
     // A fresh run (`--load 0`) started while a live solver of its session
@@ -1242,5 +1309,50 @@ mod tests {
         assert_eq!(reloaded, original);
 
         ppf_cts_disk::remove_dir_all(&dir).unwrap_or(());
+    }
+
+    // A save is cut short after its companions, before its state (a
+    // Terminate): the listed checkpoints keep every companion, and the
+    // orphans neither survive a resume nor push a later save's prune into a
+    // listed checkpoint's companions.
+    #[test]
+    fn a_save_cut_short_costs_no_listed_checkpoint_its_companions() {
+        use ppf_cts_formats::files::*;
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().to_str().unwrap().to_string();
+        // A resume prunes the output's data streams too; this run wrote none.
+        ppf_cts_disk::create_dir_all(format!("{out}/data")).unwrap();
+        let names = |n: i32| [state_filename(n), plastic_filename(n), friction_filename(n),
+                              runstate_filename(n), statstate_filename(n)];
+        let write = |n: i32, with_state: bool| {
+            for name in names(n).iter().skip(if with_state { 0 } else { 1 }) {
+                ppf_cts_disk::write(format!("{out}/{name}"), b"x").unwrap();
+            }
+        };
+        let has = |name: &str| ppf_cts_disk::exists(format!("{out}/{name}"));
+        let complete = |n: i32| names(n).iter().all(|f| has(f));
+        let none = |n: i32| names(n).iter().all(|f| !has(f));
+        write(10, true);
+        prune_checkpoints(&out, 2);
+        write(20, true);
+        prune_checkpoints(&out, 2);
+        // The save at 30 is cut short: its companions, and no state.
+        write(30, false);
+        assert!(complete(10) && complete(20), "a listed checkpoint lost a companion");
+        // Resume from 20: the orphans above it go with the discard.
+        let args = crate::args::ProgramArgs { path: String::new(), output: out.clone(), load: 20 };
+        discard_after_resume_point(&args);
+        assert!(none(30), "an orphan of the cut-short save survived the resume");
+        write(25, true);
+        prune_checkpoints(&out, 2);
+        write(35, true);
+        prune_checkpoints(&out, 2);
+        assert!(complete(25) && complete(35), "a kept checkpoint lost a companion");
+        assert!(none(10) && none(20));
+        // An orphan left anyway is removed by the next prune.
+        write(40, false);
+        write(45, true);
+        prune_checkpoints(&out, 2);
+        assert!(none(40) && complete(45) && complete(35) && none(25));
     }
 }

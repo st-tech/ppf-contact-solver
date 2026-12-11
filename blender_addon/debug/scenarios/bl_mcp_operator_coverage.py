@@ -51,7 +51,7 @@
 #      type became a STRING that was never decoded, so the handler got a list
 #      as text and a boolean could not be passed at all.
 #   G. ``ui_element_status_reports_every_operator`` -- get_ui_element_status
-#      reports every operator of A but the two of UI_STATUS_EXCLUDED, which no
+#      reports every operator of A but those of UI_STATUS_EXCLUDED, which no
 #      panel draws, and nothing that is not an add-on operator: its table of
 #      operator modules is a list a new module can be left out of.
 #   H. ``every_facade_function_has_an_mcp_route`` -- every public member of
@@ -208,6 +208,7 @@ OPERATOR_EXCLUDED = {
     "examples.reset_params": "resets the panel's parameter fields; populate_example takes the parameters per call and an omitted one takes the script's default",
     "ssh.degenerate_tessellation_dialog": "the dialog a refused Transfer opens; its repair is triangulate_degenerate_faces",
     "ppf.frame_pump": "internal modal that drains fetched frames; no panel draws it",
+    "ppf.report_refusal": "internal modal that carries a profile dropdown's refusal to the Info log; MCP load_profile returns the same refusal as its error",
     "zozo_contact_solver.set": "the Python API's generic property setter behind solver.param and group.param; the set_* tools write the same properties",
 }
 
@@ -256,9 +257,11 @@ FACADE_EXCLUDED = {
     "has_pending_animation_frames": "the frame pump's queue of fetched frames; get_fetch_status reports what landed",
     "busy_guard": "an assertion operators make before dispatching",
     "animation_epoch": "the frame pump's bookkeeping: whether the frame it is part way through writing is still wanted",
+    "carried_epoch": "the frame pump's bookkeeping: a fetch's scene binding carried across its own epoch moves",
     "applying": "the frame pump's bookkeeping: a frame taken from the queue and not fully written; get_fetch_status reports what landed",
     "set_applying": "the frame pump's bookkeeping: a frame taken from the queue and not fully written; get_fetch_status reports what landed",
     "return_animation_frame": "the frame pump's own: a frame an undo cut short goes back to its queue; get_fetch_status reports what landed",
+    "drop_pending_animation": "the frame pump's own: queued frames of a deleted scene are dropped by the apply timer; get_fetch_status reports the fetch as not completed",
     "dismiss_violations": "taken by the resolve tools themselves once they move the geometry the violations point at",
     "last_saved_session_id": "the reconnect logic's record of the session a file was saved in",
 }
@@ -267,6 +270,7 @@ FACADE_EXCLUDED = {
 # them, so there is no button whose availability to ask about.
 UI_STATUS_EXCLUDED = {
     "ppf.frame_pump": "internal modal that drains fetched frames",
+    "ppf.report_refusal": "internal modal that reports a profile dropdown's refusal",
     "zozo_contact_solver.set": "the Python API's property setter, called from scripts only",
 }
 
@@ -279,7 +283,6 @@ API_ROUTES = {
     "Solver.get_group": "get_group",
     "Solver.get_groups": "get_active_groups",
     "Solver.clear": "clear_solver",
-    "Solver.set_force_field_targets": "set_force_field_targets",
     "Solver.get_force_field_targets": "get_force_field_settings",
     "Solver.get_force_fields": "get_force_field_settings",
     "Solver.get_force_field_builtins": "get_force_field_settings",
@@ -301,7 +304,6 @@ API_ROUTES = {
     "Group.slot": "get_group",
     "Group.type": "get_group",
     "Group.param": "set_group_material_properties",
-    "Group.create_pin": "add_pin_vertex_group",
     "Group.get_pins": "list_pins",
     "Pin.object_name": "list_pins",
     "Pin.vertex_group_name": "list_pins",

@@ -6,6 +6,8 @@
 # Vertex groups are identified by a content hash of their vertex indices,
 # enabling recovery after renames.
 
+from __future__ import annotations
+
 import hashlib
 import struct
 import uuid as _uuid
@@ -28,23 +30,290 @@ def _is_writable(obj: bpy.types.Object) -> bool:
     return obj.library is None and obj.override_library is None
 
 
+def identifiers_of(objects) -> dict:
+    """Each writable object's identifier, None where it has none, by
+    session uid. ``restore_identifiers`` puts them back."""
+    return {
+        obj.session_uid: obj.get(_OBJ_UUID_KEY)
+        for obj in objects if _is_writable(obj)
+    }
+
+
+def restore_identifiers(before: dict) -> None:
+    """Give every object read by ``identifiers_of`` the identifier it had.
+
+    For a call that answered it wrote nothing after stamping objects it
+    checked: no undo step takes those stamps back.
+    """
+    for obj in bpy.data.objects:
+        if obj.session_uid not in before:
+            continue
+        uid = before[obj.session_uid]
+        if obj.get(_OBJ_UUID_KEY) == uid:
+            continue
+        if uid is None:
+            del obj[_OBJ_UUID_KEY]
+        else:
+            obj[_OBJ_UUID_KEY] = uid
+
+
 def resolve_uuid_owner(
-    objs: "list[bpy.types.Object]", prev_name: "str | None"
+    objs: "list[bpy.types.Object]", prev_name: "str | None", held_for=None,
 ) -> "bpy.types.Object":
     """Pick the original object among several sharing one UUID.
 
-    Prefer the object whose name matches *prev_name* (the last-known name of
-    the UUID's holder from the previous depsgraph tick); when there is no
-    such memory, fall back to the shortest name, since Blender appends
-    ".NNN" to copies. Used by both get_or_create_object_uuid and the
-    depsgraph handler so the original-vs-copy decision is identical
-    everywhere.
+    The object made first wins (see below). Among objects the open file was
+    read with, the one whose name matches *prev_name* (the last-known name
+    of the UUID's holder, this file only), else the one under the name the
+    records keep, else the shortest name. Used by get_or_create_object_uuid,
+    the depsgraph handler and the settle pass, so the original-vs-copy
+    decision is identical everywhere.
+
+    *held_for*, when given, answers ``_names_records_hold`` for a UUID from
+    one walk made for every UUID a pass resolves.
+
+    An object of this file wins over a linked one of the same UUID (a
+    library that is a copy of this file): the linked one cannot take or lose
+    a UUID, and a group's member is the object it can write to.
     """
+    writable = [o for o in objs if _is_writable(o)]
+    if writable:
+        objs = writable
+    # A copy (Scene > Full Copy, Duplicate, an append) is a new object, made
+    # after the one it copies, and Blender keeps an object's session_uid
+    # through undo and redo. So an object the open file was read with is
+    # never the copy of one made since, and of two made since, the earlier
+    # is the original. Names cannot tell: Blender gives a copy the lowest
+    # free number, so the copy of "Field.002" is "Field.001" when that name
+    # is free, and the shorter or smaller name was the copy's.
+    loaded = [o for o in objs if _read_with_file(o)]
+    if not loaded:
+        return min(objs, key=lambda o: o.session_uid)
+    objs = loaded
+    if len(objs) == 1:
+        return objs[0]
+    # Only a file saved with a shared UUID (before the copies were told
+    # apart) gets here: both were read with it.
     if prev_name:
         for o in objs:
             if o.name == prev_name:
                 return o
+    # A record (a group's member, a pin, a merge pair, a force field's
+    # source, a bend reference) names its object by UUID and keeps the name
+    # it last saw: the object under that name is the one it means.
+    uid = str(objs[0].get(_OBJ_UUID_KEY, ""))
+    held = held_for(uid) if held_for is not None else _names_records_hold({uid})[uid]
+    for o in objs:
+        if o.name in held:
+            return o
     return min(objs, key=lambda o: (len(o.name), o.name))
+
+
+# The largest session_uid among the objects the open file was read with
+# (None while a file is being read, and before the add-on first looked).
+# Blender numbers every new data-block above every existing one.
+_read_watermark: list = [None]
+
+
+def _note_read_objects() -> None:
+    # Blender enables add-ons at startup before it reads the startup file,
+    # with no data to read; that file's load_post sets the mark.
+    if not isinstance(bpy.data, bpy.types.BlendData):
+        _read_watermark[0] = None
+        return
+    _read_watermark[0] = max((o.session_uid for o in bpy.data.objects), default=0)
+
+
+def _read_with_file(obj) -> bool:
+    mark = _read_watermark[0]
+    return mark is None or obj.session_uid <= mark
+
+
+def _record_name_fields(props, ident: str) -> tuple:
+    """The fields of a record that hold the display name of the object its
+    string field *ident* names by UUID."""
+    if ident == "uuid":
+        return ("name",)
+    if ident.endswith("_uuid"):
+        stem = ident[:-len("_uuid")]
+        return (stem, stem + "_name")
+    return ()
+
+
+def _names_records_hold(uids: "set[str]") -> "dict[str, set[str]]":
+    """The object names every record of every scene keeps for each UUID of
+    *uids*, from one walk."""
+    from ..models.groups import decode_vertex_group_identifier, get_addon_data, has_addon_data
+
+    found: dict = {uid: set() for uid in uids}
+
+    def walk(pg, depth: int) -> None:
+        if depth > 8:
+            return
+        props = {prop.identifier: prop for prop in pg.bl_rna.properties}
+        for ident, prop in props.items():
+            if ident == "rna_type":
+                continue
+            if prop.type == "STRING":
+                names = found.get(getattr(pg, ident))
+                if names is None:
+                    continue
+                if ident == "object_uuid" and "name" in props and "vg_hash" in props:
+                    obj_name, _ = decode_vertex_group_identifier(pg.name)
+                    if obj_name:
+                        names.add(obj_name)
+                    continue
+                for name_ident in _record_name_fields(props, ident):
+                    if name_ident in props and props[name_ident].type == "STRING":
+                        names.add(getattr(pg, name_ident))
+                        break
+            elif prop.type == "POINTER":
+                child = getattr(pg, ident)
+                if isinstance(child, bpy.types.PropertyGroup):
+                    walk(child, depth + 1)
+            elif prop.type == "COLLECTION":
+                for item in getattr(pg, ident):
+                    if isinstance(item, bpy.types.PropertyGroup):
+                        walk(item, depth + 1)
+
+    for scene in bpy.data.scenes:
+        if has_addon_data(scene):
+            walk(get_addon_data(scene), 0)
+    for names in found.values():
+        names.discard("")
+    return found
+
+
+def _rewrite_uids(pg, mapping: dict, changed: set, depth: int = 0) -> None:
+    """Replace each UUID *old* of *mapping* (old -> (new, new_name)) by its
+    *new* in every string of the property group *pg* and the groups nested
+    in it, and give each record that named the object by *old* the display
+    name *new_name*. Adds to *changed* every *old* that was replaced.
+
+    Walks the registered properties, so a reference a later version adds is
+    covered without a list to extend. A string that only contains *old*
+    (the cross-stitch JSON of a merge pair) is rewritten as well. One walk
+    for every copy of a scene: a walk per copy made a Full Copy of a scene
+    of n objects cost n walks of n records.
+    """
+    from ..models.groups import (
+        decode_vertex_group_identifier,
+        encode_vertex_group_identifier,
+    )
+
+    if depth > 8:
+        return
+    shortest = min(len(old) for old in mapping)
+    props = {prop.identifier: prop for prop in pg.bl_rna.properties}
+    for ident, prop in props.items():
+        if ident == "rna_type":
+            continue
+        if prop.type == "STRING":
+            value = getattr(pg, ident)
+            hit = mapping.get(value)
+            if hit is None:
+                if len(value) <= shortest:
+                    continue
+                rewritten = value
+                for old, (new, _) in mapping.items():
+                    if old in rewritten:
+                        rewritten = rewritten.replace(old, new)
+                        changed.add(old)
+                if rewritten != value:
+                    setattr(pg, ident, rewritten)
+                continue
+            new, new_name = hit
+            setattr(pg, ident, new)
+            changed.add(value)
+            # A record names its object by uuid and keeps the name to show.
+            if ident == "object_uuid" and "name" in props and "vg_hash" in props:
+                _, vg = decode_vertex_group_identifier(pg.name)
+                if vg is not None:
+                    pg.name = encode_vertex_group_identifier(new_name, vg)
+            else:
+                for name_ident in _record_name_fields(props, ident):
+                    if name_ident in props and props[name_ident].type == "STRING":
+                        setattr(pg, name_ident, new_name)
+                        break
+        elif prop.type == "POINTER":
+            child = getattr(pg, ident)
+            if isinstance(child, bpy.types.PropertyGroup):
+                _rewrite_uids(child, mapping, changed, depth + 1)
+        elif prop.type == "COLLECTION":
+            for item in getattr(pg, ident):
+                if isinstance(item, bpy.types.PropertyGroup):
+                    _rewrite_uids(item, mapping, changed, depth + 1)
+
+
+def _hand_over_copies(pairs: list) -> set:
+    """Hand the scenes that hold a copy but not its original over to the
+    copy, for every ``(copy, owner, uid, new_uid)`` of *pairs* at once.
+
+    Scene > Full Copy (and appending a scene from a copy of this file) makes
+    every object a new one with the UUID of the original, and the scene's
+    groups, pins, merge pairs and force fields still name that UUID. The
+    original is not in the new scene, so each tool and button of that scene
+    read and wrote the other scene's object, its cache and its pins. The
+    UUID stays with the original; the references in the scenes that hold the
+    copy and not the original follow the copy, which gets its *new_uid*. A
+    solve cache or capture is the original's and is not carried over: the
+    copy drops the modifier that plays the original's file and the captured
+    flags of the pins that named it. Of two copies of one UUID in a scene
+    that does not hold the original, the one made first takes the records.
+
+    Returns the ``as_pointer()`` of every copy a scene was handed to.
+    """
+    from ..models.groups import get_addon_data, has_addon_data, iterate_object_groups
+
+    if not pairs:
+        return set()
+    ordered = sorted(pairs, key=lambda pair: pair[0].session_uid)
+    handed: set = set()
+    for scene in bpy.data.scenes:
+        if not has_addon_data(scene):
+            continue
+        held = {o.as_pointer() for o in scene.objects}
+        mapping: dict = {}
+        takers: dict = {}
+        for copy, owner, uid, new_uid in ordered:
+            if (copy.as_pointer() not in held or owner.as_pointer() in held
+                    or uid in mapping):
+                continue
+            mapping[uid] = (new_uid, copy.name)
+            takers[uid] = copy
+        if not mapping:
+            continue
+        changed: set = set()
+        _rewrite_uids(get_addon_data(scene), mapping, changed)
+        for uid in changed:
+            handed.add(takers[uid].as_pointer())
+        if not changed:
+            continue
+        given = {mapping[uid][0] for uid in changed}
+        for group in iterate_object_groups(scene):
+            for pin_item in group.pin_vertex_groups:
+                if pin_item.object_uuid in given and pin_item.has_captured_anim:
+                    from ..ui.dynamics.pin_capture_ops import drop_captured_flag
+                    drop_captured_flag(pin_item)
+    if handed:
+        from .pc2 import CACHE_FOLDER_KEY, remove_orphan_solver_cache
+        for copy, _, _, _ in pairs:
+            if copy.as_pointer() not in handed:
+                continue
+            remove_orphan_solver_cache(copy)
+            # A Curve or Hair Curves object names the folder its solve is in
+            # on itself; the copy owns no solve, so the record is the
+            # original's.
+            if CACHE_FOLDER_KEY in copy:
+                del copy[CACHE_FOLDER_KEY]
+    return handed
+
+
+def adopt_copy_in_scenes(copy: bpy.types.Object, owner: bpy.types.Object,
+                         uid: str, new_uid: str) -> bool:
+    """:func:`_hand_over_copies` for one copy. Returns True when a scene was
+    handed over."""
+    return copy.as_pointer() in _hand_over_copies([(copy, owner, uid, new_uid)])
 
 
 def get_or_create_object_uuid(obj: bpy.types.Object) -> str:
@@ -100,6 +369,7 @@ def get_or_create_object_uuid(obj: bpy.types.Object) -> str:
             new_uid = str(_uuid.uuid4())
             other[_OBJ_UUID_KEY] = new_uid
             _cache[new_uid] = other.name
+            adopt_copy_in_scenes(other, owner, uid, new_uid)
             # If the object we were handed is itself a non-owner, return
             # its NEW UUID rather than the original.
             if other is obj:
@@ -131,12 +401,20 @@ def get_object_by_uuid(uid: str) -> "bpy.types.Object | None":
         obj = bpy.data.objects.get(name)
         if obj and obj.get(_OBJ_UUID_KEY) == uid:
             return obj
-    # Cache miss — scan once
+    # Cache miss — scan once. An object of this file before a linked one that
+    # carries the same UUID (a library that is a copy of this file), whatever
+    # order Blender lists them in.
+    linked = None
     for obj in bpy.data.objects:
         if obj.get(_OBJ_UUID_KEY) == uid:
+            if obj.library is not None:
+                linked = linked or obj
+                continue
             _cache[uid] = obj.name
             return obj
-    return None
+    if linked is not None:
+        _cache[uid] = linked.name
+    return linked
 
 
 def resolve_assigned(assigned) -> "bpy.types.Object | None":
@@ -247,6 +525,25 @@ def resolve_pin(pin_item) -> "bpy.types.Object | None":
     except Exception:
         pass
     return obj
+
+
+def sync_pins_of_object(object_uuid: str) -> None:
+    """Bring every pin naming this object, in every group of every scene, up
+    to date with the object's present vertex group names.
+
+    A vertex group belongs to the object, and a Linked Copy of a scene shares
+    the object, so renaming a pin's group in one scene leaves the pins of the
+    other scenes (and of other groups) naming a group that is gone. The
+    panel's next draw would bring them up; a reader that does not draw (an
+    MCP tool, the encoder) would see the old name until then.
+    """
+    from ..models.groups import iterate_object_groups
+
+    for scene in bpy.data.scenes:
+        for group in iterate_object_groups(scene):
+            for pin_item in group.pin_vertex_groups:
+                if pin_item.object_uuid == object_uuid:
+                    resolve_pin(pin_item)
 
 
 # ---------------------------------------------------------------------------
@@ -380,6 +677,130 @@ _prev_names: dict[str, str] = {}  # uuid -> last known name
 _duplicate_detected: list[bool] = [False]  # set by handler, consumed after loop
 
 
+def _adopt_stripped_copy(copy, owner, uid: str) -> None:
+    """A copy that just lost the UUID it shared with *owner* takes a fresh one
+    when a scene that holds it and not *owner* names that UUID."""
+    new_uid = str(_uuid.uuid4())
+    copy[_OBJ_UUID_KEY] = new_uid
+    if adopt_copy_in_scenes(copy, owner, uid, new_uid):
+        _cache[new_uid] = copy.name
+        return
+    del copy[_OBJ_UUID_KEY]
+
+
+def _split_shared_uuids() -> "dict[str, bpy.types.Object]":
+    """Give every object that shares a UUID with another but is not its
+    owner its own, and return the UUID -> owner index of the file.
+
+    The one pass the depsgraph handler, the settle timer and every MCP tool
+    call run. Builds the index once: O(M).
+
+    When multiple objects share a UUID (duplication copies custom props),
+    iteration order cannot be trusted to pick the original: Blender's
+    internal ID list may place the copy first. Collisions are resolved via
+    _prev_names[uid], which records the last-known name of the object that
+    held this UUID before the duplicate appeared. Without this, a copy
+    iterated first would become the "owner", and its rename-vs-prev_name
+    mismatch would fire _sync_all_names, swapping the group's AssignedObject
+    name from the original to the duplicate.
+    """
+    by_uuid: dict[str, list[bpy.types.Object]] = {}
+    for obj in bpy.data.objects:
+        uid = obj.get(_OBJ_UUID_KEY)
+        if uid:
+            by_uuid.setdefault(str(uid), []).append(obj)
+
+    uuid_index: dict[str, bpy.types.Object] = {}
+    stripped: list = []
+    shared = {uid for uid, objs in by_uuid.items() if len(objs) > 1}
+    walked: list = []
+
+    def held_for(uid: str) -> "set[str]":
+        # One walk of the records for every shared UUID, made only when a
+        # decision comes down to the names they keep.
+        if not walked:
+            walked.append(_names_records_hold(shared))
+        return walked[0][uid]
+
+    for uid, objs in by_uuid.items():
+        if len(objs) == 1:
+            uuid_index[uid] = objs[0]
+            continue
+        # Resolve the original via the shared policy: prefer the object
+        # tracked under this UUID in the previous tick (_prev_names), else
+        # the name a group holds, else the shortest name (Blender appends
+        # ".NNN" to copies).
+        owner = resolve_uuid_owner(objs, _prev_names.get(uid), held_for)
+        uuid_index[uid] = owner
+        # Strip UUID from every non-owner now: the copy may not appear in
+        # depsgraph.updates (only the new object's update fires for a
+        # duplicate; the original is unchanged), and Scene > Full Copy
+        # fires no update at all.
+        for o in objs:
+            if o is owner:
+                continue
+            if _is_writable(o):
+                del o[_OBJ_UUID_KEY]
+                _duplicate_detected[0] = True
+                stripped.append((o, owner, uid, str(_uuid.uuid4())))
+    # A copy takes a fresh UUID only where a scene that holds it and not its
+    # original names the shared one.
+    handed = _hand_over_copies(stripped)
+    for copy, _, _, new_uid in stripped:
+        if copy.as_pointer() in handed:
+            copy[_OBJ_UUID_KEY] = new_uid
+            _cache[new_uid] = copy.name
+    return uuid_index
+
+
+# What the settle timer last saw: a change of either count, the scenes or
+# the file is what a copy that fired no update leaves.
+_settled_key: list = [None]
+
+
+def _data_key():
+    return (len(bpy.data.objects), tuple(s.name for s in bpy.data.scenes),
+            bpy.data.filepath)
+
+
+def settle_shared_uuids() -> None:
+    """Run the pass that tells a copy from its original, now.
+
+    Scene > Full Copy makes every object of the scene a new one with the
+    original's UUID, and Blender fires no depsgraph update for it: until an
+    object was edited, the new scene's groups, pins and merge pairs resolved
+    to the other scene's objects, in the panel and in every tool. Every MCP
+    tool call runs this first, so what a tool reads and writes is the file
+    as it is; the settle timer runs it for the panel.
+    """
+    _split_shared_uuids()
+    _settled_key[0] = _data_key()
+    _finish_duplicates()
+
+
+_SETTLE_INTERVAL_S = 0.5
+
+
+@bpy.app.handlers.persistent
+def _settle_tick():
+    """Run the copy pass when the file's objects or scenes changed since it
+    last ran. O(1) otherwise."""
+    if _data_key() != _settled_key[0]:
+        settle_shared_uuids()
+    return _SETTLE_INTERVAL_S
+
+
+def _finish_duplicates() -> None:
+    """Redraw the overlays once a copy lost its UUID."""
+    if _duplicate_detected[0]:
+        _duplicate_detected[0] = False
+        try:
+            from ..ui.dynamics.overlay import apply_object_overlays
+            apply_object_overlays()
+        except Exception:
+            pass
+
+
 @bpy.app.handlers.persistent
 def _on_depsgraph_update(scene, depsgraph):
     """Detect object renames and keep display names in sync.
@@ -409,44 +830,7 @@ def _on_depsgraph_update(scene, depsgraph):
     if not has_object_update:
         return
 
-    # Build a UUID -> owner index once: O(M).
-    # When multiple objects share a UUID (duplication copies custom
-    # props), iteration order cannot be trusted to pick the original —
-    # Blender's internal ID list may place the copy first. Resolve
-    # collisions via _prev_names[uid], which records the last-known
-    # name of the object that held this UUID before the duplicate
-    # appeared. Without this, a copy iterated first would become the
-    # "owner", and its rename-vs-prev_name mismatch would fire
-    # _sync_all_names, swapping the group's AssignedObject name from
-    # the original to the duplicate.
-    by_uuid: dict[str, list[bpy.types.Object]] = {}
-    for obj in bpy.data.objects:
-        uid = obj.get(_OBJ_UUID_KEY)
-        if uid:
-            by_uuid.setdefault(str(uid), []).append(obj)
-
-    uuid_index: dict[str, bpy.types.Object] = {}
-    for uid, objs in by_uuid.items():
-        if len(objs) == 1:
-            uuid_index[uid] = objs[0]
-            continue
-        # Resolve the original via the shared policy: prefer the object
-        # tracked under this UUID in the previous tick (_prev_names), else
-        # the shortest name (Blender appends ".NNN" to copies). No memory
-        # happens on the first tick after load, or when the original was
-        # renamed in the same tick it was duplicated.
-        owner = resolve_uuid_owner(objs, _prev_names.get(uid))
-        uuid_index[uid] = owner
-        # Strip UUID from every non-owner now — the copy may not
-        # appear in depsgraph.updates (only the new object's update
-        # fires for a duplicate; the original is unchanged), so the
-        # per-update loop alone would miss it.
-        for o in objs:
-            if o is owner:
-                continue
-            if _is_writable(o):
-                del o[_OBJ_UUID_KEY]
-                _duplicate_detected[0] = True
+    uuid_index = _split_shared_uuids()
 
     # Prune _prev_names for deleted objects.  The index already contains
     # every live UUID, so anything absent is stale.
@@ -478,6 +862,7 @@ def _on_depsgraph_update(scene, depsgraph):
             if _is_writable(obj):
                 del obj[_OBJ_UUID_KEY]
                 _duplicate_detected[0] = True
+                _adopt_stripped_copy(obj, owner, uid)
             continue
         # Genuine rename or first encounter
         prev = _prev_names.get(uid)
@@ -489,12 +874,7 @@ def _on_depsgraph_update(scene, depsgraph):
         _prev_names[uid] = obj.name
 
     if _duplicate_detected[0]:
-        _duplicate_detected[0] = False
-        try:
-            from ..ui.dynamics.overlay import apply_object_overlays
-            apply_object_overlays()
-        except Exception:
-            pass
+        _finish_duplicates()
     elif renamed:
         # A pure rename updated name fields in group-membership /
         # pin-list / merge-pair PropertyGroups. Those panels otherwise
@@ -507,22 +887,66 @@ def _on_depsgraph_update(scene, depsgraph):
             pass
 
 
+@bpy.app.handlers.persistent
+def _forget_file_on_load(*_):
+    """What this module knows of the file being closed is not of the next:
+    its names (another file can call an original what this one calls a
+    copy) and its objects' read mark."""
+    _prev_names.clear()
+    _cache.clear()
+    _read_watermark[0] = None
+    _settled_key[0] = None
+    _duplicate_detected[0] = False
+
+
+@bpy.app.handlers.persistent
+def _note_file_loaded(*_):
+    """Mark what the new file was read with, and have the settle pass run on
+    it: a file saved with a shared UUID (before this pass, or by a reverted
+    session) can open with the object count, scene names and path the pass
+    last saw, so the settle timer's change test alone would never look."""
+    _forget_file_on_load()
+    _note_read_objects()
+
+
+_STATE_HANDLERS = (
+    ("load_pre", _forget_file_on_load),
+    ("load_post", _note_file_loaded),
+)
+
+
+def _remove_handlers() -> None:
+    names = {"_on_depsgraph_update"} | {fn.__name__ for _, fn in _STATE_HANDLERS}
+    for list_name in {"depsgraph_update_post"} | {ln for ln, _ in _STATE_HANDLERS}:
+        handlers = getattr(bpy.app.handlers, list_name)
+        for h in list(handlers):
+            if getattr(h, "__name__", "") in names and str(
+                getattr(h, "__module__", "")
+            ).endswith("core.uuid_registry"):
+                handlers.remove(h)
+
+
 def register():
-    """Register the rename detection handler."""
-    handlers = bpy.app.handlers.depsgraph_update_post
+    """Register the rename detection handler, the file handlers and the
+    settle timer."""
     # Drop any stale copies left by a previous reload (function identity
     # changes across reloads, so `in` alone wouldn't find them).
-    for h in list(handlers):
-        if getattr(h, "__name__", "") == "_on_depsgraph_update":
-            handlers.remove(h)
-    handlers.append(_on_depsgraph_update)
+    _remove_handlers()
+    bpy.app.handlers.depsgraph_update_post.append(_on_depsgraph_update)
+    for list_name, fn in _STATE_HANDLERS:
+        getattr(bpy.app.handlers, list_name).append(fn)
+    _note_read_objects()
+    _settled_key[0] = None
+    if not bpy.app.timers.is_registered(_settle_tick):
+        bpy.app.timers.register(_settle_tick, first_interval=_SETTLE_INTERVAL_S,
+                                persistent=True)
 
 
 def unregister():
-    """Unregister the rename detection handler."""
-    handlers = bpy.app.handlers.depsgraph_update_post
-    for h in list(handlers):
-        if getattr(h, "__name__", "") == "_on_depsgraph_update":
-            handlers.remove(h)
+    """Unregister the handlers and the settle timer."""
+    _remove_handlers()
+    if bpy.app.timers.is_registered(_settle_tick):
+        bpy.app.timers.unregister(_settle_tick)
     _prev_names.clear()
     _cache.clear()
+    _read_watermark[0] = None

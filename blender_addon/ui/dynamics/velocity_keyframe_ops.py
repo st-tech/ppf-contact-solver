@@ -5,7 +5,7 @@
 import bpy  # pyright: ignore
 from bpy.props import BoolProperty, PointerProperty  # pyright: ignore
 from bpy.types import Operator  # pyright: ignore
-from bpy.app.translations import pgettext_iface as iface_
+from ...i18n.text import iface_
 
 from ...core.param_introspect import copy_scalar_props
 from ...core.utils import redraw_all_areas
@@ -43,10 +43,10 @@ def clipboard_spin_refusal(group, clipboard_kfs):
     if refusal is None or not spinning:
         return None
     frames = ", ".join(str(frame) for frame in spinning)
-    return (
-        f"{refusal} The copied keyframes spin at frame(s) {frames}; turn the "
+    return iface_(
+        "{refusal} The copied keyframes spin at frame(s) {frames}; turn the "
         "spin off on the source and copy again. Nothing was pasted."
-    )
+    ).format(refusal=refusal, frames=frames)
 
 
 def _get_selected_assigned(group):

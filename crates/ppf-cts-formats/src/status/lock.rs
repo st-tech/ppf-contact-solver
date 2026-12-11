@@ -241,6 +241,41 @@ mod sys {
 
 pub use sys::{acquire, is_held_by_other, pid_alive};
 
+/// Whether `e`, from [`acquire`], says another handle holds the lock.
+pub fn contended(e: &std::io::Error) -> bool {
+    #[cfg(unix)]
+    {
+        e.raw_os_error() == Some(libc::EWOULDBLOCK)
+    }
+    #[cfg(windows)]
+    {
+        // ERROR_LOCK_VIOLATION
+        e.raw_os_error() == Some(33)
+    }
+}
+
+/// How long [`take`] waits out a lock that is held.
+pub const PROBE_WAIT: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// [`acquire`] for a solver taking its session: a lock held is tried again
+/// for [`PROBE_WAIT`]. [`is_held_by_other`] answers by taking the lock for an
+/// instant, and the server probes a session while a solver of it may be
+/// starting (adopting a run started outside, reading a selected project):
+/// refused at once, a start that met a probe failed as if another solver
+/// held the session. A solver that does hold it holds it for its whole run,
+/// so it is still held when the wait ends.
+pub fn take(output_dir: &Path) -> std::io::Result<Lock> {
+    let deadline = std::time::Instant::now() + PROBE_WAIT;
+    loop {
+        match acquire(output_dir) {
+            Err(e) if contended(&e) && std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            taken => return taken,
+        }
+    }
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
@@ -286,6 +321,31 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         ppf_cts_disk::create_dir_all(dir.path().join(files::STATUS_LOCK)).unwrap();
         assert!(is_held_by_other(dir.path()).is_err());
+    }
+
+    // A probe takes the lock for an instant; a solver starting meanwhile
+    // waits it out rather than refusing. One really held is still refused.
+    #[test]
+    fn a_probe_does_not_refuse_a_start_and_a_holder_still_does() {
+        let dir = tempfile::tempdir().unwrap();
+        drop(acquire(dir.path()).unwrap());
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let prober = {
+            let (path, stop) = (dir.path().to_path_buf(), stop.clone());
+            std::thread::spawn(move || {
+                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    is_held_by_other(&path).expect("the probe");
+                }
+            })
+        };
+        let refused = (0..3000).filter(|_| take(dir.path()).is_err()).count();
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        prober.join().unwrap();
+        assert_eq!(refused, 0, "a start was refused for a probe");
+        let held = acquire(dir.path()).unwrap();
+        let e = take(dir.path()).expect_err("a held session was taken");
+        assert!(contended(&e));
+        drop(held);
     }
 
     #[test]

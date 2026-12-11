@@ -101,6 +101,8 @@ BACKENDS = ("real",)
 
 NEEDS_BLENDER = True
 
+# headless-ok: the popup is a property read back, not a Blender popup (run with PPF_BLENDER_HEADLESS=1 and passes).
+
 # macOS GitHub-hosted runners block loopback HTTP from urllib to Blender's
 # in-process MCP server, so the rig does not select this scenario there.
 # Declaring it here rather than returning a pass from run() keeps a
@@ -205,7 +207,7 @@ try:
         refused("populate_example", {"example": "pdrd_chain", "parameters": {"n_links": True}},
                 "parameter 'n_links' takes an integer"),
         refused("populate_example", {"example": "pdrd_chain", "target": "ELSEWHERE"},
-                "target must be NEW or CURRENT"),
+                "Parameter 'target' must be one of"),
     ]
     mcp_check(
         result, "B_populate_example_refuses_bad_input",
@@ -266,14 +268,15 @@ try:
     # ----- E. install status --------------------------------------------
     module = __import__(pkg + ".core.module", fromlist=["is_installing"])
     idle = ok_call("get_install_status")
-    saved = module.is_installing
-    module.is_installing = True
+    installing = module._install_state()
+    saved = installing["installing"]
+    installing["installing"] = True
     try:
         busy = ok_call("get_install_status")
         cbor_refused = refused("install_cbor2", {}, "another installation in progress")
         paramiko_refused = refused("install_paramiko", {}, "another installation in progress")
     finally:
-        module.is_installing = saved
+        installing["installing"] = saved
     mcp_check(
         result, "E_install_status_and_install_refusal",
         sorted((idle.get("available") or {})) == ["cbor2", "docker", "paramiko"]
@@ -363,7 +366,7 @@ try:
     before = (ssh.server_type, getattr(ssh, path_field), ssh.native_device, ssh.docker_port)
     device_refused = refused(connect_tool,
                              {"path": "/nowhere/else", "port": 1234, "device": "TPU"},
-                             "device must be one of GPU, CPU")
+                             "Parameter 'device' must be one of")
     after_conn = (ssh.server_type, getattr(ssh, path_field), ssh.native_device, ssh.docker_port)
     mcp_check(
         result, "H_device_arguments_refuse_before_writing",

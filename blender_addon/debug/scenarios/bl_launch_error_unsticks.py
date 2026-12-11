@@ -75,7 +75,7 @@ try:
     launch_err = ErrorOccurred(
         error=("Server reached SERVER_READY but the client cannot reach it. "
                "Check that the server port is forwarded to the client."),
-        source="_do_launch_server",
+        source="_do_launch_server", ends_launch=True,
     )
     after_err, _effects = transition(launching, launch_err)
     post_status = after_err.to_remote_status().value

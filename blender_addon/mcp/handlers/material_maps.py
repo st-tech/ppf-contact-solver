@@ -29,7 +29,7 @@ from ...models.material_maps import (
     enum_items,
     gate_reason,
 )
-from ..decorators import MCPError, group_handler
+from ..decorators import MCPError, group_handler, refuse_unreadable_name
 from .group import get_active_group_by_uuid_helper
 
 _PARAMETERS = tuple(key for key, _label, _desc, _num in enum_items())
@@ -117,6 +117,8 @@ def _check_source(source_type, source_name) -> tuple[str, str]:
             "float attribute that holds the weights. A map with no source name "
             "is refused when the scene is built."
         )
+    # The panel's Name field refuses the same names (display_names).
+    refuse_unreadable_name("source_name", source_name)
     return source_type, source_name
 
 

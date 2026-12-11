@@ -282,6 +282,9 @@ def register():
 
 def unregister():
     """Unregister all classes and handlers"""
+    # The jobs a reload cuts short were recorded by the add-on's unregister,
+    # before any of them was taken down; the outcomes are carried to the next
+    # generation after the last.
     overlay.unregister()
     statistics.unregister()
     panels.unregister()
@@ -303,4 +306,5 @@ def unregister():
     bake_ops.unregister()
     invisible_collider_ops.unregister()
     group_ops.unregister()
+    job_outcomes.carry_across_reload()
     job_outcomes.unregister()

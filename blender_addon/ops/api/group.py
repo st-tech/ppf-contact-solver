@@ -398,6 +398,14 @@ class _Group:
         Returns:
             ``self`` for chaining.
 
+        Raises:
+            RuntimeError: As the MCP tool add_objects_to_group refuses it,
+                and nothing is added: a name that matches no object, an
+                object the panel refuses to assign or cannot select, one
+                linked from another .blend, or a call that would add
+                nothing.  An object of a type the group does not take, or one
+                already in another group, is left out with a warning.
+
         Example::
 
             group.add("Shirt", "Skirt", "Sleeve")
@@ -418,6 +426,11 @@ class _Group:
 
         Returns:
             ``self`` for chaining.
+
+        Raises:
+            RuntimeError: As the MCP tool remove_object_from_group refuses
+                it: an object not in this group, and any object while Render
+                Animation runs, which plays the cache the removal deletes.
 
         Example::
 
@@ -604,7 +617,9 @@ class _Group:
                 no attribute of that name and the name is not ``"Roots"``,
                 ``indices`` is passed for a mesh, or ``weights`` is passed
                 for anything but a Hair Curves object with ``indices``. An entry
-                of ``indices`` past the last point is refused too.
+                of ``indices`` past the last point is refused too, and so is
+                a pin the group already holds, unless ``indices`` rewrite its
+                points.
 
         Example::
 
@@ -629,44 +644,21 @@ class _Group:
             )
             goal.pull(strength=5.0)
         """
-        obj = bpy.data.objects.get(object_name)
-        if weights is not None:
-            if obj is None or obj.type != "CURVES":
-                raise ValueError(
-                    "'weights' is only valid for a Hair Curves object, whose pin "
-                    f"is a point attribute that can hold them; '{object_name}' is "
-                    f"{obj.type if obj is not None else 'missing'}"
-                )
-            if indices is None:
-                raise ValueError(
-                    "'weights' gives one weight per entry of 'indices', and no "
-                    "indices were given"
-                )
-        # Before a curve's pin points are written below.
-        from ...models.groups import new_pin_refusal
-        refusal = new_pin_refusal(self._get_group(), obj)
-        if refusal is not None:
-            raise ValueError(refusal)
-        if obj is not None and indices is not None:
-            if obj.type not in ("CURVE", "CURVES"):
-                raise ValueError(
-                    f"'indices' is only valid for curve and Hair Curves "
-                    f"objects; '{object_name}' is {obj.type}"
-                )
-            if obj.type == "CURVES":
-                from ...core.hair_curves import store_pin_indices
-                store_pin_indices(obj, vertex_group_name, indices, weights)
-            else:
-                from ...core.curve_rod import store_pin_indices as store_curve_pin
-                store_curve_pin(obj, vertex_group_name, indices)
+        # The MCP tool's own body: a pin the group already holds is refused,
+        # indices are read as integers, and every refusal comes before the
+        # curve or hair points are written.
+        from ...mcp.handlers import group as group_tools
+        from ...models.groups import encode_vertex_group_identifier
+        from .solver import _handler_result
 
-        # Validation + locking + raw mutation all go through
-        # core.mutation so scripts and MCP clients share one gate.
-        from ...core import mutation
-        try:
-            mutation.create_pin(self._uuid, object_name, vertex_group_name)
-        except mutation.MutationError as e:
-            raise ValueError(str(e))
+        _handler_result(
+            group_tools.add_pin_vertex_group,
+            group_uuid=self._uuid,
+            vertex_group_identifier=encode_vertex_group_identifier(
+                object_name, vertex_group_name),
+            indices=None if indices is None else list(indices),
+            weights=None if weights is None else list(weights),
+        )
         return _Pin(self._uuid, object_name, vertex_group_name)
 
     @blender_api

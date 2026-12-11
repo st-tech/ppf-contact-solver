@@ -323,9 +323,11 @@ def draw_overlay_callback():
             scene.session_uid,
             get_addon_data(scene).state.overlay_version,
             _object_update_epoch[0],
+            _history_epoch[0],
         )
     except Exception:
-        version = (scene.session_uid, 0, _object_update_epoch[0])
+        version = (scene.session_uid, 0, _object_update_epoch[0],
+                   _history_epoch[0])
     frame = scene.frame_current
     view_distance = region.view_distance
     cached_view_distance = _overlay_cache["view_distance"]
@@ -814,9 +816,21 @@ def apply_object_overlays():
     invalidate_overlays()
 
 
+# Counts the undos, redos and file loads of this session. Part of the overlay's
+# cache key, as each of them can bring back an overlay_version a cached build
+# was made at.
+_history_epoch = [0]
+
+
 @bpy.app.handlers.persistent
 def _on_undo_redo(scene):
+    _history_epoch[0] += 1
     apply_object_overlays()
+
+
+@bpy.app.handlers.persistent
+def _on_file_loaded(*_):
+    _history_epoch[0] += 1
 
 
 # Counts depsgraph updates that moved or reshaped an object. It is part of the
@@ -847,6 +861,10 @@ def register():
                 lst.remove(h)
     bpy.app.handlers.undo_post.append(_on_undo_redo)
     bpy.app.handlers.redo_post.append(_on_undo_redo)
+    for h in list(bpy.app.handlers.load_post):
+        if getattr(h, "__name__", "") == "_on_file_loaded":
+            bpy.app.handlers.load_post.remove(h)
+    bpy.app.handlers.load_post.append(_on_file_loaded)
     for h in list(bpy.app.handlers.depsgraph_update_post):
         if getattr(h, "__name__", "") == "_on_object_update":
             bpy.app.handlers.depsgraph_update_post.remove(h)
@@ -854,6 +872,9 @@ def register():
 
 
 def unregister():
+    for h in list(bpy.app.handlers.load_post):
+        if getattr(h, "__name__", "") == "_on_file_loaded":
+            bpy.app.handlers.load_post.remove(h)
     for h in list(bpy.app.handlers.depsgraph_update_post):
         if getattr(h, "__name__", "") == "_on_object_update":
             bpy.app.handlers.depsgraph_update_post.remove(h)

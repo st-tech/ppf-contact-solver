@@ -9,6 +9,7 @@ This module provides decorators that eliminate boilerplate code by automatically
 - Registering handlers for auto-discovery
 """
 
+import contextlib
 import functools
 import inspect
 import math
@@ -34,6 +35,45 @@ class ValidationError(MCPError):
     """Exception for parameter validation errors."""
 
 
+_TRANSLATE_SWITCHES = (
+    "use_translate_interface",
+    "use_translate_tooltips",
+    "use_translate_reports",
+    "use_translate_new_dataname",
+)
+
+
+@contextlib.contextmanager
+def english_text():
+    """Run a tool with Blender's text translation off.
+
+    A refusal the panel and a tool share is written by one function, which
+    translates it through the catalogs for the artist's language. The tool's
+    client is a program, and the model behind it matches an error against the
+    tool's description, which is English: so a call runs with the four
+    translation switches of the preferences off, which makes every
+    ``pgettext_*`` call answer its English source, and puts them back. The
+    call is synchronous on Blender's main thread, so no panel is drawn while
+    they are off. A switch already off is not touched.
+    """
+    import bpy  # pyright: ignore  # call time: this module loads without Blender
+
+    from ..i18n.text import english_mode
+
+    view = bpy.context.preferences.view
+    on = [name for name in _TRANSLATE_SWITCHES if getattr(view, name)]
+    for name in on:
+        setattr(view, name, False)
+    try:
+        # A message kept from the panel (its text in the artist's language)
+        # and formatted into this call's text formats as its English.
+        with english_mode():
+            yield
+    finally:
+        for name in on:
+            setattr(view, name, True)
+
+
 def refuse_long_name(label: str, value: str, struct: str) -> None:
     """Refuse a name Blender would cut short, for a ``bpy.types`` *struct*.
 
@@ -51,6 +91,20 @@ def refuse_long_name(label: str, value: str, struct: str) -> None:
         )
 
 
+def refuse_unreadable_name(label: str, value: str, *, allow_empty: bool = False) -> None:
+    """Refuse a name the panel could not show or pick: blank, or holding a
+    line break, a control character or a bidirectional control.
+
+    The rule is ``core.display_names``, which the panel's fields and dialogs
+    apply too, so a name refused here is refused there.
+    """
+    from ..core.display_names import name_text_refusal
+
+    refusal = name_text_refusal(label, value, allow_empty=allow_empty)
+    if refusal:
+        raise ValidationError(refusal)
+
+
 def parse_bool_text(text: str) -> bool | None:
     """The checkbox value *text* names, or None when it names none.
 
@@ -65,6 +119,30 @@ def parse_bool_text(text: str) -> bool | None:
     if normalized in ("false", "0", "no", "off", ""):
         return False
     return None
+
+
+# The most digits a whole number given as text may have: one more than the
+# widest 64-bit integer, so a range check still names any value a caller
+# means, while int() is never handed thousands of digits.
+_MAX_WHOLE_DIGITS = 20
+
+
+def whole_number_text(text: str) -> int | None:
+    """The integer *text* spells, or None when it spells none.
+
+    The one reading of a whole number given as text, shared by tool arguments
+    and prompt arguments, so the same text names the same number through
+    either: ASCII digits with an optional leading "-", and nothing else. The
+    builtin ``int()`` also takes surrounding spaces, a "+", "_" between digits
+    and the digits of every script ("１２", "١٢"), which a reader of the
+    argument would not take for a number.
+    """
+    digits = text[1:] if text.startswith("-") else text
+    if not (digits.isascii() and digits.isdigit()):
+        return None
+    if len(digits.lstrip("0")) > _MAX_WHOLE_DIGITS:
+        return None
+    return int(text)
 
 
 def integer_argument(name: str, value: Any) -> int:
@@ -98,12 +176,12 @@ def _whole_number(name: str, value: Any) -> int:
                 f"Parameter '{name}' must be a whole number, got {value!r}"
             )
         return int(value)
-    try:
-        return int(value)
-    except ValueError as exc:
+    number = whole_number_text(value)
+    if number is None:
         raise ValidationError(
-            f"Parameter '{name}' must be an integer, got {value!r}"
-        ) from exc
+            f"Parameter '{name}' must be an integer, got {value[:40]!r}"
+        )
+    return number
 
 
 def parse_docstring(func: Callable) -> dict[str, Any]:
@@ -401,6 +479,29 @@ def _check_storable(name: str, value: Any) -> None:
             _check_storable(name, item)
 
 
+#: Said in the description of every argument whose schema offers an enum, so
+#: a client knows the one rule: ``canonical_choice`` is applied to all of them.
+ENUM_SPELLING_NOTE = "Case and spaces around the text are ignored."
+
+
+def canonical_choice(value: Any, choices) -> str | None:
+    """The member of *choices* that *value* names, or None.
+
+    An exact member is itself. Otherwise the text, stripped of surrounding
+    spaces and compared without regard to case, names the one member that
+    matches; two members that differ only in case leave it ambiguous, which
+    is None. Text of spaces only names the empty member where the enum has
+    one. Not text, or no match, is None.
+    """
+    if not isinstance(value, str):
+        return None
+    if value in choices:
+        return value
+    folded = value.strip().casefold()
+    matches = [c for c in choices if isinstance(c, str) and c.casefold() == folded]
+    return matches[0] if len(matches) == 1 else None
+
+
 def checked_argument(name: str, value: Any, hint: Any) -> Any:
     """*value* as the type *hint* asks for, or a ValidationError naming *name*.
 
@@ -431,14 +532,16 @@ def checked_argument(name: str, value: Any, hint: Any) -> Any:
         )
 
     if getattr(hint, "__origin__", None) is Literal:
-        # The schema's enum, held exactly: a spelling it does not list is not
-        # read as one it does.
-        if not isinstance(value, str) or value not in hint.__args__:
+        # The schema's enum, read by the one rule every enum argument has: a
+        # member, or the same letters in another case or with spaces around
+        # them. Any other text is refused.
+        member = canonical_choice(value, hint.__args__)
+        if member is None:
             raise ValidationError(
                 f"Parameter '{name}' must be one of "
                 f"{', '.join(map(repr, hint.__args__))}, got {value!r}"
             )
-        return value
+        return member
 
     if hint is list or getattr(hint, "__origin__", None) is list:
         if not isinstance(value, list | tuple):
@@ -613,7 +716,21 @@ def mcp_handler(
 
     @functools.wraps(func)
     def wrapper(args: dict[str, Any]) -> dict[str, Any]:
+        # A message kept from the panel is held in the artist's language
+        # with its English beside it (i18n.text): the reply carries the
+        # English, whichever language the text was made in.
+        from ..i18n.text import english
+
+        return english(_call(args))
+
+    def _call(args: dict[str, Any]) -> dict[str, Any]:
         try:
+            # A copy that fired no update (Scene > Full Copy) still shares its
+            # original's UUID; the call reads and writes the file as it is.
+            from ..core.uuid_registry import settle_shared_uuids
+
+            settle_shared_uuids()
+
             # Validate and convert arguments
             validated_args = validate_and_convert_args(func, args)
 
@@ -621,8 +738,12 @@ def mcp_handler(
             # that property's limits, which mcp.rna_bindings reads off the
             # property. Imported at call time like core.client below: it
             # touches Blender only for a tool its table names.
-            from .rna_bindings import check_arguments
+            from .rna_bindings import canonical_arguments, check_arguments
 
+            validated_args.update(canonical_arguments(
+                func.__name__, func,
+                {name: validated_args[name] for name in args if name in validated_args},
+            ))
             check_arguments(
                 func.__name__,
                 func,
@@ -630,7 +751,8 @@ def mcp_handler(
             )
 
             # Call the original function
-            result = func(**validated_args)
+            with english_text():
+                result = func(**validated_args)
 
             # Format response
             if isinstance(result, dict) and "status" in result:
@@ -649,7 +771,10 @@ def mcp_handler(
         except MCPError as e:
             return {"status": "error", "message": str(e)}
         except Exception as e:
-            return {"status": "error", "message": f"{func.__name__} failed: {str(e)}"}
+            from ..i18n.text import join
+
+            return {"status": "error",
+                    "message": join("", [f"{func.__name__} failed: ", str(e)])}
 
     # Register handler (after wrapper is created)
     handler_name = func.__name__

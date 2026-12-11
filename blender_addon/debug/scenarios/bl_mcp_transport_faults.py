@@ -39,6 +39,9 @@
 #      that sends more and then closes cancels its queued call.
 #   N. an_impossible_frame_count_is_invalid_params: a prompt given thousands
 #      of digits is refused as bad parameters, not as an internal error.
+#   O. a_burst_of_clients_is_taken_at_once: sixty clients connecting together
+#      are all connected at once, not left in SYN retries of a second or more
+#      by a listener that holds five.
 #
 # Pure UI scenario: no server, no solver, no transfer.
 
@@ -559,6 +562,27 @@ try:
                 ended.append(False)
             client.close()
         return ended
+
+    import threading as _threading
+
+    took = []
+    barrier = _threading.Barrier(60)
+
+    def connect_once():
+        barrier.wait()
+        started = time.time()
+        client = socket.create_connection(("127.0.0.1", port), timeout=10)
+        took.append(time.time() - started)
+        client.close()
+
+    clients = [_threading.Thread(target=connect_once) for _ in range(60)]
+    for client in clients:
+        client.start()
+    for client in clients:
+        client.join()
+    mcp_check(result, "O_a_burst_of_clients_is_taken_at_once",
+              len(took) == 60 and max(took) < 0.9,
+              {"connected": len(took), "slowest_s": round(max(took or [0]), 3)})
 
     first = session_id()
     streams = two_streams(first)

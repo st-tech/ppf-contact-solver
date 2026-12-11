@@ -10,7 +10,7 @@ import json
 from typing import Any, get_type_hints
 
 import bpy  # pyright: ignore
-from bpy.app.translations import pgettext_iface as iface_, pgettext_tip as tip_  # pyright: ignore
+from ..i18n.text import iface_, tip_
 from bpy.props import BoolProperty, FloatProperty, IntProperty, StringProperty  # pyright: ignore
 
 # All dynamically generated operator classes

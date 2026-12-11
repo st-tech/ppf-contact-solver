@@ -13,11 +13,14 @@ import bpy  # pyright: ignore
 from ..core.client import RemoteStatus
 from ..core.client import communicator as com
 from ..core.derived import is_server_busy_from_response as is_running
+from ..core.child_process import NO_WINDOW
 from ..core.module import Cbor2NotInstalledError
+from ..core.image_check import incomplete_image
+from ..core.replace_file import replacing
 from bpy.app.handlers import persistent  # pyright: ignore
 from bpy.props import StringProperty  # pyright: ignore
 from bpy.types import Operator  # pyright: ignore
-from bpy.app.translations import pgettext_iface as iface_
+from ..i18n.text import iface_
 
 from ..core.async_op import AsyncOperator
 from ..core.utils import redraw_all_areas
@@ -53,11 +56,47 @@ def sent_test_data():
     return test_data if com.session_id and test_session == com.session_id else None
 
 
+def local_git_pull_result():
+    """How the last local Git Pull went, or None before one started."""
+    _apply_carried_render_run()
+    return debug_results["local_git_pull"]
+
+
 def data_receive_result():
     """How the last Data Receive of the open connection ended, or None."""
     if not com.session_id or _receive_session != com.session_id:
         return None
     return debug_results["data_receive"]
+
+
+def parse_server_script(script: str) -> tuple[dict, list]:
+    """``(query, dropped)`` for the text of the Server Script field.
+
+    The text is ``--key value`` words: the word after a ``--key`` is that key's
+    value (a repeated key keeps the last), and ``dropped`` lists the words the
+    query does not carry: a word before any key, a second word after a value,
+    and a key with no value. The
+    button sends the query as it is; the MCP tool refuses a script that drops
+    a word, as nothing it sent would say so.
+    """
+    key_values: dict = {}
+    dropped: list = []
+    key = None
+    waiting = False  # a --key still without its value
+    for word in script.strip().split():
+        if word.startswith("--"):
+            if waiting:
+                dropped.append("--" + key)
+            key, waiting = word[2:], True
+        elif waiting:
+            key_values[key] = word
+            waiting = False
+        else:
+            # Before any key, or a second word for a key that has its value.
+            dropped.append(word)
+    if waiting:
+        dropped.append("--" + key)
+    return key_values, dropped
 
 
 @refuse_when_unavailable
@@ -76,14 +115,7 @@ class DEBUG_OT_ExecuteServer(AsyncOperator):
 
     def execute(self, context):
         state = get_addon_data(context.scene).state
-        raw_test_script = state.server_script.strip()
-        key_values = {}
-        key = None
-        for word in raw_test_script.split():
-            if word.startswith("--"):
-                key = word[2:]
-            elif key is not None:
-                key_values[key] = word
+        key_values, _dropped = parse_server_script(state.server_script)
         if not com.query(key_values, "Communicating with Server..."):
             return not_taken_up(self)
         self.setup_modal(context)
@@ -153,7 +185,7 @@ class DEBUG_OT_DataSend(AsyncOperator):
             self.report({"ERROR"}, iface_("Not connected; cannot send test data"))
             return {"CANCELLED"}
         if not com.data_send(
-            f"{remote_root}/dummy_data.pickle",
+            f"{remote_root}/transfer/dummy_data.pickle",
             test_data,
             "Uploading Test Data...",
         ):
@@ -198,7 +230,7 @@ class DEBUG_OT_DataReceive(AsyncOperator):
         # another arrives.
         self._previous = com.data
         if not com.data_receive(
-            f"{com.normalized_remote_root()}/dummy_data.pickle",
+            f"{com.normalized_remote_root()}/transfer/dummy_data.pickle",
             "Downloading Test Data...",
         ):
             return not_taken_up(self)
@@ -251,6 +283,11 @@ class DEBUG_OT_TransferWithoutBuild(TransferRequestMixin, AsyncOperator):
             and com.is_connected()
             and com.is_server_running()
             and com.info.status.ready()
+            # A run or a resume asked for and not yet answered leaves the
+            # last answer (``is_running``) as it was before: the status says
+            # it, as Transfer's poll reads it. The delete this upload starts
+            # with would take the project from under the starting run.
+            and not com.info.status.in_progress()
             and not is_running(response)
         )
 
@@ -462,6 +499,7 @@ class DEBUG_OT_BrowseLogPath(Operator):
 
     bl_idname = "debug.browse_log_path"
     bl_label = "Browse Log Path"
+    bl_options = {"UNDO"}
 
     filepath: StringProperty(subtype="FILE_PATH")  # pyright: ignore
     filter_glob: StringProperty(default="*.txt;*.log", options={"HIDDEN"})  # pyright: ignore
@@ -491,6 +529,7 @@ class DEBUG_OT_ClearLogPath(Operator):
 
     bl_idname = "debug.clear_log_path"
     bl_label = "Clear Log Path"
+    bl_options = {"UNDO"}
 
     @classmethod
     def poll(cls, context):
@@ -567,6 +606,7 @@ class DEBUG_OT_GitPullLocal(AsyncOperator):
                 stdout=subprocess.DEVNULL,
                 stderr=type(self)._stderr,
                 cwd=os.path.dirname(os.path.abspath(__file__)),
+                creationflags=NO_WINDOW,
             )
             debug_results["local_git_pull"] = {
                 "running": True, "exit_code": None, "error": ""}
@@ -698,10 +738,27 @@ def render_anim_refusal(scene) -> str:
     return ""
 
 
+def render_start_refusal() -> str:
+    """Why Render Animation cannot start because of a running job, or "".
+
+    A bake, a capture, an encode or a Resolve run steps the frame or moves
+    the objects as well, and each restores the frame it found, so two of
+    them would leave the other's (``capture_refusal("OTHER")``). A fetch or a
+    running simulation writes the caches the render would play, part way
+    through it (:func:`frames_arriving_refusal`). The button's poll and the
+    MCP tool render_animation read this.
+    """
+    from .dynamics.static_deform_ops import capture_refusal
+    from .solver import frames_arriving_refusal
+
+    return capture_refusal("OTHER") or frames_arriving_refusal()
+
+
 def last_render_run() -> dict | None:
     """How the last Debug Render ended: its ``outcome`` ("finished",
     "stopped" or "failed"), the frames it wrote of how many, the failure's
     ``error``, and the earlier frame files it deleted and could not delete."""
+    _apply_carried_render_run()
     run = _render_anim_last["run"]
     return None if run is None else dict(run)
 
@@ -762,11 +819,26 @@ def _render_anim_step():
     scene.render.filepath = s["saved_filepath"]
     target = scene.render.frame_path(frame=fr)
     saved_use_ext = scene.render.use_file_extension
-    scene.render.filepath = target
     scene.render.use_file_extension = False
     redraw_all_areas(bpy.context)
+    # Rendered beside the frame's file and put in its place only once whole:
+    # Blender writes the image into the file it is given, so a frame that
+    # failed part way left a truncated image where the previous render's
+    # frame was. Blender makes the output folder a render needs, and so is
+    # it made here.
+    written = bpy.path.abspath(target)
     try:
-        bpy.ops.render.render(write_still=True)
+        os.makedirs(os.path.dirname(written), exist_ok=True)
+        with replacing(written) as staged:
+            scene.render.filepath = staged
+            bpy.ops.render.render(write_still=True)
+            if not os.path.isfile(staged):
+                raise RuntimeError(f"Blender wrote no image at {written}")
+            # Blender answers FINISHED for an image it could not write to
+            # the end, so the staged file is read for its end.
+            cut_short = incomplete_image(staged)
+            if cut_short is not None:
+                raise RuntimeError(f"{cut_short}; {written} is as it was")
     except Exception as e:
         console.write(f"[render anim] frame {fr} failed: {e}")
         scene.render.use_file_extension = saved_use_ext
@@ -823,6 +895,7 @@ def _cleanup_render_anim(outcome, error=""):
 
 def _end_render_anim(outcome, error=""):
     """Reset the render's state, which ends it for the panel and MCP."""
+    _apply_carried_render_run()
     n_done = _render_anim_state["current"]
     n_total = _render_anim_state["total"]
     _render_anim_state["running"] = False
@@ -848,6 +921,7 @@ def forget_render_run_on_load(*_args):
     """load_pre hook: drop how the last Debug Render of the file being left
     ended, as a bake's and a capture's outcomes are dropped. A render the load
     cuts short is still told, by ``end_render_anim_on_load`` after it."""
+    _apply_carried_render_run()
     _render_anim_last["run"] = None
 
 
@@ -863,6 +937,61 @@ def end_render_anim_on_load(*_args):
     """
     if _render_anim_state["running"]:
         _end_render_anim("stopped")
+
+
+_RENDER_CARRY_KEY = "_ppf_render_run"
+
+
+def end_render_anim_on_unregister() -> None:
+    """Called as the add-on is unregistered (a reload or a disable): end a
+    Debug Render that runs, put its scene's output path and frame back, take
+    its frame timer away, and keep how the last render ended for the next
+    generation of this module.
+
+    The frame timer is not tied to the add-on's classes, so it would go on
+    rendering frames from this generation's state while the next one shows no
+    render running, and a second render could start beside it.
+    """
+    _apply_carried_render_run()
+    if _render_anim_state["running"]:
+        if bpy.app.timers.is_registered(_render_anim_tick):
+            bpy.app.timers.unregister(_render_anim_tick)
+        _cleanup_render_anim(
+            "failed", "the add-on was reloaded or disabled during the render"
+        )
+    pull = debug_results["local_git_pull"]
+    if pull is not None and pull["running"]:
+        # Its modal operator goes with the add-on; git itself is not stopped.
+        pull = {"running": False, "exit_code": None,
+                "error": "Cut short by an add-on reload or disable; the git "
+                "pull was left running and its exit code is not known"}
+    bpy.app.driver_namespace[_RENDER_CARRY_KEY] = {
+        "file": bpy.data.filepath,
+        "run": _render_anim_last["run"],
+        "git_pull": pull,
+    }
+
+
+# What the last generation carried, held until first used: register() runs
+# with Blender's data restricted, so the file it ran on is compared then.
+_carried_render_run: dict | None = None
+
+
+def restore_render_run_after_reload() -> None:
+    """Take what ``end_render_anim_on_unregister`` kept, to be applied when the
+    last run is first read."""
+    global _carried_render_run
+    _carried_render_run = bpy.app.driver_namespace.pop(_RENDER_CARRY_KEY, None)
+
+
+def _apply_carried_render_run() -> None:
+    global _carried_render_run
+    carried, _carried_render_run = _carried_render_run, None
+    if carried is not None and carried["file"] == bpy.data.filepath:
+        _render_anim_last["run"] = carried["run"]
+    if carried is not None and debug_results["local_git_pull"] is None:
+        # Not of a file: the pull runs in the add-on's own folder.
+        debug_results["local_git_pull"] = carried["git_pull"]
 
 
 def _expected_frame_paths(context):
@@ -897,11 +1026,7 @@ class DEBUG_OT_RenderAnimation(Operator):
 
     @classmethod
     def poll(cls, _):
-        # A bake, a capture or an encode steps the frame as well, and each
-        # restores the one it found, so two of them would leave the other's.
-        from .dynamics.static_deform_ops import capture_refusal
-
-        refusal = capture_refusal("STATIC")
+        refusal = render_start_refusal()
         if refusal:
             cls.poll_message_set(refusal)
             return False

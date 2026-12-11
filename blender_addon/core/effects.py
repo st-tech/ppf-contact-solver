@@ -81,6 +81,9 @@ class DoStopServer(Effect):
 class DoQuery(Effect):
     """Send a JSON query to the solver server and dispatch ServerPolled."""
     request: dict[str, Any] = field(default_factory=dict)
+    # The id of the user's query this request is (QueryRequested), carried
+    # back on its answer; 0 for any other.
+    command_id: int = 0
 
 
 # ---------------------------------------------------------------------------

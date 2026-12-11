@@ -8,7 +8,7 @@
 import bpy  # pyright: ignore
 from bpy.props import IntProperty  # pyright: ignore
 from bpy.types import Operator  # pyright: ignore
-from bpy.app.translations import pgettext_iface as iface_  # pyright: ignore
+from ...i18n.text import iface_
 
 from ...core.availability import refuse_when_unavailable
 from ...models.collection_utils import (

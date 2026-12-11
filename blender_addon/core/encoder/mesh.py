@@ -27,6 +27,7 @@ from . import (
     resolve_start_frame,
 )
 from .pin import pin_vertex_indices
+from ...i18n.text import iface_, join
 
 # Minimal diagonal used for an object with no usable extent: one that does
 # not resolve, carries no geometry, or whose vertices all sit at one point.
@@ -111,14 +112,16 @@ def _shipped_local_verts(obj, context, state, group, rest_verts):
         if (pin_item.object_uuid == obj_uuid
                 and getattr(pin_item, "has_captured_anim", False)):
             raise ValueError(
-                f"Object '{obj.name}' in group '{group.name}' has a pin with a "
-                "captured deformation, but a modifier on it changes the vertex "
-                "count in front of the cache, where only a modifier the add-on "
-                "does not count as topology-changing can sit (a Fluid domain, "
-                "an Ocean in Generate mode, or a Mesh Sequence Cache of "
-                "different topology), so the pose the capture starts from "
-                "cannot be shipped. Remove or disable that modifier, or clear "
-                "the capture."
+                iface_(
+                    "Object '{object}' in group '{group}' has a pin with a "
+                    "captured deformation, but a modifier on it changes the vertex "
+                    "count in front of the cache, where only a modifier the add-on "
+                    "does not count as topology-changing can sit (a Fluid domain, "
+                    "an Ocean in Generate mode, or a Mesh Sequence Cache of "
+                    "different topology), so the pose the capture starts from "
+                    "cannot be shipped. Remove or disable that modifier, or clear "
+                    "the capture."
+                ).format(object=obj.name, group=group.name)
             )
     return rest_verts
 
@@ -543,10 +546,12 @@ def _encode_bend_reference_verts(group, assigned, source_obj, context):
 
     if bend_reference_missing(group, assigned):
         raise ValueError(
-            f"Object '{source_obj.name}' in group '{group.name}' has no "
-            f"bending reference, and the group's Rest Angle is From Reference "
-            f"Geometry, which every object in it reads. Pick a reference for "
-            f"it, or move it to a group with another Rest Angle."
+            iface_(
+                "Object '{object}' in group '{group}' has no bending reference, "
+                "and the group's Rest Angle is From Reference Geometry, which "
+                "every object in it reads. Pick a reference for it, or move it to "
+                "a group with another Rest Angle."
+            ).format(object=source_obj.name, group=group.name)
         )
     if not bend_reference_configured(group, assigned):
         return None
@@ -560,8 +565,14 @@ def _encode_bend_reference_verts(group, assigned, source_obj, context):
             ref_local = shape_key_mix_local_positions(source_obj)
         except ValueError as exc:
             raise ValueError(
-                f"Reference Rest Angle for '{source_obj.name}' in group "
-                f"'{group.name}': {exc}"
+                iface_(
+                    "Reference Rest Angle for '{object}' in group '{group}': "
+                    "{error}"
+                ).format(
+                    object=source_obj.name,
+                    group=group.name,
+                    error=exc,
+                )
             ) from exc
         return np.ascontiguousarray(ref_local, dtype=np.float32)
 
@@ -574,24 +585,40 @@ def _encode_bend_reference_verts(group, assigned, source_obj, context):
             )
         except ValueError as exc:
             raise ValueError(
-                f"Reference Rest Angle for '{source_obj.name}' in group "
-                f"'{group.name}': {exc}"
+                iface_(
+                    "Reference Rest Angle for '{object}' in group '{group}': "
+                    "{error}"
+                ).format(
+                    object=source_obj.name,
+                    group=group.name,
+                    error=exc,
+                )
             ) from exc
         return np.ascontiguousarray(ref_local, dtype=np.float32)
 
     ref_obj = get_object_by_uuid(assigned.bend_ref_uuid)
     if ref_obj is None:
         raise ValueError(
-            f"Object '{source_obj.name}' in group '{group.name}' has "
-            f"Reference Rest Angle enabled but its reference object "
-            f"('{assigned.bend_ref_name or assigned.bend_ref_uuid}') is "
-            f"missing. Re-pick the reference or turn off Reference Rest Angle."
+            iface_(
+                "Object '{object}' in group '{group}' has Reference Rest Angle "
+                "enabled but its reference object ('{reference}') is missing. "
+                "Re-pick the reference or turn off Reference Rest Angle."
+            ).format(
+                object=source_obj.name,
+                group=group.name,
+                reference=assigned.bend_ref_name or assigned.bend_ref_uuid,
+            )
         )
     ok, msg = validate_bend_reference(source_obj, ref_obj, context, group.object_type)
     if not ok:
         raise ValueError(
-            f"Reference Rest Angle for '{source_obj.name}' in group "
-            f"'{group.name}': {msg}"
+            iface_(
+                "Reference Rest Angle for '{object}' in group '{group}': {msg}"
+            ).format(
+                object=source_obj.name,
+                group=group.name,
+                msg=msg,
+            )
         )
 
     # Curve rod: sample the reference curve (control-point level), matching
@@ -606,8 +633,14 @@ def _encode_bend_reference_verts(group, assigned, source_obj, context):
     ref_local = eval_reference_local_positions(ref_obj, context)
     if ref_local is None:
         raise ValueError(
-            f"Could not evaluate reference object '{ref_obj.name}' for "
-            f"'{source_obj.name}' in group '{group.name}'."
+            iface_(
+                "Could not evaluate reference object '{reference}' for '{object}' "
+                "in group '{group}'."
+            ).format(
+                reference=ref_obj.name,
+                object=source_obj.name,
+                group=group.name,
+            )
         )
     return np.ascontiguousarray(ref_local, dtype=np.float32)
 
@@ -656,14 +689,15 @@ def _encode_bend_reference_anim(group, assigned, source_obj, context, state):
         return None
 
     label = (
-        f"Reference Rest Angle for '{source_obj.name}' in group "
-        f"'{group.name}'"
+        iface_("Reference Rest Angle for '{object}' in group '{group}'").format(object=source_obj.name, group=group.name)
     )
     if group.object_type != "SHELL":
         raise ValueError(
-            f"{label}: the shape-key mix is animated, and an animated rest "
-            "angle applies to Shell groups only. Remove the shape-key "
-            "animation, or use a Shell group."
+            iface_(
+                "{label}: the shape-key mix is animated, and an animated rest "
+                "angle applies to Shell groups only. Remove the shape-key "
+                "animation, or use a Shell group."
+            ).format(label=label)
         )
 
     keep = [
@@ -715,28 +749,34 @@ def _encode_rest_shape_anim(group, assigned, source_obj, context, state):
 
     if not rest_shape_configured(group, assigned):
         return None
-    label = f"Rest Shape of '{source_obj.name}' in group '{group.name}'"
+    label = iface_("Rest Shape of '{object}' in group '{group}'").format(object=source_obj.name, group=group.name)
     if group.object_type not in ("SHELL", "SOLID"):
         raise ValueError(
-            f"{label}: a shape-key rest shape applies to Shell and Solid "
-            "groups only. Set its Rest Shape to Starting Pose, or use a Shell "
-            "or Solid group."
+            iface_(
+                "{label}: a shape-key rest shape applies to Shell and Solid groups "
+                "only. Set its Rest Shape to Starting Pose, or use a Shell or "
+                "Solid group."
+            ).format(label=label)
         )
     ok, msg = validate_bend_shape_key_mix(source_obj)
     if not ok:
         raise ValueError(f"{label}: {msg}")
     if group.object_type == "SHELL" and getattr(group, "enable_strain_limit", False):
         raise ValueError(
-            f"{label}: the rest shape follows the shape-key mix and the group "
-            "has a Strain Limit; a rest shape that shrinks would leave the "
-            "cloth stretched past the limit before it can follow. Turn the "
-            "Strain Limit off, or set the Rest Shape to Starting Pose."
+            iface_(
+                "{label}: the rest shape follows the shape-key mix and the group "
+                "has a Strain Limit; a rest shape that shrinks would leave the "
+                "cloth stretched past the limit before it can follow. Turn the "
+                "Strain Limit off, or set the Rest Shape to Starting Pose."
+            ).format(label=label)
         )
     if getattr(group, "enable_plasticity", False):
         raise ValueError(
-            f"{label}: the rest shape follows the shape-key mix and the group "
-            "has Plasticity, which also rewrites the rest shape. Turn "
-            "Plasticity off, or set the Rest Shape to Starting Pose."
+            iface_(
+                "{label}: the rest shape follows the shape-key mix and the group "
+                "has Plasticity, which also rewrites the rest shape. Turn "
+                "Plasticity off, or set the Rest Shape to Starting Pose."
+            ).format(label=label)
         )
 
     scene = context.scene
@@ -803,20 +843,31 @@ def _build_obj_data(context, *, persist_topology_hash: bool) -> list:
             uid = assigned.uuid
             if uid in seen:
                 raise ValueError(
-                    f"Object '{assigned.name}' is assigned to both "
-                    f"'{seen[uid]}' and '{group.name}' groups. "
-                    f"Each object can only belong to one group."
+                    iface_(
+                        "Object '{object}' is assigned to both '{other_group}' and "
+                        "'{group}' groups. Each object can only belong to one "
+                        "group."
+                    ).format(
+                        object=assigned.name,
+                        other_group=seen[uid],
+                        group=group.name,
+                    )
                 )
             seen[uid] = group.name
             if obj is not None:
                 siblings = find_linked_duplicate_siblings(obj)
                 if siblings:
                     raise ValueError(
-                        f"Object '{obj.name}' in group '{group.name}' is a "
-                        f"Linked Duplicate (shares mesh data with "
-                        f"{siblings[0]!r}). Make it single-user "
-                        f"(Object > Relations > Make Single User > Object "
-                        f"& Data) before transferring."
+                        iface_(
+                            "Object '{object}' in group '{group}' is a Linked "
+                            "Duplicate (shares mesh data with {sibling}). Make it "
+                            "single-user (Object > Relations > Make Single User > "
+                            "Object & Data) before transferring."
+                        ).format(
+                            object=obj.name,
+                            group=group.name,
+                            sibling=repr(siblings[0]),
+                        )
                     )
                 # SAND bodies are a faceless mesh of loose grain-center
                 # vertices, so the duplicate-face / hanging-stitch surface
@@ -829,14 +880,19 @@ def _build_obj_data(context, *, persist_topology_hash: bool) -> list:
                 # duplicate faces caused (GitHub issue #64).
                 if dup_count > 0:
                     raise ValueError(
-                        f"Object '{obj.name}' in group '{group.name}' has "
-                        f"{dup_count} duplicate face(s) (two triangles that "
-                        f"share the same three vertices). The solver builds "
-                        f"a degenerate bending element from coincident "
-                        f"faces and aborts. This usually means doubled "
-                        f"geometry: select the mesh in Edit Mode and run "
-                        f"Mesh > Merge > By Distance (or delete the "
-                        f"duplicate faces) before transferring."
+                        iface_(
+                            "Object '{object}' in group '{group}' has {count} "
+                            "duplicate face(s) (two triangles that share the same "
+                            "three vertices). The solver builds a degenerate "
+                            "bending element from coincident faces and aborts. "
+                            "This usually means doubled geometry: select the mesh "
+                            "in Edit Mode and run Mesh > Merge > By Distance (or "
+                            "delete the duplicate faces) before transferring."
+                        ).format(
+                            object=obj.name,
+                            group=group.name,
+                            count=dup_count,
+                        )
                     )
                 # Triangles the tessellation ships whose rest shape does not
                 # survive fp32. This gate runs in `_refuse_degenerate_tessellation`
@@ -859,19 +915,25 @@ def _build_obj_data(context, *, persist_topology_hash: bool) -> list:
                         if len(hanging) > 8:
                             preview += ", ..."
                         raise ValueError(
-                            f"Object '{obj.name}' in group '{group.name}' has "
-                            f"{len(hanging)} vertex(es) sitting midway along a "
-                            f"sewing (loose) edge with no connected face "
-                            f"(vertex index {preview}). A sewing seam must run "
-                            f"between two face-connected vertices; a vertex "
-                            f"left midway along it carries no surface mass, so "
-                            f"the solver builds a singular system and silently "
-                            f"aborts before the first frame with no error. "
-                            f"Select the mesh in Edit Mode, select those "
-                            f"vertices, and run Mesh > Dissolve > Dissolve "
-                            f"Vertices (or Limited Dissolve) so each seam is a "
-                            f"single edge between two face-connected vertices "
-                            f"before transferring."
+                            iface_(
+                                "Object '{object}' in group '{group}' has {count} "
+                                "vertex(es) sitting midway along a sewing (loose) "
+                                "edge with no connected face (vertex index "
+                                "{preview}). A sewing seam must run between two "
+                                "face-connected vertices; a vertex left midway "
+                                "along it carries no surface mass, so the solver "
+                                "builds a singular system and silently aborts "
+                                "before the first frame with no error. Select the "
+                                "mesh in Edit Mode, select those vertices, and run "
+                                "Mesh > Dissolve > Dissolve Vertices (or Limited "
+                                "Dissolve) so each seam is a single edge between "
+                                "two face-connected vertices before transferring."
+                            ).format(
+                                object=obj.name,
+                                group=group.name,
+                                count=len(hanging),
+                                preview=preview,
+                            )
                         )
                 if obj.type == "MESH" and group.object_type == "STATIC":
                     # A STATIC collider with stray vertices (in no triangle)
@@ -890,17 +952,24 @@ def _build_obj_data(context, *, persist_topology_hash: bool) -> list:
                         if len(isolated) > 8:
                             preview += ", ..."
                         raise ValueError(
-                            f"Object '{obj.name}' in group '{group.name}' has "
-                            f"{len(isolated)} isolated vertex(es) (present in "
-                            f"the mesh but in no triangle/face) at vertex index "
-                            f"{preview}. The solver averages each vertex's "
-                            f"contact parameters over its connected faces and "
-                            f"aborts the build when a vertex has none, so stray "
-                            f"points left in an imported model must be removed. "
-                            f"Use the \"Remove Isolated Vertices\" button below, "
-                            f"or select the mesh in Edit Mode and run Select > "
-                            f"All by Trait > Loose Geometry, then Mesh > Delete "
-                            f"> Loose, before transferring."
+                            iface_(
+                                "Object '{object}' in group '{group}' has {count} "
+                                "isolated vertex(es) (present in the mesh but in "
+                                "no triangle/face) at vertex index {preview}. The "
+                                "solver averages each vertex's contact parameters "
+                                "over its connected faces and aborts the build "
+                                "when a vertex has none, so stray points left in "
+                                "an imported model must be removed. Use the "
+                                "\"Remove Isolated Vertices\" button below, or "
+                                "select the mesh in Edit Mode and run Select > All "
+                                "by Trait > Loose Geometry, then Mesh > Delete > "
+                                "Loose, before transferring."
+                            ).format(
+                                object=obj.name,
+                                group=group.name,
+                                count=len(isolated),
+                                preview=preview,
+                            )
                         )
 
     # The topology summary is COMPUTED here and stamped by the caller, once
@@ -1031,43 +1100,54 @@ def _refuse_degenerate_tessellation(context, scene, state):
                 parts = []
                 if repairable:
                     parts.append(
-                        f"Face index {_preview(repairable)} is sound itself; "
-                        "only the way Blender splits it into triangles is "
-                        "degenerate, which happens when a face carries a "
-                        "vertex sitting on, or very near, the straight edge "
-                        "between two of its neighbors. Select the mesh in "
-                        "Edit Mode and run Face > Triangulate Faces (Ctrl+T), "
-                        "which picks the diagonals itself."
+                        iface_(
+                            "Face index {faces} is sound itself; only the way "
+                            "Blender splits it into triangles is degenerate, which "
+                            "happens when a face carries a vertex sitting on, or "
+                            "very near, the straight edge between two of its "
+                            "neighbors. Select the mesh in Edit Mode and run Face "
+                            "> Triangulate Faces (Ctrl+T), which picks the "
+                            "diagonals itself."
+                        ).format(faces=_preview(repairable))
                     )
                 if triangles:
                     parts.append(
-                        f"Face index {_preview(triangles)} is already a "
-                        "triangle, so it is its own only triangulation and no "
-                        "re-split can help: one of its corners sits on, or "
-                        "very near, the line between the other two. Move that "
-                        "vertex off the line, or dissolve the triangle into "
-                        "its neighbor."
+                        iface_(
+                            "Face index {faces} is already a triangle, so it is "
+                            "its own only triangulation and no re-split can help: "
+                            "one of its corners sits on, or very near, the line "
+                            "between the other two. Move that vertex off the line, "
+                            "or dissolve the triangle into its neighbor."
+                        ).format(faces=_preview(triangles))
                     )
                 if others:
                     parts.append(
-                        f"Face index {_preview(others)} has no sound "
-                        "triangulation at all: a polygon of no area has none, "
-                        "and neither does one with a zero-length boundary "
-                        "edge, since every boundary edge belongs to a triangle "
-                        "of every triangulation. Run Mesh > Merge > By "
-                        "Distance to weld coincident vertices, or dissolve "
-                        "those faces."
+                        iface_(
+                            "Face index {faces} has no sound triangulation at all: "
+                            "a polygon of no area has none, and neither does one "
+                            "with a zero-length boundary edge, since every "
+                            "boundary edge belongs to a triangle of every "
+                            "triangulation. Run Mesh > Merge > By Distance to weld "
+                            "coincident vertices, or dissolve those faces."
+                        ).format(faces=_preview(others))
                     )
-                remedy = " ".join(parts) + " Then transfer again."
+                remedy = join("", [join(" ", parts), iface_(" Then transfer again.")])
                 raise DegenerateTessellationError(
-                    f"Object '{obj.name}' in group '{group.name}' "
-                    f"tessellates into {degenerate['count']} triangle(s) "
-                    f"with no usable rest shape, from face index {preview}. "
-                    f"A triangle whose three vertices are collinear, "
-                    f"coincident, or close enough to collinear that its "
-                    f"inverse rest shape is rounding noise carries an "
-                    f"elastic Hessian the solver cannot represent, and the "
-                    f"run fails on it. {remedy}",
+                    iface_(
+                        "Object '{object}' in group '{group}' tessellates into "
+                        "{count} triangle(s) with no usable rest shape, from face "
+                        "index {preview}. A triangle whose three vertices are "
+                        "collinear, coincident, or close enough to collinear that "
+                        "its inverse rest shape is rounding noise carries an "
+                        "elastic Hessian the solver cannot represent, and the run "
+                        "fails on it. {remedy}"
+                    ).format(
+                        object=obj.name,
+                        group=group.name,
+                        count=degenerate['count'],
+                        preview=preview,
+                        remedy=remedy,
+                    ),
                     object_name=obj.name,
                     group_name=group.name,
                     polygons=polygons,
@@ -1111,7 +1191,13 @@ def _encode_obj_inner(context, scene, state, data):
         _moving_statics, context, start_frame, state.frame_count,
     )
 
-    # Track canonical meshes for deduplication: hash -> first object name
+    # Track canonical meshes for deduplication: (group type, hash) -> the
+    # first object's UUID. The decoder registers a canonical mesh as the
+    # asset its own group type builds (a tetrahedralized one for SOLID, a
+    # surface for SHELL and PDRD, a collider for STATIC) and a duplicate
+    # reuses that asset, so a mesh is shared only within one group type: a
+    # PDRD body sharing a SOLID cube's mesh was handed its tet asset, which
+    # the build refuses, and a SHELL one would be simulated as a volume.
     canonical_meshes = {}
 
     for group in [group for group in iterate_object_groups(scene) if group.active]:
@@ -1134,12 +1220,22 @@ def _encode_obj_inner(context, scene, state, data):
                 if off:
                     si, n_cp, order, lost = off[0]
                     raise ValueError(
-                        f"Curve '{obj.name}' in group '{group.name}': NURBS "
-                        f"spline {si} has {n_cp} points at order {order}, and "
-                        f"the rod follows it {order - 1} points per arc, so its "
-                        f"last {lost} point(s) would not be simulated. Add or "
-                        "remove points to fill whole arcs, or convert the "
-                        "spline to Bezier or Poly."
+                        iface_(
+                            "Curve '{object}' in group '{group}': NURBS spline "
+                            "{spline} has {n_cp} points at order {order}, and the "
+                            "rod follows it {per_arc} points per arc, so its last "
+                            "{lost} point(s) would not be simulated. Add or remove "
+                            "points to fill whole arcs, or convert the spline to "
+                            "Bezier or Poly."
+                        ).format(
+                            object=obj.name,
+                            group=group.name,
+                            spline=si,
+                            n_cp=n_cp,
+                            order=order,
+                            per_arc=order - 1,
+                            lost=lost,
+                        )
                     )
                 vert, edges_array, _ = sample_curve(obj, Matrix.Identity(4))
                 stitch_data = None
@@ -1161,9 +1257,15 @@ def _encode_obj_inner(context, scene, state, data):
                 )
                 if group.object_type != "ROD":
                     raise ValueError(
-                        f"Hair Curves '{obj.name}' is in group "
-                        f"'{group.name}', a {group.object_type} group, and "
-                        "is simulated as rods only. Move it to a Rod group."
+                        iface_(
+                            "Hair Curves '{object}' is in group '{group}', a "
+                            "{object_type} group, and is simulated as rods only. "
+                            "Move it to a Rod group."
+                        ).format(
+                            object=obj.name,
+                            group=group.name,
+                            object_type=group.object_type,
+                        )
                     )
                 refuse_unsimulatable(obj, group.name)
                 refuse_unseen_surface_follow(obj, group.name, context)
@@ -1252,9 +1354,10 @@ def _encode_obj_inner(context, scene, state, data):
                     content_hash, local_verts, mesh_tri, mesh_uv = (
                         _local_mesh_hash(obj)
                     )
-                    if content_hash in canonical_meshes and _dedup_ok:
+                    dedup_key = (group.object_type, content_hash)
+                    if dedup_key in canonical_meshes and _dedup_ok:
                         # Duplicate: reference the canonical mesh, send only transform
-                        mesh_ref = canonical_meshes[content_hash]
+                        mesh_ref = canonical_meshes[dedup_key]
                         vert = None
                         tri = None
                         uv = []
@@ -1263,7 +1366,7 @@ def _encode_obj_inner(context, scene, state, data):
                         # Canonical: extract local-space mesh + transform
                         from ..uuid_registry import get_or_create_object_uuid
                         if _dedup_ok:
-                            canonical_meshes[content_hash] = get_or_create_object_uuid(obj)
+                            canonical_meshes[dedup_key] = get_or_create_object_uuid(obj)
                         # Triangulation and UVs come off the rest topology
                         # via Blender's loop_triangles, so quads and N-gons
                         # split exactly the way the viewport shows them
@@ -1294,19 +1397,43 @@ def _encode_obj_inner(context, scene, state, data):
                     cache = get_static_deform_cache(obj)
                     if cache is None or cache.shape[1] == 0 or cache.shape[0] == 0:
                         raise ValueError(
-                            f"STATIC object '{obj.name}' in group "
-                            f"'{group.name}' has an empty deformation cache; "
-                            "re-run 'Capture Deformation' on this row."
+                            iface_(
+                                "STATIC object '{object}' in group '{group}' has "
+                                "an empty deformation cache; re-run 'Capture "
+                                "Deformation' on this row."
+                            ).format(
+                                object=obj.name,
+                                group=group.name,
+                            )
                         )
                     if cache.shape[1] != len(mesh.vertices):
                         raise ValueError(
-                            f"STATIC object '{obj.name}' in group "
-                            f"'{group.name}': deformation cache has "
-                            f"{cache.shape[1]} vertices but the mesh now "
-                            f"has {len(mesh.vertices)}. Edit since the "
-                            "last capture changed the topology; click "
-                            "'Clear Cache' and re-run 'Capture Deformation'."
+                            iface_(
+                                "STATIC object '{object}' in group '{group}': "
+                                "deformation cache has {cache_count} vertices but "
+                                "the mesh now has {mesh_count}. Edit since the "
+                                "last capture changed the topology; click 'Clear "
+                                "Cache' and re-run 'Capture Deformation'."
+                            ).format(
+                                object=obj.name,
+                                group=group.name,
+                                cache_count=cache.shape[1],
+                                mesh_count=len(mesh.vertices),
+                            )
                         )
+                    from ..pc2 import get_static_deform_record
+                    from .capture_refusal import (
+                        capture_refusal,
+                        static_capture_label,
+                    )
+                    why = capture_refusal(
+                        static_capture_label(obj),
+                        get_static_deform_record(obj), int(cache.shape[0]),
+                        obj, scene, context.evaluated_depsgraph_get(),
+                        start_frame,
+                    )
+                    if why:
+                        raise ValueError(why)
                     info["static_deform_animation"] = {
                         # Row i IS frame offset i (row 0 = pose at the resolved
                         # starting frame; ``_effective_frame_range`` anchors the
@@ -1327,14 +1454,17 @@ def _encode_obj_inner(context, scene, state, data):
                         and static_mesh_deforms(obj, context)
                     ):
                         raise ValueError(
-                            f"STATIC object '{obj.name}' in group "
-                            f"'{group.name}' has a deforming modifier "
-                            "stack (or shape-key animation) but no "
-                            "deformation cache. Click 'Capture "
-                            "Deformation' on the assigned-object row to "
-                            "record the per-frame mesh, or remove the "
-                            "deformer if the motion shouldn't reach the "
-                            "solver."
+                            iface_(
+                                "STATIC object '{object}' in group '{group}' has a "
+                                "deforming modifier stack (or shape-key animation) "
+                                "but no deformation cache. Click 'Capture "
+                                "Deformation' on the assigned-object row to record "
+                                "the per-frame mesh, or remove the deformer if the "
+                                "motion shouldn't reach the solver."
+                            ).format(
+                                object=obj.name,
+                                group=group.name,
+                            )
                         )
 
                 transform_kf = (
@@ -1365,11 +1495,13 @@ def _encode_obj_inner(context, scene, state, data):
                     # driver or an NLA strip displaces them the same way and
                     # nothing on the panel says so, so it is refused here.
                     raise ValueError(
-                        f"STATIC object '{obj.name}' in group '{group.name}' "
-                        "has Static ops and is also moved by its parent, a "
-                        "constraint, a driver or an NLA strip, and a collider "
-                        "takes one source of motion. Remove its ops, or stop "
-                        "the other motion."
+                        iface_(
+                            "STATIC object '{object}' in group '{group}' has "
+                            "Static ops and is also moved by its parent, a "
+                            "constraint, a driver or an NLA strip, and a collider "
+                            "takes one source of motion. Remove its ops, or stop "
+                            "the other motion."
+                        ).format(object=obj.name, group=group.name)
                     )
                 if (
                     _assigned_static is not None
@@ -1389,9 +1521,14 @@ def _encode_obj_inner(context, scene, state, data):
                         # starting frame; seconds are derived at decode from
                         # the PARAM payload's fps.
                         check_frame_window(
-                            f"STATIC object '{obj.name}' in group "
-                            f"'{group.name}': its {op_type_label(op)} "
-                            "operation",
+                            iface_(
+                                "STATIC object '{object}' in group '{group}': its "
+                                "{operation} operation"
+                            ).format(
+                                object=obj.name,
+                                group=group.name,
+                                operation=op_type_label(op),
+                            ),
                             op.frame_start, op.frame_end, start_frame,
                         )
                         entry = {
@@ -1420,11 +1557,17 @@ def _encode_obj_inner(context, scene, state, data):
                                 and float(op.spin_angular_velocity) != 0.0
                             ):
                                 raise ValueError(
-                                    f"STATIC object '{obj.name}' in group "
-                                    f"'{group.name}': its Spin operation has a "
-                                    "zero-length axis but an angular velocity "
-                                    f"of {float(op.spin_angular_velocity)} "
-                                    "deg/s; give it an axis"
+                                    iface_(
+                                        "STATIC object '{object}' in group "
+                                        "'{group}': its Spin operation has a "
+                                        "zero-length axis but an angular velocity "
+                                        "of {angular_velocity} deg/s; give it an "
+                                        "axis"
+                                    ).format(
+                                        object=obj.name,
+                                        group=group.name,
+                                        angular_velocity=float(op.spin_angular_velocity),
+                                    )
                                 )
                             entry["axis"] = _swap_axes(op.spin_axis)
                             # RAW authored degrees per ANIMATION second. The
@@ -1463,8 +1606,10 @@ def _encode_obj_inner(context, scene, state, data):
             obj_uuid = get_or_create_object_uuid(obj)
             if not obj_uuid:
                 raise RuntimeError(
-                    f"Object '{obj.name}' has no UUID after migration. "
-                    "All objects must have UUIDs before encoding."
+                    iface_(
+                        "Object '{object}' has no UUID after migration. All "
+                        "objects must have UUIDs before encoding."
+                    ).format(object=obj.name)
                 )
             info["name"] = str(obj.name)
             info["uuid"] = obj_uuid
@@ -1504,9 +1649,16 @@ def _encode_obj_inner(context, scene, state, data):
                 )
                 if len(bend_ref_verts) != len(vert):
                     raise ValueError(
-                        f"Reference Rest Angle for '{obj.name}' in group "
-                        f"'{group.name}': reference has {len(bend_ref_verts)} "
-                        f"vertices but the object ships {len(vert)}."
+                        iface_(
+                            "Reference Rest Angle for '{object}' in group "
+                            "'{group}': reference has {ref_count} vertices but the "
+                            "object ships {ship_count}."
+                        ).format(
+                            object=obj.name,
+                            group=group.name,
+                            ref_count=len(bend_ref_verts),
+                            ship_count=len(vert),
+                        )
                     )
                 info["bend_rest_vert"] = bend_ref_verts
                 bend_ref_anim = _encode_bend_reference_anim(
@@ -1523,17 +1675,25 @@ def _encode_obj_inner(context, scene, state, data):
             if rest_anim is not None:
                 if vert is None:
                     raise ValueError(
-                        f"Rest Shape of '{obj.name}' in group '{group.name}': "
-                        "the object does not ship its own vertices, so a "
-                        "shape-key rest shape cannot be lined up with them"
+                        iface_(
+                            "Rest Shape of '{object}' in group '{group}': the "
+                            "object does not ship its own vertices, so a shape-key "
+                            "rest shape cannot be lined up with them"
+                        ).format(object=obj.name, group=group.name)
                     )
                 if len(rest_anim["vert"][0]) != len(vert):
                     raise ValueError(
-                        f"Rest Shape of '{obj.name}' in group '{group.name}': "
-                        f"its shape keys hold {len(rest_anim['vert'][0])} "
-                        f"vertices but the object ships {len(vert)}; a "
-                        "modifier that changes the vertex count cannot sit "
-                        "under a shape-key rest shape."
+                        iface_(
+                            "Rest Shape of '{object}' in group '{group}': its "
+                            "shape keys hold {key_count} vertices but the object "
+                            "ships {ship_count}; a modifier that changes the "
+                            "vertex count cannot sit under a shape-key rest shape."
+                        ).format(
+                            object=obj.name,
+                            group=group.name,
+                            key_count=len(rest_anim['vert'][0]),
+                            ship_count=len(vert),
+                        )
                     )
                 info["rest_vert_anim"] = rest_anim
 

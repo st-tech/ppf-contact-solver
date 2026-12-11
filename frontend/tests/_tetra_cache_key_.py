@@ -59,6 +59,7 @@ from frontend._mesh_ import (  # noqa: E402
 # first place. Both override sets below use that spelling.
 OVERRIDE_KWARGS = {"edge_length_fac": float(np.float32(0.05))}
 TETGEN_KWARGS = {"backend": "tetgen"}
+TETGEN_CAPPED_KWARGS = {"backend": "tetgen", "max_volume": float(np.float32(0.01))}
 
 
 # ---------------------------------------------------------------------------
@@ -195,7 +196,9 @@ def test_absent_cache_key_is_accepted_only_for_the_default_name(
 
 
 @pytest.mark.parametrize(
-    "kwargs", [OVERRIDE_KWARGS, TETGEN_KWARGS, {}], ids=["override", "tetgen", "default"]
+    "kwargs",
+    [OVERRIDE_KWARGS, TETGEN_KWARGS, TETGEN_CAPPED_KWARGS, {}],
+    ids=["override", "tetgen", "tetgen_capped", "default"],
 )
 def test_planner_probe_matches_writer_path(cube, cache_dir, canned_backend, monkeypatch, kwargs):
     """The path the build plan probes is the path the build writes."""
@@ -215,6 +218,34 @@ def test_planner_probe_matches_writer_path(cube, cache_dir, canned_backend, monk
         f"planner probed {os.path.basename(planner_path)!r}, "
         f"build wrote {written!r}"
     )
+
+
+def test_a_tetgen_volume_cap_is_never_read_from_an_uncapped_file(cube, cache_dir, monkeypatch):
+    """A TetGen run under a max_volume does not read the file written for
+    the same arguments when the cap was not applied: TetGen honours the cap
+    only under its fixed-volume switch, which earlier builds left off, and
+    their mesh sits under the plain argument key."""
+    runs = []
+
+    def _fake_tetgen(self, kw, status_callback):
+        runs.append(dict(kw))
+        return CUBE_VERT.copy(), CUBE_TRI.copy(), CUBE_TET.copy()
+
+    monkeypatch.setattr(TriMesh, "_tetrahedralize_tetgen", _fake_tetgen)
+    old_name, old_key = _rust.mesh_tetra_cache_key(
+        cube.hash, [], [(k, str(v)) for k, v in TETGEN_CAPPED_KWARGS.items()]
+    )
+    np.savez(
+        cube.cache_path(old_name),
+        vert=CUBE_VERT, tet=CUBE_TET[:1], tri=CUBE_TRI, cache_key=np.array(old_key),
+    )
+    cube.tetrahedralize(**TETGEN_CAPPED_KWARGS)
+    assert len(runs) == 1, "the uncapped file was read back as the capped mesh"
+    # The uncapped TetGen key itself is unchanged, so its cache stays valid.
+    plain_name, _key = _rust.mesh_tetra_cache_key(
+        cube.hash, [], [(k, str(v)) for k, v in TETGEN_KWARGS.items()]
+    )
+    assert SceneDecoder._tetra_cache_name(cube, TETGEN_KWARGS) == plain_name
 
 
 def test_planner_name_is_bounded():

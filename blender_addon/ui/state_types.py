@@ -39,6 +39,31 @@ from ..models.material_maps import SOURCE_TYPE_ITEMS
 NOT_ANIMATABLE: set = set()
 
 
+def display_name_property(label: str, *, allow_empty: bool, key: str = "name", **kwargs):
+    """A StringProperty, stored under *key*, that keeps only a name the user
+    can read.
+
+    The value is kept where a plain StringProperty keeps it (the ID property
+    of that name), so files saved before keep their names. A value
+    ``core.display_names`` refuses is not stored: typed or pasted into the
+    panel, the field keeps its old name, as it does for any refused edit.
+    The MCP tools and the Python API ask the same function before writing,
+    so they refuse with its reason instead.
+    """
+    from ..core.display_names import name_text_refusal
+
+    def get(self):
+        return self.get(key, "")
+
+    def set(self, value):
+        refusal = name_text_refusal(label, value, allow_empty=allow_empty)
+        if refusal:
+            raise ValueError(refusal)
+        self[key] = value
+
+    return StringProperty(get=get, set=set, **kwargs)
+
+
 def _material_map_items():
     """Enum items for the parameter a spatial map drives.
 
@@ -259,9 +284,9 @@ class InvisibleColliderItem(PropertyGroup):
         update=lambda self, ctx: _invalidate_collider_overlay(),
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
-    name: StringProperty(
+    name: display_name_property(
+        "The collider name", allow_empty=False,
         name="Name",
-        default="",
         description="Display name for this collider",
     )  # pyright: ignore
     position: FloatVectorProperty(
@@ -928,7 +953,8 @@ class AssignedObject(PropertyGroup):
         description=(
             "TetGen quality bound (-q): smaller forces rounder cells via "
             "more interior Steiner points. The input surface is never "
-            "touched"
+            "touched. TetGen adds at most 100000 interior points, and a "
+            "build that needs more is refused"
         ),
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
@@ -938,7 +964,9 @@ class AssignedObject(PropertyGroup):
         default=0.0, min=0.0, precision=6,
         description=(
             "TetGen maximum tetrahedron volume (-a), in object units; caps "
-            "interior cell size for a finer mesh. 0 leaves it uncapped"
+            "interior cell size for a finer mesh. 0 leaves it uncapped. "
+            "TetGen adds at most 100000 interior points, and a build that "
+            "needs more is refused"
         ),
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
@@ -1122,12 +1150,14 @@ class MaterialMapSample(PropertyGroup):
         description="Where this sample's per-vertex weights come from",
         options=set(),
     )  # pyright: ignore
-    source_name: StringProperty(
+    # Empty until a source is named; a source the panel could not show is
+    # refused, as the MCP tools refuse it.
+    source_name: display_name_property(  # pyright: ignore
+        "The source name", allow_empty=True, key="source_name",
         name="Name",
-        default="",
         description="Vertex group or attribute holding this sample's weights",
         options=set(),
-    )  # pyright: ignore
+    )
 
 
 class MaterialMapItem(PropertyGroup):
@@ -1166,12 +1196,14 @@ class MaterialMapItem(PropertyGroup):
         ),
         options=set(),
     )  # pyright: ignore
-    source_name: StringProperty(
+    # Empty until a source is named; a source the panel could not show is
+    # refused, as the MCP tools refuse it.
+    source_name: display_name_property(  # pyright: ignore
+        "The source name", allow_empty=True, key="source_name",
         name="Name",
-        default="",
         description="Vertex group or attribute holding the weights",
         options=set(),
-    )  # pyright: ignore
+    )
     target_value: FloatProperty(
         name="Target",
         default=0.0,

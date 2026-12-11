@@ -33,6 +33,31 @@ _SWITCHED_SCENE_FIELDS = (
 )
 
 
+def _refuse_frames_past_the_timeline(
+    scene, state, frame_count, frame_start, use_scene_frame_start
+) -> None:
+    """Refuse a frame range whose last frame Blender's timeline cannot hold.
+
+    The timeline follows the simulation by setting the scene's end frame to
+    the last simulated frame, and Blender stores the nearest frame it has for
+    one past its last, so the solve would run on frames the timeline does not
+    show while the settings looked accepted. Judged on the range the call
+    results in.
+    """
+    if frame_count is None and frame_start is None and use_scene_frame_start is None:
+        return
+    taken = state.use_scene_frame_start if use_scene_frame_start is None \
+        else use_scene_frame_start
+    start = scene.frame_start if taken else (
+        state.frame_start if frame_start is None else frame_start)
+    count = state.frame_count if frame_count is None else frame_count
+    from ...core.limits import frame_range_refusal
+
+    refusal = frame_range_refusal(start, count)
+    if refusal is not None:
+        raise MCPError(refusal + ". Nothing was written.")
+
+
 def _refuse_greyed_scene_fields(scene, state, param_map: dict) -> None:
     """Refuse a scene parameter the Scene Configuration panel does not take.
 
@@ -175,7 +200,6 @@ def set_scene_parameters(
     vertex_air_damp: Optional[float] = None,
     fix_xz: Optional[float] = None,
     inactive_momentum_frames: Optional[int] = None,
-    contact_nnz: Optional[int] = None,
     line_search_max_t: Optional[float] = None,
     constraint_ghat: Optional[float] = None,
     cg_max_iter: Optional[int] = None,
@@ -208,6 +232,10 @@ def set_scene_parameters(
     call is written: the property would otherwise store its nearest limit,
     and two limits change a parameter's meaning (a world_scaling of 0
     collapses the scene, a negative fix_xz turns the constraint off).
+    A wind the call would leave with a zero-length wind_direction and a
+    nonzero wind_strength is refused, judged on the resulting state: at the
+    current frame and, for a keyframed wind, at every frame Transfer samples
+    and every key.
     Two of them are enums that reject anything else: friction_mode accepts
     "MIN", "MAX" or "MEAN", and precond accepts "BLOCK_JACOBI", "SCHWARZ" or
     "MULTIGRID".
@@ -218,9 +246,12 @@ def set_scene_parameters(
     Args:
         step_size: Simulation step size (seconds)
         min_newton_steps: Minimum Newton iterations per step
-        frame_count: Number of simulation frames
+        frame_count: Number of simulation frames, 10 to 1048574 (the last
+            frame a Blender timeline holds). A range the call would leave
+            ending past that frame (starting frame + frame_count - 1) is
+            refused, and so is a Transfer of one
         frame_start: Blender frame the simulation starts on (simulated time
-            zero). Refused while use_scene_frame_start is on
+            zero), 0 to 1048574. Refused while use_scene_frame_start is on
         use_scene_frame_start: Take the starting frame from the Blender
             scene's start frame instead of the frame_start field
         frame_rate: Frame rate for simulation. Refused while use_scene_fps is
@@ -246,7 +277,6 @@ def set_scene_parameters(
             world_scaling along with the geometry
         inactive_momentum_frames: Inactive momentum frame count. Refused
             while no group is a SHELL, which is when the solve ignores it
-        contact_nnz: Max contact non-zero entries
         line_search_max_t: CCD TOI extension factor
         constraint_ghat: Boundary constraint gap distance
         cg_max_iter: PCG max iterations
@@ -339,7 +369,6 @@ def set_scene_parameters(
         "vertex_air_damp": vertex_air_damp,
         "fix_xz": fix_xz,
         "inactive_momentum_frames": inactive_momentum_frames,
-        "contact_nnz": contact_nnz,
         "line_search_max_t": line_search_max_t,
         "constraint_ghat": constraint_ghat,
         "cg_max_iter": cg_max_iter,
@@ -364,21 +393,39 @@ def set_scene_parameters(
         "jupyter_port": jupyter_port,
     }
 
-    from ...core.encoder.scene_anim import keyed_scene_settings
+    from ...core.encoder.scene_anim import keyed_write_refusal
 
-    keyed = sorted(
-        name for name in keyed_scene_settings(scene)
-        if param_map.get(name) is not None
+    refusal = keyed_write_refusal(
+        scene, {name for name, value in param_map.items() if value is not None}
     )
-    if keyed:
-        raise MCPError(
-            f"Keyframed on the timeline: {', '.join(keyed)}. The solve follows "
-            "the keyframes, which replace a static value at the next frame; "
-            "change them with set_scene_keyframe and remove_scene_keyframe "
-            "instead. Nothing was written."
-        )
+    if refusal is not None:
+        raise MCPError(refusal)
 
+    if project_name is not None:
+        # A line break, which the panel's one-line field cannot hold, or a
+        # bidirectional control, which redraws the name as another. Any other
+        # name is stored as typed, as the field does, and refused by the
+        # project-name rule (letters, digits, '.', '-', '_') when it is used.
+        from ...core.display_names import unshowable_character_refusal
+
+        unshowable = unshowable_character_refusal("project_name", project_name)
+        if unshowable:
+            raise MCPError(unshowable + ". Nothing was written.")
     _refuse_greyed_scene_fields(scene, state, param_map)
+    # The wind as Transfer would read it once the call is applied: its own
+    # direction and strength, and the frames a keyframed wind is sampled at.
+    wind_fields = ("wind_direction", "wind_strength", "frame_count",
+                   "frame_start", "use_scene_frame_start")
+    if any(param_map[name] is not None for name in wind_fields):
+        from ...core.direction_pairs import Resulting
+        from ...core.encoder.scene_anim import wind_sample_refusal
+        from ._helpers import refuse_zero_directions
+
+        refuse_zero_directions([wind_sample_refusal(scene, Resulting(
+            state, {name: param_map[name] for name in wind_fields}))])
+    _refuse_frames_past_the_timeline(
+        scene, state, frame_count, frame_start, use_scene_frame_start
+    )
 
     updated_params = {}
     for param_name, value in param_map.items():
@@ -463,7 +510,6 @@ def get_scene_parameters():
             "vertex_air_damp": state.vertex_air_damp,
             "fix_xz": state.fix_xz,
             "inactive_momentum_frames": state.inactive_momentum_frames,
-            "contact_nnz": state.contact_nnz,
             "line_search_max_t": state.line_search_max_t,
             "constraint_ghat": state.constraint_ghat,
             "cg_max_iter": state.cg_max_iter,

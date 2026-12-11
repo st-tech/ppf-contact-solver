@@ -1004,6 +1004,11 @@ def clear_playback(obj) -> None:
         obj.data.attributes.remove(attribute)
         obj.data.update_tag()
     forget_cache_boundary(obj)
+    release_cache_node_group()
+
+
+def release_cache_node_group() -> None:
+    """Remove the playback node group once no modifier runs it."""
     for group in list(bpy.data.node_groups):
         if group.get(_CACHE_NODE_GROUP_TAG) and group.users == 0:
             bpy.data.node_groups.remove(group)

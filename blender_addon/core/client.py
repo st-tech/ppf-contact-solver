@@ -677,6 +677,24 @@ def _display_pins_by_uuid(display_pin_map, display_pin_frame, n):
     return grouped
 
 
+def _still_assigned(scene, uids) -> set:
+    """The UUIDs of *uids* whose object exists and an active group of *scene*
+    holds: a frame being applied writes only to those."""
+    from .uuid_registry import get_object_by_uuid
+
+    held = {
+        assigned.uuid
+        for group in iterate_active_object_groups(scene)
+        for assigned in group.assigned_objects
+    }
+    return {uid for uid in uids if uid in held and get_object_by_uuid(uid) is not None}
+
+
+# How many times a suspended apply has been taken up again: the interface ran
+# in between, and what it holds of the scene is read again.
+_apply_resumes = 0
+
+
 def _apply_single_frame_steps(context, n, vert, map_by_uuid, surface_map_by_uuid,
                               target_objects, world_inv_by_uuid, start_frame,
                               curve_fit_cache=None, *, display_pins_by_uuid):
@@ -743,7 +761,7 @@ def _apply_single_frame_steps(context, n, vert, map_by_uuid, surface_map_by_uuid
             world_sim = numpy.array(vert[map], dtype=numpy.float64)
             world_by_uuid[uid] = world_sim
             records.append({
-                "kind": "curve", "obj": obj, "mat": mat, "world": world_sim,
+                "kind": "curve", "uuid": uid, "obj": obj, "mat": mat, "world": world_sim,
                 "cache_list": cache_list, "params": params_data,
             })
             continue
@@ -801,7 +819,7 @@ def _apply_single_frame_steps(context, n, vert, map_by_uuid, surface_map_by_uuid
             world_vert[blender_index] = rows
         world_by_uuid[uid] = world_vert
         records.append({
-            "kind": "mesh", "obj": obj, "mat": mat, "world": world_vert,
+            "kind": "mesh", "uuid": uid, "obj": obj, "mat": mat, "world": world_vert,
             "after": place_after_deformers, "carry": target.carry,
         })
 
@@ -814,7 +832,17 @@ def _apply_single_frame_steps(context, n, vert, map_by_uuid, surface_map_by_uuid
     yield
 
     # Phase 3: convert each object's world positions back to local, write PC2.
+    # The interface runs between two cache files, so an object can leave its
+    # group meanwhile, which deletes its cache: written here, it would get a
+    # new cache file and modifier while no group holds it. Such an object is
+    # skipped, as the next frame leaves it out, and so is one deleted.
+    alive, read_at = None, None
     for rec in records:
+        if read_at != _apply_resumes:
+            alive = _still_assigned(context.scene, [r["uuid"] for r in records])
+            read_at = _apply_resumes
+        if rec["uuid"] not in alive:
+            continue
         obj = rec["obj"]
         mat = rec["mat"]
         if rec["kind"] == "curve":
@@ -884,6 +912,18 @@ def _heal_hair_cache(obj):
             )
 
 
+def _binds_file(mod, path: str) -> bool:
+    """True when the Mesh Cache modifier *mod* reads the file at *path*."""
+    from .file_identity import same_file
+
+    # Asked of the file system where both exist: macOS ignores case as
+    # Windows does but ``normcase`` folds it on Windows only, so a modifier
+    # naming data/Case/ after a rename to case.blend was rebound to data/case/
+    # there and the folder kept its old case, while Windows left the modifier
+    # for Migrate PC2 Cache to move the folder.
+    return same_file(bpy.path.abspath(mod.filepath), path)
+
+
 def heal_mesh_caches_if_stale():
     """For every assigned object in an active group, guarantee that a
     correctly-configured `ContactSolverCache` MESH_CACHE modifier exists
@@ -950,6 +990,10 @@ def heal_mesh_caches_if_stale():
                 # header read below still only runs on a real rebind, and
                 # setup stamps frame_start so this settles in one tick.
                 or mod.frame_start != heal_frame_start
+                # It names another file than the one this object's cache is
+                # in: a file saved under another name or recovered from an
+                # auto save, whose relative path now leads elsewhere.
+                or not _binds_file(mod, pc2)
                 # A cache bound before the visibility keying existed, or
                 # whose keys the user deleted. Gated on a late start inside
                 # the helper, so the common frame-1 scene never pays the
@@ -1041,11 +1085,33 @@ def _other_scene_is_active() -> bool:
     """Whether the frames queued are of a scene that is not the active one.
     Frames no request bound (a run started outside) take the scene they are
     first applied in."""
+    global _apply_scene
     scene = bpy.context.scene
-    if _apply_scene is None or _apply_scene[0] != communicator.animation_epoch:
+    epoch = communicator.animation_epoch
+    if _apply_scene is not None and _apply_scene[0] != epoch \
+            and communicator.carried_epoch(_apply_scene[0]) == epoch:
+        # The request's own fetch job moved the epoch on when it dropped the
+        # artifacts of an earlier upload: still the request's frames, bound
+        # to its scene. Rebound here, the first fetch after a Transfer put
+        # its frames into whichever scene was active at its first apply.
+        _apply_scene = (epoch, _apply_scene[1], _apply_scene[2])
+    if _apply_scene is None or _apply_scene[0] != epoch:
         bind_apply_scene(scene)
         return False
-    return _apply_scene[1] != scene.session_uid
+    if _apply_scene[1] == scene.session_uid:
+        return False
+    if not any(s.session_uid == _apply_scene[1] for s in bpy.data.scenes):
+        # Its scene was deleted: the frames would wait for it for good, with
+        # the fetch never ending and Clear Local Animation refused. They are
+        # dropped, and the fetch that was applying them reports it did not
+        # complete.
+        dropped = communicator.drop_pending_animation()
+        console.write(
+            f"[apply] scene {_apply_scene[2]!r} was deleted: dropped "
+            f"{dropped} queued frame(s)"
+        )
+        return False
+    return True
 
 
 def apply_animation(budget_s=None):
@@ -1059,7 +1125,7 @@ def apply_animation(budget_s=None):
     plus one cache file.
     """
     import time
-    global _suspended, _frame_in_hand
+    global _suspended, _frame_in_hand, _apply_resumes
     if _other_scene_is_active():
         return
     epoch = communicator.animation_epoch
@@ -1067,6 +1133,7 @@ def apply_animation(budget_s=None):
     if _suspended is not None:
         steps, begun = _suspended
         _suspended = None
+        _apply_resumes += 1
         if begun != epoch:
             # The animation it was writing was cleared or replaced.
             steps.close()

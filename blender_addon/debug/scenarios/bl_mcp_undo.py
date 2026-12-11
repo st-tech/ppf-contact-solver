@@ -639,8 +639,30 @@ try:
         bpy.ops.wm.rig_job()
     beside_job = call("create_group").get("status")
     cube().select_set(True)
-    with bpy.context.temp_override(window=window, area=area, region=region):
-        bpy.ops.transform.translate("INVOKE_DEFAULT")
+    # Under --background an interactive operator cannot be invoked (there is
+    # no event loop to start it in), so a stand-in modal operator of the
+    # transform module that holds the undo option takes the user's drag.
+    if bpy.app.background:
+        class RIG_OT_drag(bpy.types.Operator):
+            bl_idname = "transform.rig_drag"
+            bl_label = "Rig drag"
+            bl_options = {"UNDO"}
+
+            def execute(self, context):
+                context.window_manager.modal_handler_add(self)
+                return {"RUNNING_MODAL"}
+
+            def modal(self, context, event):
+                return {"PASS_THROUGH"}
+
+        bpy.utils.register_class(RIG_OT_drag)
+        drag_idname, drag_label = "transform.rig_drag", "TRANSFORM_OT_rig_drag"
+        with bpy.context.temp_override(window=window, area=area, region=region):
+            bpy.ops.transform.rig_drag()
+    else:
+        drag_idname, drag_label = "transform.translate", "TRANSFORM_OT_translate"
+        with bpy.context.temp_override(window=window, area=area, region=region):
+            bpy.ops.transform.translate("INVOKE_DEFAULT")
     running = [op.bl_idname for op in window.modal_operators]
     count = len(groups())
     refused = {}
@@ -653,7 +675,7 @@ try:
     ):
         reply = call(tool, **args)
         refused[tool] = (reply.get("status"),
-                         "transform.translate" in reply.get("message", ""))
+                         drag_idname in reply.get("message", ""))
     waiting = {}
     for tool in sorted(module("mcp.undo_steps").NO_STEP_WAITS):
         # Refused before the arguments are read, so none are needed.
@@ -670,7 +692,7 @@ try:
               {"assigned": assigned, "cleared": cleared, "waiting": waiting,
                "kept": kept, "terminate": ended})
     mcp_check(result, "K_an_unfinished_interaction",
-              beside_job == "success" and "TRANSFORM_OT_translate" in running
+              beside_job == "success" and drag_label in running
               and all(v == ("error", True) for v in refused.values())
               and len(groups()) == count and "mid" not in bpy.data.objects
               and read == "success" and "in the middle of" not in stop,

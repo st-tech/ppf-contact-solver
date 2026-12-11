@@ -8,14 +8,17 @@ import contextlib
 import os
 import struct
 import tempfile
+from typing import NamedTuple
 
 import numpy
 
 from . import cache_files
+from .file_identity import is_within, same_file
+from .replace_file import rename_without_replacing
 
 try:
     import bpy  # pyright: ignore
-    from bpy.app.translations import pgettext_iface as iface_
+    from ..i18n.text import iface_
 except ImportError:
     bpy = None
 
@@ -52,6 +55,88 @@ def display_only_modifier_names(obj, object_type) -> set:
 STATIC_DEFORM_SUFFIX = "_staticdeform"
 PIN_DEFORM_SUFFIX = "__pindeform"
 
+# A captured deformation (a STATIC collider's or a pin's) is played by row:
+# the encoder ships row k as the pose k frames after the solve's starting
+# frame. So a capture is only right for the starting frame, the frame range
+# and the object transform it was recorded against, and it says which, in a
+# record written after its last frame. A PC2 reader takes the frames the
+# header counts and never reaches the record. The header's own ``start``
+# field carries the starting frame too, but cannot tell a capture from frame
+# 0 from one an earlier version wrote, which put 0 there for every capture.
+CAPTURE_RECORD_MAGIC = b"PPFCAPTURE\x00\x01"
+_CAPTURE_RECORD = struct.Struct("<12sii16d")
+# How a capture got its rows, which decides what it must still agree with.
+CAPTURE_SAMPLED = 1   # Capture Deformation walked the timeline
+CAPTURE_WRITTEN = 2   # rows given by a caller (set_pin_animation)
+
+
+class CaptureRecord(NamedTuple):
+    """What a captured deformation was recorded against.
+
+    ``start``: the solve's starting frame, the Blender frame of row 0.
+    ``kind``: ``CAPTURE_SAMPLED`` or ``CAPTURE_WRITTEN``.
+    ``matrix``: the object's ``matrix_world`` (16 floats, row-major) the
+    rows were placed with, at the starting frame for a sampled capture.
+    """
+
+    start: int
+    kind: int
+    matrix: tuple
+
+    def pack(self) -> bytes:
+        return _CAPTURE_RECORD.pack(
+            CAPTURE_RECORD_MAGIC, int(self.start), int(self.kind),
+            *(float(v) for v in self.matrix),
+        )
+
+
+def capture_record_for(obj_matrix_world, start: int, kind: int) -> CaptureRecord:
+    """The record of a capture placed with *obj_matrix_world* from *start*."""
+    flat = tuple(float(obj_matrix_world[r][c]) for r in range(4) for c in range(4))
+    return CaptureRecord(int(start), int(kind), flat)
+
+
+def written_capture_record(obj) -> CaptureRecord:
+    """The record of rows a caller writes for *obj* now (``CAPTURE_WRITTEN``):
+    row 0 is the pose at the starting frame in force, and the rows are placed
+    with the transform *obj* has now."""
+    from .encoder import resolve_start_frame
+    from ..models.groups import get_addon_data
+
+    start = resolve_start_frame(get_addon_data(bpy.context.scene).state)
+    return capture_record_for(obj.matrix_world, start, CAPTURE_WRITTEN)
+
+
+def read_capture_record(filepath):
+    """The :class:`CaptureRecord` written after the frames of *filepath*.
+
+    ``None`` for a file with nothing after its frames, which is a capture an
+    earlier version wrote. Anything else after the frames raises
+    ``ValueError``: it is not a record this version can read.
+    """
+    with _reading(filepath) as f:
+        f.seek(PC2_NVERTS_OFFSET)
+        n_verts = struct.unpack("<i", f.read(4))[0]
+        f.seek(PC2_FRAMECOUNT_OFFSET)
+        n_frames = struct.unpack("<i", f.read(4))[0]
+        f.seek(PC2_HEADER_SIZE + n_frames * n_verts * FRAME_VERTEX_SIZE)
+        tail = f.read()
+    if not tail:
+        return None
+    if len(tail) != _CAPTURE_RECORD.size or not tail.startswith(CAPTURE_RECORD_MAGIC):
+        raise ValueError(
+            f"{filepath} holds {len(tail)} byte(s) after its frames that are "
+            "not a capture record"
+        )
+    fields = _CAPTURE_RECORD.unpack(tail)
+    return CaptureRecord(fields[1], fields[2], tuple(fields[3:]))
+
+
+# The record of each loaded capture, by cache key: a CaptureRecord, None for
+# a capture with no record, or the reason the record cannot be read. Filled
+# with the in-memory frames and dropped with them.
+_capture_records: dict = {}
+
 # Gap tracking: {obj_uuid: set of real (non-gap-filled) frame indices}
 _real_frames: dict[str, set[int]] = {}
 
@@ -61,7 +146,7 @@ _real_frames: dict[str, set[int]] = {}
 # ---------------------------------------------------------------------------
 
 
-def write_pc2(filepath, frames, start=0.0, sampling=1.0):
+def write_pc2(filepath, frames, start=0.0, sampling=1.0, record=None):
     """Write a complete PC2 file from a list of per-frame vertex positions.
 
     Args:
@@ -69,6 +154,8 @@ def write_pc2(filepath, frames, start=0.0, sampling=1.0):
         frames: List of numpy arrays, each shape (n_verts, 3).
         start: Start frame (float).
         sampling: Frame sampling rate (float).
+        record: A :class:`CaptureRecord` written after the frames, for a
+            captured deformation.
     """
     n_frames = len(frames)
     n_verts = frames[0].shape[0]
@@ -77,6 +164,8 @@ def write_pc2(filepath, frames, start=0.0, sampling=1.0):
         _write_pc2_header(f, n_verts, start, sampling, n_frames)
         for positions in frames:
             f.write(numpy.asarray(positions, dtype="<f").tobytes())
+        if record is not None:
+            f.write(record.pack())
 
 
 def create_pc2_file(filepath, n_verts, start=0.0, sampling=1.0):
@@ -196,8 +285,24 @@ def _load_pc2_array(filepath):
         n_frames = struct.unpack("<i", f.read(4))[0]
         if n_frames < 1 or n_verts < 1:
             return None
-        data = numpy.frombuffer(f.read(), dtype="<f")
+        # Exactly the frames the header counts: a captured deformation
+        # carries its record after them (``read_capture_record``).
+        data = numpy.frombuffer(
+            f.read(n_frames * n_verts * FRAME_VERTEX_SIZE), dtype="<f")
     return data.reshape(n_frames, n_verts, 3).copy()
+
+
+def _load_capture_record(key, path) -> None:
+    """Hold the record of the capture at *path* under *key*."""
+    try:
+        _capture_records[key] = read_capture_record(path)
+    except (OSError, ValueError, struct.error) as exc:
+        _capture_records[key] = str(exc)
+
+
+def capture_record(key):
+    """The record of the loaded capture under *key* (see ``_capture_records``)."""
+    return _capture_records.get(key)
 
 
 def fill_gap_frames(filepath, from_frame_idx, to_frame_idx, n_verts, obj_key=None):
@@ -307,6 +412,11 @@ def object_pc2_key(obj) -> str:
     one on disk afterwards. Return value is safe to pass to
     ``get_pc2_path`` and to use as a ``_real_frames`` / ``_curve_cache``
     dict key.
+
+    A legacy file that cannot be renamed raises ``OSError`` naming both
+    paths, with the file left where it was. Going on with the UUID key would
+    read no cache at all, and the next frame written would start an empty
+    one beside the solve the legacy file holds.
     """
     from .uuid_registry import get_or_create_object_uuid
     uid = get_or_create_object_uuid(obj)
@@ -318,10 +428,13 @@ def object_pc2_key(obj) -> str:
         if legacy != target and os.path.exists(legacy):
             try:
                 os.makedirs(os.path.dirname(target), exist_ok=True)
-                cache_files.release(legacy)
-                os.rename(legacy, target)
-            except OSError:
-                pass
+                move_cache_file(legacy, target)
+            except OSError as exc:
+                raise OSError(
+                    f"the solver cache of '{obj.name}' at {legacy} could not "
+                    f"be renamed to {target}, the name it is kept under now: "
+                    f"{exc}"
+                ) from exc
     return uid
 
 
@@ -838,6 +951,36 @@ def _assigned_uuids(scene, iterate_groups) -> "set[str]":
     return uids
 
 
+def group_pointers(groups) -> "set[int]":
+    """The identity of each of *groups*, to pass as ``held_outside(ignore=)``."""
+    return {g.as_pointer() for g in groups}
+
+
+def held_outside(obj_uuid: str, ignore: "set[int]") -> bool:
+    """True when a group of ANY scene, active or not, outside *ignore* holds
+    the object with this UUID.
+
+    An object's solver cache (modifier, PC2 file) and its tint belong to the
+    object, not to a group: a Linked Copy of a scene shares its objects, so
+    the same cache is played by the groups of both scenes. Whoever disowns
+    the object from one group must leave the cache and tint to the other
+    group that still holds it. Reads stored UUIDs only, so it is safe from
+    poll and draw.
+    """
+    from ..models.groups import iterate_object_groups
+
+    if not obj_uuid:
+        return False
+    for scene in bpy.data.scenes:
+        for group in iterate_object_groups(scene):
+            if group.as_pointer() in ignore:
+                continue
+            for assigned in group.assigned_objects:
+                if getattr(assigned, "uuid", "") == obj_uuid:
+                    return True
+    return False
+
+
 def find_orphan_solver_caches() -> list:
     """Objects carrying a ``ContactSolverCache`` that no group of any scene
     claims.
@@ -945,22 +1088,93 @@ def scene_has_solver_cache(scene=None) -> bool:
     return any(key in uids for key in _curve_cache)
 
 
-def scene_has_static_deform_cache() -> bool:
-    """Fast, stateless: True when any STATIC-deform cache exists (captured in
-    memory, or a PC2 on disk after a fresh reload).
+def deform_files_of_other_groups(scene) -> "set[str]":
+    """File names of the captured-deformation caches that groups outside
+    *scene*'s active ones still claim.
+
+    A capture belongs to its object (and pin), and a Linked Copy of a scene
+    shares the object, so another scene's group plays the same file. A
+    held-aside (inactive) group's captures are claimed too, as its solver
+    caches are (see :func:`assigned_uuids_in_any_group`). A static collider's
+    file is claimed by the uuid of any member; a pin's by a pin that carries
+    the captured flag. Whatever no group claims is an orphan.
+    """
+    from ..models.groups import (
+        decode_vertex_group_identifier,
+        iterate_object_groups,
+    )
+
+    names: set[str] = set()
+    here = scene.as_pointer() if scene is not None else 0
+    for other in bpy.data.scenes:
+        for group in iterate_object_groups(other):
+            if other.as_pointer() == here and group.active:
+                continue
+            for assigned in group.assigned_objects:
+                if assigned.uuid:
+                    names.add(os.path.basename(get_pc2_path(
+                        assigned.uuid + STATIC_DEFORM_SUFFIX)))
+            for pin_item in group.pin_vertex_groups:
+                if pin_item.has_captured_anim and pin_item.object_uuid:
+                    _, vg = decode_vertex_group_identifier(pin_item.name)
+                    names.add(os.path.basename(get_pc2_path(
+                        f"{pin_item.object_uuid}__{_safe_vg_for_key(vg)}"
+                        f"{PIN_DEFORM_SUFFIX}")))
+    return names
+
+
+def pin_capture_held_elsewhere(pin_item) -> bool:
+    """True when a pin other than *pin_item*, in any group of any scene, holds
+    a capture under the same file (same object, same vertex group)."""
+    from ..models.groups import (
+        decode_vertex_group_identifier,
+        iterate_object_groups,
+    )
+
+    _, vg = decode_vertex_group_identifier(pin_item.name)
+    wanted = _safe_vg_for_key(vg)
+    for scene in bpy.data.scenes:
+        for group in iterate_object_groups(scene):
+            for other in group.pin_vertex_groups:
+                if (other.as_pointer() != pin_item.as_pointer()
+                        and other.has_captured_anim
+                        and other.object_uuid == pin_item.object_uuid
+                        and _safe_vg_for_key(
+                            decode_vertex_group_identifier(other.name)[1]) == wanted):
+                    return True
+    return False
+
+
+def scene_has_static_deform_cache(scene=None) -> bool:
+    """Fast, stateless: True when a STATIC-deform cache exists that Clear All
+    Deformations can reach: captured in memory, or a PC2 on disk after a fresh
+    reload, and not claimed by a group of another scene (or a held-aside one).
 
     Used by the "Clear All Deformations" poll on every redraw. The in-memory
     dict is an O(1) check; the on-disk fallback is a single directory scan for
     ``*_staticdeform.pc2`` -- both avoid the per-object UUID resolve + per-
     object ``os.path.exists`` that made the old scan ~10ms on large scenes.
+    The claims are read only once a candidate is found.
     """
-    if _static_deform_cache:
-        return True
+    claimed = None
+
+    def reachable(name: str) -> bool:
+        # With no scene given nothing is claimed: every file counts.
+        nonlocal claimed
+        if scene is None:
+            return True
+        if claimed is None:
+            claimed = deform_files_of_other_groups(scene)
+        return name not in claimed
+
+    for key in _static_deform_cache:
+        if reachable(os.path.basename(get_pc2_path(key))):
+            return True
     suffix = STATIC_DEFORM_SUFFIX + ".pc2"
     try:
         with os.scandir(get_pc2_dir()) as it:
             for entry in it:
-                if entry.name.endswith(suffix):
+                if entry.name.endswith(suffix) and reachable(entry.name):
                     return True
     except FileNotFoundError:
         # No pc2 dir yet (nothing ever written) -> no cache.
@@ -972,12 +1186,86 @@ def scene_has_static_deform_cache() -> bool:
     return False
 
 
+
+# A cache file is outside the .blend, so an undo brings back the modifier or
+# the pin flag that named a file a removal took, and the file stays gone. What
+# the add-on deleted or moved is kept here so the step that follows an undo
+# or a redo can make the restored record say what is on disk. Only a file
+# named here is acted on: a file that is missing for another reason (a .blend
+# copied outside Blender, offered to Migrate PC2 Cache) is left to its notice.
+_dropped_files: set = set()
+_moved_files: dict = {}   # file key -> every path the file has had
+
+
+def _file_key(path: str) -> str:
+    return os.path.normcase(os.path.realpath(path))
+
+
+def delete_cache_file(path: str) -> None:
+    """Delete a cache file, letting go of it first, and remember that the
+    add-on took it. An ``OSError`` leaves the file and the note unmade."""
+    cache_files.release(path)
+    os.remove(path)
+    _dropped_files.add(_file_key(path))
+
+
+def note_moved_cache_file(old_path: str, new_path: str) -> None:
+    """Remember that the file at *old_path* is now at *new_path*, so the step
+    after an undo or a redo can follow it. Every name the file has had is kept
+    for each of them: a second move leaves the first one's undo looking for a
+    name that is neither the file's present one nor its last previous one."""
+    names = {old_path, new_path}
+    for path in (old_path, new_path):
+        names |= _moved_files.get(_file_key(path), set())
+    for path in names:
+        _moved_files[_file_key(path)] = names
+
+
+def current_cache_path(path: str) -> str:
+    """The name the cache file called *path* has now.
+
+    *path* while a file is there. Otherwise the name a move the add-on made
+    gave it (the first save of a file moves its caches out of the temporary
+    folder): a job that queued the path before the move reads the file where
+    it went. A file gone with no move noted keeps *path*, so the read that
+    follows fails naming it.
+    """
+    if os.path.exists(path):
+        return path
+    return next(
+        (p for p in _moved_files.get(_file_key(path), ())
+         if _file_key(p) != _file_key(path) and os.path.exists(p)),
+        path,
+    )
+
+
+def move_cache_file(source: str, target: str) -> None:
+    """Rename a cache file (never over an existing one, on every system),
+    letting go of it first, and remember the move. A rename that changes only
+    the case of the name is carried out on a case-insensitive file system. An
+    ``OSError`` leaves the note unmade."""
+    cache_files.release(source)
+    cache_files.release(target)
+    rename_without_replacing(source, target)
+    note_moved_cache_file(source, target)
+
+
+def move_cache_folder(source_dir: str, target_dir: str) -> None:
+    """Rename a cache folder with every file in it, and remember each file's
+    move. An ``OSError`` leaves the folder and the notes as they were."""
+    names = os.listdir(source_dir)
+    cache_files.release_all()
+    rename_without_replacing(source_dir, target_dir)
+    for name in names:
+        note_moved_cache_file(
+            os.path.join(source_dir, name), os.path.join(target_dir, name))
+
+
 def remove_pc2_file(key):
     """Delete the PC2 file for the given UUID key if it exists."""
     path = get_pc2_path(key)
     if os.path.exists(path):
-        cache_files.release(path)
-        os.remove(path)
+        delete_cache_file(path)
     clear_gap_tracking(key)
 
 
@@ -1053,6 +1341,9 @@ def _note_dropped_cache(uuid: str) -> None:
 # a legacy Curve's control points directly, a Hair Curves object's playback
 # attribute (``hair_curves.apply_frame``).
 _HANDLER_PLAYED_TYPES = ("CURVE", "CURVES")
+
+# The object types whose ContactSolverCache is a Mesh Cache modifier naming a file.
+_FILE_BOUND_TYPES = ("MESH",)
 
 # In-memory cache keyed by object UUID: {uuid: numpy array shape (n_frames, n_cvs, 3)}
 _curve_cache: dict[str, numpy.ndarray] = {}
@@ -1361,6 +1652,169 @@ def capture_cache_load_handler(*_args):
     unload_static_deform_cache()
     unload_pin_anim_cache()
     clear_gap_tracking()
+    _dropped_files.clear()
+    _moved_files.clear()
+
+
+def _pin_capture_path(pin_item) -> str:
+    """Where the capture of *pin_item* lives, or "" for a pin that names no
+    object or vertex group."""
+    from ..models.groups import decode_vertex_group_identifier
+
+    if not pin_item.object_uuid:
+        return ""
+    _, vg = decode_vertex_group_identifier(pin_item.name)
+    if not vg:
+        return ""
+    return get_pc2_path(
+        f"{pin_item.object_uuid}__{_safe_vg_for_key(vg)}{PIN_DEFORM_SUFFIX}")
+
+
+def _flagged_pins():
+    """``(pin item, its capture path)`` for every pin of every scene's groups
+    that carries the captured flag."""
+    from ..models.groups import has_addon_data, iterate_object_groups
+
+    for scene in bpy.data.scenes:
+        if scene.library is not None or not has_addon_data(scene):
+            continue
+        for group in iterate_object_groups(scene):
+            for pin_item in group.pin_vertex_groups:
+                if pin_item.has_captured_anim:
+                    path = _pin_capture_path(pin_item)
+                    if path:
+                        yield pin_item, path
+
+
+@bpy.app.handlers.persistent
+def reconcile_caches_after_step(*_args):
+    """``undo_post`` / ``redo_post`` handler: what a step brought back names
+    only files that exist.
+
+    An undo restores the Mesh Cache modifier and the pin flags a removal took
+    away, and the cache files it deleted stay deleted; an undo of a pin
+    rename brings back the old name while the file carries the new one.
+    Left alone, the modifier played a file that is not there and the pin
+    encoded as captured with no capture. So a restored modifier or flag whose
+    file the add-on deleted is taken away as the removal did, and a pin
+    capture the add-on renamed is renamed back (and again on a redo). A file
+    that is missing and was not the add-on's doing is left as it was.
+    """
+    for obj in bpy.data.objects:
+        if obj.library is not None:
+            continue
+        mod = obj.modifiers.get(MODIFIER_NAME)
+        if obj.type == "CURVE" and CACHE_FOLDER_KEY in obj:
+            # A Curve has no modifier: the folder record on it is the whole
+            # of what an undo of a removal brings back.
+            key_path = get_pc2_path(object_pc2_key_readonly(obj))
+            if (not os.path.exists(key_path)
+                    and _file_key(key_path) in _dropped_files):
+                del obj[CACHE_FOLDER_KEY]
+            continue
+        if mod is None:
+            continue
+        if obj.type == "CURVES":
+            # A Hair Curves object plays through a node group, which names no
+            # file: its cache is the file its key names.
+            key_path = get_pc2_path(object_pc2_key_readonly(obj))
+            if (not os.path.exists(key_path)
+                    and _file_key(key_path) in _dropped_files):
+                remove_orphan_solver_cache(obj)
+                if CACHE_FOLDER_KEY in obj:
+                    del obj[CACHE_FOLDER_KEY]
+            continue
+        if obj.type not in _FILE_BOUND_TYPES:
+            continue
+        path = bpy.path.abspath(mod.filepath)
+        if os.path.exists(path):
+            continue
+        moved_to = next(
+            (p for p in _moved_files.get(_file_key(path), ())
+             if _file_key(p) != _file_key(path) and os.path.exists(p)),
+            None,
+        )
+        if moved_to:
+            # Migrate PC2 Cache or the first Save moved the file and an undo
+            # (or a redo) brought back the path it had: follow the file.
+            mod.filepath = bpy.path.relpath(moved_to)
+            continue
+        if _file_key(path) not in _dropped_files:
+            continue
+        remove_orphan_solver_cache(obj)
+        if CACHE_FOLDER_KEY in obj:
+            del obj[CACHE_FOLDER_KEY]
+    failed = []
+    flagged = list(_flagged_pins())
+    expected = {_file_key(path) for _, path in flagged}
+    for pin_item, path in flagged:
+        if os.path.exists(path):
+            continue
+        other = next(
+            (p for p in _moved_files.get(_file_key(path), ())
+             if _file_key(p) != _file_key(path) and os.path.exists(p)
+             and _file_key(p) not in expected),
+            None,
+        )
+        if other:
+            cache_files.release(other)
+            try:
+                os.replace(other, path)
+            except OSError as exc:
+                # Every other pin is reconciled first, then this is raised.
+                failed.append(f"{other} back to {path}: {exc}")
+                continue
+            unload_pin_anim_cache()
+            continue
+        if _file_key(path) in _dropped_files:
+            from ..ui.dynamics.pin_capture_ops import drop_captured_flag
+            drop_captured_flag(pin_item)
+    if failed:
+        raise OSError("cannot rename a pin capture " + "; ".join(failed))
+
+
+@bpy.app.handlers.persistent
+def release_hair_playback_before_step(*_args):
+    """``undo_pre`` / ``redo_pre`` handler: no Hair Curves object goes into an
+    undo or redo holding the playback node group.
+
+    A fetch binds a Hair Curves object's cache from a timer, where Blender
+    pushes no undo step, so the ContactSolverCache modifier and the node
+    group it runs are in no step. An undo then loads a step that does not
+    hold the node group and frees it, while it keeps the object, which it
+    takes for unchanged since that step, with the modifier still naming the
+    freed group: the next read of the modifier crashed Blender. A mesh's cache
+    modifier names its file by path, not by an ID, so only hair is affected.
+
+    The modifier and the group are derived from the cache file on disk, so
+    they are taken off here and bound again by the heal after the step
+    (:func:`request_heal_after_step`). The playback attribute stays: it is
+    plain point data that names no ID, and keeps the frame on show.
+    """
+    from .hair_curves import forget_cache_boundary, release_cache_node_group
+    forget_cache_boundary()
+    for obj in bpy.data.objects:
+        if obj.type != "CURVES" or obj.library is not None:
+            continue
+        modifier = obj.modifiers.get(MODIFIER_NAME)
+        if modifier is not None:
+            remove_cache_visibility_keys(obj)
+            obj.modifiers.remove(modifier)
+    release_cache_node_group()
+
+
+@bpy.app.handlers.persistent
+def request_heal_after_step(*_args):
+    """``undo_post`` / ``redo_post`` handler: bind again the caches
+    :func:`release_hair_playback_before_step` took off, and show the current
+    frame on every curve and hair object again."""
+    from .frame_pump import ensure_modal_running, request_heal
+    request_heal()
+    ensure_modal_running()
+    # A step that brought back curve or hair data rewound its points to the
+    # step's pose, and the frame-change dedup would keep it there until the
+    # frame moves.
+    refresh_curves_at_current_frame()
 
 
 def _ensure_named_handler(handlers, fn):
@@ -1390,6 +1844,14 @@ def ensure_curve_handler():
         bpy.app.handlers.load_post, curve_cache_load_handler)
     _ensure_named_handler(
         bpy.app.handlers.load_pre, capture_cache_load_handler)
+    _ensure_named_handler(
+        bpy.app.handlers.undo_post, reconcile_caches_after_step)
+    _ensure_named_handler(
+        bpy.app.handlers.redo_post, reconcile_caches_after_step)
+    for handlers in (bpy.app.handlers.undo_pre, bpy.app.handlers.redo_pre):
+        _ensure_named_handler(handlers, release_hair_playback_before_step)
+    for handlers in (bpy.app.handlers.undo_post, bpy.app.handlers.redo_post):
+        _ensure_named_handler(handlers, request_heal_after_step)
 
 
 def remove_curve_handler():
@@ -1403,6 +1865,14 @@ def remove_curve_handler():
         bpy.app.handlers.load_post, "curve_cache_load_handler")
     _remove_named_handler(
         bpy.app.handlers.load_pre, "capture_cache_load_handler")
+    _remove_named_handler(
+        bpy.app.handlers.undo_post, "reconcile_caches_after_step")
+    _remove_named_handler(
+        bpy.app.handlers.redo_post, "reconcile_caches_after_step")
+    for handlers in (bpy.app.handlers.undo_pre, bpy.app.handlers.redo_pre):
+        _remove_named_handler(handlers, "release_hair_playback_before_step")
+    for handlers in (bpy.app.handlers.undo_post, bpy.app.handlers.redo_post):
+        _remove_named_handler(handlers, "request_heal_after_step")
     # Runs on addon reload (see __init__.py), giving a clean per-reload
     # reset of the curve-handler log-once dedup.
     _curve_handler_error_reported.clear()
@@ -1432,35 +1902,40 @@ def static_deform_pc2_key(obj) -> str:
     return get_or_create_object_uuid(obj) + STATIC_DEFORM_SUFFIX
 
 
-def write_static_deform_pc2(obj, frames):
+def write_static_deform_pc2(obj, frames, record):
     """Write an object's static-deform cache to PC2 and stash it in memory.
 
     Args:
         obj: The mesh object.
         frames: ndarray ``(n_frames, n_verts, 3)`` of solver-world-space
-            positions; index 0 maps to ``scene.frame_start``.
+            positions; index 0 is the pose at ``record.start``.
+        record: The :class:`CaptureRecord` the frames were captured against.
     """
     arr = numpy.ascontiguousarray(frames, dtype="<f")
     key = static_deform_pc2_key(obj)
     path = get_pc2_path(key)
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    write_pc2(path, [arr[i] for i in range(arr.shape[0])])
+    write_pc2(path, [arr[i] for i in range(arr.shape[0])],
+              start=float(record.start), record=record)
     _static_deform_cache[key] = arr.copy()
+    _capture_records[key] = record
 
 
 def load_static_deform_cache(key):
     """Load a static-deform PC2 file into the in-memory cache."""
-    arr = _load_pc2_array(get_pc2_path(key))
+    path = get_pc2_path(key)
+    arr = _load_pc2_array(path)
     if arr is not None:
         _static_deform_cache[key] = arr
+        _load_capture_record(key, path)
 
 
 def unload_static_deform_cache(key=None):
     """Remove one or all objects from the static-deform cache."""
-    if key is None:
-        _static_deform_cache.clear()
-    else:
-        _static_deform_cache.pop(key, None)
+    keys = list(_static_deform_cache) if key is None else [key]
+    for k in keys:
+        _static_deform_cache.pop(k, None)
+        _capture_records.pop(k, None)
 
 
 def has_static_deform_animation(obj):
@@ -1485,15 +1960,21 @@ def get_static_deform_cache(obj):
     return _static_deform_cache.get(key)
 
 
+def get_static_deform_record(obj):
+    """The record of *obj*'s static-deform capture (see ``_capture_records``),
+    loading the capture first; ``None`` also when there is no capture."""
+    get_static_deform_cache(obj)
+    return capture_record(static_deform_pc2_key(obj))
+
+
 def _discard_file(path):
-    """Delete the cache file at *path* if it exists, letting go of it first;
-    a file that cannot be deleted is left."""
+    """Delete the cache file at *path* if it exists, letting go of it first.
+
+    A file that cannot be deleted raises ``OSError``: it is still there, and
+    still read as the capture, so a clear that went on would report a cache
+    gone that the next Transfer ships."""
     if os.path.exists(path):
-        try:
-            cache_files.release(path)
-            os.remove(path)
-        except OSError:
-            pass
+        delete_cache_file(path)
 
 
 def remove_static_deform_pc2(obj):
@@ -1503,61 +1984,81 @@ def remove_static_deform_pc2(obj):
     unload_static_deform_cache(key)
 
 
-def _clear_all_by_suffix(file_suffix):
+def _clear_all_by_suffix(file_suffix, keep=frozenset()):
     """Delete every PC2 file in ``get_pc2_dir`` whose name ends with
-    *file_suffix*. Walks the directory rather than live objects so caches
-    whose owning object was already removed from the scene are still
-    deleted (no orphan files left behind)."""
+    *file_suffix*, except the names in *keep*. Walks the directory rather than
+    live objects so caches whose owning object was already removed from the
+    scene are still deleted (no orphan files left behind).
+
+    Returns ``(deleted, failed)``: the names deleted, and ``(name, error)``
+    for each file the system refused to delete, which is still there."""
     pc2_dir = get_pc2_dir()
+    gone, failed = [], []
     if not os.path.isdir(pc2_dir):
-        return
+        return gone, failed
     for fname in os.listdir(pc2_dir):
-        if fname.endswith(file_suffix):
+        if fname.endswith(file_suffix) and fname not in keep:
             try:
-                cache_files.release(os.path.join(pc2_dir, fname))
-                os.remove(os.path.join(pc2_dir, fname))
-            except OSError:
-                pass
+                delete_cache_file(os.path.join(pc2_dir, fname))
+            except OSError as exc:
+                failed.append((fname, exc))
+                continue
+            gone.append(fname)
+    return gone, failed
 
 
-def clear_all_static_deform_animation():
-    """Delete every static-deform PC2 file and clear the in-memory cache."""
-    _clear_all_by_suffix(STATIC_DEFORM_SUFFIX + ".pc2")
-    unload_static_deform_cache()
+def clear_all_static_deform_animation(keep=frozenset()):
+    """Delete every static-deform PC2 file (but those named in *keep*) and
+    drop their in-memory caches. Returns :func:`_clear_all_by_suffix`'s
+    ``(deleted, failed)``; a file that stays keeps its in-memory cache."""
+    gone, failed = _clear_all_by_suffix(STATIC_DEFORM_SUFFIX + ".pc2", keep)
+    stays = set(keep) | {name for name, _ in failed}
+    for key in list(_static_deform_cache):
+        if os.path.basename(get_pc2_path(key)) not in stays:
+            unload_static_deform_cache(key)
+    return gone, failed
 
 
-def count_deform_cache_files() -> int:
-    """Number of captured-deformation PC2 files in the cache directory.
-
-    Counts both suffixes, which is exactly the population
-    ``scene_has_static_deform_cache`` gates the Clear All button on. Used to
-    report what an orphan sweep actually removed.
-    """
+def _deform_cache_names(keep=frozenset()) -> "list[str]":
     pc2_dir = get_pc2_dir()
     if not os.path.isdir(pc2_dir):
-        return 0
+        return []
     suffixes = (STATIC_DEFORM_SUFFIX + ".pc2", PIN_DEFORM_SUFFIX + ".pc2")
-    return sum(1 for f in os.listdir(pc2_dir) if f.endswith(suffixes))
+    return [f for f in os.listdir(pc2_dir)
+            if f.endswith(suffixes) and f not in keep]
 
 
-def clear_orphan_deform_caches() -> int:
-    """Delete captured-deformation caches left behind in the cache directory.
+def count_deform_cache_files(scene=None) -> int:
+    """Number of captured-deformation PC2 files Clear All Deformations can
+    reach: both suffixes, minus those another scene's group claims (see
+    :func:`deform_files_of_other_groups`). With no scene, every file.
+    """
+    keep = deform_files_of_other_groups(scene) if scene is not None else frozenset()
+    return len(_deform_cache_names(keep))
+
+
+def clear_orphan_deform_caches(scene=None) -> int:
+    """Delete captured-deformation caches that no group claims.
 
     A cache file outlives the object that owned it: delete the collider, or
     take it out of its group, and the PC2 stays on disk. Nothing can reach it
-    again, but ``scene_has_static_deform_cache`` (which the Clear All button
-    polls on) scans the DIRECTORY, so those files kept the button enabled
-    while the operator, which walks the active groups, cleared nothing and
-    reported "nothing". Sweeping them is what makes the button's enabled state
-    and its effect agree.
+    again, but a poll that scans the DIRECTORY kept the Clear All button
+    enabled while the operator, which walks the active groups, cleared nothing
+    and reported "nothing". Sweeping them is what makes the button's enabled
+    state and its effect agree.
 
-    Returns the number of files removed.
+    A file a group of another scene, or a held-aside group, still claims is
+    that group's (a Linked Copy shares its objects), so it stays.
+
+    Returns ``(removed, failed)``: the number of files removed, and
+    ``(name, error)`` for each file the system refused to delete.
     """
-    n = count_deform_cache_files()
-    if n:
-        clear_all_static_deform_animation()
-        clear_all_pin_anim_animation()
-    return n
+    keep = deform_files_of_other_groups(scene) if scene is not None else frozenset()
+    if not _deform_cache_names(keep):
+        return 0, []
+    gone_s, failed_s = clear_all_static_deform_animation(keep)
+    gone_p, failed_p = clear_all_pin_anim_animation(keep)
+    return len(gone_s) + len(gone_p), failed_s + failed_p
 
 
 # ---------------------------------------------------------------------------
@@ -1641,42 +2142,52 @@ def move_pin_anim_pc2(obj, old_vg: str, new_vg: str):
     cache_files.release(old_path)
     cache_files.release(new_path)
     os.replace(old_path, new_path)
+    # An undo of the rename names the old file again, and a redo the new one.
+    # Every name the file has had, for each of them: a second rename leaves
+    # the first one's undo (and a redo of it) looking for a name that is
+    # neither the file's present one nor its last previous one.
+    note_moved_cache_file(old_path, new_path)
     unload_pin_anim_cache(old_key)
     unload_pin_anim_cache(new_key)
 
 
-def write_pin_anim_pc2(obj, vg_name: str, frames):
+def write_pin_anim_pc2(obj, vg_name: str, frames, record):
     """Write a pin's captured per-frame positions to PC2 and the in-memory cache.
 
     Args:
         obj: The mesh object the pin belongs to.
         vg_name: The vertex group name identifying the pin.
         frames: ndarray ``(n_frames, n_pin_verts, 3)`` of solver-world-space
-            positions; index 0 maps to ``scene.frame_start``. Vertex
+            positions; index 0 is the pose at ``record.start``. Vertex
             order matches ``_get_pin_indices(obj, vg_name)`` at capture
             time.
+        record: The :class:`CaptureRecord` the frames were made against.
     """
     arr = numpy.ascontiguousarray(frames, dtype="<f")
     key = pin_anim_pc2_key(obj, vg_name)
     path = get_pc2_path(key)
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    write_pc2(path, [arr[i] for i in range(arr.shape[0])])
+    write_pc2(path, [arr[i] for i in range(arr.shape[0])],
+              start=float(record.start), record=record)
     _pin_anim_cache[key] = arr.copy()
+    _capture_records[key] = record
 
 
 def load_pin_anim_cache(key):
     """Load a pin-deform PC2 file into the in-memory cache (no-op if missing)."""
-    arr = _load_pc2_array(get_pc2_path(key))
+    path = get_pc2_path(key)
+    arr = _load_pc2_array(path)
     if arr is not None:
         _pin_anim_cache[key] = arr
+        _load_capture_record(key, path)
 
 
 def unload_pin_anim_cache(key=None):
     """Drop one or all pin-deform entries from the in-memory cache."""
-    if key is None:
-        _pin_anim_cache.clear()
-    else:
-        _pin_anim_cache.pop(key, None)
+    keys = list(_pin_anim_cache) if key is None else [key]
+    for k in keys:
+        _pin_anim_cache.pop(k, None)
+        _capture_records.pop(k, None)
 
 
 def has_pin_anim_pc2(obj, vg_name: str) -> bool:
@@ -1697,6 +2208,13 @@ def get_pin_anim_cache(obj, vg_name: str):
     return _pin_anim_cache.get(key)
 
 
+def get_pin_anim_record(obj, vg_name: str):
+    """The record of a pin's capture (see ``_capture_records``), loading the
+    capture first; ``None`` also when there is no capture."""
+    get_pin_anim_cache(obj, vg_name)
+    return capture_record(pin_anim_pc2_key(obj, vg_name))
+
+
 def remove_pin_anim_pc2(obj, vg_name: str):
     """Delete a pin's PC2 file and drop its in-memory cache entry."""
     key = pin_anim_pc2_key(obj, vg_name)
@@ -1704,15 +2222,21 @@ def remove_pin_anim_pc2(obj, vg_name: str):
     unload_pin_anim_cache(key)
 
 
-def clear_all_pin_anim_animation():
-    """Delete every pin-deform PC2 file and clear the in-memory cache.
+def clear_all_pin_anim_animation(keep=frozenset()):
+    """Delete every pin-deform PC2 file (but those named in *keep*) and clear
+    their in-memory cache.
 
     Pin caches use a per-pin filename suffix, not a per-object key, so
     matching by suffix on disk catches every cache regardless of which
-    pin authored it.
+    pin authored it. Returns :func:`_clear_all_by_suffix`'s
+    ``(deleted, failed)``; a file that stays keeps its in-memory cache.
     """
-    _clear_all_by_suffix(PIN_DEFORM_SUFFIX + ".pc2")
-    unload_pin_anim_cache()
+    gone, failed = _clear_all_by_suffix(PIN_DEFORM_SUFFIX + ".pc2", keep)
+    stays = set(keep) | {name for name, _ in failed}
+    for key in list(_pin_anim_cache):
+        if os.path.basename(get_pc2_path(key)) not in stays:
+            unload_pin_anim_cache(key)
+    return gone, failed
 
 
 # ---------------------------------------------------------------------------
@@ -1755,7 +2279,7 @@ def migrate_pc2_on_save(*_args):
                 continue
             os.makedirs(target_dir, exist_ok=True)
             pd_new = os.path.join(target_dir, fname)
-            if os.path.realpath(pd_new) != pd_old:
+            if not same_file(pd_new, pd_old):
                 shutil.move(pd_old, pd_new)
                 load_pin_anim_cache(fname[:-len(".pc2")])
 
@@ -1774,7 +2298,7 @@ def migrate_pc2_on_save(*_args):
             if os.path.exists(sd_old):
                 os.makedirs(target_dir, exist_ok=True)
                 sd_new = os.path.join(target_dir, sd_name)
-                if os.path.realpath(sd_new) != sd_old:
+                if not same_file(sd_new, sd_old):
                     shutil.move(sd_old, sd_new)
                     load_static_deform_cache(sd_key)
             migrate_pin_deform(obj)
@@ -1782,7 +2306,7 @@ def migrate_pc2_on_save(*_args):
             if mod is None:
                 continue
             abs_path = os.path.realpath(bpy.path.abspath(mod.filepath))
-            if not abs_path.startswith(tmp_dir + os.sep) and abs_path != tmp_dir:
+            if not is_within(abs_path, tmp_dir):
                 continue
             if not os.path.exists(abs_path):
                 continue
@@ -1790,6 +2314,7 @@ def migrate_pc2_on_save(*_args):
             filename = os.path.basename(abs_path)
             new_path = os.path.join(target_dir, filename)
             shutil.move(abs_path, new_path)
+            note_moved_cache_file(abs_path, new_path)
             mod.filepath = bpy.path.relpath(new_path)
         elif obj.type in _HANDLER_PLAYED_TYPES:
             key = object_pc2_key(obj)
@@ -1836,9 +2361,6 @@ def is_capture_cache_name(name: str) -> bool:
         (STATIC_DEFORM_SUFFIX + ".pc2", PIN_DEFORM_SUFFIX + ".pc2"))
 
 
-def _same_path(a: str, b: str) -> bool:
-    return (os.path.normcase(os.path.realpath(a))
-            == os.path.normcase(os.path.realpath(b)))
 
 
 @bpy.app.handlers.persistent
@@ -1848,6 +2370,41 @@ def note_save_target(filepath="", *_args):
     _capture_carry[:] = [(bpy.data.filepath, filepath)] if filepath else []
     if bpy.data.filepath:
         _record_cache_folders()
+
+
+def solve_kept_elsewhere(obj) -> str:
+    """Where *obj*'s solve cache is when it is not where it is read now, or "".
+
+    A .blend renamed or copied leaves its caches in ``data/<old name>/`` until
+    Migrate PC2 Cache moves them. A mesh's ContactSolverCache modifier still
+    names the file there and plays it, and a curve records the folder
+    (``CACHE_FOLDER_KEY``), while everything that reads a cache by its key
+    (a bake, the curve player) looks in the current folder and finds
+    nothing. Read-only: no UUID assigned, nothing renamed.
+    """
+    uid = object_pc2_key_readonly(obj)
+    if not uid:
+        return ""
+    here = get_pc2_path(uid)
+    if obj.type == "MESH":
+        mod = obj.modifiers.get(MODIFIER_NAME)
+        if mod is None or not mod.filepath:
+            return ""
+        # The path as the modifier writes it, asked of the file system: on
+        # a volume that folds case, a folder renamed only in case is still
+        # the one the bake reads, on Windows and macOS alike.
+        played = os.path.normpath(bpy.path.abspath(mod.filepath))
+        if same_file(played, here):
+            return ""
+        return played if os.path.isfile(played) else ""
+    if obj.type in _HANDLER_PLAYED_TYPES:
+        folder = obj.get(CACHE_FOLDER_KEY)
+        if not folder or os.path.isfile(here):
+            return ""
+        there = os.path.join(
+            os.path.dirname(get_pc2_dir()), folder, os.path.basename(here))
+        return there if os.path.isfile(there) else ""
+    return ""
 
 
 # A mesh names its cache file in its modifier, so a renamed .blend can say
@@ -1885,12 +2442,12 @@ def carry_captures_on_save(*_args):
         return
     source_blend, target_blend = _capture_carry.pop()
     is_copy = (not bpy.data.filepath
-               or not _same_path(bpy.data.filepath, target_blend))
+               or not same_file(bpy.data.filepath, target_blend))
     if not source_blend and not is_copy:
         return  # the first save: migrate_pc2_on_save moves the temp files
     source_dir = pc2_dir_for(source_blend)
     target_dir = pc2_dir_for(target_blend)
-    if _same_path(source_dir, target_dir) or not os.path.isdir(source_dir):
+    if same_file(source_dir, target_dir) or not os.path.isdir(source_dir):
         return
     _copy_captures(source_dir, target_dir, shared_source=not source_blend)
 
@@ -1925,9 +2482,7 @@ def _copy_captures(source_dir: str, target_dir: str, *, shared_source: bool):
         return  # no captures: nothing is made beside the written file
     os.makedirs(target_dir, exist_ok=True)
     for name in stale:
-        path = os.path.join(target_dir, name)
-        cache_files.release(path)
-        os.remove(path)
+        delete_cache_file(os.path.join(target_dir, name))
     for name in names:
         path = os.path.join(target_dir, name)
         partial = path + ".part"

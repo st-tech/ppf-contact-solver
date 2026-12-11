@@ -147,6 +147,11 @@ def _add_card(card_mesh, idx: int, rotate_y_deg: float):
     return obj
 
 
+# The most a panel field or an MCP call may ask of a size-driving parameter:
+# {name: (lowest, highest)}. A value outside is refused before anything is built.
+LIMITS = {"mesh_res": (1, 64), "n_stack": (1, 64), "sphere_subdiv": (0, 6)}
+
+
 def build(mesh_res: int = 8, n_stack: int = 8, card_height: float = 0.25,
           gap: float = 1e-3, angle_deg: float = 25.0,
           sphere_radius: float = 0.15, sphere_subdiv: int = 3,

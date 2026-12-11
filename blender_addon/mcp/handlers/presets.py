@@ -33,6 +33,7 @@ what the panel's Clear button does, and leaves the file untouched.
 import contextlib
 import math
 import os
+from typing import Literal
 
 import bpy  # pyright: ignore
 
@@ -50,15 +51,7 @@ from ...core.param_introspect import (
     list_copyable_params,
 )
 from ...core.profile import (
-    _LEGACY_SCENE_PARAM_KEYS,
-    _MATERIAL_PARAM_FIELDS,
-    _SCENE_PARAM_FIELDS,
-    _SSH_STATE_FIELDS,
-    PROFILE_TYPE_MAP,
     ProfileFileError,
-    apply_material_profile,
-    apply_pin_operations,
-    apply_scene_profile,
     load_profiles,
     pin_motion_refusal,
     read_connection_profile,
@@ -67,9 +60,16 @@ from ...core.profile import (
     read_scene_profile,
     save_profile_entry,
 )
-from ...core.profile import (
-    apply_profile as apply_connection_profile,
+from ...core.profile_gate import (
+    CONTENTS,
+    FIELDS,
+    RECOGNIZED,
+    apply_target,
+    assigned_values,
+    connection_lock_refusal,
+    entry_refusal,
 )
+from ...core.profile_gate import apply_entry as apply_gated_entry
 from ...core.selected_row import selected_row
 from ...core.uuid_registry import get_object_uuid
 from ...models.groups import (
@@ -82,7 +82,6 @@ from ...ui.dynamics.profile_ops import material_clipboard_names
 from ...ui.dynamics.velocity_keyframe_ops import clipboard_spin_refusal
 from ..decorators import MCPError, group_handler, mcp_handler
 from ..undo_steps import mark_written
-from ..rna_bindings import value_refusal
 from .group import get_active_group_by_uuid_helper, get_group_index_by_uuid
 
 # The bundled library, named in every refusal that involves it so a caller
@@ -92,18 +91,10 @@ _PRESET_FILE = "presets/materials.toml"
 # Each profile kind: where its binding lives, which operator clears it, what
 # it reads, and which entry keys its apply function understands.
 #
-# ``recognized`` is built from the field maps in core/profile.py rather than
-# restated, so a key this module reports as ignored really is one the apply
-# drops. The extra keys are the structures an apply handles outside its map:
-# a scene entry's dynamic parameters and invisible colliders, a material
-# entry's embedded pin operations, and a connection entry's server type.
-#
-# ``fields`` is the same map unreduced, TOML key to property name, and holds
-# exactly the keys an apply writes with a plain assignment. A load reads each
-# of them back off the property it names, so the property name is what it
-# needs. The structures listed above are absent from it because an apply
-# rebuilds them rather than assigning them, and a PIN entry's operations are
-# the whole of that kind, which is why its map is empty.
+# ``recognized``, ``fields`` and ``contents`` are core/profile_gate.py's,
+# which the panel's dropdowns and Reload buttons judge an entry by too, so a
+# key this module reports as ignored really is one the apply drops and a
+# refusal reads the same from either side.
 _PROFILE_KINDS = {
     "SCENE": {
         "path_prop": "scene_profile_path",
@@ -111,16 +102,9 @@ _PROFILE_KINDS = {
         "clear_operator": "scene.clear_scene_profile",
         "needs_group": False,
         "needs_pin": False,
-        "contents": (
-            "the scene solver parameters, the dynamic parameter schedules "
-            "and the invisible colliders"
-        ),
-        "recognized": (
-            frozenset(_SCENE_PARAM_FIELDS)
-            | frozenset(_LEGACY_SCENE_PARAM_KEYS)
-            | frozenset({"dyn_params", "colliders"})
-        ),
-        "fields": _SCENE_PARAM_FIELDS,
+        "contents": CONTENTS["SCENE"],
+        "recognized": RECOGNIZED["SCENE"],
+        "fields": FIELDS["SCENE"],
     },
     "MATERIAL": {
         "path_prop": "material_profile_path",
@@ -128,9 +112,9 @@ _PROFILE_KINDS = {
         "clear_operator": "object.clear_material_profile",
         "needs_group": True,
         "needs_pin": False,
-        "contents": "one dynamics group's material parameters",
-        "recognized": frozenset(_MATERIAL_PARAM_FIELDS) | frozenset({"pins"}),
-        "fields": _MATERIAL_PARAM_FIELDS,
+        "contents": CONTENTS["MATERIAL"],
+        "recognized": RECOGNIZED["MATERIAL"],
+        "fields": FIELDS["MATERIAL"],
     },
     "PIN": {
         "path_prop": "pin_profile_path",
@@ -138,9 +122,9 @@ _PROFILE_KINDS = {
         "clear_operator": "object.clear_pin_profile",
         "needs_group": True,
         "needs_pin": True,
-        "contents": "the operations of one pin",
-        "recognized": frozenset({"operations"}),
-        "fields": {},
+        "contents": CONTENTS["PIN"],
+        "recognized": RECOGNIZED["PIN"],
+        "fields": FIELDS["PIN"],
     },
     "CONNECTION": {
         "path_prop": "profile_path",
@@ -148,9 +132,9 @@ _PROFILE_KINDS = {
         "clear_operator": "ssh.clear_profile",
         "needs_group": False,
         "needs_pin": False,
-        "contents": "the solver host connection settings",
-        "recognized": frozenset(_SSH_STATE_FIELDS) | frozenset({"type"}),
-        "fields": _SSH_STATE_FIELDS,
+        "contents": CONTENTS["CONNECTION"],
+        "recognized": RECOGNIZED["CONNECTION"],
+        "fields": FIELDS["CONNECTION"],
     },
 }
 
@@ -585,18 +569,18 @@ def _refuse_rigid_pin(group, what: str) -> None:
 
 def _check_entry_name(name: str) -> str:
     """The entry name to write, or a refusal."""
+    from ...core.profile import profile_entry_refusal
+
     if not isinstance(name, str) or not name.strip():
         raise MCPError(
             "name must be a non-empty string naming the entry to write. Each "
             "profile file holds several entries, one TOML table per name."
         )
     stripped = name.strip()
-    if stripped == _NO_SELECTION:
-        raise MCPError(
-            f"'{_NO_SELECTION}' is the identifier the profile dropdowns use "
-            "for no selection, so an entry saved under that name could never "
-            "be selected. Pick another name."
-        )
+    # The panel's Save dialogs strip and ask the same function.
+    refusal = profile_entry_refusal(stripped)
+    if refusal:
+        raise MCPError(refusal)
     return stripped
 
 
@@ -610,7 +594,10 @@ def _resolve_path(kind: str, owner, path: str | None) -> tuple[str, str]:
     something a caller can predict.
     """
     spec = _PROFILE_KINDS[kind]
-    stored = path if path else getattr(owner, spec["path_prop"])
+    # A '~' the caller passes is expanded before it is bound: the panel's
+    # profile row asks the disk for the bound path without expanding one, so
+    # a bound '~/p.toml' read as a file that is not there.
+    stored = os.path.expanduser(path) if path else getattr(owner, spec["path_prop"])
     if not stored:
         raise MCPError(
             f"No {kind} profile file is bound to {_binder(kind)}, so there is "
@@ -663,8 +650,14 @@ def _select_entry(owner, spec: dict, stored_path: str, name: str):
     selection re-applies the entry through the property's own update callback,
     which is the same work the caller just asked for.
     """
+    from ...ui.profile_selection import reported_by_caller, row_refusal
+
     setattr(owner, spec["path_prop"], stored_path)
-    setattr(owner, spec["selection_prop"], name)
+    with reported_by_caller():
+        setattr(owner, spec["selection_prop"], name)
+    refusal = row_refusal(owner, spec["selection_prop"])
+    if refusal is not None:
+        raise MCPError(refusal)
 
 
 def _keyframed(target, prop_names) -> set:
@@ -700,58 +693,12 @@ def _read_entry(kind: str, owner, group, pin_item) -> dict:
     return read_connection_profile(owner)
 
 
-def _assigned_values(kind: str, entry: dict) -> list[tuple[str, str, object]]:
-    """(entry key, property name, value) for every key the apply assigns.
-
-    A key outside this kind's field map addresses a structure the apply
-    rebuilds rather than assigns, so it names no single property and is left
-    out. A SCENE entry may spell a key by a retired name, which the apply
-    reads under the current one when the current one is absent; the same
-    renaming is done here, and the pair keeps the name the entry uses so a
-    refusal names the key the caller would edit.
-    """
-    fields = _PROFILE_KINDS[kind]["fields"]
-    retired = _LEGACY_SCENE_PARAM_KEYS if kind == "SCENE" else {}
-    assigned = []
-    for key, value in entry.items():
-        current_key = key
-        if key in retired and retired[key] not in entry:
-            current_key = retired[key]
-        prop_name = fields.get(current_key)
-        if prop_name is not None:
-            assigned.append((key, prop_name, value))
-    return assigned
-
-
-def _apply_target(kind: str, owner, group, pin_item):
-    """The PropertyGroup this kind's field map is written onto."""
-    if kind == "MATERIAL":
-        return group
-    if kind == "PIN":
-        return pin_item
-    return owner
-
-
 def _apply_entry(kind: str, entry: dict, owner, group, pin_item) -> list[str]:
     """Write a profile entry back onto the scene.
 
     Returns the embedded pins a MATERIAL entry left alone.
     """
-    if kind == "SCENE":
-        apply_scene_profile(entry, owner)
-        return []
-    if kind == "MATERIAL":
-        return apply_material_profile(entry, group)
-    if kind == "PIN":
-        apply_pin_operations(entry, pin_item)
-        return []
-    if not apply_connection_profile(entry, owner):
-        raise MCPError(
-            "The entry names no server type this addon knows, so no "
-            "connection setting was written. Its 'type' key has to be one of "
-            f"{', '.join(PROFILE_TYPE_MAP)}."
-        )
-    return []
+    return apply_gated_entry(kind, entry, owner, group, pin_item)
 
 
 # ---------------------------------------------------------------------------
@@ -761,7 +708,7 @@ def _apply_entry(kind: str, entry: dict, owner, group, pin_item) -> list[str]:
 
 @mcp_handler
 def list_profiles(
-    kind: str,
+    kind: Literal[tuple(_PROFILE_KINDS)],
     group_uuid: str | None = None,
     path: str | None = None,
 ):
@@ -783,7 +730,8 @@ def list_profiles(
         group_uuid: UUID of the group the file is bound to, for MATERIAL and
             PIN.
         path: Profile file to read instead of the bound one. Absolute, or
-            '//' relative to a saved .blend.
+            '//' relative to a saved .blend; a leading '~' is
+            expanded before the path is bound.
     """
     kind = _check_kind(kind)
     spec = _PROFILE_KINDS[kind]
@@ -817,7 +765,7 @@ def list_profiles(
 
 @mcp_handler
 def save_profile(
-    kind: str,
+    kind: Literal[tuple(_PROFILE_KINDS)],
     name: str,
     group_uuid: str | None = None,
     vertex_group_identifier: str | None = None,
@@ -839,10 +787,8 @@ def save_profile(
 
     An entry does not hold every setting. A SCENE entry leaves out World
     Scaling, Take Unit Scale from Scene, Friction Mode, fix_xz, Post Snap, Save
-    State on Finish, Keep Saved States, the Save Checkpoints list, the force
-    fields and a collider's thickness and active duration, which return to
-    their defaults when the entry's colliders are loaded. A MATERIAL entry
-    leaves out the PDRD and Sand parameters, the damping rows, the directional
+    State on Finish, Keep Saved States, the Save Checkpoints list and the
+    force fields. A MATERIAL entry leaves out the PDRD and Sand parameters, the damping rows, the directional
     bend rows, a Rod's Shrink (length_factor), Force Field Weight, the Allow
     Intersections settings and the material maps. 'entry_keys' lists what was
     stored.
@@ -858,15 +804,18 @@ def save_profile(
 
     Args:
         kind: SCENE, MATERIAL, PIN or CONNECTION.
-        name: Entry name to write. An entry named NONE is refused, since that
-            identifier means "no profile" in the dropdowns.
+        name: Entry name to write, without its surrounding spaces. An entry
+            named NONE is refused, since that identifier means "no profile"
+            in the dropdowns, as is one holding a line break, a control
+            character or a bidirectional control, as the panel's Save does.
         group_uuid: UUID of the group to read, for MATERIAL and PIN.
         vertex_group_identifier: Pin to read, in
             'object_name::vertex_group_name' form, for PIN. The pin also
             becomes the one selected in the panel, which is how the pin
             profile picker addresses a pin.
         path: Profile file to write instead of the bound one. Absolute, or
-            '//' relative to a saved .blend.
+            '//' relative to a saved .blend; a leading '~' is
+            expanded before the path is bound.
     """
     kind = _check_kind(kind)
     _refuse_locked_connection_profile(kind, "saved")
@@ -900,12 +849,21 @@ def save_profile(
         save_profile_entry(absolute, entry_name, entry)
     except ProfileFileError as e:
         raise MCPError(str(e)) from e
+    except OSError as e:
+        # A folder or a read-only file at the path, no folder to hold it, or
+        # a write the system refused: the old file, if any, is as it was.
+        raise MCPError(f"{e}; nothing was written") from e
 
     if pin_index is not None:
         # The pin dropdown applies to the selected pin, so the pin this call
         # named becomes the selected one before the selection is set.
         group.pin_vertex_groups_index = pin_index
-    _select_entry(owner, spec, stored, entry_name)
+    # Bound as the panel's Save binds it, without applying the entry back:
+    # applying rebuilt the colliders or the pin's operations from the file
+    # and reset what an entry does not carry.
+    from ...ui.profile_selection import bind_saved
+
+    bind_saved(owner, spec["selection_prop"], stored, entry_name)
     _refresh_viewport(overlays=kind != "CONNECTION")
 
     return {
@@ -923,7 +881,7 @@ def save_profile(
 
 @mcp_handler
 def load_profile(
-    kind: str,
+    kind: Literal[tuple(_PROFILE_KINDS)],
     name: str,
     group_uuid: str | None = None,
     vertex_group_identifier: str | None = None,
@@ -956,6 +914,18 @@ def load_profile(
     to properties this way, so they are reported as applied without that
     comparison.
 
+    An entry holding a value its property would not take (a string for a
+    number, a vector of another length, an enum name this build does not
+    have, as a file from another add-on version may) or a number past its
+    property's limit, at the top level or in a dynamic parameter keyframe, a
+    collider or a pin operation, is refused naming each such key before
+    anything is applied.
+
+    An entry that would store a zero-length direction or axis with a nonzero
+    magnitude (the scene's wind or a wind keyframe, a pin SPIN's axis) or a
+    zero Max Towards direction or wall normal is refused before anything is
+    applied.
+
     The file and the entry become the selection the panel shows.
 
     A CONNECTION entry is refused while a connection is up or being made, as
@@ -971,7 +941,8 @@ def load_profile(
             becomes the one selected in the panel, which is how the pin
             profile picker addresses a pin.
         path: Profile file to read instead of the bound one. Absolute, or
-            '//' relative to a saved .blend.
+            '//' relative to a saved .blend; a leading '~' is
+            expanded before the path is bound.
     """
     kind = _check_kind(kind)
     spec = _PROFILE_KINDS[kind]
@@ -979,15 +950,9 @@ def load_profile(
         # Every entry the apply accepts writes the server type, which the
         # panel (its profile row and its connection fields) and
         # set_connection_settings lock while a connection is up.
-        from .connection import _connection_setting_lock
-
-        reason = _connection_setting_lock("server_type")
+        reason = connection_lock_refusal()
         if reason is not None:
-            raise MCPError(
-                f"A CONNECTION profile cannot be loaded now: {reason}. It "
-                "would rewrite the server type and the settings of the "
-                "connection in use, which the panel locks."
-            )
+            raise MCPError(reason)
     owner, group = _resolve_owner(kind, group_uuid)
     pin_item, pin_index = _resolve_pin_argument(kind, group, vertex_group_identifier)
     stored, absolute = _resolve_path(kind, owner, path)
@@ -1002,35 +967,16 @@ def load_profile(
     recognized = spec["recognized"]
     applied_keys = sorted(key for key in entry if key in recognized)
     ignored_keys = sorted(key for key in entry if key not in recognized)
-    if not applied_keys:
-        raise MCPError(
-            f"Profile '{name}' carries none of the keys a {kind} profile is "
-            f"made of, which are {spec['contents']}. Its keys are "
-            f"{', '.join(sorted(entry))}, so it was probably saved under a "
-            "different kind."
-        )
-
     locked = locked_props(group) if kind == "MATERIAL" else set()
-    # A number past a property's limit would be stored as the limit, so it is
-    # refused before anything is written.
-    properties = _apply_target(kind, owner, group, pin_item).bl_rna.properties
-    past = [
-        refusal
-        for key, prop_name, value in _assigned_values(kind, entry)
-        if prop_name not in locked
-        and (refusal := value_refusal(properties[prop_name], key, value))
-    ]
-    if past:
-        raise MCPError(
-            f"{kind} profile '{name}' from {absolute} was not applied: "
-            + " ".join(past)
-        )
-    if kind == "PIN" and "operations" in entry:
-        refusal = pin_motion_refusal(
-            pin_item, [op.get("op_type") for op in entry["operations"]]
-        )
-        if refusal is not None:
-            raise MCPError(f"{refusal}. Nothing was loaded.")
+    # The panel's dropdowns and Reload buttons ask the same question, so an
+    # entry refused here is refused there in the same words: no key of this
+    # kind, a value the assignment would refuse or store clamped, operations
+    # a moving pin cannot take, a zero direction carrying a magnitude, or no
+    # server type. Nothing is written before it answers.
+    refusal = entry_refusal(
+        kind, name, absolute, entry, owner, group, pin_item, bpy.context.scene)
+    if refusal is not None:
+        raise MCPError(refusal)
     kept_pins = _apply_entry(kind, entry, owner, group, pin_item)
     if pin_index is not None:
         # The pin dropdown applies to the selected pin, so the pin this call
@@ -1044,13 +990,13 @@ def load_profile(
     # this handler recognizes is not on its own evidence that the property
     # took the entry's value. Read them back after the selection callback,
     # which is the last writer.
-    target = _apply_target(kind, owner, group, pin_item)
+    target = apply_target(kind, owner, group, pin_item)
     refused = []
     kept_locked = []
     keyed = _keyframed(
-        target, [prop_name for _k, prop_name, _v in _assigned_values(kind, entry)]
+        target, [prop_name for _k, prop_name, _v in assigned_values(kind, entry)]
     )
-    for key, prop_name, value in _assigned_values(kind, entry):
+    for key, prop_name, value in assigned_values(kind, entry):
         if prop_name in locked:
             kept_locked.append(key)
             continue
@@ -1078,14 +1024,14 @@ def load_profile(
         "kept_locked": sorted(kept_locked),
         "kept_pins": sorted(kept_pins),
         "keyframed": sorted(
-            key for key, prop_name, _v in _assigned_values(kind, entry)
+            key for key, prop_name, _v in assigned_values(kind, entry)
             if prop_name in keyed and prop_name not in locked
         ),
     }
 
 
 @mcp_handler
-def clear_profile_path(kind: str, group_uuid: str | None = None):
+def clear_profile_path(kind: Literal[tuple(_PROFILE_KINDS)], group_uuid: str | None = None):
     """Unbind a profile file from the scene, leaving the file untouched.
 
     This is the panel's Clear button: the scene stops pointing at the file,
@@ -1289,7 +1235,10 @@ def paste_pin_operations(group_uuid: str, vertex_group_identifier: str):
     restart, and after a session that never copied.
 
     A keyframed or captured pin keeps its motion, so pasting onto one is
-    refused, as is pasting operations copied from one.
+    refused, as is pasting operations copied from one. So is a clipboard
+    holding a SPIN with a zero-length axis and a nonzero angular velocity, or
+    a MAX_TOWARDS center with a zero-length direction, which the panel can
+    store while one field is typed after the other.
 
     The pin named here also becomes the one selected in the panel, which is
     how the pin clipboard addresses a pin.
@@ -1314,6 +1263,14 @@ def paste_pin_operations(group_uuid: str, vertex_group_identifier: str):
     )
     if refusal is not None:
         raise MCPError(f"{refusal}. Nothing was pasted.")
+    from ...core.direction_pairs import pin_op_refusals
+    from ._helpers import refuse_zero_directions
+
+    refuse_zero_directions([
+        refusal
+        for i, op in enumerate(wm.pin_ops_clipboard.operations)
+        for refusal in pin_op_refusals(op, f"The clipboard's operation {i}")
+    ])
     replaced = len(pin_item.operations)
     slot = get_group_index_by_uuid(group_uuid)
     with selected_row(group, "pin_vertex_groups_index", pin_index):
@@ -1401,7 +1358,8 @@ def paste_velocity_keyframes(group_uuid: str, object_name: str):
 
     A STATIC group takes none. A ROD or SAND object is sent no spin, so a
     clipboard holding a keyframe that spins is refused there, with nothing
-    pasted.
+    pasted. So is a clipboard holding a keyframe with a zero-length direction
+    and a nonzero speed, or a zero CUSTOM axis and a nonzero angular speed.
 
     Args:
         group_uuid: UUID of the group the object is assigned to.
@@ -1425,6 +1383,15 @@ def paste_velocity_keyframes(group_uuid: str, object_name: str):
     )
     if refusal is not None:
         raise MCPError(refusal)
+    from ...core.direction_pairs import velocity_keyframe_refusals
+    from ._helpers import refuse_zero_directions
+
+    refuse_zero_directions([
+        refusal
+        for kf in wm.velocity_keyframes_clipboard.velocity_keyframes
+        for refusal in velocity_keyframe_refusals(
+            kf, f"The clipboard's velocity keyframe at frame {kf.frame}")
+    ])
     with _velocity_object(group_uuid, object_name) as (group, assigned):
         replaced = len(assigned.velocity_keyframes)
         _run_operator(

@@ -192,12 +192,35 @@ def clear_merge_pairs() -> dict[str, Any]:
 # -- snap ----------------------------------------------------------------
 
 
+def refuse_unsnappable(name: str) -> None:
+    """Refuse an object the Snap pulldowns can never list, before anything is
+    written on it: they list meshes, and the curves of a ROD group. Looked at
+    before the object is given a UUID, which a refused call must not leave."""
+    import bpy  # pyright: ignore
+
+    from .uuid_registry import get_object_uuid
+
+    obj = bpy.data.objects.get(name)
+    if obj is None:
+        raise MutationError(f"object '{name}' not found in scene")
+    if obj.type == "MESH":
+        return
+    if obj.type == "CURVE" and get_object_uuid(obj):
+        return
+    raise MutationError(
+        f"object '{name}' cannot be snapped: the Snap pulldowns list "
+        "meshes, and the curves of a ROD group"
+    )
+
+
 def snap_to_vertices(object_a: str, object_b: str) -> dict[str, Any]:
     """Snap *object_a* to the nearest vertices of *object_b*."""
     if not object_a or not object_b:
         raise MutationError("object_a and object_b are both required")
     if object_a == object_b:
         raise MutationError("cannot snap an object to itself")
+    refuse_unsnappable(object_a)
+    refuse_unsnappable(object_b)
 
     with _mutation_lock:
         _, uuid_a = _resolve_writable(object_a)

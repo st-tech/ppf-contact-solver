@@ -13,7 +13,7 @@
 # rejected early with a clear message.
 
 import bpy  # pyright: ignore
-from bpy.app.translations import pgettext_iface as iface_, pgettext_tip as tip_
+from ..i18n.text import iface_, tip_
 from bpy.props import IntProperty, StringProperty  # pyright: ignore
 from bpy.types import Operator  # pyright: ignore
 
@@ -54,6 +54,7 @@ class OBJECT_OT_PickBendReference(Operator):
 
     bl_idname = "object.pick_bend_reference"
     bl_label = "Pick Reference Object"
+    bl_options = {"UNDO"}
 
     group_index: IntProperty(options={"HIDDEN"})  # pyright: ignore
     object_uuid: StringProperty(options={"HIDDEN"})  # pyright: ignore
@@ -76,6 +77,15 @@ class OBJECT_OT_PickBendReference(Operator):
             return {"CANCELLED"}
 
         ref_obj = context.active_object
+        # Checked before the reference is given an identifier, so a refused
+        # pick leaves it as it was.
+        ok, msg = validate_bend_reference(
+            source_obj, ref_obj, context, group.object_type
+        )
+        if not ok:
+            self.report({"ERROR"}, msg)
+            return {"CANCELLED"}
+
         ref_uuid = get_or_create_object_uuid(ref_obj)
         if not ref_uuid:
             self.report(
@@ -84,13 +94,6 @@ class OBJECT_OT_PickBendReference(Operator):
                     name=ref_obj.name
                 ),
             )
-            return {"CANCELLED"}
-
-        ok, msg = validate_bend_reference(
-            source_obj, ref_obj, context, group.object_type
-        )
-        if not ok:
-            self.report({"ERROR"}, msg)
             return {"CANCELLED"}
 
         assigned.bend_ref_uuid = ref_uuid
@@ -109,6 +112,7 @@ class OBJECT_OT_ClearBendReference(Operator):
 
     bl_idname = "object.clear_bend_reference"
     bl_label = "Clear Reference Object"
+    bl_options = {"UNDO"}
 
     group_index: IntProperty(options={"HIDDEN"})  # pyright: ignore
     object_uuid: StringProperty(options={"HIDDEN"})  # pyright: ignore

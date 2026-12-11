@@ -12,7 +12,7 @@ from urllib.parse import quote
 import bpy  # pyright: ignore
 
 from bpy.types import Operator  # pyright: ignore
-from bpy.app.translations import pgettext_iface as iface_
+from ..i18n.text import iface_
 
 from ..core.client import communicator as com
 from ..core import backends
@@ -144,6 +144,25 @@ class NotebookError(Exception):
     """A notebook export or delete that did not happen, with the reason."""
 
 
+def connection_identity(context) -> str:
+    """Which server the open connection reaches, as one string.
+
+    A notebook lives on the solver host that wrote it, so the record of one
+    names that host and a delete over another connection is refused. The
+    connection settings are locked while connected, so the scene's settings
+    describe the live connection; a native one is told apart by its solver
+    folder and port, an SSH one by its host (or command), and a container by
+    its name.
+    """
+    connection = com.connection
+    ssh = get_addon_data(context.scene).ssh_state
+    parts = [connection.type, connection.container, connection.current_directory,
+             str(connection.server_port)]
+    if connection.type == "ssh":
+        parts += [ssh.host, str(ssh.port), ssh.command, ssh.proxy_jump]
+    return "|".join(parts)
+
+
 def default_notebook_path(context) -> str:
     """Where Export proposes to write: the last export, or one named after the project."""
     state = get_addon_data(context.scene).state
@@ -231,6 +250,7 @@ def export_notebook(context, filepath: str) -> str:
         raise NotebookError(iface_("Export failed: {error}").format(error=err))
 
     state.jupyter_last_export = filepath
+    state.jupyter_last_export_server = connection_identity(context)
     return filepath
 
 
@@ -251,6 +271,15 @@ def delete_notebook(context) -> str:
     connection = com.connection
     if not connection.instance or not com.is_connected():
         raise NotebookError(iface_("Not connected to solver server. Connect first."))
+    # The server answers OK for a notebook it does not hold, so a delete over
+    # another connection would report success and clear the record while the
+    # notebook stays on the host that wrote it.
+    written_on = state.jupyter_last_export_server
+    if written_on and written_on != connection_identity(context):
+        raise NotebookError(iface_(
+            "The notebook was written through another server. Connect to that "
+            "server to delete it."
+        ))
 
     ok, rejected, err = _notebook_request(
         connection,
@@ -266,6 +295,7 @@ def delete_notebook(context) -> str:
         raise NotebookError(iface_("Delete failed: {error}").format(error=err))
 
     state.jupyter_last_export = ""
+    state.jupyter_last_export_server = ""
     return filepath
 
 

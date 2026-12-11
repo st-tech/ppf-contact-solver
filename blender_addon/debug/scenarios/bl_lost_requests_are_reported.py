@@ -161,7 +161,8 @@ try:
         check("E_late_launch_report_ignored",
               engine.state.server == stm.Server.STOPPING,
               {"server": str(engine.state.server)})
-        engine.dispatch(events.ErrorOccurred(error="rig stop failed", source="stop"))
+        engine.dispatch(events.ErrorOccurred(error="rig stop failed", source="stop_server",
+                                             ends_stop=True))
         facade.tick()
         check("F_failed_stop_ends", engine.state.server == stm.Server.UNKNOWN,
               {"server": str(engine.state.server)})

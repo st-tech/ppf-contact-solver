@@ -219,7 +219,7 @@ try:
                          fromlist=["_ensure_embedded_move_op"])
     pin_indices = list(range(n_verts))   # "pin" covers every vert
     captured = _sample_pin_world_solver(cube, pin_indices, 1, FRAME_COUNT)
-    pc2.write_pin_anim_pc2(cube, "pin", captured)
+    pc2.write_pin_anim_pc2(cube, "pin", captured, pc2.written_capture_record(cube))
     group.pin_vertex_groups[0].has_captured_anim = True
     pin_ops._ensure_embedded_move_op(group.pin_vertex_groups[0])
     cap_disp = float(np.max(np.linalg.norm(captured[-1] - captured[0], axis=1)))

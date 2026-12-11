@@ -22,6 +22,16 @@ from .._api_markers import blender_api
 # ---------------------------------------------------------------------------
 
 
+def _vec3(name, value):
+    """``value`` as three floats, or a ValueError naming it; a Vector or any
+    other sequence of three is taken."""
+    from ...core.utils import check_vec3
+
+    if not isinstance(value, (list, tuple, str, bytes, dict)) and hasattr(value, "__len__"):
+        value = tuple(value)
+    return check_vec3(name, value, ValueError)
+
+
 def _init_collider(state, collider_type, name_prefix):
     """Add a new invisible collider to *state* and seed the frame-1 keyframe.
 
@@ -296,11 +306,16 @@ class _InvisibleWallBuilder:
     def _add_keyframe(self, use_hold=False, position=None):
         validate_no_duplicate_frame(self._item.keyframes, self._frame)
         previous, _radius = _resolved_before(self._item, self._frame)
+        # Every value is read before the keyframe exists, so one that cannot
+        # be stored leaves the collider as it was.
+        placed = None
+        if not use_hold:
+            placed = _vec3("position", previous if position is None else position)
         kf = self._item.keyframes.add()
         kf.frame = self._frame
         kf.use_hold = use_hold
         if not use_hold:
-            kf.position = tuple(previous if position is None else position)
+            kf.position = placed
         sort_keyframes_by_frame(self._item.keyframes)
 
 @blender_api
@@ -494,10 +509,19 @@ class _InvisibleSphereBuilder:
         previous_position, previous_radius = _resolved_before(
             self._item, self._frame
         )
+        placed = sized = None
+        if not use_hold:
+            placed = _vec3(
+                "position",
+                previous_position if position is None else position)
+            try:
+                sized = float(previous_radius if radius is None else radius)
+            except (TypeError, ValueError):
+                raise ValueError(f"radius must be numeric, got {radius!r}")
         kf = self._item.keyframes.add()
         kf.frame = self._frame
         kf.use_hold = use_hold
         if not use_hold:
-            kf.position = tuple(previous_position if position is None else position)
-            kf.radius = float(previous_radius if radius is None else radius)
+            kf.position = placed
+            kf.radius = sized
         sort_keyframes_by_frame(self._item.keyframes)

@@ -227,16 +227,21 @@ for g in solver.get_groups():
 | `set_overlay_color(r, g, b, a=1.0)`                          | Set and enable the viewport overlay color                                |
 | `set_velocity(object_name, direction, speed, frame=1, ...)`  | Add a velocity keyframe to an assigned object                            |
 | `set_hinge(object_name, pca_axis=2, enable=True)`            | Hinge a **PDRD** body on one principal axis                              |
-| `create_pin(object_name, vertex_group_name, indices=None, weights=None)` | Pin a vertex group, the control points `indices` of a curve, or the points `indices` of a Hair Curves object, with `weights` for a weighted hair pin; returns a pin proxy |
+| `create_pin(object_name, vertex_group_name, indices=None, weights=None)` | Pin a vertex group, the control points `indices` of a curve, or the points `indices` of a Hair Curves object, with `weights` for a weighted hair pin; returns a pin proxy. A pin the group already holds raises `ValueError`, unless `indices` rewrite its points |
 | `get_pins()`                                                 | List every pin in this group as pin proxies                              |
 | `delete()`                                                   | Delete this group and its pins; returns `None`                           |
 | `.param.<name>`                                              | Material and contact parameters                                          |
 | `.uuid`                                                      | UUID string, stable across renames                                       |
 | `.name`, `.type`, `.slot`                                    | The group's name, its type, and its slot number in the scene, which can differ from its position in the panel |
 
-`add` skips a name that does not exist, an object of an unsupported type and
-an object that already belongs to a group. It raises nothing, so check the
-group in the panel when a script depends on the assignment.
+`add` is the MCP tool `add_objects_to_group`. It raises `RuntimeError` and adds
+nothing for a name that matches no object, an object the panel refuses to
+assign (a Linked Duplicate, a mesh with duplicate faces, a non-particle mesh
+for a SAND group), one it cannot select, one linked from another .blend, and
+a call that would add nothing. An object of a type the group does not take
+and an object that already belongs to another group are left out with a
+warning and no error, so check the group in the panel when a script depends on
+the assignment.
 
 Material parameters on `.param` are validated: assigning a name outside the
 whitelist raises `AttributeError`. A write raises `ValueError` and changes
@@ -247,6 +252,10 @@ it names a model the panel no longer offers, such as `shell_model =
 number past the parameter's limits is not refused: Blender stores the
 nearest limit. See
 [Material Parameters](../workflow/params/material.md) for the full list.
+
+A scene setting written through `solver.param` is refused the same way when it
+carries keyframes on the timeline (`ValueError`, nothing written; `solver.clear()`
+removes them).
 
 `set_velocity` keys the **Velocity Overwrite** list of an object in the
 group. A keyframe at frame 1 is the initial velocity, and later frames build
@@ -343,6 +352,10 @@ script that must start from default settings. It:
   from every mesh object;
 - deletes the animation data stored on the mesh data of every mesh object in
   the file.
+
+The last two steps leave an object that a group of another scene still holds
+(a Linked Copy of a scene shares its objects): that group goes on playing its
+cache.
 
 :::{warning}
 The last step also affects meshes that are in no group. A keyframe stored on

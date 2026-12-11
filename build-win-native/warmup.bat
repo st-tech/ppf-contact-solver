@@ -152,7 +152,7 @@ if not exist "%MINGIT_EXE%" if not exist "%DOWNLOADS%\%FILE_MINGIT%" set "PROBE=
 where cargo >nul 2>&1
 if errorlevel 1 if not exist "%CARGO%" if not exist "%DOWNLOADS%\%FILE_RUSTUP%" set "PROBE=!PROBE! URL_RUSTUP_%PPF_WIN_ARCH_KEY%"
 if not exist "%PYTHON%" if not exist "%DOWNLOADS%\%FILE_PYTHON%" set "PROBE=!PROBE! URL_PYTHON_%PPF_WIN_ARCH_KEY%"
-if "%PPF_WIN_ARCH%"=="x64" if not exist "%PYTHON%" set "PROBE=!PROBE! URL_GET_PIP"
+if "%PPF_WIN_ARCH%"=="x64" if not exist "%PYTHON%" if not exist "%DOWNLOADS%\%FILE_GET_PIP%" set "PROBE=!PROBE! URL_GET_PIP"
 if not exist "%MSVC_SETUP%" if not exist "%DOWNLOADS%\%FILE_PORTABLE_MSVC%" set "PROBE=!PROBE! URL_PORTABLE_MSVC"
 if "%PPF_WIN_ARCH%"=="arm64" (
     if not exist "%WHEELS_DIR%\triangle-*.whl" if not exist "%DOWNLOADS%\src\triangle\.git" set "PROBE=!PROBE! URL_TRIANGLE_GIT URL_TRIANGLE_C_GIT"

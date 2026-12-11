@@ -6,7 +6,7 @@ import bpy  # pyright: ignore
 
 from bpy.types import UIList  # pyright: ignore
 
-from bpy.app.translations import pgettext_iface as iface_
+from ...i18n.text import iface_, join
 
 from ...models.groups import GROUP_TYPE_ICONS
 from ..state import decode_vertex_group_identifier
@@ -223,7 +223,7 @@ class OBJECT_UL_MaterialMapSamplesList(UIList):
     ):
         if self.layout_type in {"DEFAULT", "COMPACT"}:
             row = layout.row(align=True)
-            row.label(text=f"Frame {item.frame}")
+            row.label(text=iface_("Frame {frame}").format(frame=item.frame))
             src = row.row(align=True)
             src.alert = not item.source_name
             src.prop(item, "source_name", text="", icon="GROUP_VERTEX")
@@ -336,7 +336,7 @@ class SCENE_UL_InvisibleCollidersList(bpy.types.UIList):
                 if item.hemisphere:
                     flags.append(iface_("Hemi"))
             if flags:
-                label += f" ({', '.join(flags)})"
+                label = label + " (" + join(", ", flags) + ")"
             row.label(text=label, icon=ico)
             eye_icon = "HIDE_OFF" if item.show_preview else "HIDE_ON"
             row.prop(item, "show_preview", text="", icon=eye_icon, emboss=False)

@@ -75,12 +75,13 @@ def _resolve_meshes(object_names: list[str]) -> list:
 
 
 def _refuse_scene_job() -> None:
-    """Refuse while a bake, a capture, an encode or Render Animation reads the
-    scene's meshes across timer ticks. The cleaning and Resolve operators' polls
-    fail then, which bpy.ops would report only as an incorrect context."""
-    from ...ui.dynamics.static_deform_ops import capture_refusal
+    """Refuse while a bake, a capture, an encode, Render Animation or a Resolve
+    run reads or moves the scene's meshes across timer ticks. The cleaning and
+    Resolve operators' polls fail then, which bpy.ops would report only as an
+    incorrect context."""
+    from ...mesh_ops.cleaning_ops import mesh_edit_refusal
 
-    reason = capture_refusal("BAKE")
+    reason = mesh_edit_refusal()
     if reason:
         raise MCPError(reason)
 
@@ -356,21 +357,36 @@ def scan_meshes(
     a defect. Each report also carries ``dependents``, what a vertex-count
     change on that object would invalidate.
 
+    Refused while a bake, a capture, an encode, Render Animation or a
+    Resolve Intersections run is going, and while a Run waits for the server
+    to take it up (it then puts every shape back), as the panel's buttons
+    are greyed then.
+
     Args:
         object_names: Mesh objects to scan
         merge_threshold: Vertices closer than this (local units) count as
-            near-coincident. Matches Blender's Merge by Distance default
+            near-coincident. Matches Blender's Merge by Distance default.
+            Refused when it is wider than a mesh's vertex spacing (more than
+            64 neighbors per vertex within it on average), which finds the
+            mesh's grid rather than near-duplicates
         area_eps: Faces at or below this area (local units squared) count as
             degenerate. Zero reports only exactly zero-area faces
     """
     objects = _resolve_meshes(object_names)
 
     with _selected_exactly(objects):
-        bpy.ops.object.scan_mesh_defects(
-            "EXEC_DEFAULT",
-            merge_threshold=merge_threshold,
-            area_eps=area_eps,
-        )
+        try:
+            status = bpy.ops.object.scan_mesh_defects(
+                "EXEC_DEFAULT",
+                merge_threshold=merge_threshold,
+                area_eps=area_eps,
+            )
+        except RuntimeError as exc:
+            # The scan refuses a merge_threshold wider than a mesh's vertex
+            # spacing with an ERROR report, which bpy.ops raises.
+            raise MCPError(f"Scan refused: {exc}") from exc
+    if "FINISHED" not in status:
+        raise MCPError(f"The scan did not run ({', '.join(sorted(status))})")
 
     reports, n_errors, n_notes = [], 0, 0
     unscanned = []
@@ -426,6 +442,11 @@ def merge_by_distance(
     mass/gap^2 stiffness through the conditioning of the solver's fp32 Newton
     matrix, so welding them is what makes such a mesh simulable.
 
+    Refused while a bake, a capture, an encode, Render Animation or a
+    Resolve Intersections run is going, and while a Run waits for the server
+    to take it up (it then puts every shape back), as the panel's buttons
+    are greyed then.
+
     Args:
         object_names: Mesh objects to repair
         merge_threshold: Weld vertices closer together than this, local units
@@ -461,6 +482,11 @@ def remove_loose_vertices(
     hold it with. Pinned vertices of a Shell are exempt and are never removed;
     a Solid is rebuilt from its faces, so a pin does not keep a faceless vertex.
 
+    Refused while a bake, a capture, an encode, Render Animation or a
+    Resolve Intersections run is going, and while a Run waits for the server
+    to take it up (it then puts every shape back), as the panel's buttons
+    are greyed then.
+
     Args:
         object_names: Mesh objects to repair
         acknowledge: Must be true. Confirms the vertex-count change and the
@@ -494,6 +520,11 @@ def dissolve_degenerate_faces(
     A face with no area has no well-defined normal, which is what the contact
     and bending terms are built on.
 
+    Refused while a bake, a capture, an encode, Render Animation or a
+    Resolve Intersections run is going, and while a Run waits for the server
+    to take it up (it then puts every shape back), as the panel's buttons
+    are greyed then.
+
     Args:
         object_names: Mesh objects to repair
         merge_threshold: Edges shorter than this (local units) are collapsed
@@ -524,6 +555,11 @@ def delete_duplicate_faces(object_names: list[str]):
     Two faces on the same vertices contribute their contact and elastic terms
     twice. The vertex count is unchanged, so no cache is invalidated.
 
+    Refused while a bake, a capture, an encode, Render Animation or a
+    Resolve Intersections run is going, and while a Run waits for the server
+    to take it up (it then puts every shape back), as the panel's buttons
+    are greyed then.
+
     Args:
         object_names: Mesh objects to repair
     """
@@ -544,6 +580,11 @@ def triangulate_for_solver(object_names: list[str]):
     has to be visible and stable in the viewport. For a mesh whose symmetry
     matters under bending, prefer symmetric_triangulate.
 
+    Refused while a bake, a capture, an encode, Render Animation or a
+    Resolve Intersections run is going, and while a Run waits for the server
+    to take it up (it then puts every shape back), as the panel's buttons
+    are greyed then.
+
     Args:
         object_names: Mesh objects to triangulate
     """
@@ -563,6 +604,11 @@ def recalculate_normals_outside(object_names: list[str]):
     contact and inflate terms read. The vertex count is unchanged, so no cache
     is invalidated, and the repair is reported as the ``bad_winding_before`` /
     ``bad_winding_after`` edge counts rather than as an element delta.
+
+    Refused while a bake, a capture, an encode, Render Animation or a
+    Resolve Intersections run is going, and while a Run waits for the server
+    to take it up (it then puts every shape back), as the panel's buttons
+    are greyed then.
 
     Args:
         object_names: Mesh objects to repair
@@ -588,6 +634,11 @@ def symmetric_triangulate(object_names: list[str]):
     but is not a repair, so it takes no acknowledgement and deletes nothing
     it invalidates: the vertex deltas come back in the result, and Transfer
     and Capture Deformation are what re-take the stale caches.
+
+    Refused while a bake, a capture, an encode, Render Animation or a
+    Resolve Intersections run is going, and while a Run waits for the server
+    to take it up (it then puts every shape back), as the panel's buttons
+    are greyed then.
 
     Args:
         object_names: Mesh objects to triangulate
@@ -631,6 +682,39 @@ def _object_mode():
                 bpy.ops.object.mode_set(mode=saved_mode)
 
 
+def _rigid_report_result(report: dict) -> dict:
+    """The Resolve Intersections report as the tool and the panel's Last run
+    box give it: what the run did, not how the operator ended."""
+    moved = [
+        {"object_name": name, "distance": distance}
+        for name, distance in sorted(report["moved"].items())
+    ]
+    left = report["remaining_pairs"]
+    if not report["initial_pairs"]:
+        message = "No overlapping objects found."
+    elif left:
+        message = (
+            f"Moved {len(moved)} object(s); {len(left)} pair(s) still overlap "
+            f"after {report['iterations']} pass(es)."
+        )
+    else:
+        message = (
+            f"Moved {len(moved)} object(s) in {report['iterations']} pass(es); "
+            "no overlap is left. Run Transfer again before the next simulation."
+        )
+    return {
+        "message": message,
+        "object_count": report["objects"],
+        "initial_pair_count": len(report["initial_pairs"]),
+        "remaining_pairs": [list(pair) for pair in left],
+        "iterations": report["iterations"],
+        "clearance_scale": report["clearance_scale"],
+        "moved": moved,
+        "held": dict(sorted(report["held"].items())),
+        "skipped": sorted(report["skipped"]),
+    }
+
+
 @mcp_handler
 def resolve_intersections(
     object_names: Optional[list[str]] = None,
@@ -670,15 +754,21 @@ def resolve_intersections(
     ``clearance_scale`` is the fraction of the setting the result used (1.0
     when it fit as given).
 
+    Refused while a bake, a capture, an encode, Render Animation or a
+    Resolve Intersections run is going, and while frames are fetched or
+    applied or a simulation runs or starts (they move the frame the poses
+    were read at, and a Run's start puts every shape back), as the panel's
+    buttons are greyed then.
+
     Args:
         object_names: The objects allowed to move; omit to let every free one move
-        max_iterations: Passes each run may spend, each of which finds the overlaps left and moves the objects once
-        clearance: How far apart to leave surfaces that overlap, beyond their contact offsets, in multiples of each object's contact gap; surfaces closer than half of it count as overlapping
+        max_iterations: Passes each run may spend (1 to 1000), each of which finds the overlaps left and moves the objects once
+        clearance: How far apart to leave surfaces that overlap, beyond their contact offsets, in multiples of each object's contact gap (0.1 to 10); surfaces closer than half of it count as overlapping. The bound keeps a call's work bounded: each halving of the fitted clearance repeats the run, and a wider margin swells every surface toward every other
     """
     from ...mesh_ops.intersection_ops import get_last_report
 
-    if max_iterations < 1:
-        raise ValidationError("max_iterations must be at least 1")
+    if not 1 <= max_iterations <= 1000:
+        raise ValidationError("max_iterations must be from 1 to 1000")
     if clearance < 0.1:
         raise ValidationError("clearance must be at least 0.1 contact gaps")
     _refuse_while_running()
@@ -701,35 +791,7 @@ def resolve_intersections(
             "active SOLID or PDRD groups, at least one of them free to move."
         )
 
-    moved = [
-        {"object_name": name, "distance": distance}
-        for name, distance in sorted(report["moved"].items())
-    ]
-    left = report["remaining_pairs"]
-    if not report["initial_pairs"]:
-        message = "No overlapping objects found."
-    elif left:
-        message = (
-            f"Moved {len(moved)} object(s); {len(left)} pair(s) still overlap "
-            f"after {report['iterations']} pass(es)."
-        )
-    else:
-        message = (
-            f"Moved {len(moved)} object(s) in {report['iterations']} pass(es); "
-            "no overlap is left. Run Transfer again before the next simulation."
-        )
-    return {
-        "message": message,
-        "object_count": report["objects"],
-        "initial_pair_count": len(report["initial_pairs"]),
-        "remaining_pairs": [list(pair) for pair in left],
-        "iterations": report["iterations"],
-        "clearance_scale": report["clearance_scale"],
-        "moved": moved,
-        "held": dict(sorted(report["held"].items())),
-        "skipped": sorted(report["skipped"]),
-        "operator_status": sorted(status),
-    }
+    return {**_rigid_report_result(report), "operator_status": sorted(status)}
 
 
 def _refuse_while_running():
@@ -740,7 +802,7 @@ def _refuse_while_running():
     fail while it goes, which bpy.ops would report only as an incorrect
     context. The run is the panel's; its Abort button stops it.
     """
-    from ...mesh_ops.intersection_ops import get_busy
+    from ...mesh_ops.intersection_ops import get_busy, resolve_start_refusal
 
     if get_busy() is not None:
         raise MCPError(
@@ -748,98 +810,16 @@ def _refuse_while_running():
             "Repair panel, in the background; it ends on its own or on that "
             "panel's Abort button. Call again once it has ended."
         )
+    reason = resolve_start_refusal()
+    if reason:
+        raise MCPError(reason)
 
 
-# The name implies no hint, and this one rewrites the artist's cloth geometry
-# (one undo takes it back, which a client cannot know), so it says so.
-@mcp_handler(annotations={"destructiveHint": True})
-def resolve_all_intersections(
-    object_names: Optional[list[str]] = None,
-    max_iterations: int = 50,
-    clearance: float = 1.0,
-):
-    """Open every overlap in the scene, SHELL cloth included.
-
-    Transfer refuses a scene whose surfaces start through each other or closer
-    than their contact offsets. ``resolve_intersections`` handles the SOLID and
-    PDRD objects alone, by moving them as rigid bodies. This does that first,
-    then deforms the SHELL meshes until no triangle of one is within the
-    contact offsets of a triangle of another or of itself, with the SOLID,
-    PDRD and STATIC objects held where they are. Run Transfer again afterwards.
-
-    It EDITS THE VERTEX COORDINATES of the SHELL meshes that moved (and the
-    transforms of the rigid objects, as ``resolve_intersections`` does); one
-    undo takes all of it back. Nothing else of a mesh changes, so vertex
-    indices, vertex groups, pins and UVs stay valid. The call runs in line and
-    holds Blender until it finishes: seconds for a few thousand vertices,
-    minutes for ten thousand. The Resolve All Intersections button runs the
-    same work in the background and can be canceled; while that run goes,
-    this and resolve_intersections refuse.
-
-    Held in place, and listed with the reason; each still pushes the cloth:
-    every vertex a pin of its group holds (``pinned_vertices`` counts them per
-    object); a whole SHELL object that is ``linked`` from another file,
-    ``shared mesh`` (its mesh datablock has another user), has ``shape keys``,
-    is ``deformed`` at the starting frame by a modifier stack (the pose Transfer
-    ships is then not the stored mesh), or has a singular ``transform``; and,
-    with ``object_names`` given, every other object (``unselected``). A SHELL
-    object with no triangles is listed under ``skipped``.
-
-    A single tangle that no attempt can clear is left as it was, and the
-    reason is in ``shell.detail``. A scene of separate tangles, or a very large
-    one, keeps what it did clear: ``shell.resolved`` is then false and
-    ``shell.remaining_pair_count`` says how many pairs are left. Two pairs of
-    held triangles that overlap (a collider through a collider) cannot be moved
-    and are counted in ``shell.held_pair_count``. Existing intersection
-    allowances are ignored: every overlap is opened.
-
-    The rigid step fits its clearance to the objects as
-    ``resolve_intersections`` does, and ``rigid.clearance_scale`` is the
-    fraction of the setting it used.
-
-    Args:
-        object_names: The objects allowed to move; omit to let every free one move
-        max_iterations: Passes each run of the rigid step may spend, each of which finds the overlaps left and moves the objects once
-        clearance: How far apart to leave surfaces that overlap, beyond their contact offsets, in multiples of each object's contact gap; surfaces closer than half of it count as overlapping
-    """
-    from ...mesh_ops.shell_intersection_ops import (
-        get_last_report,
-        wrote_geometry,
-    )
-
-    if max_iterations < 1:
-        raise ValidationError("max_iterations must be at least 1")
-    if clearance < 0.1:
-        raise ValidationError("clearance must be at least 0.1 contact gaps")
-    _refuse_while_running()
-
-    arguments = {"max_iterations": max_iterations, "clearance": clearance}
-    try:
-        if object_names is None:
-            with _object_mode():
-                status = bpy.ops.object.resolve_all_intersections(
-                    "EXEC_DEFAULT", selected_only=False, **arguments
-                )
-        else:
-            with _selected_exactly(_resolve_meshes(object_names)):
-                status = bpy.ops.object.resolve_all_intersections(
-                    "EXEC_DEFAULT", selected_only=True, **arguments
-                )
-    finally:
-        # A run that moved the rigid objects and then could not read or
-        # solve the shells keeps those moves.
-        if wrote_geometry():
-            mark_written()
-    report = get_last_report()
-    if report is None:
-        raise MCPError(
-            "Nothing to resolve: this needs a SHELL object that may deform, "
-            "or two or more closed objects in active SOLID or PDRD groups, "
-            "at least one of them free to move."
-        )
-
+def _all_report_result(report: dict) -> dict:
+    """The Resolve All Intersections report as the tool and the panel's Last
+    run box give it: what the run did, not how the operator ended."""
     rigid, shell = report["rigid"], report["shell"]
-    result = {"operator_status": sorted(status)}
+    result = {}
     parts = []
     if rigid is not None:
         left = rigid["remaining_pairs"]
@@ -892,6 +872,137 @@ def resolve_all_intersections(
             parts.append(f"Shells not resolved: {shell['message']}")
     result["message"] = " ".join(parts) or "No overlapping objects found."
     return result
+
+
+@mcp_handler
+def get_resolve_intersections_report():
+    """Read what the last Resolve Intersections and Resolve All Intersections
+    runs did, which the Mesh Repair panel's Last run boxes show.
+
+    A run the panel's button started goes on in the background and ends with
+    nothing but a status bar line, so this is how a client reads its result
+    after get_modal_job_status shows it is no longer running. Each entry has
+    the fields its tool returns (``resolve_intersections`` or
+    ``resolve_all_intersections``), without ``operator_status``, and is null
+    when no run has been made on this file or the last press was refused.
+    A Resolve All Intersections run drops the Resolve Intersections report,
+    as the panel does, and opening a file drops both. ``running`` is true
+    while the panel's background run goes (its reports are then those of the
+    run before).
+    """
+    from ...mesh_ops.intersection_ops import get_busy, get_last_report
+    from ...mesh_ops.shell_intersection_ops import (
+        get_last_report as get_last_all_report,
+    )
+
+    rigid_only = get_last_report()
+    everything = get_last_all_report()
+    return {
+        "running": get_busy() is not None,
+        "resolve_intersections": (
+            None if rigid_only is None else _rigid_report_result(rigid_only)
+        ),
+        "resolve_all_intersections": (
+            None if everything is None else _all_report_result(everything)
+        ),
+    }
+
+
+# The name implies no hint, and this one rewrites the artist's cloth geometry
+# (one undo takes it back, which a client cannot know), so it says so.
+@mcp_handler(annotations={"destructiveHint": True})
+def resolve_all_intersections(
+    object_names: Optional[list[str]] = None,
+    max_iterations: int = 50,
+    clearance: float = 1.0,
+):
+    """Open every overlap in the scene, SHELL cloth included.
+
+    Transfer refuses a scene whose surfaces start through each other or closer
+    than their contact offsets. ``resolve_intersections`` handles the SOLID and
+    PDRD objects alone, by moving them as rigid bodies. This does that first,
+    then deforms the SHELL meshes until no triangle of one is within the
+    contact offsets of a triangle of another or of itself, with the SOLID,
+    PDRD and STATIC objects held where they are. Run Transfer again afterwards.
+
+    It EDITS THE VERTEX COORDINATES of the SHELL meshes that moved (and the
+    transforms of the rigid objects, as ``resolve_intersections`` does); one
+    undo takes all of it back. Nothing else of a mesh changes, so vertex
+    indices, vertex groups, pins and UVs stay valid. The call runs in line and
+    holds Blender until it finishes: seconds for a few thousand vertices,
+    minutes for ten thousand. The Resolve All Intersections button runs the
+    same work in the background and can be canceled; while that run goes,
+    this and resolve_intersections refuse.
+
+    Held in place, and listed with the reason; each still pushes the cloth:
+    every vertex a pin of its group holds (``pinned_vertices`` counts them per
+    object); a whole SHELL object that is ``linked`` from another file,
+    ``shared mesh`` (its mesh datablock has another user), has ``shape keys``,
+    is ``deformed`` at the starting frame by a modifier stack (the pose Transfer
+    ships is then not the stored mesh), or has a singular ``transform``; and,
+    with ``object_names`` given, every other object (``unselected``). A SHELL
+    object with no triangles is listed under ``skipped``.
+
+    A single tangle that no attempt can clear is left as it was, and the
+    reason is in ``shell.detail``. A scene of separate tangles, or a very large
+    one, keeps what it did clear: ``shell.resolved`` is then false and
+    ``shell.remaining_pair_count`` says how many pairs are left. Two pairs of
+    held triangles that overlap (a collider through a collider) cannot be moved
+    and are counted in ``shell.held_pair_count``. Existing intersection
+    allowances are ignored: every overlap is opened.
+
+    The rigid step fits its clearance to the objects as
+    ``resolve_intersections`` does, and ``rigid.clearance_scale`` is the
+    fraction of the setting it used.
+
+    Refused while a bake, a capture, an encode, Render Animation or a
+    Resolve Intersections run is going, and while frames are fetched or
+    applied or a simulation runs or starts (they move the frame the poses
+    were read at, and a Run's start puts every shape back), as the panel's
+    buttons are greyed then.
+
+    Args:
+        object_names: The objects allowed to move; omit to let every free one move
+        max_iterations: Passes each run of the rigid step may spend (1 to 1000), each of which finds the overlaps left and moves the objects once
+        clearance: How far apart to leave surfaces that overlap, beyond their contact offsets, in multiples of each object's contact gap (0.1 to 10); surfaces closer than half of it count as overlapping. The bound keeps a call's work bounded: each halving of the fitted clearance repeats the run, and a wider margin swells every surface toward every other
+    """
+    from ...mesh_ops.shell_intersection_ops import (
+        get_last_report,
+        wrote_geometry,
+    )
+
+    if not 1 <= max_iterations <= 1000:
+        raise ValidationError("max_iterations must be from 1 to 1000")
+    if clearance < 0.1:
+        raise ValidationError("clearance must be at least 0.1 contact gaps")
+    _refuse_while_running()
+
+    arguments = {"max_iterations": max_iterations, "clearance": clearance}
+    try:
+        if object_names is None:
+            with _object_mode():
+                status = bpy.ops.object.resolve_all_intersections(
+                    "EXEC_DEFAULT", selected_only=False, **arguments
+                )
+        else:
+            with _selected_exactly(_resolve_meshes(object_names)):
+                status = bpy.ops.object.resolve_all_intersections(
+                    "EXEC_DEFAULT", selected_only=True, **arguments
+                )
+    finally:
+        # A run that moved the rigid objects and then could not read or
+        # solve the shells keeps those moves.
+        if wrote_geometry():
+            mark_written()
+    report = get_last_report()
+    if report is None:
+        raise MCPError(
+            "Nothing to resolve: this needs a SHELL object that may deform, "
+            "or two or more closed objects in active SOLID or PDRD groups, "
+            "at least one of them free to move."
+        )
+
+    return {"operator_status": sorted(status), **_all_report_result(report)}
 
 
 def _degenerate_offenders() -> list:
@@ -995,6 +1106,11 @@ def triangulate_degenerate_faces():
     weld coincident vertices, or dissolve_degenerate_faces. A call that finds
     nothing flagged, or nothing triangulating can repair, is refused rather
     than reported as a success. Run Transfer again afterward.
+
+    Refused while a bake, a capture, an encode, Render Animation or a
+    Resolve Intersections run is going, and while a Run waits for the server
+    to take it up (it then puts every shape back), as the panel's buttons
+    are greyed then.
     """
     if bpy.context.scene is None:
         raise MCPError("No active Blender scene")

@@ -14,13 +14,14 @@ import json
 import bpy  # pyright: ignore
 
 from .uuid_registry import compute_vg_hash, get_or_create_object_uuid
+from ..i18n.text import iface_
 
 
 def _unreadable_stitch(pair, cause) -> str:
-    return (
-        f"Merge pair {pair.object_a} <-> {pair.object_b}: its stored stitch "
-        f"cannot be read ({cause}); click Re-snap."
-    )
+    return iface_(
+        "Merge pair {object_a} <-> {object_b}: its stored stitch "
+        "cannot be read ({cause}); click Re-snap."
+    ).format(object_a=pair.object_a, object_b=pair.object_b, cause=cause)
 
 
 def needs_migration() -> str:
@@ -61,7 +62,7 @@ def needs_migration() -> str:
                 except ValueError as e:
                     return _unreadable_stitch(pair, e)
                 if not isinstance(cs, dict):
-                    return _unreadable_stitch(pair, "not an object")
+                    return _unreadable_stitch(pair, iface_("not an object"))
                 if "source_name" in cs or "target_name" in cs:
                     counts["pairs"] += 1
 
@@ -69,7 +70,8 @@ def needs_migration() -> str:
     if total == 0:
         return ""
     parts = [f"{v} {k}" for k, v in counts.items() if v > 0]
-    return f"UUID migration needed ({', '.join(parts)}). Run UUID Migration first."
+    return iface_("UUID migration needed ({parts}). Run UUID Migration first.").format(
+        parts=", ".join(parts))
 
 
 def migrate_legacy_data() -> str:
@@ -156,7 +158,7 @@ def migrate_legacy_data() -> str:
                     except ValueError as e:
                         raise ValueError(_unreadable_stitch(pair, e)) from e
                     if not isinstance(cs, dict):
-                        raise ValueError(_unreadable_stitch(pair, "not an object"))
+                        raise ValueError(_unreadable_stitch(pair, iface_("not an object")))
                     changed = False
                     if not cs.get("source_uuid") and pair.object_a_uuid:
                         sn = cs.get("source_name", "")
@@ -211,9 +213,10 @@ def migrate_legacy_data() -> str:
                 parts.append(f"pins: {', '.join(migrated_pins)}")
             if migrated_pairs:
                 parts.append(f"pairs: {', '.join(migrated_pairs)}")
-            return f"Migrated {total} items ({'; '.join(parts)}). Save to persist."
-        return "No migration needed — all items already have UUIDs."
+            return iface_("Migrated {total} items ({parts}). Save to persist.").format(
+                total=total, parts="; ".join(parts))
+        return iface_("No migration needed — all items already have UUIDs.")
 
     except Exception as e:
-        return f"Migration error: {e}"
+        return iface_("Migration error: {error}").format(error=e)
 

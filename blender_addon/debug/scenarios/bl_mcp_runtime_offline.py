@@ -20,8 +20,8 @@
 #      empty command) and delete_log_file (a missing file) leave the Debug
 #      panel's fields as they were.
 #   D. ``log_path_set_cleared_and_kept`` -- set_console_log_path makes console
-#      lines land in the file and "" stops that; delete_log_file deletes a
-#      file without redirecting the log to it.
+#      lines land in the file and "" stops that; delete_log_file refuses a
+#      file the field does not hold and leaves the log where it was.
 #   E. ``jupyter_port_round_trips`` -- set_scene_parameters writes the
 #      JupyterLab port and get_scene_parameters reports it.
 #   F. ``capture_writes_what_it_reports`` -- capture_viewport_image refuses a
@@ -151,7 +151,7 @@ try:
     console.process_messages()
     dh.record("D_log_path_set_cleared_and_kept",
               set_log.get("status") == "success" and logged
-              and deleted.get("status") == "success" and not os.path.exists(other)
+              and deleted.get("status") == "error" and os.path.exists(other)
               and kept_path == log and cleared.get("status") == "success"
               and state.log_file_path == ""
               and "line-after-clear" not in open(log).read(),
@@ -189,11 +189,17 @@ try:
     restored = (render.filepath, render.resolution_x, render.resolution_y,
                 render.resolution_percentage, render.use_file_extension,
                 render.image_settings.file_format) == saved
+    # Under --background there is no OpenGL context: the capture is refused up
+    # front, writes nothing and leaves the render settings as they were.
+    capture_refused = (refused(shot) and "background" in shot.get("message", "")
+                       and written is None)
     dh.record("F_capture_writes_what_it_reports",
               all(refused(a) for a in bad.values())
-              and shot.get("status") == "success"
-              and shot.get("filepath") == shot_path
-              and written == (shot.get("resolution"), "JPEG") and restored,
+              and (capture_refused if bpy.app.background else
+                   shot.get("status") == "success"
+                   and shot.get("filepath") == shot_path
+                   and written == (shot.get("resolution"), "JPEG"))
+              and restored,
               {"shot": shot, "written": written, "restored": restored,
                "bad": {k: a.get("message") for k, a in bad.items()}})
 

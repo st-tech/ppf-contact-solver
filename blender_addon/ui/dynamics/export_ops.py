@@ -43,7 +43,7 @@ import bpy  # pyright: ignore
 from bpy.props import StringProperty  # pyright: ignore
 from bpy.types import Operator  # pyright: ignore
 from bpy_extras.io_utils import ExportHelper  # pyright: ignore
-from bpy.app.translations import pgettext_iface as iface_
+from ...i18n.text import iface_, join
 
 from ...core.client import communicator as com
 from ...core.derived import is_server_busy_from_response as is_running
@@ -346,7 +346,8 @@ class _ExportSimCacheBase(ExportHelper):
             path=destination,
         )
         if len(set(counts)) > 1:
-            msg += iface_(" (shorter caches hold their final pose past their length)")
+            msg = join("", [
+                msg, iface_(" (shorter caches hold their final pose past their length)")])
         self.report({"INFO"}, msg)
         if invisible:
             self.report(

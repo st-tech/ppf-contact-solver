@@ -203,6 +203,10 @@ const char *const kMslMacroSeam = R"MSL(
 #define SM_SIN_PERIODIC(x) sin(x)
 #define SM_CLZ(value) clz(value)
 #define SM_NUMERIC_MAX(T) T(3.402823466e38f)
+// Whether the four ACCD queries test a pair for being far before the advance
+// (`accd::far_pair`). The same bits either way; on a GPU the test pays and on
+// the host it does not (seam_host.h). Not measured here: the GPU answer.
+#define SM_CCD_FAR_PAIR 1
 #define SM_LOG(value) log(value)
 #define SM_INFINITY as_type<float>(0x7f800000u)
 #define SM_ATAN2(y, x) atan2((y), (x))

@@ -628,6 +628,13 @@ def _end_with_the_server() -> None:
             else:
                 while os.read(fd, 65536):
                     pass
+        except Exception as e:
+            # The watch itself failed: the worker ends as it does when the
+            # server is gone, and says why first, or the build failed as an
+            # "exit code 3" with no reason.
+            sys.stderr.write(f"build worker: the server pipe watch failed: {e!r}\n")
+            sys.stderr.flush()
+            raise
         finally:
             os._exit(3)
 
@@ -739,104 +746,105 @@ def main(argv: list[str]) -> int:
                 # between "free" and "in contact" and the user saw the
                 # kite locally wrinkle "for no reason."
                 app._mesh_manager.set_cache_dir(cache_root)
-        app.populate().make(preserve_output=preserve_output)
-        # Forward static build metadata the response builder needs to
-        # publish solver progress (frame / total_frames). Pulled from
-        # the FixedSession's resolved param set so static + dyn merges
-        # are respected. Read once here so the META line and the
-        # scene_info "Total Frames" row share one value and one guard.
-        # Best-effort: a missing or non-int `frames` becomes None.
-        try:
-            total_frames = int(app.session._param.get("frames"))
-        except (AttributeError, TypeError, ValueError):
-            total_frames = None
-        if total_frames is not None and total_frames > 0:
-            _emit(f"META frames={total_frames}")
-        # Drop a scene_info.json next to the project so ppf-cts-server's
-        # response builder can splice it into every status response. The
-        # build runs in this subprocess, so any field derived from the
-        # parsed app must be persisted to disk before we exit. The
-        # addon's panel renders this dict as the "Scene Info" box after
-        # a successful build. A write that fails fails the build, with the
-        # cause: the server and the add-on read the file later and a build
-        # reported complete beside a missing one would leave them with none.
-        info: dict[str, str] = {}
-        fmt = lambda n: f"{n:,}"
-        fs = app._fixed_scene
-        if fs is not None:
-            if fs._vert is not None and len(fs._vert) > 0:
-                info["Vertices"] = fmt(len(fs._vert[0]))
-            if fs._tri is not None:
-                info["Triangles"] = fmt(len(fs._tri))
-            if fs._tet is not None:
-                info["Tetrahedra"] = fmt(len(fs._tet))
-            if fs._rod is not None and len(fs._rod) > 0:
-                info["Rod Edges"] = fmt(len(fs._rod))
-        sd = getattr(app, "_scene_decoder", None)
-        if sd is not None and getattr(sd, "_data", None) is not None:
-            n_dynamic = 0
-            n_static = 0
-            ref_groups: dict[str, str] = {}
-            canonical_refs: dict[str, set[str]] = {}
-            for group in sd._data:
-                gt = group.get("type", "")
-                objs = group.get("object", [])
-                if gt == "STATIC":
-                    n_static += len(objs)
-                else:
-                    n_dynamic += len(objs)
-                for obj in objs:
-                    mesh_ref = obj.get("mesh_ref")
-                    if mesh_ref:
-                        ref_groups.setdefault(mesh_ref, gt)
-                        canonical_refs.setdefault(mesh_ref, set()).add(
-                            obj.get("name", "")
-                        )
-                        canonical_refs[mesh_ref].add(mesh_ref)
-            info["Dynamic Objects"] = fmt(n_dynamic)
-            info["Static Objects"] = fmt(n_static)
-            if canonical_refs:
-                by_type: dict[str, list[int]] = {}
-                for ref_name, names in canonical_refs.items():
-                    gt = ref_groups.get(ref_name, "")
-                    by_type.setdefault(gt, []).append(len(names))
-                for gt in sorted(by_type):
-                    counts = sorted(by_type[gt], reverse=True)
-                    label = f"Shared {gt.capitalize()}s"
-                    info[label] = "(" + ",".join(str(c) for c in counts) + ")"
-        # Static session params (resolved by `make()` from static +
-        # dyn merges) populate the "Total Frames" / "FPS" rows.
-        # Dynamic rows ("Simulated Frames" / "Last Saved") are added
-        # by the response builder per poll, since they change as the
-        # solver runs.
-        if total_frames is not None and total_frames > 0:
-            info["Total Frames"] = fmt(total_frames)
-        try:
-            fss = app.session
-            if fss is not None and getattr(fss, "_param", None) is not None:
-                fps = fss._param.get("fps")
-                if fps is not None:
-                    # Float-safe: the session fps carries Time Scale
-                    # (scene fps * time_scale) and is fractional whenever
-                    # the scale is not 1; int() would misreport the rate
-                    # the solver is actually running at.
-                    info["FPS"] = f"{float(fps):g}"
-        except Exception:
-            pass
-        _write_json_whole(os.path.join(root, "scene_info.json"), info)
-        # Allow Existing Intersections: what the build exempted, for the
-        # overlay. Written only when something was exempted; the server
-        # clears any previous file before every build, so absence is the
-        # "nothing exempted" answer. A write that fails fails the build: a
-        # build reported complete beside a lost record would draw nothing
-        # where the scene starts tangled.
-        fs = app._fixed_scene
-        exemptions = fs.start_link_exemptions() if fs is not None else []
-        if exemptions:
-            _write_json_whole(
-                os.path.join(root, "build_exemptions.json"),
-                {"exemptions": exemptions},
-            )
+        # The sidecars go on disk before the build marker (app_state.pickle)
+        # that tells the server the project is built: written after it, a
+        # failed write or a cancel between the two left a project that the
+        # server, reading the marker, reported built with no scene
+        # description or exemption record beside it.
+        def write_sidecars(app) -> None:
+            # Forward static build metadata the response builder needs to
+            # publish solver progress (frame / total_frames). Pulled from
+            # the FixedSession's resolved param set so static + dyn merges
+            # are respected. Read once here so the META line and the
+            # scene_info "Total Frames" row share one value and one guard.
+            # Both are parameters of the schema: a value that is no number
+            # fails the build with its cause, before the marker.
+            frames = app.session._param.get("frames")
+            total_frames = None if frames is None else int(frames)
+            if total_frames is not None and total_frames > 0:
+                _emit(f"META frames={total_frames}")
+            # Drop a scene_info.json next to the project so ppf-cts-server's
+            # response builder can splice it into every status response. The
+            # build runs in this subprocess, so any field derived from the
+            # parsed app must be persisted to disk before we exit. The
+            # addon's panel renders this dict as the "Scene Info" box after
+            # a successful build. A write that fails fails the build, with the
+            # cause: the server and the add-on read the file later and a build
+            # reported complete beside a missing one would leave them with none.
+            info: dict[str, str] = {}
+            fmt = lambda n: f"{n:,}"
+            fs = app._fixed_scene
+            if fs is not None:
+                if fs._vert is not None and len(fs._vert) > 0:
+                    info["Vertices"] = fmt(len(fs._vert[0]))
+                if fs._tri is not None:
+                    info["Triangles"] = fmt(len(fs._tri))
+                if fs._tet is not None:
+                    info["Tetrahedra"] = fmt(len(fs._tet))
+                if fs._rod is not None and len(fs._rod) > 0:
+                    info["Rod Edges"] = fmt(len(fs._rod))
+            sd = getattr(app, "_scene_decoder", None)
+            if sd is not None and getattr(sd, "_data", None) is not None:
+                n_dynamic = 0
+                n_static = 0
+                ref_groups: dict[str, str] = {}
+                canonical_refs: dict[str, set[str]] = {}
+                for group in sd._data:
+                    gt = group.get("type", "")
+                    objs = group.get("object", [])
+                    if gt == "STATIC":
+                        n_static += len(objs)
+                    else:
+                        n_dynamic += len(objs)
+                    for obj in objs:
+                        mesh_ref = obj.get("mesh_ref")
+                        if mesh_ref:
+                            ref_groups.setdefault(mesh_ref, gt)
+                            canonical_refs.setdefault(mesh_ref, set()).add(
+                                obj.get("name", "")
+                            )
+                            canonical_refs[mesh_ref].add(mesh_ref)
+                info["Dynamic Objects"] = fmt(n_dynamic)
+                info["Static Objects"] = fmt(n_static)
+                if canonical_refs:
+                    by_type: dict[str, list[int]] = {}
+                    for ref_name, names in canonical_refs.items():
+                        gt = ref_groups.get(ref_name, "")
+                        by_type.setdefault(gt, []).append(len(names))
+                    for gt in sorted(by_type):
+                        counts = sorted(by_type[gt], reverse=True)
+                        label = f"Shared {gt.capitalize()}s"
+                        info[label] = "(" + ",".join(str(c) for c in counts) + ")"
+            # Static session params (resolved by `make()` from static +
+            # dyn merges) populate the "Total Frames" / "FPS" rows.
+            # Dynamic rows ("Simulated Frames" / "Last Saved") are added
+            # by the response builder per poll, since they change as the
+            # solver runs.
+            if total_frames is not None and total_frames > 0:
+                info["Total Frames"] = fmt(total_frames)
+            fps = app.session._param.get("fps")
+            if fps is not None:
+                # Float-safe: the session fps carries Time Scale (scene fps
+                # * time_scale) and is fractional whenever the scale is not
+                # 1; int() would misreport the rate the solver runs at.
+                info["FPS"] = f"{float(fps):g}"
+            _write_json_whole(os.path.join(root, "scene_info.json"), info)
+            # Allow Existing Intersections: what the build exempted, for the
+            # overlay. Written only when something was exempted; the server
+            # clears any previous file before every build, so absence is the
+            # "nothing exempted" answer. A write that fails fails the build: a
+            # build reported complete beside a lost record would draw nothing
+            # where the scene starts tangled.
+            fs = app._fixed_scene
+            exemptions = fs.start_link_exemptions() if fs is not None else []
+            if exemptions:
+                _write_json_whole(
+                    os.path.join(root, "build_exemptions.json"),
+                    {"exemptions": exemptions},
+                )
+
+        app.populate().make(preserve_output=preserve_output,
+                            before_marker=write_sidecars)
         # Final progress beat so the parent sees 100% before EOF.
         _progress(1.0, "Build complete.")
         return 0

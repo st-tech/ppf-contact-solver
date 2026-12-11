@@ -97,21 +97,23 @@ class _Solver:
         Returns:
             A :class:`Group` proxy for the newly created group.
 
+        Raises:
+            ValueError: If ``type`` is not one of those, or every group
+                slot is taken.  Nothing is created then.
+
         Example::
 
             group = solver.create_group("Shirt", type="SHELL")
             group.add("Shirt")
         """
-        bpy.ops.zozo_contact_solver.create_group()
-        uuid = get_addon_data(bpy.context.scene).state.current_group_uuid
-        if name:
-            bpy.ops.zozo_contact_solver.set(
-                group_uuid=uuid, key="name", value=name
-            )
-        if type != "SOLID":
-            bpy.ops.zozo_contact_solver.set_group_type(
-                group_uuid=uuid, type=type
-            )
+        # One call to the tool's own body, with the name and the type, so a
+        # type it refuses is refused BEFORE a group exists, and a full slot
+        # table is refused instead of renaming the group made last.
+        from ...mcp.handlers import group as group_tools
+
+        uuid = _handler_result(
+            group_tools.create_group, name=name, type=type
+        )["group_uuid"]
         return _Group(uuid)
 
     @blender_api
@@ -188,6 +190,12 @@ class _Solver:
         still warns that the scene has changed since).
         Call this at the top of any script that needs a clean slate.
 
+        Raises:
+            RuntimeError: While a bake, a capture, a scene encode, Render
+                Animation, Resolve Intersections, a fetch or a simulation
+                runs: each reads or writes the caches this deletes. Nothing
+                is changed.
+
         Returns:
             ``self`` for chaining.
 
@@ -196,6 +204,11 @@ class _Solver:
             solver.clear()
             solver.param.gravity = (0, 0, -9.8)
         """
+        from ...ui.solver import solver_cache_delete_refusal
+
+        refusal = solver_cache_delete_refusal()
+        if refusal:
+            raise RuntimeError(f"Cannot clear the solver: {refusal}")
         from ...models.groups import iterate_active_object_groups
         from ...core.uuid_registry import resolve_assigned
         from ...ui.dynamics.utils import reset_object_display
@@ -207,10 +220,14 @@ class _Solver:
         # display state is taken back while it is still a member; once
         # the group is reset the object is the user's again and the
         # add-on may not write to it.
+        from ...core.pc2 import group_pointers, held_outside
+        from ...models.groups import iterate_object_groups
+        mine = group_pointers(iterate_object_groups(bpy.context.scene))
         for group in iterate_active_object_groups(bpy.context.scene):
             for assigned in group.assigned_objects:
                 member = resolve_assigned(assigned)
-                if member is not None:
+                # An object a group of another scene holds keeps its tint.
+                if member is not None and not held_outside(assigned.uuid, mine):
                     reset_object_display(member)
             group.reset_to_defaults()
 
@@ -288,15 +305,27 @@ class _Solver:
 
         from ...core.pc2 import has_mesh_cache
 
+        from ...core.pc2 import CACHE_FOLDER_KEY, MODIFIER_NAME
+        from ...core.uuid_registry import get_object_uuid
         for obj in bpy.data.objects:
+            # Another scene's group still plays this object's cache.
+            if held_outside(get_object_uuid(obj), mine):
+                continue
+            if obj.library is not None:
+                continue
             if obj.type == "MESH":
-                cleanup_mesh_cache(obj)
+                # A mesh that never took part has no UUID, no modifier and no
+                # cache folder: cleaning it would only stamp a UUID on it.
+                if (get_object_uuid(obj) or obj.modifiers.get(MODIFIER_NAME)
+                        or CACHE_FOLDER_KEY in obj):
+                    cleanup_mesh_cache(obj)
                 if obj.data.animation_data:
                     obj.data.animation_data_clear()
-            elif obj.type == "CURVES" and has_mesh_cache(obj):
-                # A Hair Curves object carrying a solve: take back its
-                # playback modifier, attribute and cache. One that never
-                # ran is left untouched, UUID included.
+            elif obj.type in ("CURVE", "CURVES") and (
+                    has_mesh_cache(obj) or CACHE_FOLDER_KEY in obj):
+                # A Curve or Hair Curves object carrying a solve: take back
+                # its playback, file and cache. One that never ran is left
+                # untouched, UUID included.
                 cleanup_mesh_cache(obj)
 
         # Collection .clear()/.remove() calls above (assigned_objects and
@@ -324,20 +353,28 @@ class _Solver:
         Returns:
             ``self`` for chaining.
 
+        Raises:
+            ValueError: As the MCP tool refuses it: an unknown source or
+                group, a Static group, an empty list, and narrowing a
+                source the Force Fields box offers no groups for (the
+                script with none chosen, a field outside the chosen
+                collection, a field Transfer cannot send).
+
         Example::
 
             cloth = solver.create_group("Cloth", "SHELL")
             solver.set_force_field_targets("Turbulence", [cloth])
             solver.set_force_field_targets("SCRIPT", None)
         """
-        from ...models import force_field_targets as targets
+        from ...mcp.handlers import force_field
 
-        state = get_addon_data(bpy.context.scene).state
-        resolved = targets.resolve_source(state, source)
         uuids = None
         if groups is not None:
             uuids = [getattr(g, "uuid", g) for g in groups]
-        targets.set_targets(bpy.context.scene, state, resolved, uuids)
+        _handler_result(
+            force_field.set_force_field_targets,
+            source=source, group_uuids=uuids,
+        )
         return self
 
     @blender_api
@@ -465,6 +502,10 @@ class _Solver:
         reason = check_unavailable_reason(bpy.context)
         if reason:
             raise RuntimeError(reason)
+        if ff.check_state()["running"]:
+            # A second request is dropped, and the answer that arrives
+            # belongs to the text the first one sent.
+            raise RuntimeError("A check is already running")
         text = get_addon_data(bpy.context.scene).state.force_field_script
         ff.request_check(com.channel_opener(), text.as_string(), text.name)
         deadline = time.time() + timeout
@@ -969,7 +1010,8 @@ class _Solver:
                 and moves the objects once.
             clearance: How far apart to leave surfaces that overlap, beyond
                 their contact offsets, in multiples of each object's contact
-                gap.  Surfaces closer than half of it count as overlapping.
+                gap, from 0.1 to 10.  Surfaces closer than half of it count
+                as overlapping.
 
         Returns:
             The result dict: ``moved`` (object name and largest vertex
@@ -1025,7 +1067,8 @@ class _Solver:
             max_iterations: Passes the rigid step may spend.
             clearance: How far apart to leave surfaces that overlap, beyond
                 their contact offsets, in multiples of each object's contact
-                gap.  Surfaces closer than half of it count as overlapping.
+                gap, from 0.1 to 10.  Surfaces closer than half of it count
+                as overlapping.
 
         Returns:
             The result dict: ``rigid`` (as :meth:`resolve_intersections`

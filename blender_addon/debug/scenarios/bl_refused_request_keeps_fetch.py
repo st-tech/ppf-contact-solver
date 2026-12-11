@@ -59,6 +59,9 @@ try:
         def dispatch(self, event):
             self.events.append(event)
 
+        def has_pending(self):
+            return False
+
     class _Backend:
         backend_type = "local"
 

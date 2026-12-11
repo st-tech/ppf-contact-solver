@@ -432,8 +432,13 @@ class _FakeApp:
     def populate(self):
         return self
 
-    def make(self, preserve_output=False):
-        return None
+    def make(self, preserve_output=False, before_marker=None):
+        # As BlenderApp.make: the caller's sidecars, then the marker.
+        if before_marker is not None:
+            before_marker(self)
+        with open(os.path.join(self._root, "app_state.pickle"), "wb"):
+            pass
+        return self
 
 
 def _run_main_with_fake_app(monkeypatch, root, app_cls=_FakeApp):
@@ -467,6 +472,32 @@ def test_a_build_that_writes_its_scene_info_completes(monkeypatch, tmp_path):
     assert (tmp_path / "scene_info.json").is_file()
 
 
+def test_a_sidecar_that_cannot_be_written_leaves_the_project_unbuilt(monkeypatch, tmp_path):
+    # The marker tells the server the project is built: a build whose scene
+    # description failed must not leave one.
+    (tmp_path / "scene_info.json").mkdir()
+    code, lines = _run_main_with_fake_app(monkeypatch, tmp_path)
+    assert code == 1, lines
+    assert not (tmp_path / "app_state.pickle").exists()
+
+
+def test_the_sidecars_are_on_disk_before_the_marker(monkeypatch, tmp_path):
+    seen = {}
+
+    class _App(_FakeApp):
+        def make(self, preserve_output=False, before_marker=None):
+            def recorded(app):
+                before_marker(app)
+                seen["scene_info"] = (tmp_path / "scene_info.json").is_file()
+                seen["marker"] = (tmp_path / "app_state.pickle").exists()
+            return super().make(preserve_output, recorded)
+
+    code, lines = _run_main_with_fake_app(monkeypatch, tmp_path, _App)
+    assert code == 0, lines
+    assert seen == {"scene_info": True, "marker": False}, seen
+    assert (tmp_path / "app_state.pickle").is_file()
+
+
 def test_unwritable_exemptions_fail_the_build(monkeypatch, tmp_path):
     class _Scene:
         _vert = _tri = _tet = _rod = None
@@ -488,7 +519,7 @@ def test_unwritable_violations_are_named_in_the_failure_report(monkeypatch, tmp_
         violations = [{"type": "self_intersection"}]
 
     class _App(_FakeApp):
-        def make(self, preserve_output=False):
+        def make(self, preserve_output=False, before_marker=None):
             raise _Invalid("scene is invalid")
 
     (tmp_path / "build_violations.json").mkdir()

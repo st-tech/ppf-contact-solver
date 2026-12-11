@@ -184,7 +184,7 @@ try:
     pc2 = __import__(pkg + ".core.pc2", fromlist=["write_pin_anim_pc2"])
     pin_ops = __import__(pkg + ".ui.dynamics.pin_ops",
                          fromlist=["_ensure_embedded_move_op"])
-    pc2.write_pin_anim_pc2(plane, "AllPin", captured)
+    pc2.write_pin_anim_pc2(plane, "AllPin", captured, pc2.written_capture_record(plane))
     pin_item.has_captured_anim = True
     pin_ops._ensure_embedded_move_op(pin_item)
     dh.log(f"captured {captured.shape}")

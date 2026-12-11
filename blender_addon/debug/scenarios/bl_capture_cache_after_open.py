@@ -72,9 +72,9 @@ try:
     bpy.ops.wm.save_as_mainfile(filepath=os.path.join(work, "first.blend"))
     sheet = bpy.data.objects["Sheet"]
     pc2.write_static_deform_pc2(
-        sheet, np.stack([lifted(5.0)] * 3).astype("<f"))
+        sheet, np.stack([lifted(5.0)] * 3).astype("<f"), pc2.written_capture_record(sheet))
     pc2.write_pin_anim_pc2(
-        sheet, "Pin", np.stack([lifted(5.0)[:1]] * 3).astype("<f"))
+        sheet, "Pin", np.stack([lifted(5.0)[:1]] * 3).astype("<f"), pc2.written_capture_record(sheet))
     for frame in range(1, 5):
         client._write_mesh_frame_to_pc2(
             sheet, lifted(50.0), frame, 1, n_verts_override=4)

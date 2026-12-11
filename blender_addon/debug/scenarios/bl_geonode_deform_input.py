@@ -233,7 +233,7 @@ try:
     # initial == cache[0] and the decoder's delta integration telescopes
     # to the exact wave (verified in subtest D).
     captured = _sample_pin_world_solver(plane, edge_idx, 1, FRAME_COUNT)
-    pc2.write_pin_anim_pc2(plane, "pin", captured)
+    pc2.write_pin_anim_pc2(plane, "pin", captured, pc2.written_capture_record(plane))
     pin_item.has_captured_anim = True
     pin_ops._ensure_embedded_move_op(pin_item)
 

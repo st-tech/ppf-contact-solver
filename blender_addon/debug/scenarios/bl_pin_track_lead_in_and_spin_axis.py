@@ -151,11 +151,15 @@ try:
     spun_api = dh.api.solver.create_group("Spun", "SHELL")
     spun_api.add(spun.name)
     spun_api.create_pin(spun.name, "AllPin").spin(
-        axis=(0.0, 0.0, 0.0), angular_velocity=90.0,
+        axis=(0.0, 0.0, 1.0), angular_velocity=90.0,
         frame_start=START, frame_end=START + 10,
     )
     spun_group = dh.groups.get_active_group_by_uuid(scene, spun_api.uuid)
     spin_op = spun_group.pin_vertex_groups[0].operations[0]
+    # The API refuses a zero axis with a speed when it is called; the panel
+    # passes through that state while the artist edits, which is what the
+    # encoder must still refuse.
+    spin_op.spin_axis = (0.0, 0.0, 0.0)
     err_b = encode_error(params_mod.encode_param)
     spin_op.spin_angular_velocity = 0.0
     err_b_still = encode_error(params_mod.encode_param)

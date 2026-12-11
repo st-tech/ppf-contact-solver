@@ -228,7 +228,8 @@ try:
         if outlived:
             path = outlived[0][1].split("--path ", 1)[1]
             os.environ["PPF_CTS_DATA_ROOT"] = path.split("/run_control/session")[0]
-        for name in ("PPF_LINUX_NATIVE_NO_SPAWN", "PPF_MAC_NATIVE_NO_SPAWN"):
+        for name in ("PPF_LINUX_NATIVE_NO_SPAWN", "PPF_MAC_NATIVE_NO_SPAWN",
+                     "PPF_WIN_NATIVE_NO_SPAWN"):
             os.environ.pop(name, None)
         restarted = tool("start_remote_server")
         again = wait(lambda: com.is_server_running()

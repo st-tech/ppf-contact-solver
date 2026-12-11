@@ -5,7 +5,7 @@
 import bpy  # pyright: ignore
 
 from bpy.types import Operator  # pyright: ignore
-from bpy.app.translations import pgettext_iface as iface_
+from ...i18n.text import iface_
 
 from ...models.collection_utils import safe_update_index
 from ...models.groups import get_addon_data
@@ -81,11 +81,13 @@ class OBJECT_OT_DeleteGroup(Operator):
             self.report({"ERROR"}, iface_("Group not found or not active"))
             return {"CANCELLED"}
 
-        # Reset object display properties
+        # Reset object display properties, except an object another group
+        # (of another scene) still holds
+        from ...core.pc2 import group_pointers, held_outside
+        from ...core.uuid_registry import resolve_assigned
         for obj_ref in group.assigned_objects:
-            from ...core.uuid_registry import resolve_assigned
             obj = resolve_assigned(obj_ref)
-            if obj:
+            if obj and not held_outside(obj_ref.uuid, group_pointers([group])):
                 reset_object_display(obj)
 
         # Delete the group by resetting to defaults (which now sets active=False)
@@ -168,14 +170,18 @@ class OBJECT_OT_DeleteAllGroups(Operator):
 
         scene = context.scene
 
+        from ...core.pc2 import group_pointers, held_outside
+        from ...core.uuid_registry import resolve_assigned
+        from ...models.groups import iterate_object_groups
+        mine = group_pointers(iterate_object_groups(scene))
         for i in range(N_MAX_GROUPS):
             prop_name = f"object_group_{i}"
             group: ObjectGroup | None = getattr(get_addon_data(scene), prop_name, None)
             if group and group.active:
                 for obj_ref in group.assigned_objects:
-                    from ...core.uuid_registry import resolve_assigned
                     obj = resolve_assigned(obj_ref)
-                    if obj:
+                    # Not an object a group of another scene still holds
+                    if obj and not held_outside(obj_ref.uuid, mine):
                         reset_object_display(obj)
 
                 group.reset_to_defaults()
@@ -384,6 +390,30 @@ class OBJECT_OT_AddObjectsToGroup(Operator):
         return {"CANCELLED"}
 
 
+def group_removal_refusal() -> str:
+    """Why no object can be taken out of its group now, or "".
+
+    Taking an object out of its group deletes its playback cache. Render
+    Animation plays the caches frame by frame and does not look at group
+    membership, so a removal under it would delete a solve it is rendering
+    and the render would finish and report "finished" without it. The jobs
+    that do read membership on every tick stay open to a removal: a bake and
+    the two captures stop, naming the object, without writing; a staged
+    encode stops when the groups change between its stages; and a frame
+    being applied skips an object that has left its groups. The Remove
+    button's poll, the MCP tools remove_object_from_group and
+    remove_all_objects_from_group, and the scripting API's ``group.remove``
+    read this one function, and so do Remove Stale Cache and its MCP tool,
+    which delete the caches of objects in no group, which the render plays
+    too.
+    """
+    from ..debug_ops import is_render_anim_running
+
+    if is_render_anim_running():
+        return iface_("Render Animation is in progress; wait for it to finish")
+    return ""
+
+
 def remove_assigned_object(group, index: int) -> None:
     """Take the object at *index* of *group*'s list out of the group.
 
@@ -398,7 +428,11 @@ def remove_assigned_object(group, index: int) -> None:
     assigned = group.assigned_objects[index]
     obj = resolve_assigned(assigned)
     obj_uuid = assigned.uuid
-    if obj:
+    from ...core.pc2 import group_pointers, held_outside
+
+    # A group of another scene (a Linked Copy shares its objects) may still
+    # hold the object: its cache and tint are that group's to keep playing.
+    if obj and not held_outside(obj_uuid, group_pointers([group])):
         # First, so a cache file that cannot be deleted leaves the object
         # untouched in its group.
         cleanup_mesh_cache(obj)
@@ -411,6 +445,7 @@ def remove_assigned_object(group, index: int) -> None:
     )
 
 
+@refuse_when_unavailable
 class OBJECT_OT_RemoveObjectFromGroup(Operator):
     """Remove the selected object from the group"""
 
@@ -419,6 +454,14 @@ class OBJECT_OT_RemoveObjectFromGroup(Operator):
     bl_options = {"REGISTER", "UNDO"}
 
     group_index: bpy.props.IntProperty(options={'HIDDEN'})  # pyright: ignore
+
+    @classmethod
+    def poll(cls, _context):
+        refusal = group_removal_refusal()
+        if refusal:
+            cls.poll_message_set(refusal)
+            return False
+        return True
 
     def execute(self, context):
         from .overlay import apply_object_overlays

@@ -23,9 +23,11 @@ OWN_JOB = {
     "DEBUG_OT_RenderAnimation": "is the frame-stepping job; render_anim_refusal gates its start",
 }
 # The job refusals a poll may state: the shared one, and the bake and export
-# polls that include it.
+# polls that include it. scene_job_refusal alone is not one: it leaves out
+# Render Animation, which steps the frame too, and Make Keyframe on a pin
+# polled on it and keyed whatever frame a Debug Render was on.
 GUARDS = (
-    "poll_timeline_idle", "scene_job_refusal", "frame_walk_refusal",
+    "poll_timeline_idle", "frame_walk_refusal",
     "_bake_poll_refused", "_busy",
 )
 SKIP = {"debug", "tests", "proofs", "__pycache__"}
@@ -80,3 +82,61 @@ def test_every_frame_reading_operator_waits_for_the_jobs():
         if names:
             bad[str(path.relative_to(ADDON))] = names
     assert bad == {}
+
+
+# scene_job_refusal leaves out Render Animation and the encode, because the
+# callers it is for ARE the encode: Transfer, Transfer without Build and
+# Update Params (button and MCP tool), whose encode evaluates at the starting
+# frame and puts the frame back. The snap buttons and resnap_merge_pair
+# polled on it too, and snapped an object to where Render Animation had
+# stepped it, and moved it under a staged encode. Anything else that reads
+# the pose or writes the scene waits on frame_walk_refusal or
+# mesh_edit_refusal, which include both.
+ENCODE_CALLERS = {
+    ("ui/solver.py", "SOLVER_OT_Transfer"),
+    ("ui/solver.py", "SOLVER_OT_UpdateParams"),
+    ("ui/debug_ops.py", "DEBUG_OT_TransferWithoutBuild"),
+    ("mcp/handlers/simulation.py", "_refuse_scene_job"),
+    ("mcp/handlers/debug.py", "debug_transfer_without_build"),
+}
+
+
+def scene_job_callers(source) -> set:
+    """Top-level functions and classes of *source* that call scene_job_refusal."""
+    out = set()
+    for node in ast.parse(source).body:
+        if not isinstance(node, (ast.FunctionDef, ast.ClassDef)):
+            continue
+        for n in ast.walk(node):
+            if isinstance(n, ast.Call) and (
+                getattr(n.func, "id", None) == "scene_job_refusal"
+                or getattr(n.func, "attr", None) == "scene_job_refusal"
+            ):
+                out.add(node.name)
+    return out
+
+
+def test_the_caller_check_sees_a_call():
+    source = (
+        "def snap(op):\n"
+        "    return scene_job_refusal()\n"
+        "class Op:\n"
+        "    def poll(cls, c):\n"
+        "        return sd.scene_job_refusal() == ''\n"
+        "def other():\n"
+        "    return frame_walk_refusal()\n"
+    )
+    assert scene_job_callers(source) == {"snap", "Op"}
+
+
+def test_only_the_encoders_wait_on_scene_job_refusal_alone():
+    found = set()
+    for path in sorted(ADDON.rglob("*.py")):
+        rel = path.relative_to(ADDON)
+        if SKIP & set(rel.parts):
+            continue
+        found |= {(rel.as_posix(), name)
+                  for name in scene_job_callers(path.read_text(encoding="utf-8"))}
+    assert found - ENCODE_CALLERS == set()
+    # Each listed caller still calls it; a stale entry would let a new one in.
+    assert ENCODE_CALLERS - found == set()

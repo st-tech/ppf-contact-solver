@@ -375,7 +375,6 @@ State is split across three files for maintainability:
 | `frame_count` | IntProperty | 180 | Simulation frames (min 10) |
 | `frame_rate` | IntProperty | 60 | FPS (min 24) |
 | `inactive_momentum_frames` | IntProperty | 0 | Frames with inactive momentum (0-600) |
-| `contact_nnz` | IntProperty | 100000000 | Contact matrix non-zero entries |
 | `line_search_max_t` | FloatProperty | 1.25 | CCD line search factor (0.1-10) |
 | `constraint_ghat` | FloatProperty | 0.001 | Barrier gap distance (0.0001-0.1) |
 | `cg_max_iter` | IntProperty | 10000 | PCG max iterations (100-100000) |
@@ -551,7 +550,7 @@ All parameters shown directly (no outer collapsible box):
 1. **Profile row**: Open/Clear/Reload/Save scene profile buttons
 2. **Basic params**: frame_rate, frame_count, step_size, min_newton_steps, air_density, air_friction, gravity_3d (with preview toggle), inactive_momentum_frames (enabled only when SHELL groups exist)
 3. **Wind** (collapsible, FORCE_WIND icon): wind_direction (with preview toggle), wind_strength
-4. **Advanced Params** (collapsible, PREFERENCES icon): contact_nnz, vertex_air_damp, auto_save/interval, line_search_max_t, constraint_ghat, cg_max_iter, cg_tol, include_face_mass, disable_contact
+4. **Advanced Params** (collapsible, PREFERENCES icon): vertex_air_damp, auto_save/interval, line_search_max_t, constraint_ghat, cg_max_iter, cg_tol, include_face_mass, disable_contact
 5. **Dynamic Parameters** (collapsible, TIME icon): UIList of enabled dynamic params with Add dropdown/Remove. Keyframe UIList with type-specific editor. Hold checkbox for step functions. First keyframe reads from global values.
 6. **Invisible Colliders** (collapsible, GHOST_ENABLED icon): UIList of walls/spheres with Add dropdown/Remove. Properties box (position, normal/radius, invert, hemisphere, contact_gap, friction). Keyframe UIList for animated colliders with Hold support. Saved/loaded as part of scene profile.
 
@@ -817,16 +816,16 @@ Each decorator:
 1. Parses docstring for description and parameter info
 2. Generates JSON Schema from type hints (`get_json_schema_type()`)
 3. Creates wrapper that validates args (`validate_and_convert_args()`), calls function, formats response
-4. Registers in global `_handler_registry` with `{func, schema, category}`
+4. Registers in global `_handler_registry` with `{func, schema}`
 
-**Registry access:** `get_handler_registry()`, `get_handlers_by_category(category)`.
+**Registry access:** `get_handler_registry()`.
 
 **Custom exceptions:** `MCPError`, `ValidationError(MCPError)`, `ConnectionError(MCPError)`.
 
 #### `mcp/http_handler.py`
 
 `MCPRequestHandler(BaseHTTPRequestHandler)` implements the MCP Streamable HTTP transport; every request flows through a single `/mcp` endpoint (other paths return 404). It serves two protocol eras, and a request selects its era by its own shape (`protocol.era_of_request`):
-- `2026-07-28`, stateless: each `POST /mcp` carries its version and client capabilities in `params._meta`, mirrored into the `MCP-Protocol-Version`, `Mcp-Method` and `Mcp-Name` headers. `GET` and `DELETE` answer 405. `subscriptions/listen` opens a long-lived SSE stream (acknowledgment, then keep-alives).
+- `2026-07-28`, stateless: each `POST /mcp` carries its version and client capabilities in `params._meta`, mirrored into the `MCP-Protocol-Version`, `Mcp-Method` and `Mcp-Name` headers. `GET` and `DELETE` answer 405, and a body not declared `application/json` answers 415. `subscriptions/listen` opens a long-lived SSE stream (acknowledgment, then keep-alives).
 - `2025-11-25` / `2025-06-18`, session-bound: `initialize` negotiates one of the two and mints an `Mcp-Session-Id`; an ended session is answered 404. `GET /mcp` opens a keep-alive SSE stream for the session and `DELETE /mcp` ends it. `ping` answers `{}`; `notifications/cancelled` cancels an in-flight call.
 - `server/discover` answers in both eras without a session.
 - `tools/call`: posts the task via `post_mcp_task()` and polls `try_get_mcp_result()`; a call slower than about a second is answered on an SSE stream, with `notifications/progress` when the request carried a `progressToken`.
@@ -841,34 +840,56 @@ Thread-safe bridge: HTTP thread posts tasks via `post_mcp_task(task_type, args) 
 
 | Handler | Parameters | Description |
 |---------|-----------|-------------|
-| `run_python_script` | code: str | Execute Python in Blender with captured stdout |
-| `capture_viewport_image` | filepath: str, max_size: int=800 | Screenshot via `bpy.ops.render.opengl()` |
-| `get_ui_element_status` | element_type, element_name, category | Introspect operators and properties |
-| `get_average_edge_length` | object_name: str | Edge statistics in world space |
-| `get_object_bounding_box_diagonal` | object_name: str | Bounding box info |
-| `refresh_ui` | - | Tag all areas for redraw |
+| `run_python_script` | code: str | Execute arbitrary Python code in Blender with access to bpy, bmesh, and mathutils modules |
+| `capture_viewport_image` | filepath: str, max_size: int=800 | Capture a screenshot of the current 3D viewport and save it to specified file path |
+| `create_curve` | name: str, bevel_depth: float=0.0, bevel_resolution: int=2, resolution_u: int=4, dimensions: Literal['3D', '2D']='3D', clear_existing: bool=True | Create a pending curve builder for ROD-scene authoring |
+| `add_curve_spline` | name: str, points: list[list[float]], closed: bool=False | Append a Bezier spline to a pending curve builder |
+| `set_curve_material` | name: str, spline_index: int, material_name: str, create_if_missing: bool=False | Bind a Blender material to a spline on a pending curve builder |
+| `finalize_curve` | name: str | Finalize a pending curve builder, link it to the scene, and return the object |
+| `get_ui_element_status` | element_type: Literal['operator', 'property', 'all']='all', element_name: Optional[str]=None, category: Optional[Literal['solver', 'dynamics', 'client', 'debug']]=None | Get status of Blender addon UI elements - poll results for operators, values for properties |
+| `get_average_edge_length` | object_name: str | Compute the average edge length of a mesh object |
+| `get_object_bounding_box_diagonal` | object_name: str | Compute the bounding box of an object and return the largest diagonal distance |
+| `refresh_ui` | - | Refresh all UI areas in Blender to reflect recent changes |
 
 #### `mcp/handlers/` - Categorized Handlers
 
-**connection.py** (16 handlers): `connect_ssh(host, username, key_path, remote_path, port=22, container=None, proxy_jump=None)`, `connect_docker(container, path, port=9090)`, `connect_win_native(path, port=9090, gpu_backend="")`, `connect_mac_native(path, port=9090)`, `connect_linux_native(path, port=9090, gpu_backend="")`, `disconnect()`, `connect()` (uses current settings), `start_remote_server()`, `stop_remote_server()`, `is_remote_server_running()`, `get_remote_status()`, `update_remote_status()`, `get_connection_info()`, `list_solver_gpus()`, `refresh_solver_gpus()` (re-reads the GPU list and the build listing), `set_solver_gpu(uuid=None, index=None)`.
+Every file holds the tools of one area of the panel. Parameters, units and refusals are in each tool's description (`tools/list`, or the [MCP Tool Reference](../docs/blender_addon/integrations/mcp_reference.rst)); `addon_host_tests/_mcp_docs_agree_.py` holds this list to the handler sources.
 
-**group.py** (17 handlers): `create_group()`, `delete_group(uuid)`, `delete_all_groups()`, `duplicate_group(uuid)`, `rename_group(uuid, name)`, `bake_group_animation(uuid, object_name)`, `bake_group_single_frame(uuid, object_name)`, `set_object_included(uuid, object_name, included)`, `get_active_groups()`, `add_objects_to_group(uuid, object_names)`, `remove_object_from_group(uuid, object_name)`, `remove_all_objects_from_group(uuid)`, `get_group_objects(uuid)`, `set_group_type(uuid, type)`, `set_group_material_properties(uuid, properties)` (atomic updates with contact mode validation), `add_pin_vertex_group(uuid, identifier)` (accepts `"object::vgroup"` or `"[object][vgroup]"`), `remove_pin_vertex_group(uuid, identifier)`.
+**connection.py** (20 handlers): `connect_ssh`, `connect_docker`, `connect_linux_native`, `connect_win_native`, `connect_mac_native`, `disconnect`, `connect`, `start_remote_server`, `stop_remote_server`, `is_remote_server_running`, `get_remote_status`, `update_remote_status`, `get_connection_info`, `list_solver_gpus`, `refresh_solver_gpus`, `set_solver_gpu`, `get_connection_settings`, `set_connection_settings`, `list_solver_builds`, `force_terminate_server`.
 
-**object_ops.py** (18 handlers): pin settings (`set_pin_settings`), pin operations (`add_pin_operation`, `remove_pin_operation`, `list_pin_operations`, `clear_pin_operations`), static ops (`add_static_op`, `remove_static_op`, `list_static_ops`, `clear_static_ops`), velocity keyframes (`add_velocity_keyframe`, `remove_velocity_keyframe`, `list_velocity_keyframes`, `clear_velocity_keyframes`), and collision-window helpers (`set_use_collision_windows`, `add_collision_window`, `remove_collision_window`, `list_collision_windows`, `clear_collision_windows`).
+**console.py** (5 handlers): `get_console_lines`, `get_latest_error`, `show_console`, `set_console_log_path`, `set_console_max_lines`.
 
-**scene.py** (12 handlers): invisible colliders (`add_invisible_wall`, `add_invisible_sphere`, `list_invisible_colliders`, `remove_invisible_collider`, `clear_invisible_colliders`), merge pairs (`add_merge_pair`, `remove_merge_pair`, `list_merge_pairs`, `clear_merge_pairs`), `snap_to_vertices(object_a, object_b)`, `bake_all_animation()`, `bake_all_single_frame()`.
+**debug.py** (16 handlers): `debug_data_send`, `debug_data_receive`, `execute_server_command`, `execute_shell_command`, `git_pull_remote`, `compile_project`, `delete_log_file`, `git_pull_local`, `debug_transfer_without_build`, `build_remote_scene`, `run_uuid_migration`, `render_animation`, `stop_render_animation`, `get_render_animation_status`, `get_debug_operation_results`, `get_shell_command_result`.
 
-**dyn_params.py** (9 handlers): dynamic-parameter CRUD (`add_dynamic_param`, `remove_dynamic_param`, `list_dynamic_params`, `add_dynamic_param_keyframe`, `remove_dynamic_param_keyframe`) and collider keyframing (`set_collider_properties`, `add_collider_keyframe`, `remove_collider_keyframe`, `list_collider_keyframes`).
+**dyn_params.py** (9 handlers): `add_dynamic_param`, `remove_dynamic_param`, `list_dynamic_params`, `add_dynamic_param_keyframe`, `remove_dynamic_param_keyframe`, `set_collider_properties`, `add_collider_keyframe`, `remove_collider_keyframe`, `list_collider_keyframes`.
 
-**simulation.py** (10 handlers): `transfer_data()`, `run_simulation()`, `resume_simulation()`, `terminate_simulation()`, `kill_other_solvers()`, `save_and_quit_simulation()`, `update_params()`, `delete_remote_data()`, `fetch_animation()`, `clear_local_animation()`.
+**examples.py** (2 handlers): `list_examples`, `populate_example`.
 
-**debug.py** (8 handlers): `debug_data_send(data_size_mb=1)`, `debug_data_receive()`, `execute_server_command(server_script)`, `execute_shell_command(shell_command, use_shell=True)`, `git_pull_remote()`, `compile_project()`, `delete_log_file(path)`, `git_pull_local()`.
+**force_field.py** (4 handlers): `get_force_field_settings`, `set_force_field_settings`, `check_force_field_script`, `set_force_field_targets`.
 
-**remote.py** (5 handlers): `abort_operation()`, `install_paramiko()`, `install_docker()`, `set_scene_parameters(step_size, frame_count, frame_rate, gravity, air_density, ...)`, `get_scene_parameters()`.
+**group.py** (30 handlers): `create_group`, `delete_group`, `delete_all_groups`, `duplicate_group`, `rename_group_object`, `rename_group`, `bake_group_animation`, `bake_group_single_frame`, `set_object_included`, `get_group`, `get_active_groups`, `add_objects_to_group`, `remove_object_from_group`, `remove_all_objects_from_group`, `get_group_objects`, `set_intersection_allowance_objects`, `set_group_type`, `list_vertex_groups`, `get_object_vertices`, `select_pin_vertices`, `create_vertex_group`, `add_pin_vertex_group`, `remove_pin_vertex_group`, `list_pins`, `rename_pin_vertex_group`, `move_pin_vertex_group`, `set_group_overlay_color`, `get_group_material_properties`, `set_group_material_properties`, `set_group_material_locks`.
 
-**console.py** (3 handlers): `get_console_lines()`, `get_latest_error()`, `show_console()`.
+**jupyter.py** (2 handlers): `export_jupyter_notebook`, `delete_jupyter_notebook`.
 
-**previews.py** (2 handlers): `get_viewport_previews()`, `set_viewport_preview(...)` (the panel's per-row eye icons and Show checkboxes).
+**material_keyframes.py** (6 handlers): `list_group_material_keyframes`, `set_group_material_keyframe`, `remove_group_material_keyframe`, `list_scene_keyframes`, `set_scene_keyframe`, `remove_scene_keyframe`.
+
+**material_maps.py** (6 handlers): `add_material_map`, `set_material_map`, `remove_material_map`, `list_material_maps`, `add_material_map_sample`, `remove_material_map_sample`.
+
+**mesh_cleaning.py** (12 handlers): `scan_meshes`, `merge_by_distance`, `remove_loose_vertices`, `dissolve_degenerate_faces`, `delete_duplicate_faces`, `triangulate_for_solver`, `recalculate_normals_outside`, `symmetric_triangulate`, `resolve_intersections`, `resolve_all_intersections`, `triangulate_degenerate_faces`, `get_resolve_intersections_report`.
+
+**object_ops.py** (46 handlers): `set_pin_settings`, `refresh_full_pin_state`, `add_pin_operation`, `remove_pin_operation`, `set_pin_operation`, `move_pin_operation`, `list_pin_operations`, `clear_pin_operations`, `add_pin_keyframe`, `delete_pin_keyframes`, `add_static_op`, `remove_static_op`, `set_static_op`, `move_static_op`, `list_static_ops`, `clear_static_ops`, `set_pdrd_hinge`, `set_object_locks`, `set_bend_reference`, `set_bend_reference_shape_key`, `set_bend_reference_shape_key_mix`, `set_rest_shape_source`, `add_velocity_keyframe`, `remove_velocity_keyframe`, `set_velocity_keyframe`, `list_velocity_keyframes`, `clear_velocity_keyframes`, `set_use_collision_windows`, `add_collision_window`, `remove_collision_window`, `set_collision_window`, `list_collision_windows`, `clear_collision_windows`, `capture_static_deformation`, `clear_static_deformation`, `get_static_deformation_status`, `capture_pin_deformation`, `clear_pin_deformation`, `get_pin_deformation_status`, `set_object_tet_settings`, `detect_isolated_static_vertices`, `remove_isolated_static_vertices`, `convert_to_particle_mesh`, `recapture_all_deformations`, `clear_all_deformations`, `set_pin_animation`.
+
+**presets.py** (12 handlers): `list_material_presets`, `apply_material_preset`, `list_profiles`, `save_profile`, `load_profile`, `clear_profile_path`, `copy_material_parameters`, `paste_material_parameters`, `copy_pin_operations`, `paste_pin_operations`, `copy_velocity_keyframes`, `paste_velocity_keyframes`.
+
+**previews.py** (2 handlers): `get_viewport_previews`, `set_viewport_preview`.
+
+**remote.py** (10 handlers): `abort_operation`, `install_paramiko`, `install_docker`, `set_scene_parameters`, `get_scene_parameters`, `set_save_checkpoint_frames`, `clear_save_checkpoint_frames`, `list_save_checkpoint_frames`, `install_cbor2`, `get_install_status`.
+
+**scene.py** (18 handlers): `clear_solver`, `add_invisible_wall`, `add_invisible_sphere`, `list_invisible_colliders`, `remove_invisible_collider`, `clear_invisible_colliders`, `add_merge_pair`, `remove_merge_pair`, `list_merge_pairs`, `clear_merge_pairs`, `snap_to_vertices`, `bake_all_animation`, `bake_all_single_frame`, `get_scene_info`, `set_merge_pair_properties`, `resnap_merge_pair`, `get_visualization_settings`, `set_visualization_settings`.
+
+**simulation.py** (23 handlers): `transfer_data`, `run_simulation`, `resume_simulation`, `terminate_simulation`, `kill_other_solvers`, `save_and_quit_simulation`, `update_params`, `delete_remote_data`, `fetch_animation`, `clear_local_animation`, `list_checkpoint_frames`, `resume_simulation_from`, `export_usd`, `export_alembic`, `get_fetch_status`, `abort_bake`, `abort_static_deformation_capture`, `abort_pin_deformation_capture`, `abort_resolve_intersections`, `get_modal_job_status`, `get_cache_status`, `remove_stale_caches`, `migrate_pc2_cache`.
+
+**statistics.py** (4 handlers): `list_statistics_objects`, `get_object_statistics`, `get_object_statistics_series`, `export_statistics_csv`.
 
 ---
 
@@ -950,8 +971,8 @@ solver.add_merge_pair("Shirt", "Mannequin")
 # Reset everything
 solver.clear()
 
-# Direct operator access (fallback)
-solver.some_mcp_handler_name(arg1="value")
+# Any other attribute is an operator of the add-on: solver.<name>(...) calls
+# bpy.ops.zozo_contact_solver.<name>(...)
 ```
 
 ---

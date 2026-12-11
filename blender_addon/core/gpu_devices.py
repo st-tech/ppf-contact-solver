@@ -27,7 +27,7 @@ from __future__ import annotations
 import shlex
 from typing import NamedTuple
 
-from bpy.app.translations import pgettext_iface as iface_
+from ..i18n.text import iface_
 
 # Sentinel for "the add-on sets nothing", which leaves whatever the solver host
 # already puts in the server's environment. It is the default.

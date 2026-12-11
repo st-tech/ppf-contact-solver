@@ -12,7 +12,7 @@
 import bmesh  # pyright: ignore
 import bpy  # pyright: ignore
 import numpy as np
-from bpy.app.translations import pgettext_iface as iface_
+from ...i18n.text import iface_
 from bpy.types import Operator  # pyright: ignore
 from mathutils import Vector  # pyright: ignore
 from mathutils.bvhtree import BVHTree  # pyright: ignore
@@ -31,6 +31,16 @@ from ...core.availability import refuse_when_unavailable
 POISSON_MARGIN = 0.05
 CAND_PER_CELL = 2.5
 MAX_CANDIDATES = 2_500_000
+# The conversion runs on Blender's main thread, so its size is refused before
+# any work. A unit cube at the schema minimum radius asks for 2.4 million
+# grains and holds Blender for seconds; a larger box at that radius exhausts
+# memory. The cap is on the estimated grain count (about 1.41 / r_min^3 per
+# unit of volume, the densest packing) and on the cells along one axis. The
+# largest scene in the repo (the Sand examples and scenarios) holds ten
+# thousand grains; the cap sits a hundred times above that and below the
+# point where one conversion blocks Blender for tens of seconds.
+MAX_GRAINS = 1_000_000
+MAX_AXIS_CELLS = 1_000_000
 
 
 def seed_inside_eroded(obj, radius, extra_spacing, rng_seed=0):
@@ -291,13 +301,15 @@ def _is_convertible_solid_mesh(obj):
     )
 
 
-def particle_mesh_refusal(obj):
+def particle_mesh_refusal(obj, grain_radius=None, extra_spacing=0.0):
     """Why the seeding cannot fill ``obj``, or None.
 
     The button and the conversion tool both look at the mesh's faces, but the
     seeding reads the EVALUATED mesh in world space, so a modifier that leaves
     no face, a zero scale or an open Edit Mode passes that look and has
-    nothing to seed.
+    nothing to seed. With ``grain_radius`` the answer also refuses a size the
+    seeding cannot finish: the estimate is made from the evaluated world-space
+    volume and bounding box, before a single grain exists.
     """
     if obj.data.is_editmode:
         return iface_("Leave Edit Mode before converting")
@@ -312,9 +324,30 @@ def particle_mesh_refusal(obj):
     bm = bmesh.new()
     bm.from_object(obj, bpy.context.evaluated_depsgraph_get())
     faces = len(bm.faces)
+    if faces and grain_radius is not None:
+        bm.transform(obj.matrix_world)
+        volume = abs(bm.calc_volume(signed=True))
+        lows = [min(v.co[i] for v in bm.verts) for i in range(3)]
+        highs = [max(v.co[i] for v in bm.verts) for i in range(3)]
     bm.free()
     if not faces:
         return iface_("The modifiers leave no face to fill")
+    if grain_radius is None:
+        return None
+    r_min = 2.0 * grain_radius * (1.0 + POISSON_MARGIN) + max(extra_spacing, 0.0)
+    estimate = volume * 1.4143 / r_min**3
+    if estimate > MAX_GRAINS:
+        return iface_(
+            "Too many grains: about {estimate} would fit (at most {cap} are "
+            "allowed). Raise the grain radius or the extra spacing"
+        ).format(estimate=f"{estimate:.3g}", cap=f"{MAX_GRAINS:,}")
+    cells = max((hi - lo) / (r_min / CAND_PER_CELL) for lo, hi in zip(lows, highs))
+    if cells > MAX_AXIS_CELLS:
+        return iface_(
+            "The object is {cells} candidate cells long at this grain size "
+            "(at most {cap} are allowed). Raise the grain radius or the "
+            "extra spacing"
+        ).format(cells=f"{cells:.3g}", cap=f"{MAX_AXIS_CELLS:,}")
     return None
 
 
@@ -361,7 +394,11 @@ class OBJECT_OT_ConvertToParticleMesh(Operator):
 
     @classmethod
     def poll(cls, context):
-        return _is_convertible_solid_mesh(context.active_object)
+        from ...mesh_ops.cleaning_ops import poll_mesh_edit
+
+        # The conversion discards the faces, which a bake or a capture reading
+        # the mesh across timer ticks would record as another topology.
+        return _is_convertible_solid_mesh(context.active_object) and poll_mesh_edit(cls)
 
     def invoke(self, context, event):
         return context.window_manager.invoke_props_dialog(self)
@@ -385,7 +422,7 @@ class OBJECT_OT_ConvertToParticleMesh(Operator):
         if not _is_convertible_solid_mesh(obj):
             self.report({"ERROR"}, iface_("Active object must be a solid mesh with faces"))
             return {"CANCELLED"}
-        refusal = particle_mesh_refusal(obj)
+        refusal = particle_mesh_refusal(obj, self.grain_radius, self.extra_spacing)
         if refusal:
             self.report({"ERROR"}, refusal)
             return {"CANCELLED"}

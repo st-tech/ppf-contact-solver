@@ -159,6 +159,9 @@ class ServerLost(Event):
     # session closed, a container stopped), not only the server: the
     # connection is lost, as ``ConnectionLost`` says.
     transport_dead: bool = False
+    # The user's named query (DoQuery.command_id) whose request found the
+    # server gone: the loss is that query's report, and ends it.
+    command_id: int = 0
 
 
 # ---------------------------------------------------------------------------
@@ -181,6 +184,9 @@ class ServerPolled(Event):
     # The same for a build request: until its answer, the server's verdict
     # is on the build before it.
     answers_build: bool = False
+    # The id of the user's query (DoQuery.command_id) this is the answer to;
+    # 0 for a poll or any other request's answer.
+    command_id: int = 0
 
 
 # ---------------------------------------------------------------------------
@@ -429,6 +435,11 @@ class QueryRequested(Event):
     """User-initiated server query with optional payload."""
     request: dict[str, Any] = field(default_factory=dict)
     message: str = ""
+    # The id the facade gives the query (facade._command_id). A query with a
+    # request (Delete, Stop Other Solvers, the debug query) is named by it and
+    # ended only by its own answer; a status update, whose request is the
+    # status poll itself, is not named (the reducer drops the id).
+    command_id: int = 0
 
 
 # ---------------------------------------------------------------------------
@@ -461,6 +472,18 @@ class ErrorOccurred(Event):
     answers_start: bool = False
     # The same for a build request.
     answers_build: bool = False
+    # The error is the report of a Start Server job (ends_launch) or a Stop
+    # Server job (ends_stop): it ends the launch or the stop it is for, and
+    # only that. Another job's error, the other one's included, leaves a
+    # server launching or stopping as it is.
+    ends_launch: bool = False
+    ends_stop: bool = False
+    # A request query that a server accepting the connection never answered
+    # (``_do_query``): it ends only what that request is waited on for (its
+    # build, its named query ``command_id``, an Abort's cancel), not another
+    # request shown since.
+    query_failed: bool = False
+    command_id: int = 0
 
 
 @dataclass(frozen=True)

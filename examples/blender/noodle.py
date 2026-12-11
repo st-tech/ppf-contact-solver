@@ -68,6 +68,11 @@ def _hue_for(idx: int) -> tuple:
     return colorsys.hsv_to_rgb(hue, sat, val)
 
 
+# The most a panel field or an MCP call may ask of a size-driving parameter:
+# {name: (lowest, highest)}. A value outside is refused before anything is built.
+LIMITS = {"n_grid": (1, 40), "n_segments": (2, 4000)}
+
+
 def build(n_grid: int = 11, scale: float = 0.05, n_segments: int = 960,
           strand_height: float = 15.0, strand_tilt: float = 0.01,
           jitter_amp: float = 1e-3,

@@ -39,7 +39,7 @@ from __future__ import annotations
 import functools
 
 import bpy  # pyright: ignore
-from bpy.app.translations import pgettext_iface as iface_
+from ..i18n.text import iface_
 
 from ..core.selected_row import name_key
 
@@ -78,7 +78,7 @@ def dynamic_enum_items(fn):
     return wrapper
 
 
-def kept_by_name(prop: str, items_callback) -> dict:
+def kept_by_name(prop: str, items_callback, gate=None) -> dict:
     """``items`` / ``get`` / ``set`` for a dropdown whose choice is kept as the
     chosen item's identifier.
 
@@ -86,6 +86,13 @@ def kept_by_name(prop: str, items_callback) -> dict:
     removed above it silently selected another one, and the button beside it
     then acted on that one. Here a choice that is gone reads as NONE, and one
     never made reads as the first item, as before.
+
+    *gate*, when given, is asked ``gate(owner, identifier)`` before a choice
+    is stored, and a False answer leaves the stored choice as it was (NONE
+    when none was made). The
+    update callback still runs after a refused choice (Blender calls it after
+    every assignment), so a gate that refuses must also tell that callback
+    to write nothing (ui/profile_selection.py).
     """
 
     @dynamic_enum_items
@@ -94,7 +101,7 @@ def kept_by_name(prop: str, items_callback) -> dict:
         chosen = self.get(name_key(prop))
         if (chosen and listed and listed[0][0] != "NONE"
                 and all(item[0] != chosen for item in listed)):
-            return [("NONE", iface_("None"), "")] + list(listed)
+            return [("NONE", iface_("None"), ""), *listed]
         return listed
 
     def get(self):
@@ -105,7 +112,14 @@ def kept_by_name(prop: str, items_callback) -> dict:
         return 0
 
     def set_(self, value):
-        self[name_key(prop)] = items(self, bpy.context)[value][0]
+        chosen = items(self, bpy.context)[value][0]
+        if gate is not None and not gate(self, chosen):
+            if name_key(prop) not in self:
+                # Never chosen reads as the first item, which may be the very
+                # one refused: the row would name an entry not applied.
+                self[name_key(prop)] = "NONE"
+            return
+        self[name_key(prop)] = chosen
 
     return {"items": items, "get": get, "set": set_}
 

@@ -156,9 +156,9 @@ pub(crate) const SEAL_LOCK: &str = "seal.lock";
 /// without it the server would read this run as dead.
 fn take_session(dir: &std::path::Path, frame: i32) -> Result<Session, String> {
     let _seal = take_seal_lock(dir)?;
-    let lock = match status::lock::acquire(dir) {
+    let lock = match status::lock::take(dir) {
         Ok(l) => l,
-        Err(e) if lock_contended(&e) => {
+        Err(e) if status::lock::contended(&e) => {
             return Err(format!(
                 "another solver of this session is running (it holds {}); this run was not \
                  started. Stop that run, or wait for it to end, then start again.",
@@ -244,19 +244,6 @@ fn take_seal_lock(dir: &std::path::Path) -> Result<std::fs::File, String> {
     file.lock()
         .map_err(|e| format!("the session's seal lock {} could not be taken: {e}; this run was not started", path.display()))?;
     Ok(file)
-}
-
-/// Whether a failed take of the liveness lock is another process holding it.
-fn lock_contended(e: &std::io::Error) -> bool {
-    #[cfg(unix)]
-    {
-        e.raw_os_error() == Some(libc::EWOULDBLOCK)
-    }
-    #[cfg(windows)]
-    {
-        // ERROR_LOCK_VIOLATION
-        e.raw_os_error() == Some(33)
-    }
 }
 
 /// What the solver exits with when it does not take its session.

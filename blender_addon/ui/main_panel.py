@@ -13,7 +13,7 @@ from dataclasses import dataclass
 
 import bpy  # pyright: ignore
 from bpy.types import Panel  # pyright: ignore
-from bpy.app.translations import pgettext_iface as iface_
+from ..i18n.text import english, iface_, shown
 
 from ..core.client import RemoteStatus
 from ..core.client import communicator as com
@@ -261,7 +261,8 @@ def _draw_path_warning(layout, path, *, windows: bool,
     if bad is None:
         return False
     layout.label(
-        text=f"Path cannot contain {bad!r}", icon="ERROR",
+        text=iface_("Path cannot contain {char}").format(char=repr(bad)),
+        icon="ERROR",
     )
     return True
 
@@ -388,7 +389,7 @@ def _draw_native_status(layout, server_type, path) -> None:
     resolved = resolve_root(path)
     if resolved is None:
         exe = "ppf-cts-server.exe" if backend_type == "win_native" else "ppf-cts-server"
-        layout.label(text=f"{exe} not found", icon="ERROR")
+        layout.label(text=iface_("{exe} not found").format(exe=exe), icon="ERROR")
         return
     layout.label(text="Solver path valid", icon="CHECKMARK")
     if os.path.normpath(resolved) != os.path.normpath(path):
@@ -420,7 +421,8 @@ def _draw_connection_advanced(layout, state, props) -> None:
     box.prop(props, "server_idle_timeout")
     box.prop(props, "ping_interval")
     try:
-        idle = idle_stop_in_force(props.server_idle_timeout, com.response)
+        idle = idle_stop_in_force(props.server_idle_timeout, com.response,
+                                  server_running=com.is_server_running())
     except ValueError as exc:
         box.label(text=str(exc), icon="ERROR")
         return
@@ -603,7 +605,7 @@ def _draw_gpu_picker(layout, props) -> None:
 
     probe_error = gpu_probe_error()
     if probe_error:
-        layout.label(text=probe_error, icon="ERROR")
+        layout.label(text=shown(probe_error), icon="ERROR")
 
 
 def _draw_gpu_confirmation(layout, props) -> None:
@@ -743,7 +745,7 @@ def _force_terminate_offered(error: str, *, stale_port_error: bool) -> bool:
         return False
     if not com.is_connected():
         return True
-    err_lower = error.lower()
+    err_lower = english(error).lower()
     return _names_port_in_use(err_lower) or "already running on port" in err_lower
 
 
@@ -828,6 +830,7 @@ class MAIN_OT_ProjectNameFromFile(bpy.types.Operator):
 
     bl_idname = "main.project_name_from_file"
     bl_label = "Use Filename"
+    bl_options = {"UNDO"}
 
     def execute(self, context):
         filepath = bpy.data.filepath
@@ -906,6 +909,9 @@ class MAIN_PT_RemotePanel(Panel):
             profile_row.operator(
                 "ssh.save_profile", text="", icon="FILE_TICK"
             )
+        from .profile_selection import draw_refusal
+
+        draw_refusal(layout, props, "profile_selection")
 
         # Connection section (expandable)
         box = layout.box()
@@ -1064,7 +1070,9 @@ class MAIN_PT_RemotePanel(Panel):
         else:
             layout.label(text=message, icon=com.info.status.icon)
         error = com.error
-        err_lower = error.lower()
+        # Matched in English: a refusal made for the panel is in the artist's
+        # language, and its English is what names the repair it asks for.
+        err_lower = english(error).lower()
         # Defense in depth for the port refusal: when the message says the
         # port is in use, probe it live before showing. If our own
         # ppf-cts-server is now responding there (e.g. the user clicked
@@ -1074,9 +1082,9 @@ class MAIN_PT_RemotePanel(Panel):
         # "already running" refusal is different: there our server IS
         # answering, and that is the problem being reported.
         is_port_error = bool(error) and _names_port_in_use(err_lower)
-        stale_port_error = is_port_error and _our_server_responding_in_error(error)
+        stale_port_error = is_port_error and _our_server_responding_in_error(english(error))
         if error and not stale_port_error:
-            _draw_error_lines(layout, error)
+            _draw_error_lines(layout, shown(error))
             # A repair the artist can press sits next to the refusal that asks
             # for it. These two are BUILD refusals, which can only be raised
             # while connected; a CONNECTION failure takes the Force Terminate

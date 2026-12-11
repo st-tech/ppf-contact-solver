@@ -109,16 +109,16 @@ try:
     drain_to_solver_terminal(dh, timeout=90.0)
 
     # ----- Subtest C: abort_during_build_clears_pending ----------
-    # AbortRequested has no guard and runs second; final state must
-    # reflect ABORTING with pending_build=False (the build's
-    # pending_build=True is overwritten by abort).
+    # AbortRequested runs second and meets the upload (SENDING), the
+    # add-on's own job: it is over at once (an Abort waits only for a
+    # build), and the build the upload owed is dropped.
     dh.facade.engine.dispatch(dh.events.BuildPipelineRequested(
         data=data_bytes, param=param_bytes, message="race-C"))
     dh.facade.engine.dispatch(dh.events.AbortRequested())
     dh.facade.tick()
     dh.record_subtest(
         "C_abort_during_build_clears_pending",
-        dh.facade.engine.state.activity.name == "ABORTING"
+        dh.facade.engine.state.activity.name == "IDLE"
         and dh.facade.engine.state.pending_build is False,
         {
             "post_activity": dh.facade.engine.state.activity.name,

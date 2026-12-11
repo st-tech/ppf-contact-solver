@@ -25,6 +25,16 @@ use tokio::net::TcpStream;
 mod common;
 use common::{read_to_eof, send_tcmd, spawn_server, spawn_server_with_data_root};
 
+
+/// Where the co-located add-on stages pickle `pickle` of upload `id` for the
+/// project at `root`: the staging folder beside the projects, made here.
+fn staged_at(root: &std::path::Path, pickle: &str, id: &str) -> std::path::PathBuf {
+    let staging = root.parent().unwrap().join(ppf_cts_formats::files::UPLOAD_STAGING_DIR);
+    std::fs::create_dir_all(&staging).unwrap();
+    let project = root.file_name().unwrap().to_str().unwrap();
+    staging.join(ppf_cts_formats::files::staged_upload_filename(project, pickle, id))
+}
+
 #[tokio::test]
 async fn tcmd_ping_returns_status_response() {
     let (addr, cancel) = spawn_server().await;
@@ -298,8 +308,8 @@ async fn reselect_after_upload_reads_no_build() {
     plant_built_project(&project_root, "old000000000");
     std::fs::create_dir_all(dir.path().join("q")).unwrap();
 
-    std::fs::write(project_root.join("data.pickle.staged.new000000000"), b"NEW-DATA").unwrap();
-    std::fs::write(project_root.join("param.pickle.staged.new000000000"), b"NEW-PARAM").unwrap();
+    std::fs::write(staged_at(&project_root, "data.pickle", "new000000000"), b"NEW-DATA").unwrap();
+    std::fs::write(staged_at(&project_root, "param.pickle", "new000000000"), b"NEW-PARAM").unwrap();
 
     let (addr, cancel) = spawn_server_with_data_root(Some(dir.path().to_path_buf())).await;
     let r = tcmd(addr, b"--name p").await;
@@ -372,7 +382,7 @@ async fn param_only_upload_notify_keeps_the_data_hash() {
     plant_built_project(&project_root, "old000000000");
     std::fs::write(project_root.join("data_hash.txt"), b"dh0").unwrap();
     std::fs::write(project_root.join("param_hash.txt"), b"ph0").unwrap();
-    std::fs::write(project_root.join("param.pickle.staged.new000000000"), b"NEW-PARAM").unwrap();
+    std::fs::write(staged_at(&project_root, "param.pickle", "new000000000"), b"NEW-PARAM").unwrap();
 
     let (addr, cancel) = spawn_server_with_data_root(Some(dir.path().to_path_buf())).await;
     let r = tcmd(addr, b"--name p").await;
@@ -402,8 +412,8 @@ async fn param_only_upload_notify_keeps_the_data_hash() {
 
 #[tokio::test]
 async fn upload_notify_stamps_id_and_advances_state() {
-    // Co-located transport: the addon writes the pickles straight to
-    // the project root and sends only the payload-free upload notice
+    // Co-located transport: the addon writes the pickles to the staging
+    // folder beside the projects and sends only the payload-free upload notice
     // control message. The server must stamp the addon-supplied
     // upload_id + hashes (which we deliberately do NOT pre-plant, so
     // their appearance proves the handler ran) and advance engine
@@ -412,8 +422,8 @@ async fn upload_notify_stamps_id_and_advances_state() {
     let project_root = dir.path().join("p");
     std::fs::create_dir_all(&project_root).unwrap();
     std::fs::write(project_root.join("data.pickle"), b"EARLIER-DATA").unwrap();
-    std::fs::write(project_root.join("data.pickle.staged.abcdef012345"), b"DATA-ON-DISK").unwrap();
-    std::fs::write(project_root.join("param.pickle.staged.abcdef012345"), b"PARAM-ON-DISK").unwrap();
+    std::fs::write(staged_at(&project_root, "data.pickle", "abcdef012345"), b"DATA-ON-DISK").unwrap();
+    std::fs::write(staged_at(&project_root, "param.pickle", "abcdef012345"), b"PARAM-ON-DISK").unwrap();
 
     let (addr, cancel) = spawn_server_with_data_root(Some(dir.path().to_path_buf())).await;
 
@@ -440,7 +450,7 @@ async fn upload_notify_stamps_id_and_advances_state() {
 
     // The staged payloads were moved into place.
     assert_eq!(std::fs::read(project_root.join("data.pickle")).unwrap(), b"DATA-ON-DISK");
-    assert!(!project_root.join("data.pickle.staged.abcdef012345").exists());
+    assert!(!staged_at(&project_root, "data.pickle", "abcdef012345").exists());
 
     // The handler wrote the metadata next to the pickles.
     assert_eq!(
@@ -472,6 +482,35 @@ async fn upload_notify_stamps_id_and_advances_state() {
     assert_eq!(response["data"], "READY", "data must be READY after notify: {body}");
     assert_eq!(response["upload_id"], "abcdef012345", "got: {body}");
 
+    let _ = cancel.send(());
+}
+
+// The first upload of a project over the co-located transport: the add-on
+// staged its pickles beside the projects and made no folder; the server makes
+// the project's folder as the upload lands, and the staging is left empty.
+#[tokio::test]
+async fn upload_notify_of_a_new_project_makes_its_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let project_root = dir.path().join("fresh");
+    std::fs::write(staged_at(&project_root, "data.pickle", "abcdef012345"), b"D").unwrap();
+    std::fs::write(staged_at(&project_root, "param.pickle", "abcdef012345"), b"P").unwrap();
+    assert!(!project_root.exists());
+    let (addr, cancel) = spawn_server_with_data_root(Some(dir.path().to_path_buf())).await;
+    let header = serde_json::json!({
+        "request": "upload_notify_staged", "name": "fresh", "upload_id": "abcdef012345",
+        "data_hash": "d", "param_hash": "p", "has_data": true, "has_param": true,
+    });
+    let mut s = TcpStream::connect(addr).await.unwrap();
+    s.write_all(b"JSON").await.unwrap();
+    s.write_all(format!("{header}\n").as_bytes()).await.unwrap();
+    s.flush().await.unwrap();
+    let mut buf = [0u8; 32];
+    let n = tokio::time::timeout(Duration::from_secs(2), s.read(&mut buf)).await.unwrap().unwrap();
+    assert_eq!(&buf[..n], b"OK\n");
+    assert_eq!(std::fs::read(project_root.join("data.pickle")).unwrap(), b"D");
+    assert_eq!(std::fs::read(project_root.join("param.pickle")).unwrap(), b"P");
+    let staging = dir.path().join(ppf_cts_formats::files::UPLOAD_STAGING_DIR);
+    assert_eq!(std::fs::read_dir(&staging).unwrap().count(), 0, "staged files left behind");
     let _ = cancel.send(());
 }
 

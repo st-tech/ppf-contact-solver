@@ -86,3 +86,26 @@ def test_a_worker_not_spawned_by_a_server_does_not_watch():
     finally:
         child.kill()
         child.wait(timeout=20)
+
+
+# The watch's read raises (os.read on POSIX, the pipe poll on Windows).
+_WATCH_FAILS = (
+    "import os, sys, time; sys.path.insert(0, sys.argv[1]); "
+    "from frontend import build_worker as bw\n"
+    "def fail(*a):\n    raise OSError(5, 'injected')\n"
+    "os.read = fail; bw._wait_for_pipe_to_break = fail\n"
+    "bw._end_with_the_server(); time.sleep(60)"
+)
+
+
+def test_a_watch_that_fails_says_why():
+    env = dict(os.environ, PPF_BUILD_SERVER_PIPE="1")
+    child = subprocess.Popen(
+        [sys.executable, "-c", _WATCH_FAILS, REPO],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        env=env)
+    try:
+        assert child.wait(timeout=20) == 3
+        assert b"server pipe watch failed" in child.stderr.read()
+    finally:
+        child.stdin.close()

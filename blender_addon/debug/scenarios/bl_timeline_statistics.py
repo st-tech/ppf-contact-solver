@@ -23,6 +23,8 @@ from . import _runner as r
 
 
 NEEDS_BLENDER = True
+
+# headless-ok: the popup is an enum item list read back, not a Blender popup (run with PPF_BLENDER_HEADLESS=1 and passes).
 BACKENDS = ("real",)
 # No KNOBS. The solver computes real physics with nothing to switch on, and
 # this scenario reads the statistics a completed run wrote rather than watching

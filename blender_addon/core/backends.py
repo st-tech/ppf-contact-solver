@@ -21,6 +21,7 @@ import os
 import shlex
 import socket
 import subprocess
+import sys
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable, Protocol, runtime_checkable
@@ -39,7 +40,8 @@ from .protocol import (
 from .connection import DEVICE_GPU
 from .gpu_devices import AUTOMATIC
 from . import remote_shell
-from .server_kill import KillReport, kill_local_server
+from .child_process import NO_WINDOW
+from .server_kill import CONSOLE_CODEC, KillReport, kill_local_server
 from .status import BytesPerSecondCalculator
 from ..models.console import console
 from ..models.defaults import DEFAULT_SERVER_PORT, DEFAULT_SSH_KEEPALIVE_INTERVAL
@@ -49,6 +51,15 @@ from ..models.defaults import DEFAULT_SERVER_PORT, DEFAULT_SSH_KEEPALIVE_INTERVA
 # and the direct-disk path writes them straight to disk.
 DATA_PICKLE = "data.pickle"
 PARAM_PICKLE = "param.pickle"
+# Where the direct-disk upload stages them: beside the projects, never in
+# one (ppf_cts_formats::files::UPLOAD_STAGING_DIR, staged_upload_filename).
+UPLOAD_STAGING_DIR = "upload staging"
+
+
+def staged_upload_path(project_root: str, project_name: str, pickle: str, upload_id: str) -> str:
+    """Where pickle ``pickle`` of upload ``upload_id`` is staged."""
+    return os.path.join(os.path.dirname(project_root), UPLOAD_STAGING_DIR,
+                        f"{project_name}.{pickle}.staged.{upload_id}")
 
 def bounded_command(command: str, seconds: float) -> str:
     """``command`` as a shell command that the solver host kills after
@@ -592,35 +603,6 @@ def _atomic_write_disk(path: str, data: bytes) -> None:
         raise
 
 
-def _send_via_disk(
-    remote_path: str,
-    data: bytes,
-    project_name: str,
-    progress_cb: Callable | None,
-    interrupt_cb: Callable | None,
-) -> None:
-    """Write a generic file straight to disk (data_send equivalent)."""
-    if project_name is None:
-        raise Exception("Project name is not set.")
-    if data is None or len(data) == 0:
-        if progress_cb:
-            progress_cb(1.0, "")
-        raise Exception("No data to send.")
-    # The disk path never contacts the server, so it must enforce the
-    # scene-pickle invariant itself (only upload_atomic writes them).
-    _reject_scene_pickles(remote_path)
-    if interrupt_cb and interrupt_cb():
-        raise Exception("Data send interrupted.")
-    if progress_cb:
-        progress_cb(0.0, format_traffic(0))
-    parent = os.path.dirname(remote_path)
-    if parent:
-        os.makedirs(parent, exist_ok=True)
-    _atomic_write_disk(remote_path, data)
-    if progress_cb:
-        progress_cb(1.0, "")
-
-
 def _notify_upload_via_channel(channel_opener: Callable, request_data: dict) -> None:
     """Send a payload-free upload notice and await OK."""
     channel = channel_opener()
@@ -647,10 +629,13 @@ def _upload_atomic_via_disk(
 
     The addon mints the ``upload_id`` and carries it on the notify so
     the server stamps that exact id (the streamed path mints its own
-    server-side). The pickles are written beside their places, under the
-    upload's id, and the server moves them in as it takes the upload: written
-    in place, an upload the server refused (a build in flight, another project
-    running) or an Abort between the two had already replaced them.
+    server-side). The pickles are written to the staging folder beside the
+    projects, under the upload's id, and the server moves them in as it takes
+    the upload: written in place, an upload the server refused (a build in
+    flight, another project running) or an Abort between the two had already
+    replaced them. Not in the project's folder, which is the server's to make:
+    staged there, a Delete removing the folder met them (and failed on a
+    folder not empty), or the staging made the deleted folder again.
     """
     if project_name is None:
         raise Exception("Project name is not set.")
@@ -659,8 +644,9 @@ def _upload_atomic_via_disk(
     if progress_cb:
         progress_cb(0.0, format_traffic(0))
 
-    os.makedirs(project_root, exist_ok=True)
     upload_id = uuid.uuid4().hex[:12]
+    os.makedirs(os.path.dirname(staged_upload_path(project_root, project_name, DATA_PICKLE, upload_id)),
+                exist_ok=True)
     has_data = bool(data)
     has_param = bool(param)
 
@@ -672,7 +658,7 @@ def _upload_atomic_via_disk(
                 continue
             if interrupt_cb and interrupt_cb():
                 raise Exception("Upload interrupted.")
-            staged.append(os.path.join(project_root, f"{name}.staged.{upload_id}"))
+            staged.append(staged_upload_path(project_root, project_name, name, upload_id))
             _atomic_write_disk(staged[-1], payload)
 
         # The big bytes are on disk now; only this tiny control message
@@ -698,6 +684,43 @@ def _upload_atomic_via_disk(
         progress_cb(1.0, "")
 
 
+def _open_shared_for_read(path: str):
+    """Open ``path`` to read it in binary, letting another process remove or
+    replace it meanwhile.
+
+    The files read here are a co-located solver's, which it removes and
+    renames over (the frames past a resume point, old frames, a frame's file
+    put in place): on Windows a file Python's ``open`` holds cannot be
+    removed or renamed over, and the solver, refused, stopped with a panic
+    and the run was reported crashed. Elsewhere ``open`` already allows it."""
+    if sys.platform != "win32":
+        return open(path, "rb")
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+
+    GENERIC_READ = 0x80000000
+    SHARE_ALL = 0x1 | 0x2 | 0x4  # FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE
+    OPEN_EXISTING = 3
+    FILE_ATTRIBUTE_NORMAL = 0x80
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateFileW.argtypes = [
+        wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+        wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+    kernel32.CreateFileW.restype = wintypes.HANDLE
+    handle = kernel32.CreateFileW(path, GENERIC_READ, SHARE_ALL, None,
+                                  OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, None)
+    if handle is None or handle == wintypes.HANDLE(-1).value:
+        error = ctypes.get_last_error()
+        raise OSError(error, ctypes.FormatError(error), path)
+    try:
+        fd = msvcrt.open_osfhandle(handle, os.O_RDONLY | os.O_BINARY)
+    except Exception:
+        kernel32.CloseHandle(handle)
+        raise
+    return os.fdopen(fd, "rb")
+
+
 def _receive_via_disk(
     remote_path: str,
     progress_cb: Callable | None,
@@ -710,7 +733,7 @@ def _receive_via_disk(
         raise Exception("Data receive interrupted.")
     if not os.path.isfile(remote_path):
         raise Exception(f"File not found: {remote_path}")
-    with open(remote_path, "rb") as f:
+    with _open_shared_for_read(remote_path) as f:
         data = f.read()
     if progress_cb:
         progress_cb(1.0, "")
@@ -993,6 +1016,25 @@ def _native_open_channel(self) -> socket.socket:
     return s
 
 
+def local_command_text(raw: bytes) -> str:
+    """The text a command run on this machine wrote.
+
+    Elsewhere that is UTF-8. On Windows a program writes in whatever its
+    author chose: cmd's own commands and most console tools write in the
+    console's code page (cp932 on a Japanese Windows), the solver, Python and
+    git in UTF-8. Read only as UTF-8, a localized ``dir`` came back as a row of
+    replacement characters. Output that is valid UTF-8 is read as such, which
+    text in a legacy code page practically never is; any other is read in the
+    console's code page.
+    """
+    if os.name != "nt":
+        return raw.decode("utf-8", "replace")
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return raw.decode(CONSOLE_CODEC, "replace")
+
+
 def _native_exec_command(
     self, command: str, *, shell: bool = False, cwd: str | None = None,
     timeout: float | None = None,
@@ -1009,7 +1051,7 @@ def _native_exec_command(
         # reads waits on whatever Blender was started from.
         process = subprocess.Popen(
             command, shell=shell, cwd=cwd, stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=NO_WINDOW,
         )
         try:
             stdout, stderr = process.communicate(timeout=timeout)
@@ -1018,13 +1060,13 @@ def _native_exec_command(
             stdout, stderr = process.communicate()
             return {
                 "exit_code": 124,
-                "stdout": command_lines(stdout.decode(errors="replace")),
+                "stdout": command_lines(local_command_text(stdout)),
                 "stderr": ["command timed out"],
             }
         return {
             "exit_code": process.returncode,
-            "stdout": command_lines(stdout.decode(errors="replace")),
-            "stderr": command_lines(stderr.decode(errors="replace")),
+            "stdout": command_lines(local_command_text(stdout)),
+            "stderr": command_lines(local_command_text(stderr)),
         }
     except Exception as e:
         return {"exit_code": 1, "stdout": [], "stderr": [str(e)]}
@@ -1033,13 +1075,13 @@ def _native_exec_command(
 def _native_send_data(self, remote_path, data, project_name, *,
                       chunk_size=DEFAULT_CHUNK_SIZE,
                       progress_cb=None, interrupt_cb=None, bps_window=3.0):
-    # Co-located: write straight to the shared filesystem. See
-    # SSHBackend.send_data for the PPF_FORCE_TCP_TRANSFER override.
-    if _force_tcp():
-        _send_via_channel(self.open_channel, remote_path, data, project_name,
-                          chunk_size, progress_cb, interrupt_cb, bps_window)
-    else:
-        _send_via_disk(remote_path, data, project_name, progress_cb, interrupt_cb)
+    # Over the channel even when co-located: the server confines the write
+    # to the project's transfer folder and refuses it while the project is
+    # being deleted, under its files lock. Written straight to the shared
+    # filesystem, it reached any path (the build marker among them) and made
+    # a deleted folder again. It carries small debug payloads only.
+    _send_via_channel(self.open_channel, remote_path, data, project_name,
+                      chunk_size, progress_cb, interrupt_cb, bps_window)
 
 
 def _native_upload_atomic(self, project_root, data, param, project_name, *,

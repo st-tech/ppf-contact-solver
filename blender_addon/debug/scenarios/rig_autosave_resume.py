@@ -70,6 +70,18 @@
 #                                  coordinate when the control is not zero,
 #                                  and the scene moved by more than that bound
 #                                  over K..N.
+#   <c>_F_statistics_resume        the resumed run's timeline statistics over
+#                                  K+1..N carry the same channels as the
+#                                  uninterrupted run's, and their stretch,
+#                                  velocity and speed agree, each within twice
+#                                  its control's difference (at least one
+#                                  float32 step) or 0.1% of its largest value
+#                                  (the positions' noise carried through the
+#                                  formula): a resumed run that started its
+#                                  tracking empty measured every stretch
+#                                  against frame K+1 and lost that frame's
+#                                  velocity. `statstate_<N>` lies beside every
+#                                  checkpoint (B).
 #   <c>_E_resume_prunes            after the resume the checkpoint set is the
 #                                  same kept set again: checkpoints above K
 #                                  were dropped and rewritten, not stacked.
@@ -170,6 +182,47 @@ def frames_of(session, frames):
             with open(path, "rb") as handle:
                 result[n] = handle.read()
     return result
+
+
+def statistics_of(session, frames):
+    out = output_dir(session)
+    result = {}
+    for n in frames:
+        path = os.path.join(out, "statistics_{}.cbor".format(n))
+        if os.path.isfile(path):
+            with open(path, "rb") as handle:
+                envelope = cbor2.loads(handle.read())
+            frame = envelope.get("payload", envelope) if isinstance(envelope, dict) else envelope
+            result[n] = {obj["object_index"]: obj for obj in frame["objects"]}
+    return result
+
+
+STAT_VALUES = ("area_stretch", "length_stretch", "volume_stretch", "speed")
+
+
+STAT_KEYS = STAT_VALUES + ("velocity_x", "velocity_y", "velocity_z")
+
+
+def stat_value(obj, key):
+    if key.startswith("velocity_"):
+        return float(obj["velocity"]["xyz".index(key[-1])])
+    return float(obj[key])
+
+
+def statistics_difference(a, b):
+    """The largest difference of each compared value, and the frames and
+    objects whose valid channels differ."""
+    worst, channels = {key: 0.0 for key in STAT_KEYS}, []
+    for n in sorted(a):
+        for index, obj in a[n].items():
+            other = b.get(n, {}).get(index)
+            if other is None or other["valid_channels"] != obj["valid_channels"]:
+                channels.append([n, index, obj["valid_channels"],
+                                 None if other is None else other["valid_channels"]])
+                continue
+            for key in STAT_KEYS:
+                worst[key] = max(worst[key], abs(stat_value(obj, key) - stat_value(other, key)))
+    return worst, channels
 
 
 def positions(raw):
@@ -326,8 +379,10 @@ def run_case(case):
 
     kept = expected_states()
     states = listed(first, "state_", ".bin.gz")
-    side = {kind: listed(first, kind + "_", ".bin.gz") for kind in ("friction", "plastic", "runstate")}
-    side_ok = all((side[kind] == kept) if kind in sidecars else (side[kind] == [])
+    side = {kind: listed(first, kind + "_", ".bin.gz")
+            for kind in ("friction", "plastic", "runstate", "statstate")}
+    # Every scene built through the frontend records timeline statistics.
+    side_ok = all((side[kind] == kept) if kind in sidecars | {"statstate"} else (side[kind] == [])
                   for kind in side)
     record(case + "_B_checkpoints_at_cadence", states == kept and side_ok,
            {"state_frames": states, "expected": kept, "sidecars": side,
@@ -345,6 +400,10 @@ def run_case(case):
 
     # The oldest checkpoint kept: an explicit frame, not the latest one.
     resume_from = kept[0]
+    # Read before the resume, which rewrites the frames after its point.
+    stats_window = list(range(resume_from + 1, FRAMES + 1))
+    stats_uninterrupted = statistics_of(first, stats_window)
+    stats_control = statistics_of(control, stats_window)
     saved = first.get.saved()
     raised_resume = None
     if resume_from not in saved:
@@ -404,12 +463,45 @@ def run_case(case):
             "worst_frame": max(window, key=lambda n: float(np.abs(
                 positions(resumed[n]) - positions(uninterrupted[n])).max()))})
 
+    stats_resumed = statistics_of(first, stats_window)
+    stat_diff, stat_channels = statistics_difference(stats_resumed, stats_uninterrupted)
+    stat_bound, control_channels = statistics_difference(stats_control, stats_uninterrupted)
+    # Per value. The statistics are made from the positions (a speed from two
+    # of them over a frame), so where the backend is not deterministic a
+    # resume within the positions' noise (D) differs here by that noise
+    # carried through the formula, which one control samples only loosely:
+    # measured on CUDA (Windows, T4), a speed 7.0e-6 off against a control of
+    # 2.1e-6. A resume that lost its tracking state is off at the scale of the
+    # value itself (a speed from the wrong previous position, a stretch from
+    # the wrong rest shape) or loses the channel, which `channels_differ`
+    # sees. So each value may differ by twice its control or one rounding
+    # step, and by 0.1% of its largest magnitude where the control is not zero;
+    # a deterministic backend (control zero) must still match to the bit.
+    stat_allowed, stat_over = {}, {}
+    for key in STAT_KEYS:
+        values = [abs(stat_value(obj, key)) for frame_ in stats_uninterrupted.values()
+                  for obj in frame_.values()]
+        largest = max(values, default=0.0)
+        step = float(np.spacing(np.float32(largest)))
+        control = stat_bound[key]
+        stat_allowed[key] = (max(2.0 * max(control, step), 1e-3 * largest)
+                             if control > 0.0 else 0.0)
+        if stat_diff[key] > stat_allowed[key]:
+            stat_over[key] = {"difference": stat_diff[key], "control": control,
+                              "allowed": stat_allowed[key], "largest_value": largest}
+    record(case + "_F_statistics_resume",
+           sorted(stats_uninterrupted) == stats_window and not stat_channels
+           and not control_channels and not stat_over,
+           {"frames": sorted(stats_uninterrupted), "expected": stats_window,
+            "channels_differ": stat_channels[:6], "control_channels_differ": control_channels[:6],
+            "over_allowed": stat_over, "difference": stat_diff, "control": stat_bound})
+
     after = listed(first, "state_", ".bin.gz")
     record(case + "_E_resume_prunes", after == kept, {"state_frames": after, "expected": kept})
 
 
 SUBTESTS = ("A_uninterrupted_finishes", "B_checkpoints_at_cadence", "C_resume_starts",
-            "D_resume_matches", "E_resume_prunes")
+            "D_resume_matches", "F_statistics_resume", "E_resume_prunes")
 
 for case in SCENES:
     if ONLY is not None and case not in ONLY:
@@ -421,7 +513,7 @@ for case in SCENES:
         record(case + "_A_uninterrupted_finishes", False,
                {"probe_raised": traceback.format_exc()[-1500:]})
     # A subtest a failure upstream kept from running is a failure too, so every
-    # case reports all five and the count does not shrink with the breakage.
+    # case reports all six and the count does not shrink with the breakage.
     failed_first = next((name for name in SUBTESTS
                          if case + "_" + name in cases and not cases[case + "_" + name]["ok"]), None)
     for name in SUBTESTS:

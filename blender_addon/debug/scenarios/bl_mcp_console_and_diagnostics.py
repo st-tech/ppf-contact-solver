@@ -48,6 +48,8 @@ BACKENDS = ("real",)
 
 NEEDS_BLENDER = True
 
+# headless-ok: check G accepts both the written file and the refusal a background Blender gives (run with PPF_BLENDER_HEADLESS=1 and passes).
+
 # macOS runners block loopback HTTP to Blender's in-process MCP server, so the
 # rig does not select this scenario there.
 PLATFORMS = ("linux", "win32")
@@ -169,7 +171,7 @@ try:
               and ((shot.get("status") == "success" and wrote_file)
                    or (shot.get("status") == "error" and not wrote_file))
               and missing_log.get("status") == "error"
-              and "does not exist" in missing_log.get("message", ""),
+              and ("console log file" in missing_log.get("message", "")),
               {"capture_status": shot.get("status"),
                "capture_message": shot.get("message"),
                "wrote_file": wrote_file,

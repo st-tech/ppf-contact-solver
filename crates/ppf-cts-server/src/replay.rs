@@ -28,10 +28,17 @@ fn runtime() -> &'static tokio::runtime::Runtime {
 }
 
 /// The selection a TCMD naming project `name` at `root` makes, read from the
-/// project's files while the server holds the project `selected_name`, with a
-/// launch for the project on its way (`superseded`) or not.
-pub fn selection(name: &str, root: &str, selected_name: &str, superseded: bool) -> std::io::Result<Event> {
-    crate::wire::reconcile_project_from_disk(name, root, selected_name, superseded)
+/// project's files while the server holds the project `selected_name`, with no
+/// build (`selected_unbuilt`) or one, with a launch for the project on its way
+/// (`superseded`) or not.
+pub fn selection(
+    name: &str,
+    root: &str,
+    selected_name: &str,
+    selected_unbuilt: bool,
+    superseded: bool,
+) -> std::io::Result<Event> {
+    crate::wire::reconcile_project_from_disk(name, root, selected_name, selected_unbuilt, superseded)
 }
 
 /// The request a TCMD with the arguments `line` makes of the project at

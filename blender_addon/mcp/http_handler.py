@@ -33,15 +33,20 @@ No failure is returned as a successful result.
 
 import io
 import json
+import re
 import selectors
 import socket
+import sys
+import threading
 import time
 
+from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse
 
 from . import prompts as prompt_registry
 from .integration import get_integrated_handlers
+from .listener import STOPPED_MESSAGE, stopped_error
 from .protocol import (
     ERA_LEGACY,
     ERA_MODERN,
@@ -63,9 +68,11 @@ from .protocol import (
     is_loopback_authority,
     is_loopback_origin,
     is_request_id,
+    malformed_header_section,
     negotiate_legacy_version,
     normalize_header_fields,
     parse_message,
+    refuse_unencodable_text,
     reject_unknown_cursor,
     repeated_header_error,
     request_meta,
@@ -73,6 +80,7 @@ from .protocol import (
     rpc_error,
     rpc_result,
     server_info,
+    validate_content_type,
     validate_envelope,
     validate_initialize_params,
     validate_input_response_params,
@@ -82,8 +90,18 @@ from .protocol import (
     validate_progress_token,
     validate_request_headers,
 )
-from .sessions import create_session, delete_session, get_session
-from .subscriptions import close_subscription, open_subscription
+from .sessions import (
+    create_session,
+    delete_session,
+    get_session,
+    unknown_session_error,
+)
+from .subscriptions import (
+    close_stream_slot,
+    close_subscription,
+    open_stream_slot,
+    open_subscription,
+)
 from .task_system import (
     cancel_mcp_task,
     orphan_mcp_task,
@@ -98,6 +116,13 @@ SERVER_VERSION = server_info()["version"]
 
 _MAX_POST_BYTES = 10 * 1024 * 1024
 
+# The most connections served at once. Each one holds a request thread, a few
+# hundred kilobytes, for as long as it lasts: up to _REQUEST_READ_SECONDS for
+# a client that sends nothing, a tool call's whole run, a stream's whole life.
+# The event streams, which last as long as their clients keep them, are capped
+# well below this (subscriptions._MAX_STREAMS), so calls always have threads.
+_MAX_CONNECTIONS = 256
+
 # How long a client may take to send one whole request, and how long one write
 # to it may block. Each bounds only the client's side of the socket, so a call
 # that runs for minutes and a stream that stays open for hours are not touched,
@@ -105,6 +130,8 @@ _MAX_POST_BYTES = 10 * 1024 * 1024
 _REQUEST_READ_SECONDS = 60.0
 _WRITE_SECONDS = 60.0
 _SSE_KEEPALIVE_SECONDS = 15.0
+# How often an open event stream looks for its client having left.
+_STREAM_CHECK_SECONDS = 1.0
 
 # A tool call that finishes inside this window is answered with a single JSON
 # object, which is the simplest thing for a client to consume. A slower one is
@@ -150,20 +177,68 @@ _INSTRUCTIONS = (
 )
 
 
+# RFC 9110 12.4.2: a weight is 0 to 1 with at most three decimals.
+_QVALUE = re.compile(r"0(\.[0-9]{0,3})?|1(\.0{0,3})?")
+
+
+def _quality(accept: str, media_type: str, *, exact: bool = False) -> float | None:
+    """The weight an Accept header gives *media_type*, or None if no range in
+    it names that type.
+
+    The most specific range that matches decides (RFC 9110 12.5.1), so
+    ``application/json;q=0, */*`` refuses JSON, and a weight of 0 means "not
+    acceptable". Types are compared whole, so ``application/json-seq`` is not
+    ``application/json``. With *exact*, only a range naming the type itself
+    counts. A range whose weight is not a number is not read as consent.
+    """
+    kind = media_type.split("/", 1)[0]
+    best: tuple[int, float] | None = None
+    for token in accept.split(","):
+        name, *params = (part.strip() for part in token.split(";"))
+        name = name.lower()
+        rank = {media_type: 2, f"{kind}/*": 1, "*/*": 0}.get(name)
+        if rank is None or (exact and rank != 2):
+            continue
+        weight = 1.0
+        for param in params:
+            key, _, value = param.partition("=")
+            if key.strip().lower() == "q":
+                value = value.strip()
+                weight = float(value) if _QVALUE.fullmatch(value) else 0.0
+        if best is None or rank > best[0] or (rank == best[0] and weight > best[1]):
+            best = (rank, weight)
+    return None if best is None else best[1]
+
+
 def _accepts_json(accept: str) -> bool:
     """Return True when an Accept header permits a JSON response.
 
-    An absent or wildcard Accept is treated as acceptable. Otherwise the
-    media-type tokens are compared exactly (after stripping ``;`` parameters)
-    so that e.g. ``application/json-seq`` is not mistaken for ``application/json``.
+    An absent Accept accepts anything; otherwise see ``_quality``.
     """
-    if not accept:
+    if not accept.strip():
         return True
-    for token in accept.split(","):
-        media_type = token.split(";", 1)[0].strip().lower()
-        if media_type in ("application/json", "application/*", "*/*"):
-            return True
-    return False
+    return (_quality(accept, "application/json") or 0.0) > 0.0
+
+
+def _accepts_sse(accept: str) -> bool:
+    """Whether the client named ``text/event-stream`` as acceptable.
+
+    Only a range naming it counts, not ``*/*``: a client that never said it
+    reads event streams is answered with JSON, waiting out a slow call.
+    """
+    return (_quality(accept, "text/event-stream", exact=True) or 0.0) > 0.0
+
+
+def _accepts_event_stream(accept: str) -> bool:
+    """Whether a GET's Accept admits the event stream, its only answer.
+
+    Unlike a POST, where ``*/*`` cannot choose between JSON and a stream, a
+    GET has one representation, so any range covering it counts, and an
+    absent Accept admits everything (RFC 9110 12.5.1).
+    """
+    if not accept.strip():
+        return True
+    return (_quality(accept, "text/event-stream") or 0.0) > 0.0
 
 
 def _is_local_origin(origin: str) -> bool:
@@ -214,6 +289,11 @@ class _RequestReader(io.RawIOBase):
             self._connection.settimeout(_WRITE_SECONDS)
 
 
+def reuse_address_allowed(platform: str | None = None) -> bool:
+    """Whether the listening socket may set SO_REUSEADDR before it binds."""
+    return (platform or sys.platform) != "win32"
+
+
 class MCPHTTPServer(ThreadingHTTPServer):
     """The listening socket of one run of the MCP server.
 
@@ -221,9 +301,76 @@ class MCPHTTPServer(ThreadingHTTPServer):
     against it, so Stop leaves nothing behind (see ``mcp.listener``).
     """
 
+    #: Connections the kernel holds for the accept loop. The default of 5 made
+    #: the seventh client of a burst wait out a SYN retry (one second, then
+    #: three more, then seven) and a few hundred never get in; clients that
+    #: share one server are many (agents, streams, stalled ones).
+    request_queue_size = 256
+
     def __init__(self, address, listener):
         self.listener = listener
+        self._connections = 0
+        self._slot_freed = threading.Condition()
+        self._closing = False
         super().__init__(address, MCPRequestHandler)
+
+    def process_request(self, request, client_address):
+        """Serve the accepted connection on a thread of its own, once fewer
+        than ``_MAX_CONNECTIONS`` are being served.
+
+        Each connection holds a thread for as long as it lasts, and a client
+        can open them faster than any of them ends: unbounded, a few thousand
+        took gigabytes and every thread the process could make. At the cap the
+        accept loop waits here for one to end, and new clients wait in the
+        listen queue meanwhile, as they would behind a busy server, rather
+        than being dropped.
+        """
+        with self._slot_freed:
+            while self._connections >= _MAX_CONNECTIONS and not self._closing:
+                self._slot_freed.wait()
+            if self._closing:
+                self.shutdown_request(request)
+                return
+            self._connections += 1
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self._connection_ended()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._connection_ended()
+
+    def _connection_ended(self) -> None:
+        with self._slot_freed:
+            self._connections -= 1
+            self._slot_freed.notify()
+
+    def _close_slots(self) -> None:
+        """Let an accept loop waiting for a free slot go: the server closes."""
+        with self._slot_freed:
+            self._closing = True
+            self._slot_freed.notify_all()
+
+    def shutdown(self):
+        self._close_slots()
+        super().shutdown()
+
+    def server_close(self):
+        self._close_slots()
+        super().server_close()
+
+    def server_bind(self):
+        # SO_REUSEADDR lets a second process bind and listen on a port that
+        # is already listening on Windows (it only skips TIME_WAIT elsewhere),
+        # so a stale or foreign listener would share the port and take some
+        # of the client's connections. Stop then Start rebinds without it:
+        # Windows holds no TIME_WAIT against a listener.
+        self.allow_reuse_address = reuse_address_allowed()
+        super().server_bind()
 
 
 class MCPRequestHandler(BaseHTTPRequestHandler):
@@ -260,6 +407,19 @@ class MCPRequestHandler(BaseHTTPRequestHandler):
     def parse_request(self):
         """Parse the request, and read its header fields as HTTP defines them."""
         if not super().parse_request():
+            return False
+        if self.request_version == "HTTP/0.9":
+            # A request line without a version: its answer would carry no
+            # status line or headers, so no refusal could be told from a
+            # result. Only HTTP/1.x is served.
+            self.send_error(
+                HTTPStatus.HTTP_VERSION_NOT_SUPPORTED,
+                "HTTP/0.9 is not served: send an HTTP/1.1 request",
+            )
+            return False
+        problem = malformed_header_section(self.headers)
+        if problem is not None:
+            self.send_error(HTTPStatus.BAD_REQUEST, problem)
             return False
         fields, repeated = normalize_header_fields(list(self.headers.items()))
         for name in list(self.headers.keys()):
@@ -323,17 +483,59 @@ class MCPRequestHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def _send_status(self, status, message="", *, allow=None):
-        body = message.encode("utf-8") if message else b""
+    def _send_status(self, status, message="", *, allow=None, code=INVALID_REQUEST):
+        """Answer with *status* and no result.
+
+        A success (202, 204) has no body. A refusal carries the body the
+        transport gives a request it will not serve, a JSON-RPC error with no
+        id (*code*, *message*), so that every refusal this server sends reads
+        the same way whichever step refused it.
+        """
+        body = b""
+        if status >= 400:
+            text = message or HTTPStatus(status).phrase
+            body = json.dumps(rpc_error(None, code, text)).encode("utf-8")
         self.send_response(status)
         if body:
-            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
         if allow:
             self.send_header("Allow", allow)
         self._cors_headers()
         self.end_headers()
-        if body:
+        # A HEAD response carries the headers of the answer and never its
+        # body (RFC 9110 9.3.2).
+        if body and self.command != "HEAD":
+            self.wfile.write(body)
+
+    def send_error(self, code, message=None, explain=None):
+        """The base class's own refusals, in the transport's body.
+
+        The base class answers a request it cannot parse (a malformed request
+        line or header section, one too long, too many fields, an unknown
+        verb) with an HTML page. Those go out as every other refusal does:
+        the status, and a JSON-RPC error with no id. The connection then
+        closes, since what follows the refused request cannot be framed.
+        """
+        if self.request_version == "HTTP/0.9":
+            # The base class has not read a version yet (the request line
+            # itself was refused), and an HTTP/0.9 answer has no status line.
+            self.request_version = "HTTP/1.0"
+        self.close_connection = True
+        # Every caller (the base class and parse_request) names a standard
+        # status, which the table holds.
+        reason, detail = self.responses[code]
+        body = json.dumps(
+            rpc_error(None, INVALID_REQUEST, message or detail or reason)
+        ).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Connection", "close")
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self._cors_headers()
+        self.end_headers()
+        # parse_request sets command (None until the request line is read).
+        if self.command != "HEAD":
             self.wfile.write(body)
 
     def _send_rpc_error(self, request_id, exc: ProtocolError):
@@ -365,15 +567,20 @@ class MCPRequestHandler(BaseHTTPRequestHandler):
         answer is 403 with a JSON-RPC error that has no id, which is the body
         the transport allows for a refused Origin.
         """
-        # Every line of each: one foreign value among them is enough.
+        # Every line of each: one foreign value among them is enough. A
+        # request target in absolute form (`POST http://name/mcp`) names the
+        # authority in place of Host (RFC 9112 3.2.2), so it is held to the
+        # same rule.
+        authority = urlparse(self.path).netloc
         refused = next(
             (
                 f"{name} not allowed: {value}"
-                for name, allowed in (
-                    ("Origin", _is_local_origin),
-                    ("Host", _is_local_host),
+                for name, allowed, values in (
+                    ("Origin", _is_local_origin, self.headers.get_all("Origin", [])),
+                    ("Host", _is_local_host, self.headers.get_all("Host", [])),
+                    ("Request target", _is_local_host, [authority] if authority else []),
                 )
-                for value in self.headers.get_all(name, [])
+                for value in values
                 if not allowed(value)
             ),
             None,
@@ -387,6 +594,21 @@ class MCPRequestHandler(BaseHTTPRequestHandler):
             )
             return True
         return False
+
+    def _reject_stopped(self) -> bool:
+        """Answer 503 for a request a stopped run of the server accepted.
+
+        Stop does not end a connection it accepted: the request on it may
+        still be arriving, and its thread then reads it after Stop, or after
+        Start has opened the next run on the same port. Served, that request
+        was answered by a server the user had stopped, with what that run
+        knew (its tool list, the add-on code it was loaded from), and a GET or
+        DELETE acted on a session of the next run.
+        """
+        if not self.server.listener.closed:
+            return False
+        self._send_status(503, STOPPED_MESSAGE, code=stopped_error().code)
+        return True
 
     def _reject_non_mcp_path(self) -> bool:
         path = urlparse(self.path).path.rstrip("/") or "/"
@@ -407,6 +629,23 @@ class MCPRequestHandler(BaseHTTPRequestHandler):
         self._cors_headers()
         self.end_headers()
 
+    def _method_not_allowed(self):
+        """Every verb the transport does not define is answered 405 with Allow.
+
+        The base class answers 501 with an HTML page, which is the answer for
+        a verb the server does not know at all, not for HEAD or PUT on a known
+        endpoint.
+        """
+        if self._reject_headers():
+            return
+        self._send_status(
+            405,
+            "Method Not Allowed: this endpoint accepts POST.",
+            allow="POST, OPTIONS",
+        )
+
+    do_HEAD = do_PUT = do_PATCH = do_TRACE = _method_not_allowed
+
     def do_GET(self):
         """Legacy session event stream, or 405.
 
@@ -414,13 +653,17 @@ class MCPRequestHandler(BaseHTTPRequestHandler):
         when it names a live legacy session, which a stateless client never
         has.
         """
-        if self._reject_headers() or self._reject_non_mcp_path():
+        if (self._reject_headers() or self._reject_non_mcp_path()
+                or self._reject_stopped()):
             return
 
         session_id = self.headers.get("Mcp-Session-Id", "")
         if session_id and self._reject_unserved_version():
             return
         session = get_session(session_id)
+        if session is not None and not session.open_stream():
+            # Evicted between the lookup and here: as good as unknown.
+            session = None
         if session is None and session_id:
             # The id names a session that has ended, which its revision
             # answers 404 so the client knows to initialize again.
@@ -436,28 +679,43 @@ class MCPRequestHandler(BaseHTTPRequestHandler):
             )
             return
 
-        accept = self.headers.get("Accept", "")
-        if "text/event-stream" not in accept:
-            self._send_status(405, "Method Not Allowed", allow="POST, OPTIONS")
-            return
-
-        self.send_response(200)
-        self.send_header("Content-Type", "text/event-stream")
-        self.send_header("Cache-Control", "no-cache, no-transform")
-        self.send_header("X-Accel-Buffering", "no")
-        self.send_header("Connection", "close")
-        self._cors_headers()
-        self.end_headers()
-
-        # The server never pushes events, so this stream carries only keep-alive
-        # comments, and ends as soon as its session does.
-        while not session.ended.wait(_SSE_KEEPALIVE_SECONDS):
-            if not self._write_keepalive():
+        try:
+            if not _accepts_event_stream(self.headers.get("Accept", "")):
+                # The stream exists; the client said it cannot read one. 405
+                # would tell it there is no stream for this session, which
+                # is what the revisions give 405 to mean, so this is 406
+                # (RFC 9110 15.5.7), as a POST refusing JSON is.
+                self._send_status(
+                    406, "Accept must include text/event-stream: a GET is "
+                    "answered with the session's event stream",
+                )
                 return
+            try:
+                open_stream_slot()
+            except ProtocolError as exc:
+                self._send_status(503, exc.message, code=exc.code)
+                return
+            try:
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Cache-Control", "no-cache, no-transform")
+                self.send_header("X-Accel-Buffering", "no")
+                self.send_header("Connection", "close")
+                self._cors_headers()
+                self.end_headers()
+
+                # The server never pushes events, so this stream carries only
+                # keep-alive comments, and ends as soon as its session does.
+                self._hold_stream(session.ended)
+            finally:
+                close_stream_slot()
+        finally:
+            session.close_stream()
 
     def do_DELETE(self):
         """End a legacy session, or 405."""
-        if self._reject_headers() or self._reject_non_mcp_path():
+        if (self._reject_headers() or self._reject_non_mcp_path()
+                or self._reject_stopped()):
             return
         session_id = self.headers.get("Mcp-Session-Id", "")
         if session_id and self._reject_unserved_version():
@@ -487,6 +745,25 @@ class MCPRequestHandler(BaseHTTPRequestHandler):
             return True
         return False
 
+    def _answer_expectation(self) -> bool:
+        """Honor ``Expect: 100-continue``, and refuse any other expectation.
+
+        A client that sends the header waits for the interim answer before it
+        sends the body; without one it waits out its own timer. Returns False
+        when the request was refused.
+        """
+        expect = self.headers.get("Expect")
+        if expect is None:
+            return True
+        if expect.strip().lower() != "100-continue":
+            self._send_status(417, f"Expectation not supported: {expect}")
+            return False
+        if self.request_version >= "HTTP/1.1":
+            # Only an HTTP/1.1 client can have an interim response.
+            self.send_response_only(100)
+            self.end_headers()
+        return True
+
     def _read_body(self) -> bytes:
         """The request body, whole, honoring chunked transfer encoding.
 
@@ -497,14 +774,39 @@ class MCPRequestHandler(BaseHTTPRequestHandler):
         message, which the client had not finished sending.
         """
         try:
-            encoding = (self.headers.get("Transfer-Encoding") or "").lower()
-            if "chunked" in encoding:
+            encoding = (self.headers.get("Transfer-Encoding") or "").strip().lower()
+            length_text = self.headers.get("Content-Length")
+            coding = (self.headers.get("Content-Encoding") or "").strip().lower()
+            if coding not in ("", "identity"):
+                raise ProtocolError(
+                    INVALID_REQUEST,
+                    f"Content-Encoding {coding!r} is not supported: send the "
+                    "body uncompressed",
+                    http_status=415,
+                )
+            if encoding:
+                # A request with both framings is the shape request smuggling
+                # uses, and one with a coding this server cannot undo would be
+                # read as if it were plain.
+                if length_text is not None:
+                    raise ProtocolError(
+                        INVALID_REQUEST,
+                        "A request carries Content-Length or Transfer-Encoding, not both",
+                    )
+                if encoding != "chunked":
+                    raise ProtocolError(
+                        INVALID_REQUEST,
+                        f"Transfer-Encoding {encoding!r} is not supported: "
+                        "only chunked is",
+                        http_status=501,
+                    )
                 return self._read_chunks()
-            try:
-                length = int(self.headers.get("Content-Length", 0))
-            except ValueError as exc:
-                raise ProtocolError(PARSE_ERROR, "Invalid Content-Length") from exc
-            if length < 0 or length > _MAX_POST_BYTES:
+            length_text = "0" if length_text is None else length_text.strip()
+            # int() also takes a sign, spaces and underscores.
+            if not (length_text.isascii() and length_text.isdigit()):
+                raise ProtocolError(PARSE_ERROR, "Invalid Content-Length")
+            length = int(length_text)
+            if length > _MAX_POST_BYTES:
                 raise ProtocolError(
                     INVALID_REQUEST,
                     f"Request body too large (limit: {_MAX_POST_BYTES} bytes)",
@@ -564,18 +866,30 @@ class MCPRequestHandler(BaseHTTPRequestHandler):
         if not _accepts_json(accept):
             self._send_status(406, "Accept must include application/json")
             return
+        try:
+            validate_content_type(self.headers.get("Content-Type"))
+        except ProtocolError as exc:
+            self._send_rpc_error(None, exc)
+            return
+
+        if not self._answer_expectation():
+            return
 
         request_id = None
         try:
             body = self._read_body()
             self._body_read = True
             message = parse_message(body)
+            refuse_unencodable_text(message)
 
             # Read the id before validating, so a malformed envelope is still
             # answered against the request the client believes it sent.
             if isinstance(message, dict) and is_request_id(message.get("id")):
                 request_id = message["id"]
             validate_envelope(message)
+            # Read whole first, so the refusal names the request's id.
+            if self.server.listener.closed:
+                raise stopped_error()
 
             era, session = self._prepare(message)
             method = message["method"]
@@ -682,12 +996,7 @@ class MCPRequestHandler(BaseHTTPRequestHandler):
             )
         session = get_session(session_id)
         if session is None:
-            raise ProtocolError(
-                INVALID_REQUEST,
-                "Unknown or ended Mcp-Session-Id: start a new session with an "
-                "initialize request that names no session",
-                http_status=404,
-            )
+            raise unknown_session_error()
         return session
 
     def _accept_notification(self, message: dict, era: str, session) -> None:
@@ -815,9 +1124,8 @@ class MCPRequestHandler(BaseHTTPRequestHandler):
             # An unknown tool is a malformed request, not a tool that ran and
             # failed, so it is a protocol error rather than an isError result.
             raise ProtocolError(INVALID_PARAMS, f"Unknown tool: {tool_name}")
+        # Absent is no arguments; present, it is an object, null included.
         arguments = params.get("arguments", {})
-        if arguments is None:
-            arguments = {}
         if not isinstance(arguments, dict):
             raise ProtocolError(INVALID_PARAMS, "'arguments' must be an object")
         if era == ERA_MODERN:
@@ -1030,8 +1338,7 @@ class MCPRequestHandler(BaseHTTPRequestHandler):
             return True
 
     def _client_accepts_sse(self) -> bool:
-        accept = self.headers.get("Accept", "")
-        return "text/event-stream" in accept
+        return _accepts_sse(self.headers.get("Accept", ""))
 
     def _open_event_stream(self) -> None:
         self._stream_committed = True
@@ -1042,6 +1349,27 @@ class MCPRequestHandler(BaseHTTPRequestHandler):
         self.send_header("Connection", "close")
         self._cors_headers()
         self.end_headers()
+
+    def _hold_stream(self, ended) -> bool:
+        """Keep an open event stream until *ended* is set (True) or its
+        client leaves (False).
+
+        A client that closes the stream is seen within one turn of the wait,
+        not at the next keep-alive: a keep-alive written to a socket its peer
+        has closed can still succeed, so that alone took up to two of them,
+        half a minute, and meanwhile the stream held its place under
+        ``_MAX_STREAMS``. A client that reconnects its stream would find its
+        own old ones taking those places.
+        """
+        keepalive_at = time.monotonic() + _SSE_KEEPALIVE_SECONDS
+        while not ended.wait(_STREAM_CHECK_SECONDS):
+            if self._client_hung_up():
+                return False
+            if time.monotonic() >= keepalive_at:
+                if not self._write_keepalive():
+                    return False
+                keepalive_at = time.monotonic() + _SSE_KEEPALIVE_SECONDS
+        return True
 
     def _write_event(self, payload: dict) -> bool:
         """Write one SSE event. False means the client is gone."""
@@ -1164,7 +1492,7 @@ class MCPRequestHandler(BaseHTTPRequestHandler):
         if era == ERA_MODERN:
             validate_input_response_params(params)
         return complete(
-            prompt_registry.get_prompt(params.get("name"), params.get("arguments")),
+            prompt_registry.get_prompt(params.get("name"), params.get("arguments", {})),
             era=era,
         )
 
@@ -1202,11 +1530,10 @@ class MCPRequestHandler(BaseHTTPRequestHandler):
             }
             if not self._write_event(acknowledged):
                 return
-            while not subscription.ended.wait(_SSE_KEEPALIVE_SECONDS):
-                if not self._write_keepalive():
-                    # The client closed the stream, which cancels the
-                    # subscription; nothing more may be sent for it.
-                    return
+            if not self._hold_stream(subscription.ended):
+                # The client closed the stream, which cancels the
+                # subscription; nothing more may be sent for it.
+                return
             closed = complete({"_meta": {META_SUBSCRIPTION_ID: request_id}}, era=ERA_MODERN)
             self._write_event(rpc_result(request_id, closed))
         finally:

@@ -15,6 +15,7 @@ import bpy  # pyright: ignore
 
 from ...models.material_maps import gate_open, to_solver_value
 from ..utils import get_id_fcurves
+from ...i18n.text import iface_
 
 
 # Solver key -> how to read it off a group, per object type.
@@ -288,30 +289,44 @@ def refuse_shrink_conflicts(scene, groups, by_path):
     for group, prop in shrinking:
         if group.object_type == "SHELL" and group.enable_strain_limit:
             raise ValueError(
-                f"group '{group.name}' keyframes '{prop}' and also enables a "
-                "Strain Limit. A strain limit is measured against the unshrunk "
-                "rest shape, so a keyframed shrink and a strain limit cannot be "
-                "set together. Turn off Enable Strain Limit, or remove the "
-                "shrink keyframes."
+                iface_(
+                    "group '{group}' keyframes '{prop}' and also enables a Strain "
+                    "Limit. A strain limit is measured against the unshrunk rest "
+                    "shape, so a keyframed shrink and a strain limit cannot be set "
+                    "together. Turn off Enable Strain Limit, or remove the shrink "
+                    "keyframes."
+                ).format(group=group.name, prop=prop)
             )
     first, first_prop = shrinking[0]
     for group in groups:
         if group.object_type in ("SHELL", "SOLID") and group.enable_plasticity:
             raise ValueError(
-                f"group '{group.name}' enables Plasticity while group "
-                f"'{first.name}' keyframes '{first_prop}'. Plasticity creeps "
-                "the rest shape, and a keyframed shrink rebuilds every rest "
-                "shape in the scene each step, which would erase that creep, so "
-                "the two cannot be set together. Turn off Plasticity, or remove "
-                "the shrink keyframes."
+                iface_(
+                    "group '{group}' enables Plasticity while group "
+                    "'{other_group}' keyframes '{first_prop}'. Plasticity creeps "
+                    "the rest shape, and a keyframed shrink rebuilds every rest "
+                    "shape in the scene each step, which would erase that creep, "
+                    "so the two cannot be set together. Turn off Plasticity, or "
+                    "remove the shrink keyframes."
+                ).format(
+                    group=group.name,
+                    other_group=first.name,
+                    first_prop=first_prop,
+                )
             )
         if any(pin_tracks_rest_shape(group, pin) for pin in group.pin_vertex_groups):
             raise ValueError(
-                f"group '{group.name}' has a pin tracking its rest shape while "
-                f"group '{first.name}' keyframes '{first_prop}'. Both rewrite "
-                "the rest shape every step, so they cannot be set together. "
-                "Turn off the pin's rest-shape tracking, or remove the shrink "
-                "keyframes."
+                iface_(
+                    "group '{group}' has a pin tracking its rest shape while group "
+                    "'{other_group}' keyframes '{first_prop}'. Both rewrite the "
+                    "rest shape every step, so they cannot be set together. Turn "
+                    "off the pin's rest-shape tracking, or remove the shrink "
+                    "keyframes."
+                ).format(
+                    group=group.name,
+                    other_group=first.name,
+                    first_prop=first_prop,
+                )
             )
 
 
@@ -379,11 +394,18 @@ def encode_param_anim(
                 )
                 if drawn is not None:
                     raise ValueError(
-                        f"group '{group.name}' keyframes '{drawn}', but a "
-                        f"{obj_type} group's '{key}' is not animated: the "
-                        "solver carries a per-frame material table for "
-                        "triangles only. Remove the keyframes, or split the "
-                        "change into separate solves."
+                        iface_(
+                            "group '{group}' keyframes '{drawn}', but a {obj_type} "
+                            "group's '{key}' is not animated: the solver carries a "
+                            "per-frame material table for triangles only. Remove "
+                            "the keyframes, or split the change into separate "
+                            "solves."
+                        ).format(
+                            group=group.name,
+                            drawn=drawn,
+                            obj_type=obj_type,
+                            key=key,
+                        )
                     )
                 continue
             fcurve = by_path.get(f"zozo_contact_solver.object_group_{slot}.{prop}")
@@ -394,19 +416,23 @@ def encode_param_anim(
                 # A rod contributes none, so a sampled schedule would be
                 # accepted here, shipped, and then reach no element table.
                 raise ValueError(
-                    f"group '{group.name}' keyframes '{prop}', but a ROD "
-                    "group's material values are not animated: the solver "
-                    "carries a per-frame table for triangles only. Remove the "
-                    "keyframes, or split the change into separate solves."
+                    iface_(
+                        "group '{group}' keyframes '{prop}', but a ROD group's "
+                        "material values are not animated: the solver carries a "
+                        "per-frame table for triangles only. Remove the keyframes, "
+                        "or split the change into separate solves."
+                    ).format(group=group.name, prop=prop)
                 )
             if obj_type == "SOLID" and key not in _SOLID_ANIMATED_KEYS:
                 raise ValueError(
-                    f"group '{group.name}' keyframes '{prop}', but a SOLID "
-                    f"group's '{key}' is not animated: its elastic material "
-                    "lives on its tetrahedra, which carry no per-frame table "
-                    "(only friction and the contact distances, which a SOLID "
-                    "keeps on its surface, animate). Remove the keyframes, or "
-                    "split the change into separate solves."
+                    iface_(
+                        "group '{group}' keyframes '{prop}', but a SOLID group's "
+                        "'{key}' is not animated: its elastic material lives on "
+                        "its tetrahedra, which carry no per-frame table (only "
+                        "friction and the contact distances, which a SOLID keeps "
+                        "on its surface, animate). Remove the keyframes, or split "
+                        "the change into separate solves."
+                    ).format(group=group.name, prop=prop, key=key)
                 )
             if scale is not None:
                 # A contact distance is a length. It is resolved against the
@@ -435,9 +461,15 @@ def encode_param_anim(
             prop = spec["prop"].get(obj_type) if spec and "prop" in spec else None
             if prop is None:
                 raise ValueError(
-                    f"group '{group.name}' keys a '{key}' map over time, but "
-                    f"the solver carries no schedule for '{key}' on a "
-                    f"{obj_type} group"
+                    iface_(
+                        "group '{group}' keys a '{key}' map over time, but the "
+                        "solver carries no schedule for '{key}' on a {obj_type} "
+                        "group"
+                    ).format(
+                        group=group.name,
+                        key=key,
+                        obj_type=obj_type,
+                    )
                 )
             base = series.get(key)
             if base is None:

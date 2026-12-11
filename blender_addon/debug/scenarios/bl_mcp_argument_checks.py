@@ -20,7 +20,8 @@
 #      file is opened is gone after it, and says to create it again.
 #   F. unstorable_text_writes_nothing: a NUL character, where Blender cuts a
 #      string (naming another object), and a lone surrogate, which it raises
-#      on after the writes before it.
+#      on after the writes before it. Over MCP the transport refuses the
+#      lone surrogate before any handler (it is not Unicode text).
 #   G. an_integer_past_32_bits_writes_nothing: a checkpoint list holding one
 #      keeps the list it was to replace; the 32-bit extremes are read.
 #   H. a_name_blender_would_cut_is_refused: a vertex group, a curve and a
@@ -201,8 +202,13 @@ try:
     accepted = call("rename_group", {"group_uuid": group_uuid,
                                      "name": "\u5e03 \U0001f9f5"})
     mcp_check(result, "F_unstorable_text_writes_nothing",
-              all(x.get("status") == "error" and "Parameter" in x.get("message", "")
-                  for x in replies.values())
+              # A lone surrogate is refused by the transport (-32600, no id)
+              # before any handler: the message is not Unicode text. NUL is
+              # text, refused by the argument check that names it.
+              all(x.get("status") == "error" and (
+                  "not Unicode text" in x.get("message", "")
+                  if k in ("surrogate", "curve") else "Parameter" in x.get("message", ""))
+                  for k, x in replies.items())
               and after == before
               and accepted.get("status") == "success"
               and group.name == "\u5e03 \U0001f9f5",

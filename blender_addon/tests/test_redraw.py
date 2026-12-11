@@ -318,24 +318,36 @@ def test_watcher_steady_state_returns_false():
 # Profile-selected update callbacks
 # ---------------------------------------------------------------------------
 
+def _accepted(entry):
+    """Patch the entry the dropdown's gate handed the update callback."""
+    import ppf_contact_solver.ui.profile_selection as selection_mod
+
+    return mock.patch.object(selection_mod, "take_accepted", return_value=entry)
+
+
 def test_on_profile_selected_calls_redraw():
     self_ = types.SimpleNamespace(
         profile_selection="my_profile",
         profile_path="/tmp/fake.toml",
     )
-    with mock.patch("ppf_contact_solver.core.profile.apply_profile"), \
-         mock.patch("ppf_contact_solver.core.profile.load_profiles",
-                    return_value={"my_profile": object()}), \
+    with mock.patch("ppf_contact_solver.core.profile.apply_profile") as apply, \
+         _accepted({"type": "SSH"}), \
          mock.patch.object(utils_mod, "redraw_all_areas") as redraw:
         state_mod._on_profile_selected(self_, _mock_context())
+    assert apply.called
     assert redraw.called
 
 
-def test_on_profile_selected_noop_for_NONE():
+def test_on_profile_selected_refused_applies_nothing():
+    # A refused choice (or NONE) leaves no accepted entry: nothing is
+    # applied, and the row is redrawn to show the refusal.
     self_ = types.SimpleNamespace(profile_selection="NONE", profile_path="")
-    with mock.patch.object(utils_mod, "redraw_all_areas") as redraw:
+    with mock.patch("ppf_contact_solver.core.profile.apply_profile") as apply, \
+         _accepted(None), \
+         mock.patch.object(utils_mod, "redraw_all_areas") as redraw:
         state_mod._on_profile_selected(self_, _mock_context())
-    assert not redraw.called
+    assert not apply.called
+    assert redraw.called
 
 
 def test_on_scene_profile_selected_calls_redraw_and_invalidate():
@@ -345,8 +357,7 @@ def test_on_scene_profile_selected_calls_redraw_and_invalidate():
         scene_profile_path="/tmp/fake.toml",
     )
     with mock.patch("ppf_contact_solver.core.profile.apply_scene_profile"), \
-         mock.patch("ppf_contact_solver.core.profile.load_profiles",
-                    return_value={"my_profile": object()}), \
+         _accepted({"frame_count": 10}), \
          mock.patch.object(utils_mod, "redraw_all_areas") as redraw, \
          mock.patch.object(groups_mod, "invalidate_overlays") as invalidate:
         state_mod._on_scene_profile_selected(self_, _mock_context())
@@ -360,8 +371,7 @@ def test_on_material_profile_selected_calls_redraw():
         material_profile_path="/tmp/fake.toml",
     )
     with mock.patch("ppf_contact_solver.core.profile.apply_material_profile"), \
-         mock.patch("ppf_contact_solver.core.profile.load_profiles",
-                    return_value={"my_profile": {}}), \
+         _accepted({}), \
          mock.patch.object(utils_mod, "redraw_all_areas") as redraw:
         object_group_mod._on_material_profile_selected(self_, _mock_context())
     assert redraw.called
@@ -378,8 +388,7 @@ def test_on_pin_profile_selected_calls_redraw_and_invalidate():
         pin_vertex_groups_index=0,
     )
     with mock.patch("ppf_contact_solver.core.profile.apply_pin_operations"), \
-         mock.patch("ppf_contact_solver.core.profile.load_profiles",
-                    return_value={"my_profile": object()}), \
+         _accepted({"operations": []}), \
          mock.patch.object(utils_mod, "redraw_all_areas") as redraw, \
          mock.patch.object(groups_mod, "invalidate_overlays") as invalidate:
         object_group_mod._on_pin_profile_selected(self_, _mock_context())

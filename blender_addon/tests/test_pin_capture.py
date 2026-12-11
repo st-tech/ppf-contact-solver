@@ -84,7 +84,7 @@ def _make_fake_capture_cache(obj, vg_name, n_frames=5):
     # the round-trip check verify exact values.
     for k in range(n_frames):
         frames[k, :, 0] = k * 0.1
-    pc2_mod.write_pin_anim_pc2(obj, vg_name, frames)
+    pc2_mod.write_pin_anim_pc2(obj, vg_name, frames, pc2_mod.written_capture_record(obj))
     return frames
 
 

@@ -15,6 +15,9 @@ def get_console_lines():
     """Get current console text lines."""
     import bpy  # pyright: ignore
 
+    # What earlier calls of this tick wrote is still queued: the console's
+    # timer flushes before it runs the tool calls, not between them.
+    console.process_messages()
     # Read, never created: a console nothing has written to has no lines, and
     # making its text block would write the file.
     console_text = bpy.data.texts.get(console.console_name)
@@ -51,8 +54,9 @@ def set_console_log_path(log_file_path: str):
     if it is missing. An empty string stops the file logging, as the panel's
     clear button does. Refused when no line could be appended there, for the
     reason the panel shows under the field: the path is a folder, lies under a
-    file, cannot be written, or starts with Blender's "//", which this setting
-    does not expand. A write that fails later is reported in the console.
+    file, cannot be written, is not absolute (a leading "~" is not expanded),
+    or starts with Blender's "//", which this setting does not expand. A write
+    that fails later is reported in the console.
 
     Args:
         log_file_path: Path of the log file, or "" to stop logging to a file.

@@ -37,10 +37,10 @@ allowances and tetrahedralizer settings, and how many static operations,
 velocity keyframes and collision windows it holds. `list_pins(group_uuid)`
 lists a group's pins, and `get_scene_parameters` returns the scene settings.
 
-`clear_solver` is `solver.clear()`: it resets the add-on state of the whole
-file and deletes the animation data stored on the mesh data of every mesh
-object in it, whether or not the object is in a group (see
-[Reset](python_api.md#reset)). Call it only when the scene should start over.
+`clear_solver` is `solver.clear()`: it resets the add-on state of the active
+scene and deletes the animation data stored on the mesh data of every mesh
+object in the file, whether or not the object is in a group, except an object
+a group of another scene still holds (see [Reset](python_api.md#reset)). Call it only when the scene should start over.
 
 ## A Tool Takes What the Panel Offers
 
@@ -306,13 +306,14 @@ The recreate loop:
 1. Record the object's name, its transform, the groups it is in, and
    everything that names it: its pin vertex groups and their pin operations,
    its entries in the groups' intersection-allowance object lists, and its
-   merge pairs. `remove_object_from_group` removes the pins,
-   intersection-allowance entries and merge pairs that name the object.
-   `remove_all_objects_from_group` removes the pins and allowance entries but
-   leaves the merge pairs, so call `list_merge_pairs` and `remove_merge_pair`
-   afterward. Neither tool discards the object's fetched animation, which the
-   panel's **Remove Object** button does; `clear_local_animation` clears the
-   fetched animation of every object in every group.
+   merge pairs. `remove_object_from_group` and
+   `remove_all_objects_from_group` both do what the panel's **Remove Object**
+   button does: they remove the pins, intersection-allowance entries and merge
+   pairs that name the object, and discard its fetched animation and its
+   tint, except for an object a group of another scene still holds (a Linked
+   Copy shares its objects), which keeps both. `clear_local_animation` clears
+   the fetched animation of every object of the active groups, with the same
+   exception.
 2. Delete the object and confirm it is gone (for example, by listing scene
    objects) before creating the replacement. While the name is still taken,
    Blender gives the new object a numbered name such as `Cloth.001`.
@@ -522,7 +523,9 @@ last error, as `(status=..., error=...)`. `start_remote_server` and
    profile tools. Its `warnings` are the warning lines the panel draws about
    those settings. The JupyterLab port, the last exported notebook and the
    address **Open URL** would open are the `jupyter` field of
-   `get_connection_info`.
+   `get_connection_info`, which also names the server that wrote that
+   notebook (`last_export_server`): `delete_jupyter_notebook` is refused over
+   another connection.
 2. If `is_remote_server_running` returns `server_running: false`, call
    `start_remote_server`, and poll `is_remote_server_running` until
    `server_running` is `true`.

@@ -569,6 +569,13 @@ def schema_facts(prop) -> dict:
 # one step past it, so a handler that stops enforcing the one it states, or
 # a limit that changes in one place only, fails there.
 _INDEX = {"minimum": 0}
+# An axis is a number 0 to 2 (the principal axes, in order) or one of seven
+# identifiers, which are read in any case with spaces around them.
+_ANGULAR_AXIS = {"anyOf": [
+    {"type": "integer", "minimum": 0, "maximum": 2},
+    {"type": "string",
+     "enum": ["PC1", "PC2", "PC3", "X", "Y", "Z", "CUSTOM"]},
+]}
 ARGUMENT_BOUNDS: dict[str, dict[str, dict]] = {
     "add_collider_keyframe": {"index": _INDEX},
     "add_material_map_sample": {"index": _INDEX},
@@ -583,12 +590,17 @@ ARGUMENT_BOUNDS: dict[str, dict[str, dict]] = {
     "remove_pin_operation": {"index": _INDEX},
     "remove_static_op": {"index": _INDEX},
     "set_collider_properties": {"index": _INDEX},
+    "add_velocity_keyframe": {"angular_axis": _ANGULAR_AXIS},
+    # One entry per tool: a key written twice in this literal keeps only its
+    # last value, which dropped the axis's bounds from this tool's schema.
+    "set_velocity_keyframe": {"angular_axis": _ANGULAR_AXIS, "index": _INDEX},
+    "set_group_material_keyframe": {"frame": {"minimum": 0}},
+    "set_scene_keyframe": {"frame": {"minimum": 0}},
     "set_collision_window": {"index": _INDEX},
     "set_curve_material": {"spline_index": _INDEX},
     "set_material_map": {"index": _INDEX},
     "set_pin_operation": {"index": _INDEX},
     "set_static_op": {"index": _INDEX},
-    "set_velocity_keyframe": {"index": _INDEX},
     "set_viewport_preview": {
         "operation_index": _INDEX, "static_op_index": _INDEX,
         "collider_index": _INDEX,
@@ -605,18 +617,81 @@ ARGUMENT_BOUNDS: dict[str, dict[str, dict]] = {
 }
 
 
+def _map_parameters_offered() -> list:
+    """The material-map parameters a map may take: the enum, less 'pressure'."""
+    return [key for key in _map_parameters_known() if key != "pressure"]
+
+
+def _map_parameters_known() -> list:
+    from ..models.material_maps import enum_items
+
+    return [key for key, _label, _desc, _num in enum_items()]
+
+
+def _statistics_channels() -> list:
+    """Every channel id get_object_statistics_series reads."""
+    from ..core.statistics_cache import CHANNELS
+
+    return [identifier for identifier, *_rest in CHANNELS]
+
+
+def _statistics_exports() -> list:
+    """Every value the panel's Export CSV offers, of any object."""
+    from ..ui.dynamics.statistics import _EXPORT_METRICS
+
+    return [identifier for identifier, _label, _channels in _EXPORT_METRICS]
+
+
+def _keyable_scene_settings() -> list:
+    """Every scene setting set_scene_keyframe can key."""
+    from ..core.encoder.scene_anim import KEYABLE_SCENE_SETTINGS
+
+    return sorted(KEYABLE_SCENE_SETTINGS)
+
+
+def _intersection_allowance_keys() -> list:
+    """Every key set_intersection_allowance_objects names an allowance by."""
+    from ..models.intersection_allowances import INTERSECTION_ALLOWANCES
+
+    return [spec.key for spec in INTERSECTION_ALLOWANCES]
+
+
+# The choices of arguments no property carries one for: {tool: {argument:
+# (offered, spelled)}}. ``offered`` is the enum the schema states; ``spelled``
+# is every identifier a call may name, which can be a longer list when the
+# handler refuses one by a reason of its own (a refusal worth more than the
+# enum's "must be one of").
+ARGUMENT_CHOICES = {
+    "add_material_map": {
+        "parameter": (_map_parameters_offered, _map_parameters_known)},
+    "set_material_map": {
+        "parameter": (_map_parameters_offered, _map_parameters_known)},
+    "set_scene_keyframe": {
+        "setting": (_keyable_scene_settings, _keyable_scene_settings)},
+    "remove_scene_keyframe": {
+        "setting": (_keyable_scene_settings, _keyable_scene_settings)},
+    "set_intersection_allowance_objects": {
+        "allowance": (_intersection_allowance_keys, _intersection_allowance_keys)},
+    "get_object_statistics_series": {
+        "channel": (_statistics_channels, _statistics_channels)},
+    "export_statistics_csv": {
+        "value": (_statistics_exports, _statistics_exports)},
+}
+
+
 def enrich_tool_schema(schema: dict, func) -> dict:
     """*schema* with the limits of every bound argument's property stated."""
     bound = tool_bindings(schema["name"], func)
     stated = ARGUMENT_BOUNDS.get(schema["name"], {})
-    if not bound and not stated:
-        return schema
     enriched = dict(schema)
     input_schema = dict(enriched["inputSchema"])
     properties = dict(input_schema.get("properties", {}))
     for name, facts in stated.items():
         if name in properties and name not in bound:
             properties[name] = {**properties[name], **facts}
+    for name, (offered, _spelled) in ARGUMENT_CHOICES.get(schema["name"], {}).items():
+        if name in properties:
+            properties[name] = {**properties[name], "enum": offered()}
     for name, prop in bound.items():
         if name not in properties:
             continue
@@ -626,6 +701,21 @@ def enrich_tool_schema(schema: dict, func) -> dict:
             facts["items"] = {**argument["items"], **facts["items"]}
         argument.update(facts)
         properties[name] = argument
+    # Every enum is read by the one rule of ``canonical_choice``, which the
+    # description of each says.
+    from .decorators import ENUM_SPELLING_NOTE
+
+    for name, argument in properties.items():
+        offers_text = argument.get("enum") or any(
+            member.get("enum") for member in argument.get("anyOf", ()))
+        if offers_text and ENUM_SPELLING_NOTE not in argument.get("description", ""):
+            said = argument.get("description", "").rstrip()
+            if said and said[-1] not in ".!?":
+                said += "."
+            properties[name] = {
+                **argument,
+                "description": (said + " " + ENUM_SPELLING_NOTE).strip(),
+            }
     input_schema["properties"] = properties
     enriched["inputSchema"] = input_schema
     return enriched
@@ -636,6 +726,60 @@ def _float32_image(value: float) -> float:
         return struct.unpack("f", struct.pack("f", value))[0]
     except OverflowError:
         return float(value)
+
+
+def assignment_refusal(prop, label: str, value) -> str | None:
+    """Why assigning *value* to the property would raise, or None.
+
+    What Blender refuses at the assignment: a value of another type (a string
+    for a number, a float for an integer, anything but True/False or 0/1 for
+    a switch), a vector of another length, and an enum identifier the
+    property does not have. Asked of a whole file's values before the first
+    is written, so a value an older add-on wrote no longer stops a load
+    halfway with the values before it already applied. An enum whose items
+    are computed when asked (an empty ``enum_items`` here) is left to the
+    assignment.
+    """
+    kind = prop.type
+    length = getattr(prop, "array_length", 0)
+    if kind in ("FLOAT", "INT", "BOOLEAN") and length:
+        if not isinstance(value, (list, tuple)) or len(value) != length:
+            return f"{label} must be a list of {length} numbers, got {value!r}"
+        items = list(value)
+    else:
+        items = [value]
+    for item in items:
+        if kind == "BOOLEAN":
+            if not (isinstance(item, bool) or (type(item) is int and item in (0, 1))):
+                return f"{label} must be true or false, got {value!r}"
+        elif kind == "INT":
+            if not isinstance(item, int):
+                return f"{label} must be an integer, got {value!r}"
+        elif kind == "FLOAT":
+            if not isinstance(item, (int, float)):
+                return f"{label} must be a number, got {value!r}"
+        elif kind == "STRING":
+            if not isinstance(item, str):
+                return f"{label} must be a string, got {value!r}"
+        elif kind == "ENUM":
+            known = [entry.identifier for entry in prop.enum_items]
+            if prop.is_enum_flag:
+                if not isinstance(item, (list, tuple, set)) or not all(
+                    isinstance(part, str) for part in item
+                ):
+                    return f"{label} must be a list of names, got {value!r}"
+                wanted = list(item)
+            else:
+                if not isinstance(item, str):
+                    return f"{label} must be a name, got {value!r}"
+                wanted = [item]
+            unknown = [part for part in wanted if known and part not in known]
+            if unknown:
+                return (
+                    f"{label} must be one of {', '.join(known)}, got "
+                    f"{', '.join(unknown)}"
+                )
+    return None
 
 
 def value_refusal(prop, label: str, value) -> str | None:
@@ -678,6 +822,54 @@ def value_refusal(prop, label: str, value) -> str | None:
                 "not be the value asked for."
             )
     return None
+
+
+def canonical_arguments(tool_name: str, func, passed: dict) -> dict:
+    """*passed* with every bound enum argument spelled as its property offers it.
+
+    The same rule as a ``Literal`` argument (``decorators.canonical_choice``):
+    the offered identifier, or its letters in another case or with spaces
+    around them. Text that names none is left as it is, for the handler to
+    refuse by name.
+    """
+    from .decorators import canonical_choice
+
+    if (tool_name not in TOOL_PROPERTY_BINDINGS
+            and tool_name not in TOOL_NATIVE_BINDINGS
+            and tool_name not in ARGUMENT_CHOICES):
+        return passed
+
+    spelled = dict(passed)
+    for name, (_offered, known) in ARGUMENT_CHOICES.get(tool_name, {}).items():
+        member = canonical_choice(spelled.get(name), known())
+        if member is not None:
+            spelled[name] = member
+    for name, prop in tool_bindings(tool_name, func).items():
+        value = spelled.get(name)
+        if prop.type != "ENUM" or prop.is_enum_flag or not isinstance(value, str):
+            continue
+        member = canonical_choice(value, offered_enum_identifiers(prop))
+        if member is not None:
+            spelled[name] = member
+    return spelled
+
+
+def canonical_property_value(prop, value):
+    """*value* spelled as the enum property *prop* names it, else as it came.
+
+    The one rule of ``canonical_choice`` for a value that travels inside a
+    dict argument (a material parameter, a connection setting): the
+    identifier, or its letters in another case or with spaces around them.
+    Every identifier the property carries counts, a withdrawn one included,
+    so the refusal of that one is still its own. Anything else is left for
+    the caller's refusal to name.
+    """
+    from .decorators import canonical_choice
+
+    if prop.type != "ENUM" or prop.is_enum_flag or not isinstance(value, str):
+        return value
+    member = canonical_choice(value, [item.identifier for item in prop.enum_items])
+    return value if member is None else member
 
 
 def check_arguments(tool_name: str, func, passed: dict) -> None:

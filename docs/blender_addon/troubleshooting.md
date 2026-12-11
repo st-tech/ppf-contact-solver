@@ -1040,9 +1040,9 @@ the `--key value` text in `server_script`. `execute_shell_command` is
 (**Run as Shell**). `debug_data_send` is **Data Send**, with `data_size_mb` as
 **Data Size (MB)**, and `debug_data_receive` is **Data Receive**.
 `git_pull_remote` is **Git Pull**, `compile_project` is **Compile**, and
-`git_pull_local` is **Git Pull (Local)**. `delete_log_file` is **Delete Log**
-for the file `log_file_path` names, and leaves the **Console Log Export** field
-as it is: a log still being written to is created again by the next message,
+`git_pull_local` is **Git Pull (Local)**. `delete_log_file` is **Delete Log**:
+`log_file_path` must be the path the **Console Log Export** field holds (an
+empty field, or another path, is refused), and the field is left as it is: a log still being written to is created again by the next message,
 and `set_console_log_path` with `""` stops that. These tools ask for no confirmation;
 see [Code Execution Risk: MCP](security.md#code-execution-risk-mcp).
 

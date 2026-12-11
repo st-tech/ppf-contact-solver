@@ -48,6 +48,33 @@ _TERM_GRACE_S = 2.0
 _TOOL_TIMEOUT_S = 10.0
 
 
+# The code page Windows console tools write in when their output is a pipe.
+# netstat and taskkill print localized text (a French netstat says "ÉCOUTE",
+# a Japanese taskkill reports success in Japanese) in the console's OEM code
+# page, never in UTF-8, and Blender reads text as UTF-8: decoded as that, the
+# first such byte raised UnicodeDecodeError out of a kill that is meant never
+# to raise. "oem" is the codec Python names for that code page on Windows. A
+# console switched to another code page (chcp) can still hand it bytes that
+# code page does not hold; those are replaced: everything parsed out of this
+# output (addresses, ports, pids) is ASCII, and only the wording of a taskkill
+# failure, which is shown and never parsed, can lose a character.
+CONSOLE_CODEC = "oem"
+
+# No console window for the tool: Blender has no console of its own on Windows,
+# so each netstat or taskkill would flash a new one over it. Spelled out here
+# rather than imported from child_process.py because this file is also loaded
+# on its own, outside the add-on's package.
+NO_WINDOW = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+
+
+def _run_console_tool(args: list) -> subprocess.CompletedProcess:
+    """Run a Windows console tool and read its output in the console's code page."""
+    return subprocess.run(
+        args, capture_output=True, encoding=CONSOLE_CODEC, errors="replace",
+        timeout=_TOOL_TIMEOUT_S, check=False, creationflags=NO_WINDOW,
+    )
+
+
 @dataclass(frozen=True)
 class KillReport:
     """What a kill found and did.
@@ -103,17 +130,18 @@ def find_local_listener_pids(port: int) -> list[int]:
     different answer from "nobody is listening".
     """
     if os.name == "nt":
-        r = subprocess.run(
-            ["netstat", "-ano", "-p", "TCP"],
-            capture_output=True, text=True, timeout=_TOOL_TIMEOUT_S,
-        )
+        r = _run_console_tool(["netstat", "-ano", "-p", "TCP"])
         if r.returncode != 0:
             raise OSError(f"netstat exited {r.returncode}")
         suffix = f":{port}"
         pids: list[int] = []
         for line in r.stdout.splitlines():
             parts = line.split()
-            if len(parts) >= 5 and parts[3].upper() == "LISTENING":
+            # The state column is translated on a localized Windows, so a
+            # listener is told by its foreign address, which has no port yet.
+            if len(parts) >= 5 and (
+                parts[3].upper() == "LISTENING" or parts[2].endswith(":0")
+            ):
                 if parts[1].endswith(suffix):
                     try:
                         pid = int(parts[4])
@@ -124,7 +152,8 @@ def find_local_listener_pids(port: int) -> list[int]:
         return pids
     r = subprocess.run(
         ["lsof", "-ti", f"tcp:{port}", "-sTCP:LISTEN"],
-        capture_output=True, text=True, timeout=_TOOL_TIMEOUT_S,
+        capture_output=True, encoding="utf-8", timeout=_TOOL_TIMEOUT_S,
+        creationflags=NO_WINDOW,
     )
     # lsof exits 1 when nothing matches, which is an answer, not a failure.
     if r.returncode not in (0, 1):
@@ -185,11 +214,7 @@ def kill_local_server(port: int) -> KillReport:
     errors: list[str] = []
     if os.name == "nt":
         for pid in pids:
-            r = subprocess.run(
-                ["taskkill", "/F", "/T", "/PID", str(pid)],
-                capture_output=True, text=True, timeout=_TOOL_TIMEOUT_S,
-                check=False,
-            )
+            r = _run_console_tool(["taskkill", "/F", "/T", "/PID", str(pid)])
             if r.returncode != 0:
                 errors.append(f"taskkill pid {pid}: {(r.stderr or r.stdout).strip()}")
     else:
@@ -215,6 +240,7 @@ def kill_local_server(port: int) -> KillReport:
         subprocess.run(
             ["pkill", "-f", f"{SERVER_PROCESS_NAME} .*--port {port}"],
             capture_output=True, timeout=_TOOL_TIMEOUT_S, check=False,
+            creationflags=NO_WINDOW,
         )
 
     survivors = _wait_port_free(port, time.monotonic() + 1.0) if pids else []

@@ -279,9 +279,17 @@ where
         // state as the Delete left it, its files not read: read half
         // removed, they could not be examined, and the ping was answered
         // with that error instead of the project's status. The selection is
-        // left alone as well (`select_and_request`).
-        if event.is_none() && s.name == name && engine.is_deleting(&root) {
-            break (vec![], s, None);
+        // left alone as well (`select_and_request`). With another project
+        // selected meanwhile, the project is answered as the Delete leaves
+        // it, with no files and no root: answered with the selected one's
+        // state, it read as busy with that project.
+        if event.is_none() && engine.is_deleting(&root) {
+            let left = if s.name == name {
+                s
+            } else {
+                ServerState { name: name.clone(), ..ServerState::default() }
+            };
+            break (vec![], left, None);
         }
         // A request acts on the project's files, which are going away. A
         // Delete accepted after this check changes the version, and the loop
@@ -312,7 +320,7 @@ where
                     | Event::KillOtherSolversRequested
             )
         );
-        let project = match reconcile_for_request(&name, &root, &s.name, superseded, leaves_build) {
+        let project = match reconcile_for_request(&name, &root, &s.name, s.build == ppf_cts_core::state::Build::None, superseded, leaves_build) {
             Ok(project) => project,
             Err(e) => {
                 let why = format!("The session of project {name} cannot be examined: {e}");
@@ -581,6 +589,8 @@ fn other_solvers(root: &str) -> (usize, Vec<String>) {
 ///
 /// `selected_name` is the project the engine currently holds, and it decides
 /// whether the crash is reconstructed at all: see the `crash` binding.
+/// `selected_unbuilt`: the state holds no build of it, so the build's
+/// exemptions are read for the same project too (see `exemptions`).
 ///
 /// An error when the session's liveness lock or terminate request cannot be
 /// read: whether a run holds it is not known, and the caller refuses the
@@ -589,9 +599,10 @@ pub(crate) fn reconcile_project_from_disk(
     name: &str,
     root: &str,
     selected_name: &str,
+    selected_unbuilt: bool,
     superseded: bool,
 ) -> std::io::Result<Event> {
-    reconcile_for_request(name, root, selected_name, superseded, false)
+    reconcile_for_request(name, root, selected_name, selected_unbuilt, superseded, false)
 }
 
 /// [`reconcile_project_from_disk`] for a request that may not need the last
@@ -602,6 +613,7 @@ fn reconcile_for_request(
     name: &str,
     root: &str,
     selected_name: &str,
+    selected_unbuilt: bool,
     superseded: bool,
     leaves_build: bool,
 ) -> std::io::Result<Event> {
@@ -727,10 +739,11 @@ fn reconcile_for_request(
     };
     // What Allow Existing Intersections exempted in the project's last
     // successful build, so a reconnect keeps drawing it. Only when the
-    // selection changes and the project is built, for the same reason the
-    // crash is read only then: the same-project branch discards it, and a
+    // project is built and the selection changes, or the state holds no build
+    // of the selected project (one built outside the server, which the
+    // same-project branch takes up): otherwise that branch discards it, and a
     // status poll stamps the project name several times a second.
-    let exemptions = if name == selected_name || !has_app {
+    let exemptions = if (name == selected_name && !selected_unbuilt) || !has_app {
         vec![]
     } else {
         match crate::executor::read_build_exemptions(root) {
@@ -769,11 +782,28 @@ fn reconcile_for_request(
 /// checkpoint at frame 0 (a run saved and quit before its first step) is one
 /// to resume from.
 fn latest_saved(root: &str) -> i32 {
-    let out = ppf_cts_formats::files::session_output_dir(std::path::Path::new(root));
-    ppf_cts_core::datamodel::list_saved_states(&out)
+    saved_frames(root)
         .into_iter()
         .max()
         .map_or(-1, |n| i32::try_from(n).unwrap_or(i32::MAX))
+}
+
+/// The frames of every checkpoint in the session of the project at `root`.
+fn saved_frames(root: &str) -> Vec<u64> {
+    let out = ppf_cts_formats::files::session_output_dir(std::path::Path::new(root));
+    ppf_cts_core::datamodel::list_saved_states(&out)
+}
+
+/// Whether a resume from `from_frame` has a checkpoint to load: none asked
+/// for (the latest is loaded), one past the latest (the same), or one on
+/// disk at that frame. Checkpoints are sparse: a frame between two has none.
+fn frame_saved(root: &str, from_frame: Option<i32>) -> bool {
+    let Some(frame) = from_frame.filter(|&n| n >= 0) else {
+        return true;
+    };
+    let saved = saved_frames(root);
+    saved.iter().all(|&n| i64::from(frame) > n as i64)
+        || saved.iter().any(|&n| n as i64 == i64::from(frame))
 }
 
 /// Parse `<root>/scene_info.json`'s `"Total Frames"` string into an
@@ -827,7 +857,11 @@ pub(crate) fn request_event(args: &easy_parse::Args) -> Result<Option<Event>, Se
 pub(crate) fn read_with_project(event: Event, root: &str) -> Event {
     match event {
         Event::ResumeRequested { from_frame, .. } => {
-            Event::ResumeRequested { from_frame, latest_saved: latest_saved(root) }
+            Event::ResumeRequested {
+                from_frame,
+                latest_saved: latest_saved(root),
+                frame_saved: frame_saved(root, from_frame),
+            }
         }
         other => other,
     }
@@ -847,7 +881,7 @@ fn tcmd_request_to_event(
         "build" => Event::BuildRequested { preserve_output },
         "cancel_build" => Event::CancelBuildRequested,
         "start" => Event::StartRequested,
-        "resume" => Event::ResumeRequested { from_frame: resume_from, latest_saved: -1 },
+        "resume" => Event::ResumeRequested { from_frame: resume_from, latest_saved: -1, frame_saved: false },
         "terminate" => Event::TerminateRequested,
         "save_and_quit" => Event::SaveAndQuitRequested,
         "delete" => Event::DeleteRequested,
@@ -949,14 +983,14 @@ mod tests {
         };
         for body in [&b""[..], &b"\xa5torn"[..]] {
             ppf_cts_disk::write(out.join(STATUS_RECORD), body).unwrap();
-            let e = reconcile_project_from_disk("q", root, "p", false).unwrap();
+            let e = reconcile_project_from_disk("q", root, "p", false, false).unwrap();
             assert!(crash(&e), "a record that is torn is the crash of the run that left it");
         }
         ppf_cts_disk::remove_file(out.join(STATUS_RECORD)).unwrap();
         ppf_cts_disk::create_dir_all(out.join(STATUS_RECORD)).unwrap();
-        assert!(crash(&reconcile_project_from_disk("q", root, "p", false).unwrap()), "unreadable record");
+        assert!(crash(&reconcile_project_from_disk("q", root, "p", false, false).unwrap()), "unreadable record");
         ppf_cts_disk::create_dir_all(out.join(STATUS_LOCK)).unwrap();
-        assert!(reconcile_project_from_disk("q", root, "p", false).is_err(), "unexaminable lock");
+        assert!(reconcile_project_from_disk("q", root, "p", false, false).is_err(), "unexaminable lock");
     }
 
     use super::*;
@@ -1026,7 +1060,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         ppf_cts_disk::write(dir.path().join(SCENE_INFO_JSON), "").unwrap();
         let root = dir.path().to_str().unwrap();
-        assert!(reconcile_project_from_disk("p", root, "", false).is_ok());
+        assert!(reconcile_project_from_disk("p", root, "", false, false).is_ok());
     }
 
     // A damaged record of the last build's exemptions refuses a status or a
@@ -1037,9 +1071,9 @@ mod tests {
         ppf_cts_disk::write(dir.path().join("app_state.pickle"), b"app").unwrap();
         ppf_cts_disk::write(dir.path().join("build_exemptions.json"), "{not json").unwrap();
         let root = dir.path().to_str().unwrap();
-        let err = super::reconcile_project_from_disk("p", root, "", false).unwrap_err();
+        let err = super::reconcile_project_from_disk("p", root, "", false, false).unwrap_err();
         assert!(err.to_string().contains("build_exemptions.json"), "{err}");
-        assert!(super::reconcile_for_request("p", root, "", false, true).is_ok());
+        assert!(super::reconcile_for_request("p", root, "", false, false, true).is_ok());
     }
 
     // No scene_info.json (never built) and no field are the count 0; a file
@@ -1077,11 +1111,11 @@ mod tests {
     fn resume_request_carries_from_frame() {
         assert_eq!(
             tcmd_request_to_event("resume", Some(80), false),
-            Some(Event::ResumeRequested { from_frame: Some(80), latest_saved: -1 }),
+            Some(Event::ResumeRequested { from_frame: Some(80), latest_saved: -1, frame_saved: false }),
         );
         assert_eq!(
             tcmd_request_to_event("resume", None, false),
-            Some(Event::ResumeRequested { from_frame: None, latest_saved: -1 }),
+            Some(Event::ResumeRequested { from_frame: None, latest_saved: -1, frame_saved: false }),
         );
     }
 
@@ -1102,6 +1136,108 @@ mod tests {
         let peer = "127.0.0.1:1".parse().unwrap();
         handle_tcmd(&mut reader, &mut out, engine, &Inert, peer).await.unwrap();
         serde_json::from_slice(&out).unwrap()
+    }
+
+    async fn send(engine: &ServerEngine, name: &str, path: &std::path::Path, body: &[u8]) -> String {
+        let mut req = std::collections::HashMap::new();
+        req.insert("name".to_string(), serde_json::json!(name));
+        req.insert("path".to_string(), serde_json::json!(path.to_string_lossy()));
+        req.insert("size".to_string(), serde_json::json!(body.len()));
+        let mut reader = std::io::Cursor::new(body.to_vec());
+        let mut out = Vec::new();
+        super::data::handle_data_send(&mut reader, &mut out, engine, &req).await.unwrap();
+        String::from_utf8(out).unwrap()
+    }
+
+    // `data_send` writes only into the project's transfer folder, and not
+    // while the project is being deleted: a file sent over the build marker
+    // read the project back built with no payload, and one sent during a
+    // delete made the folder again.
+    #[tokio::test]
+    async fn a_data_send_keeps_off_the_servers_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = ServerEngine::new(crate::EngineConfig {
+            data_root: Some(dir.path().to_path_buf()),
+            ..Default::default()
+        });
+        let root = dir.path().join("p");
+        let marker = crate::executor::build::build_marker(&root);
+        for target in [
+            marker.clone(),
+            root.join(ppf_cts_formats::files::UPLOAD_ID_FILE),
+            root.join("session").join("output").join("vert_1.bin"),
+            root.join("transferx"),
+            root.join("transfer"),
+        ] {
+            let answer = send(&engine, "p", &target, b"x").await;
+            assert!(answer.contains("only under the project's transfer/"), "{target:?}: {answer}");
+            assert!(!ppf_cts_disk::exists(&target), "{target:?} was written");
+        }
+        let sent = root.join("transfer").join("dummy_data.pickle");
+        assert_eq!(send(&engine, "p", &sent, b"xyz").await, "OK\n");
+        assert_eq!(ppf_cts_disk::read(&sent).unwrap(), b"xyz");
+        // A write that fails is answered, with its cause.
+        let under_a_file = sent.join("x.bin");
+        let answer = send(&engine, "p", &under_a_file, b"x").await;
+        assert!(answer.contains("data_send"), "{answer}");
+
+        ppf_cts_disk::write(root.join(DATA_PICKLE), b"x").unwrap();
+        ppf_cts_disk::write(root.join(PARAM_PICKLE), b"x").unwrap();
+        tcmd(&engine, "--name p --request delete").await;
+        assert!(engine.is_deleting(root.to_str().unwrap()));
+        let other = root.join("transfer").join("again.bin");
+        let answer = send(&engine, "p", &other, b"x").await;
+        assert!(answer.contains("still being deleted"), "{answer}");
+        assert!(!ppf_cts_disk::exists(&other));
+    }
+
+    // A Delete accepted while a data send's payload streams in: the send is
+    // refused as it is about to write, under the files lock, instead of
+    // making the folder again after the removal.
+    #[tokio::test]
+    async fn a_data_send_streaming_when_a_delete_begins_writes_nothing() {
+        struct DeleteOnRead {
+            engine: ServerEngine,
+            body: std::io::Cursor<Vec<u8>>,
+            fired: bool,
+        }
+        impl tokio::io::AsyncRead for DeleteOnRead {
+            fn poll_read(
+                mut self: std::pin::Pin<&mut Self>,
+                cx: &mut std::task::Context<'_>,
+                buf: &mut tokio::io::ReadBuf<'_>,
+            ) -> std::task::Poll<std::io::Result<()>> {
+                if !self.fired {
+                    self.fired = true;
+                    self.engine.dispatch(Event::DeleteRequested);
+                }
+                std::pin::Pin::new(&mut self.body).poll_read(cx, buf)
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let engine = ServerEngine::new(crate::EngineConfig {
+            data_root: Some(dir.path().to_path_buf()),
+            ..Default::default()
+        });
+        let root = dir.path().join("p");
+        ppf_cts_disk::create_dir_all(&root).unwrap();
+        ppf_cts_disk::write(root.join(DATA_PICKLE), b"x").unwrap();
+        ppf_cts_disk::write(root.join(PARAM_PICKLE), b"x").unwrap();
+        tcmd(&engine, "--name p").await;
+        assert_eq!(engine.state().root, root.to_string_lossy());
+        let target = root.join("transfer").join("late.bin");
+        let mut req = std::collections::HashMap::new();
+        req.insert("name".to_string(), serde_json::json!("p"));
+        req.insert("path".to_string(), serde_json::json!(target.to_string_lossy()));
+        req.insert("size".to_string(), serde_json::json!(3));
+        let mut reader = DeleteOnRead { engine: engine.clone(), body: std::io::Cursor::new(b"xyz".to_vec()), fired: false };
+        let mut out = Vec::new();
+        super::data::handle_data_send(&mut reader, &mut out, &engine, &req).await.unwrap();
+        assert!(reader.fired, "the payload was never read");
+        assert!(engine.is_deleting(root.to_str().unwrap()));
+        let answer = String::from_utf8(out).unwrap();
+        assert!(answer.contains("still being deleted"), "{answer}");
+        assert!(!ppf_cts_disk::exists(&target), "written during the delete");
     }
 
     // A request that would act on a project whose folder is still being
@@ -1138,6 +1274,16 @@ mod tests {
         ppf_cts_disk::create_dir_all(&hash).unwrap();
         let polled = tcmd(&engine, "--name p").await;
         assert!(!polled.to_string().contains("cannot be examined"), "{polled}");
+        // Another client selects q while p's folder is still being removed:
+        // p's ping is answered as the Delete leaves p, not as busy with q,
+        // and its files are still not read.
+        tcmd(&engine, "--name q").await;
+        assert_eq!(engine.state().name, "q");
+        let polled = tcmd(&engine, "--name p").await;
+        assert!(!polled.to_string().contains("busy"), "{polled}");
+        assert!(!polled.to_string().contains("cannot be examined"), "{polled}");
+        assert_eq!(polled["status"], "NO_DATA", "{polled}");
+        assert_eq!(engine.state().name, "q", "the ping moved the selection");
         ppf_cts_disk::remove_dir_all(&hash).unwrap();
         engine.delete_done(&root.to_string_lossy());
         let taken = tcmd(&engine, "--name p --request build").await;
@@ -1294,6 +1440,29 @@ mod tests {
         assert_eq!(latest_saved(&root), 3);
     }
 
+    // A resume names a frame with a checkpoint: the one asked for on disk, or
+    // none asked for, or one past the latest (both load the latest). A frame
+    // between two checkpoints, or any with none on disk, has none.
+    #[test]
+    fn a_resume_frame_is_saved_only_with_its_checkpoint() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_string_lossy().to_string();
+        assert!(frame_saved(&root, None));
+        // With none at all, any frame is past the latest: the resume is
+        // refused for having no checkpoint (latest_saved -1), not for this.
+        assert!(frame_saved(&root, Some(0)));
+        let out = ppf_cts_formats::files::session_output_dir(dir.path());
+        ppf_cts_disk::create_dir_all(&out).unwrap();
+        for n in [0, 5, 10] {
+            ppf_cts_disk::write(out.join(ppf_cts_formats::files::state_filename(n)), "").unwrap();
+        }
+        for (frame, saved) in [(0, true), (5, true), (10, true), (7, false), (3, false),
+                               (11, true), (-1, true)] {
+            assert_eq!(frame_saved(&root, Some(frame)), saved, "frame {frame}");
+        }
+        assert!(frame_saved(&root, None));
+    }
+
     // The violations of a crash are the project's own, so a selection that
     // reconstructs the crash from disk reports them with it: a client that
     // went through another project (the connect probe's `__probe__`), or a
@@ -1435,7 +1604,7 @@ mod tests {
             crate::executor::DefaultExecutor::new().execute(effect, engine).await;
             if p_loads && !self.done.swap(true, Ordering::SeqCst) {
                 let selected = engine.state().name;
-                engine.dispatch(reconcile_project_from_disk(&self.q, &self.q_root, &selected, false).unwrap());
+                engine.dispatch(reconcile_project_from_disk(&self.q, &self.q_root, &selected, false, false).unwrap());
             }
         }
     }

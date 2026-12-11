@@ -4,7 +4,7 @@
 # License: GPL-3.0-or-later
 """Object data that belongs to another .blend."""
 
-from bpy.app.translations import pgettext_iface as iface_  # pyright: ignore
+from ..i18n.text import iface_
 
 
 def linked_data_refusal(objects) -> str:
@@ -30,4 +30,30 @@ def linked_data_refusal(objects) -> str:
         "The object data of {objects} is linked from another .blend, so this "
         "change would be lost when the file is reopened. Make it local first "
         "(Object > Relations > Make Local > Selected Objects and Data)."
+    ).format(objects=", ".join(held))
+
+
+def shared_data_refusal(objects) -> str:
+    """Why the data of *objects* cannot be written, or "" if it can.
+
+    An object whose mesh another object shares (a Linked Duplicate made, or a
+    mesh data-block relinked, after the object was assigned) takes a write
+    into that data on its siblings as well: a bake would lay its shape key
+    over them, and a single-frame bake would move their vertices, with
+    objects that belong to no group of the run.
+    """
+    from .utils import find_linked_duplicate_siblings
+
+    held = []
+    for obj in objects:
+        siblings = find_linked_duplicate_siblings(obj)
+        if siblings:
+            held.append(f"{obj.name} ({', '.join(siblings[:3])})")
+    if not held:
+        return ""
+    return iface_(
+        "The mesh of {objects} is shared with the object named in brackets, "
+        "so this change would be made on that object too. Make it "
+        "single-user first (Object > Relations > Make Single User > Object "
+        "& Data)."
     ).format(objects=", ".join(held))

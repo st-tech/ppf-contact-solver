@@ -24,10 +24,12 @@ import bpy  # pyright: ignore
 import numpy as np
 
 from bpy.types import Operator  # pyright: ignore
-from bpy.app.translations import pgettext_iface as iface_
+from ...i18n.text import iface_
 
 from ...core import encode_progress
 from ...core.pc2 import (
+    CAPTURE_SAMPLED,
+    capture_record_for,
     display_only_modifier_names,
     remove_static_deform_pc2,
     resume_mesh_cache_display,
@@ -110,9 +112,11 @@ def is_capture_running() -> bool:
 
 
 def capture_refusal(kind: str) -> str:
-    """Why a job of *kind* ("STATIC" or "PIN" capture, or "BAKE") cannot
-    start because a job is running, or "" when no running job stands in its
-    way.
+    """Why a job of *kind* ("STATIC" or "PIN" capture, "BAKE", or "OTHER"
+    for anything else that must not start beside one, such as a mesh edit or
+    Render Animation) cannot start because a job is running, or "" when no
+    running job stands in its way. Only a job of the same kind is called
+    "another" one.
 
     A static capture, a pin capture and a bake all step the scene's current
     frame and read the depsgraph, so a capture never starts beside any of
@@ -122,7 +126,9 @@ def capture_refusal(kind: str) -> str:
     timeline would record the undeformed mesh from then on. None of the
     three starts while a Transfer or a Run is encoding the scene across
     timer ticks, which would change it between the geometry and the
-    parameters (the other direction is :func:`scene_job_refusal`). The capture and
+    parameters (the other direction is :func:`scene_job_refusal`). A
+    capture does not start while a fetch or a running simulation brings
+    frames, which would give an object it records a shown cache. The capture and
     bake buttons' polls and the start functions read this one function, so
     a button is greyed out exactly when pressing it would be refused.
     """
@@ -131,10 +137,12 @@ def capture_refusal(kind: str) -> str:
 
     static_running = is_capture_running()
     pin_running = is_pin_capture_running()
+    if kind not in ("STATIC", "PIN", "BAKE", "OTHER"):
+        raise ValueError(f"capture_refusal: unknown job kind {kind!r}")
     if kind == "BAKE":
         if is_bake_running():
             return iface_("Another bake job is in progress")
-    elif static_running if kind == "STATIC" else pin_running:
+    elif kind != "OTHER" and (static_running if kind == "STATIC" else pin_running):
         return iface_("Another Capture Deformation job is in progress")
     if pin_running:
         return iface_("Pin-deformation capture is in progress; wait for it to finish")
@@ -150,6 +158,17 @@ def capture_refusal(kind: str) -> str:
 
     if is_render_anim_running():
         return iface_("Render Animation is in progress; wait for it to finish")
+    if kind in ("STATIC", "PIN"):
+        # A capture hides each recorded object's solver cache so that it
+        # records the deformers; a frame applied meanwhile to an object with
+        # no cache yet gives it a shown one, recorded from then on. Run,
+        # Resume and Fetch All refuse the other way round
+        # (``frame_delivery_refusal``), as they do for a bake.
+        from ..solver import frames_arriving_refusal
+
+        refusal = frames_arriving_refusal()
+        if refusal:
+            return refusal
     return _resolve_refusal()
 
 
@@ -169,11 +188,26 @@ def scene_job_refusal() -> str:
     A bake is turning each object's solve into keyframes and takes the object
     out of its group when it ends, and a capture is replacing the recorded
     deformations the payload carries, so what an encode reads mid-job is
-    neither the scene before it nor the one after. Transfer, Transfer without
-    Build and Update Params read this, in their polls and in their MCP tools.
+    neither the scene before it nor the one after. Render Animation steps the
+    frame the encode reads the poses at, between its stages. Transfer,
+    Transfer without Build and Update Params read this, in their polls and in
+    their MCP tools. So does another encode, which uploads in its place.
     """
+    refusal = _scene_readers_refusal()
+    if refusal:
+        return refusal
+    if encode_progress.is_active():
+        return iface_("The scene is being encoded; wait for it to finish")
+    return ""
+
+
+def _scene_readers_refusal() -> str:
+    """Why the scene is not what it will be when a job that steps the frame
+    or rewrites the poses ends, or "": a bake, a capture, Render Animation
+    or a Resolve run."""
     from .bake_ops import is_bake_running
     from .pin_capture_ops import is_pin_capture_running
+    from ..debug_ops import is_render_anim_running
 
     if is_bake_running():
         return iface_("A bake is in progress; wait for it to finish")
@@ -181,7 +215,31 @@ def scene_job_refusal() -> str:
         return iface_("Static-collider capture is in progress; wait for it to finish")
     if is_pin_capture_running():
         return iface_("Pin-deformation capture is in progress; wait for it to finish")
+    if is_render_anim_running():
+        return iface_("Render Animation is in progress; wait for it to finish")
     return _resolve_refusal()
+
+
+def capture_clear_refusal() -> str:
+    """Why a recorded deformation cannot be deleted now, or "".
+
+    A bake, a capture, an encode, Render Animation and a Resolve run read the
+    captures across timer ticks (``capture_refusal("OTHER")``). A fetch, a
+    simulation and a Run's start write the solver caches and the shapes, not
+    the captures, so they do not stand in the way. Clear All Deformations and
+    clearing one object's capture, as buttons and as MCP tools, read this.
+    """
+    return capture_refusal("OTHER")
+
+
+def poll_capture_clear(cls) -> bool:
+    """The poll of a button that deletes a capture: false, with the reason as
+    its poll message, while :func:`capture_clear_refusal` refuses."""
+    refusal = capture_clear_refusal()
+    if refusal:
+        cls.poll_message_set(refusal)
+        return False
+    return True
 
 
 def frame_walk_refusal() -> str:
@@ -193,16 +251,20 @@ def frame_walk_refusal() -> str:
     on a dynamic parameter or an invisible collider, Add on a velocity
     keyframe or a save checkpoint, and Add Map Sample poll on this, as Make
     Keyframe on a pin does. The MCP tools of the same names take their frame
-    as an argument and are not subject to it.
+    as an argument and are not subject to it. A Resolve run and a Run the
+    server has not yet taken up move or put back the shapes a pin's keyframe
+    records.
     """
-    refusal = scene_job_refusal()
-    if refusal:
-        return refusal
     from ..debug_ops import is_render_anim_running
 
     if is_render_anim_running():
         return iface_("Render Animation is stepping the frame; wait for it to finish")
-    return ""
+    refusal = _scene_readers_refusal()
+    if refusal:
+        return refusal
+    from ..solver import run_start_refusal
+
+    return run_start_refusal()
 
 
 def poll_timeline_idle(cls) -> bool:
@@ -458,6 +520,10 @@ def _build_entries(scene, objects: list, error_collector: list) -> list:
                 )
             )
             continue
+        too_big = capture_size_refusal(obj.name, n_frames, n_verts)
+        if too_big:
+            error_collector.append(too_big)
+            continue
         entries.append({
             "obj_uuid": uuid,
             "obj_name": obj.name,
@@ -469,6 +535,27 @@ def _build_entries(scene, objects: list, error_collector: list) -> list:
             "frames_done": 0,
         })
     return entries
+
+
+# What one capture may hold in memory: every frame of every captured vertex
+# is kept until the job ends. A scene whose frame count was typed with too
+# many digits asks for far more than the machine has, and the allocation
+# below is made before the first frame is read.
+MAX_CAPTURE_BYTES = 4 * 1024**3
+
+
+def capture_size_refusal(name: str, n_frames: int, n_points: int) -> str:
+    """Why a capture of *n_points* points over *n_frames* frames is too big
+    to hold in memory, or ""."""
+    size = n_frames * n_points * 3 * 4
+    if size <= MAX_CAPTURE_BYTES:
+        return ""
+    return iface_(
+        "'{name}': capturing {points} point(s) over {frames} frame(s) needs "
+        "{size:.1f} GiB, and a capture may hold {cap:.0f} GiB. Shorten the "
+        "frame range"
+    ).format(name=name, points=n_points, frames=n_frames,
+             size=size / 1024**3, cap=MAX_CAPTURE_BYTES / 1024**3)
 
 
 def unevaluated_refusal(obj, depsgraph, frame: int) -> str:
@@ -522,7 +609,12 @@ def _process_one_frame(context, depsgraph, entry, frame: int) -> tuple[bool, str
                 "Remove or disable it and capture again."
             ).format(name=entry['obj_name'], frame=frame)
         )
-    world = _frame_to_world_solver(obj.evaluated_get(depsgraph), local)
+    eval_obj = obj.evaluated_get(depsgraph)
+    if entry["frames_done"] == 0:
+        # The transform row 0 is placed with, which the capture's record
+        # keeps: the encoder refuses the capture once it changes.
+        entry["start_matrix"] = [list(row) for row in eval_obj.matrix_world]
+    world = _frame_to_world_solver(eval_obj, local)
     if world.shape[0] != entry["n_verts"]:
         return False, (
             iface_(
@@ -672,7 +764,12 @@ def _finalize_job(context) -> tuple[int, int]:
         obj = get_object_by_uuid(entry["obj_uuid"])
         if obj is None:
             continue
-        write_static_deform_pc2(obj, entry["frames"])
+        write_static_deform_pc2(
+            obj, entry["frames"],
+            capture_record_for(
+                entry["start_matrix"], entry["frame_start"], CAPTURE_SAMPLED,
+            ),
+        )
         objects_written += 1
         frames_written += entry["frames"].shape[0]
     return objects_written, frames_written
@@ -846,7 +943,10 @@ class OBJECT_OT_ClearStaticDeformation(Operator):
 
     @classmethod
     def poll(cls, context):
-        return not _capture_job["active"]
+        # The encoder reads the captures across timer ticks, and the other
+        # jobs that do read their files hold them: a capture deleted under
+        # one is gone from what it already started on.
+        return poll_capture_clear(cls)
 
     def execute(self, context):
         from ...core.uuid_registry import resolve_assigned
@@ -864,7 +964,14 @@ class OBJECT_OT_ClearStaticDeformation(Operator):
         if obj is None or obj.type != "MESH":
             self.report({"ERROR"}, iface_("Object not found"))
             return {"CANCELLED"}
-        remove_static_deform_pc2(obj)
+        try:
+            remove_static_deform_pc2(obj)
+        except OSError as exc:
+            self.report({"ERROR"}, iface_(
+                "The deformation cache of '{name}' could not be deleted and is "
+                "still used: {error}"
+            ).format(name=obj.name, error=exc))
+            return {"CANCELLED"}
         from .overlay import apply_object_overlays
         apply_object_overlays()
         redraw_all_areas(context)

@@ -12,6 +12,7 @@ import struct
 import tempfile
 
 from . import cache_files
+from .file_identity import same_file
 from .pc2 import get_pc2_dir
 
 
@@ -488,7 +489,21 @@ def iter_scalar_records(object_uuid: str, channel_id: str):
             yield solver_frame, unpacked[0], scalar_value(record, channel_id)
 
 
+# Bumped by every clear. A frame's statistics are written against frame 0's
+# (the rest values), so a fetcher that once fetched statistics_0 asks for it
+# again after a clear: kept as fetched, the cleared cache never got it back
+# (a Run taken up, or Clear, during the same upload).
+_generation = 0
+
+
+def generation() -> int:
+    """How many times the cache has been cleared."""
+    return _generation
+
+
 def clear_statistics_cache() -> None:
+    global _generation
+    _generation += 1
     directories = {get_pc2_dir()}
     if not bpy_data_is_saved():
         directories.add(os.path.join(tempfile.gettempdir(), "data"))
@@ -519,8 +534,8 @@ def migrate_statistics_on_save() -> None:
     cache_files.release_all()
 
     target_dir = get_pc2_dir()
-    source_dir = os.path.realpath(os.path.join(tempfile.gettempdir(), "data"))
-    if os.path.realpath(target_dir) == source_dir or not os.path.isdir(source_dir):
+    source_dir = os.path.join(tempfile.gettempdir(), "data")
+    if same_file(target_dir, source_dir) or not os.path.isdir(source_dir):
         return
     for name in os.listdir(source_dir):
         if name != MANIFEST_FILENAME and not name.endswith(".stats"):

@@ -463,7 +463,7 @@ def field_rows(scene, state) -> list[dict]:
 def fluid_lines(info: dict) -> list[tuple[str, str]]:
     """``(text, icon)`` rows describing a Fluid Flow's source, translated."""
     import bpy  # pyright: ignore
-    from bpy.app.translations import pgettext_iface as iface_  # pyright: ignore
+    from ...i18n.text import iface_
 
     rows: list[tuple[str, str]] = []
     if info["kind"] == "domain":

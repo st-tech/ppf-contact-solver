@@ -14,6 +14,10 @@
 #   C. live_transport_keeps_the_connection: a request with no answer over a
 #      live transport is not reported as the transport gone, and the add-on
 #      stays connected.
+#   D. waiting_start_is_turned_down: that poll's loss, met while a Run waits
+#      for its start's answer, turns the start down: the request never
+#      reached the server, and the scene's fetched frames and animation are
+#      kept (taken up, they were cleared for a run that never began).
 #
 # No server, no solver.
 
@@ -79,6 +83,15 @@ try:
               and any(isinstance(f, effects.DoDisconnect) for f in fx),
               {"phase": after.phase.name, "error": after.error,
                "effects": [type(f).__name__ for f in fx]})
+
+        starting = replace(online, server=stm.Server.RUNNING,
+                           solver=stm.Solver.STARTING, starting_poll_guard=1,
+                           run_clears_record=True, remote_root="/rig")
+        down, fx = tr.transition(starting, dead)
+        check("D_waiting_start_is_turned_down",
+              down.phase == stm.Phase.OFFLINE
+              and not any(isinstance(f, effects.DoRunTakenUp) for f in fx),
+              {"phase": down.phase.name, "effects": [type(f).__name__ for f in fx]})
 
         reported.clear()
         runner._backend = _Transport(alive=True)

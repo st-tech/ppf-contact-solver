@@ -3,7 +3,7 @@
 
 import contextlib
 
-from typing import Optional
+from typing import Literal, Optional
 
 import bpy  # pyright: ignore
 
@@ -80,6 +80,12 @@ def _require_offline():
         )
 
 
+# The identifiers of the scene's two selectors, plus the empty one that keeps
+# what the scene holds. bl_mcp_contract_audit holds them to the properties.
+ComputeDevice = Literal["", "GPU", "CPU"]
+GpuBackend = Literal["", "AUTO", "CUDA", "ROCM"]
+
+
 def _checked_device(props, device: str, gpu_backend: str) -> tuple[str, str]:
     """``device`` and ``gpu_backend`` upper-cased, or a refusal naming the choices.
 
@@ -118,6 +124,10 @@ def connect_ssh(
     proxy_jump: Optional[str] = None,
 ):
     """Establish SSH connection to remote server for contact solver.
+
+    Returns once the attempt has started: poll get_connection_info for
+    `connection_status.connected`, or for `connection_status.error` naming
+    why it failed.
 
     Args:
         host: SSH hostname or IP address
@@ -169,6 +179,10 @@ def connect_ssh(
 def connect_docker(container: str, path: str, port: int = DEFAULT_SERVER_PORT):
     """Establish Docker connection for contact solver.
 
+    Returns once the attempt has started: poll get_connection_info for
+    `connection_status.connected`, or for `connection_status.error` naming
+    why it failed.
+
     Args:
         container: Docker container name
         path: Working directory path in container
@@ -202,10 +216,14 @@ def connect_docker(container: str, path: str, port: int = DEFAULT_SERVER_PORT):
 
 @mcp_handler
 def connect_linux_native(
-    path: str, port: int = DEFAULT_SERVER_PORT, gpu_backend: str = "",
-    device: str = "",
+    path: str, port: int = DEFAULT_SERVER_PORT, gpu_backend: GpuBackend = "",
+    device: ComputeDevice = "",
 ):
     """Establish Linux native connection for contact solver.
+
+    Returns once the attempt has started: poll get_connection_info for
+    `connection_status.connected`, or for `connection_status.error` naming
+    why it failed.
 
     The Compute Device picks which build the server comes from, and a
     directory holding only the other device's build is refused by name;
@@ -248,10 +266,14 @@ def connect_linux_native(
 
 @mcp_handler
 def connect_win_native(
-    path: str, port: int = DEFAULT_SERVER_PORT, gpu_backend: str = "",
-    device: str = "",
+    path: str, port: int = DEFAULT_SERVER_PORT, gpu_backend: GpuBackend = "",
+    device: ComputeDevice = "",
 ):
     """Establish Windows native connection for contact solver.
+
+    Returns once the attempt has started: poll get_connection_info for
+    `connection_status.connected`, or for `connection_status.error` naming
+    why it failed.
 
     The Compute Device picks which build the server comes from, and a
     directory holding only the other device's build is refused by name;
@@ -293,8 +315,12 @@ def connect_win_native(
 
 
 @mcp_handler
-def connect_mac_native(path: str, port: int = DEFAULT_SERVER_PORT, device: str = ""):
+def connect_mac_native(path: str, port: int = DEFAULT_SERVER_PORT, device: ComputeDevice = ""):
     """Establish macOS native connection for contact solver.
+
+    Returns once the attempt has started: poll get_connection_info for
+    `connection_status.connected`, or for `connection_status.error` naming
+    why it failed.
 
     The Compute Device picks which build the server comes from (GPU runs on
     Metal), and a directory holding only the other device's build is refused
@@ -343,7 +369,12 @@ def disconnect():
 
 @mcp_handler
 def connect():
-    """Connect using current connection settings, mimicking the connect button press."""
+    """Connect using current connection settings, mimicking the connect button press.
+
+    Returns once the attempt has started: poll get_connection_info for
+    `connection_status.connected`, or for `connection_status.error` naming
+    why it failed.
+    """
     _require_offline()
 
     # Get current scene and connection state
@@ -361,7 +392,7 @@ def connect():
 
 
 @connection_handler
-def start_remote_server(device: str = "", gpu_backend: str = ""):
+def start_remote_server(device: ComputeDevice = "", gpu_backend: GpuBackend = ""):
     """Start the remote server process.
 
     The Compute Device and GPU Backend of an SSH or Docker connection are
@@ -373,6 +404,11 @@ def start_remote_server(device: str = "", gpu_backend: str = ""):
     value other than the one it holds is refused: disconnect, then connect
     with the other.
 
+    Returns once the start has begun: poll get_connection_info until
+    `connection_status.server_running` is true, or `connection_status.error`
+    names why it did not start (get_console_lines carries the server's own
+    lines).
+
     Args:
         device: Compute Device, "GPU" or "CPU". Empty keeps whatever the
             scene already holds.
@@ -380,10 +416,11 @@ def start_remote_server(device: str = "", gpu_backend: str = ""):
             one GPU build: "AUTO", "CUDA" or "ROCM". Empty keeps whatever the
             scene already holds.
     """
-    from ...ui.connection_ops import REMOTE_OT_StartServer
+    from ...ui.connection_ops import start_server_refusal
 
-    if not REMOTE_OT_StartServer.poll(bpy.context):
-        raise MCPError("Cannot start remote server: operator conditions not met")
+    reason = start_server_refusal()
+    if reason is not None:
+        raise MCPError(f"Cannot start remote server: {reason}")
     _, props = _get_connection_state()
     device, gpu_backend = _checked_device(props, device, gpu_backend)
     if _native_connection():
@@ -424,10 +461,11 @@ def stop_remote_server():
     if com.is_server_launching():
         bpy.ops.ssh.cancel_start_server()
         return "Remote server start canceled"
-    from ...ui.connection_ops import REMOTE_OT_StopServer
+    from ...ui.connection_ops import stop_server_refusal
 
-    if not REMOTE_OT_StopServer.poll(bpy.context):
-        raise MCPError("Cannot stop remote server: operator conditions not met")
+    reason = stop_server_refusal()
+    if reason is not None:
+        raise MCPError(f"Cannot stop remote server: {reason}")
     # Use bpy.ops for the modal timer loop
     bpy.ops.ssh.stop_server()
     return "Remote server stop initiated"
@@ -548,7 +586,10 @@ def get_connection_info():
 
     `jupyter` is the JupyterLab section: its Port, the notebook last exported
     from this scene (`last_export`) and where the Open URL button would open
-    it (`url`), both null before an export. Reading it writes no notebook.
+    it (`url`), both null before an export. `last_export_server` names the
+    server that wrote that notebook (null when none is recorded); the notebook
+    lives there, so delete_jupyter_notebook is refused over another
+    connection. Reading it writes no notebook.
 
     `connection_status.type` names the connection in play: "ssh",
     "docker_over_ssh", "docker_local", "linux_native", "win_native" or
@@ -561,6 +602,15 @@ def get_connection_info():
     `ssh_config.host`, `port`, `username`, `key_path` and `proxy_jump` are
     what it names, and one it does not name is left out. A command that does
     not parse is reported as `ssh_config.ssh_command_error`.
+
+    The connect tools and start_remote_server return once the attempt has
+    started. Poll this until `connection_status.connected` is true (and
+    `server_running` after a start), or until `connection_status.error` names
+    why the attempt failed or the connection was lost: that is the line the
+    panel draws under the connection status, empty when there is none, and it
+    is kept after a failed attempt or a lost connection (get_remote_status,
+    which refuses while nothing is connected, cannot report it) until the
+    next connection attempt.
     """
     scene = bpy.context.scene
     ssh_state = get_addon_data(scene).ssh_state
@@ -649,6 +699,7 @@ def get_connection_info():
         "type": connection_type,
         "current_directory": connection.current_directory,
         "status": info.status.value,
+        "error": com.error,
     }
 
     from ...ui.jupyter_ops import notebook_url
@@ -661,6 +712,7 @@ def get_connection_info():
         "jupyter": {
             "port": state.jupyter_port,
             "last_export": state.jupyter_last_export.strip() or None,
+            "last_export_server": state.jupyter_last_export_server or None,
             "url": notebook_url(bpy.context) or None,
         },
     }
@@ -722,9 +774,9 @@ def set_solver_gpu(uuid: Optional[str] = None, index: Optional[int] = None):
 
     Pass `uuid` to name a device stably, which is what the add-on stores and
     prefers. `index` alone selects by CUDA index and is only reliable while
-    the host's device set does not change. Passing neither clears the
-    selection back to automatic, which sets no CUDA_VISIBLE_DEVICES and
-    reports a selected_index of -1.
+    the host's device set does not change. Passing neither, or index -1
+    alone, clears the selection back to automatic, which sets no
+    CUDA_VISIBLE_DEVICES and reports a selected_index of -1.
 
     The choice is read at Start Server, so it is refused while a server is
     running or starting, as the panel disables the picker then. Picking a
@@ -738,7 +790,7 @@ def set_solver_gpu(uuid: Optional[str] = None, index: Optional[int] = None):
 
     Args:
         uuid: Stable device UUID, from list_solver_gpus
-        index: CUDA device index, used when no uuid is given
+        index: CUDA device index, used when no uuid is given; -1 is automatic
     """
     from ...core import gpu_devices
     from ...core.connection import DEVICE_CPU
@@ -758,7 +810,9 @@ def set_solver_gpu(uuid: Optional[str] = None, index: Optional[int] = None):
         raise MCPError(
             "uuid is empty; leave both uuid and index out to select automatically"
         )
-    if uuid is None and index is None:
+    # index -1 is automatic itself, the stored value of a cleared selection,
+    # so it is the clear and not a device to pick: refused where a pick is.
+    if uuid is None and (index is None or index == gpu_devices.AUTOMATIC):
         # AUTOMATIC (-1) sets no CUDA_VISIBLE_DEVICES. Index 0 is the first
         # GPU, a choice of one device rather than no choice.
         props.solver_gpu_index = gpu_devices.AUTOMATIC
@@ -873,14 +927,16 @@ def _setting_warnings(props) -> list[str]:
 
     warnings = []
     response = com.response
+    running = com.is_server_running()
     try:
-        idle = idle_stop_in_force(props.server_idle_timeout, response)
+        idle = idle_stop_in_force(props.server_idle_timeout, response,
+                                  server_running=running)
     except ValueError as exc:
         warnings.append(str(exc))
         idle = None
     if idle is not None and ping_outlasts_idle_stop(idle, props.ping_interval):
         source = ("the connected server's idle stop"
-                  if "idle_timeout_s" in response else "server_idle_timeout")
+                  if running and "idle_timeout_s" in response else "server_idle_timeout")
         warnings.append(
             f"ping_interval ({props.ping_interval} s) is not shorter than "
             f"{source} ({idle} s): a server "
@@ -963,15 +1019,26 @@ def set_connection_settings(settings: dict):
     `warnings`) is written and reported under "warnings": a ping interval not
     shorter than the idle stop is one, which Start Server refuses.
 
+    An enum value is read as in every enum argument: the identifier, or its
+    letters in another case or with spaces around them.
+
     Args:
         settings: Dict of setting name -> value.
     """
-    from ..rna_bindings import offered_enum_identifiers, value_refusal
+    from ..rna_bindings import (
+        canonical_property_value,
+        offered_enum_identifiers,
+        value_refusal,
+    )
 
     if not settings:
         raise MCPError("settings cannot be empty")
     _, props = _get_connection_state()
     known = _connection_settings(props)
+    settings = {
+        name: canonical_property_value(known[name], value) if name in known else value
+        for name, value in settings.items()
+    }
     unknown = sorted(name for name in settings if name not in known)
     if unknown:
         owned = sorted(

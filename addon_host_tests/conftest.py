@@ -75,6 +75,31 @@ def _install_stub_mathutils() -> None:
     sys.modules["mathutils"] = mathutils
 
 
+def _default_context():
+    """The stub's ``bpy.context``: the four switches a tool call turns off to
+    answer in English, all on as an artist who runs Blender translated has
+    them, so a handler that runs with one still on is seen to."""
+    return types.SimpleNamespace(
+        preferences=types.SimpleNamespace(
+            view=types.SimpleNamespace(
+                use_translate_interface=True,
+                use_translate_tooltips=True,
+                use_translate_reports=True,
+                use_translate_new_dataname=True,
+            )
+        )
+    )
+
+
+@pytest.fixture(autouse=True)
+def _stub_bpy_context_is_fresh():
+    """A test that points the shared stub at its own window must not leave it
+    there for the next one."""
+    if "bpy" in sys.modules:
+        sys.modules["bpy"].context = _default_context()
+    yield
+
+
 def _install_stub_bpy() -> None:
     """Register a ``bpy`` package deep enough for the loaded modules.
 
@@ -106,8 +131,12 @@ def _install_stub_bpy() -> None:
     # A path-less data block: ``get_pc2_dir`` reads ``bpy.data.filepath``
     # and falls back to a temp dir when it is empty. Tests redirect that
     # directory explicitly rather than relying on the fallback.
-    bpy.data = types.SimpleNamespace(filepath="")
+    # No objects and no scenes: every MCP tool call first runs the pass that
+    # tells a copied object from its original (core.uuid_registry), which
+    # reads both.
+    bpy.data = types.SimpleNamespace(filepath="", objects=[], scenes=[])
     bpy.types = types.SimpleNamespace()
+    bpy.context = _default_context()
 
     # ``mathutils`` ships with Blender the same way ``bpy`` does, and
     # ``core/transform.py`` imports Matrix from it at module scope. Any module

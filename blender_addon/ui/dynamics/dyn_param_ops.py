@@ -7,7 +7,7 @@ from bpy.types import Operator  # pyright: ignore
 
 from ...core.availability import refuse_when_unavailable
 from ...models.enum_props import EnumProperty
-from bpy.app.translations import pgettext_iface as iface_  # pyright: ignore
+from ...i18n.text import iface_
 
 from ...models.collection_utils import safe_update_index, sort_keyframes_by_frame
 from ...models.groups import get_addon_data, invalidate_overlays

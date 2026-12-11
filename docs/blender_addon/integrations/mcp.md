@@ -126,7 +126,9 @@ These tools also act outside the scene. `git_pull_local` runs `git pull` in the
 add-on folder. `git_pull_remote` and `compile_project` run `git pull` and a
 release build on the connected host. `install_paramiko`, `install_docker` and
 `install_cbor2` run `pip` with Blender's Python. `delete_log_file` deletes
-whatever file its `log_file_path` argument names. `force_terminate_server`,
+the file the Console Log Export field holds, as the Debug panel's Delete Log
+does, and refuses any other path; `set_console_log_path` can point the field at
+any file. `force_terminate_server`,
 with no connection, ends whatever process listens on the configured port of
 this machine. `render_animation` with `overwrite` renders over the frame files
 at the scene's output paths and deletes the rest of them once its first frame
@@ -163,13 +165,16 @@ what it refuses. An argument that carries an add-on setting's value states
 that setting's own limits in its schema, as `minimum` and `maximum`, the
 `enum` identifiers its dropdown offers, or the length of a vector, and a
 number past them is refused by name instead of being stored as the nearest
-limit. Do not match on a tool's description text; the wording can
+limit. An argument with an `enum` takes a member, or the same letters in
+another case or with spaces around them (`" gpu "` for `GPU`); any other text
+is refused. Do not match on a tool's description text; the wording can
 change. A raw HTTP example of a `tools/call` is in the **Under the hood** box
 under [Protocol](#protocol).
 
 `tools/list` also carries behavior annotations. Tools named `get_*` and
 `list_*` are marked read-only, tools named `remove_*`, `delete_*` and
-`clear_*` are marked destructive, and `run_python_script` and
+`clear_*` are marked destructive, `resolve_all_intersections` is marked
+destructive because it rewrites vertex coordinates, and `run_python_script` and
 `execute_shell_command` are marked destructive and open-world. A client can use
 them to decide when to ask before running a tool. Other tools carry no
 annotation.
@@ -223,9 +228,14 @@ tools' own descriptions:
 `run_simulation` prompt is a workflow outline; it is not the `run_simulation`
 tool, which starts a solve.
 
-The `backend` argument of the `run_simulation` prompt is free text naming where
-the solver runs. The prompt inserts it as written and does not validate it. The
-tools that open a connection are `connect_ssh`, `connect_docker`,
+The `backend` argument of the `run_simulation` prompt is one of `ssh`,
+`docker`, `linux_native`, `win_native` or `mac_native`, and `intent` of
+`pin_and_constrain` is one of `hold`, `drive`, `stitch` or `collide`; case and
+spaces around the text are ignored, as for a tool's enum argument, and any other
+text is refused. `frames` is a whole number from 10 (the Frame Count field's
+least) to 1048574 (the last frame of Blender's timeline), and a value outside it
+is refused. An empty argument counts as left out. The tools that open a
+connection are `connect_ssh`, `connect_docker`,
 `connect_linux_native`, `connect_win_native` and `connect_mac_native`, and
 `connect` uses the panel's current settings.
 
@@ -265,15 +275,16 @@ continues in Blender. Poll for the outcome:
 
 | Tools that start work | Poll with |
 | --- | --- |
-| `connect` and the `connect_*` tools | `get_connection_info`, field `connection_status.connected` |
+| `connect` and the `connect_*` tools | `get_connection_info`: `connection_status.connected`, or `connection_status.error` for why an attempt failed or a connection was lost |
 | `start_remote_server`, `stop_remote_server`, `update_remote_status`, `transfer_data`, `run_simulation`, `resume_simulation`, `resume_simulation_from`, `update_params`, `terminate_simulation`, `save_and_quit_simulation`, `kill_other_solvers`, `delete_remote_data`, `debug_transfer_without_build`, `build_remote_scene` | `get_remote_status`: `current_status`, `progress`, `message`, `error` |
 | `force_terminate_server` while connected | `get_remote_status`: `server_running` and `kill_report` |
 | `refresh_solver_gpus` | `list_solver_gpus`: `probed` and the refreshed `devices`; `list_solver_builds` for the builds |
 | `install_cbor2`, `install_paramiko`, `install_docker` | `get_install_status`: `installing`, then `last_result` and `last_error` |
 | `render_animation` | `get_render_animation_status`: `running`, `frames_done` of `frames_total`, then `last_run` for how it ended |
+| `debug_data_send` | `get_remote_status`: `current_status`, `error`; `debug_data_receive` then `get_debug_operation_results` |
 | `execute_shell_command`, `git_pull_remote`, `compile_project` | `get_shell_command_result`: `exit_code`, `stdout`, `stderr` |
 | `fetch_animation` | `get_fetch_status`: which frames are fetched into Blender |
-| `bake_group_animation`, `bake_all_animation`, `capture_static_deformation`, `capture_pin_deformation`, `recapture_all_deformations` | `get_modal_job_status`: the running bake or capture job, and a Resolve All Intersections run started from the panel |
+| `bake_group_animation`, `bake_all_animation`, `capture_static_deformation`, `capture_pin_deformation`, `recapture_all_deformations` | `get_modal_job_status`: the running bake or capture job, and a Resolve All Intersections run started from the panel; `get_resolve_intersections_report` for how a Resolve Intersections or Resolve All Intersections run ended |
 
 To stop work that has started, call `abort_operation` for a transfer or a
 fetch, `abort_bake` for a keyframe bake, `abort_static_deformation_capture`
@@ -419,8 +430,9 @@ that has ended is answered HTTP 404, which tells the client to send a new
 `initialize`. `ping` answers an empty result. A `GET /mcp` with
 `Accept: text/event-stream` and the session id opens a stream that carries only
 keep-alive comments, since the server never pushes events, and a `DELETE /mcp`
-with the id ends the session. Without a session, `GET` and `DELETE` are
-answered with HTTP 405. Results in these revisions carry none of the fields
+with the id ends the session. A session `GET` whose `Accept` excludes
+`text/event-stream` is answered HTTP 406; with no `Accept` at all it opens the
+stream. Without a session, `GET` and `DELETE` are answered with HTTP 405. Results in these revisions carry none of the fields
 listed above for `2026-07-28`, except the result of `server/discover`, which
 carries them in every revision.
 
@@ -469,11 +481,16 @@ not JSON, a JSON-RPC batch and a body over 10 MB are refused with `400`. A
 failure inside a tool is not a protocol error: the call succeeds with
 `isError` set.
 
-Four refusals happen before any JSON-RPC handling: `403` for a disallowed
-`Origin` or `Host`, with a JSON-RPC error that has no `id`, and three
-plain-text statuses, `404` for any path other than `/mcp`, `405` for a `GET`
-or `DELETE` without a session, and `406` for an `Accept` header that does not
-allow `application/json`.
+Some refusals happen before any JSON-RPC handling: `403` for a disallowed
+`Origin` or `Host`, `404` for any path other than `/mcp`, `405` for a `GET`
+or `DELETE` without a session, `406` for an `Accept` header that does not
+allow `application/json`, `415` for a body not declared
+`Content-Type: application/json` (a `charset` other than UTF-8 included), and
+`400` for a malformed request line or header section, such as a header folded
+onto a second line. Every refusal, these included, carries a JSON-RPC error
+with no `id`; a `HEAD` request gets the headers alone. A request whose JSON
+holds a string that is not Unicode text (an unpaired `\ud800` escape) is
+refused with `-32600` and no `id`, so nothing of it is echoed back.
 
 **Thread model**
 

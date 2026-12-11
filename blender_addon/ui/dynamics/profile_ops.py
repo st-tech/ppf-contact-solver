@@ -6,7 +6,7 @@
 # Profile operators for scene and material parameter profiles.
 
 import bpy  # pyright: ignore
-from bpy.app.translations import pgettext_iface as iface_  # pyright: ignore
+from ...i18n.text import iface_
 from bpy.props import BoolProperty, IntProperty, PointerProperty, StringProperty  # pyright: ignore
 from bpy.types import Operator  # pyright: ignore
 
@@ -21,6 +21,7 @@ from ...core.param_introspect import (
 from ...core.utils import redraw_all_areas
 from ...models.groups import get_addon_data, invalidate_overlays
 from .utils import get_group_from_index
+from ..profile_selection import PPF_OT_ReportRefusal, bind_saved, choose, reload_selected
 from ...core.availability import refuse_when_unavailable
 
 
@@ -69,6 +70,40 @@ def _profile_names(abs_path: str) -> list[str]:
     return names
 
 
+def read_profile_names(op, path: str):
+    """The entry names of the profile file at *path* (a '//' path resolved
+    here), or None after *op* has reported why the file cannot be read.
+
+    Open binds the file only after this answered, so a file that cannot be
+    read (not TOML, a folder, refused by the system) leaves the row bound to
+    what it was, instead of bound to a file whose dropdown can offer nothing.
+    """
+    from ...core.profile import ProfileFileError, get_profile_names
+
+    try:
+        return get_profile_names(bpy.path.abspath(path))
+    except ProfileFileError as e:
+        op.report({"ERROR"}, str(e))
+        return None
+
+
+def write_profile_entry(op, path: str, entry_name: str, data: dict) -> bool:
+    """Save *data* as *entry_name* in the profile file at *path* (a '//' path
+    resolved here), or report why not through *op* and answer False.
+
+    The write replaces the file only once whole, so a refused or failed save
+    leaves the file as it was; the caller binds nothing after a False.
+    """
+    from ...core.profile import ProfileFileError, save_profile_entry
+
+    try:
+        save_profile_entry(bpy.path.abspath(path), entry_name, data)
+    except (ProfileFileError, OSError) as e:
+        op.report({"ERROR"}, iface_("Nothing was saved: {error}").format(error=e))
+        return False
+    return True
+
+
 def profile_enum_items(path: str, tip_template: str) -> list:
     """Items for a profile dropdown over the TOML file at *path*: one entry per
     profile, its tooltip *tip_template* formatted with the profile's name, or a
@@ -103,14 +138,13 @@ class SCENE_OT_OpenSceneProfile(Operator):
         return {"RUNNING_MODAL"}
 
     def execute(self, context):
-        from ...core.profile import get_profile_names
-
         state = get_addon_data(context.scene).state
+        names = read_profile_names(self, self.filepath)
+        if names is None:
+            return {"CANCELLED"}
         state.scene_profile_path = self.filepath
-        abs_path = bpy.path.abspath(self.filepath)
-        names = get_profile_names(abs_path)
         if names:
-            state.scene_profile_selection = names[0]
+            choose(self, state, "scene_profile_selection", names[0])
         redraw_all_areas(context)
         return {"FINISHED"}
 
@@ -146,17 +180,16 @@ class OBJECT_OT_OpenMaterialProfile(Operator):
         return {"RUNNING_MODAL"}
 
     def execute(self, context):
-        from ...core.profile import get_profile_names
-
         addon_data = get_addon_data(context.scene)
         group = getattr(addon_data, f"object_group_{self.group_index}", None)
         if group is None:
             return {"CANCELLED"}
+        names = read_profile_names(self, self.filepath)
+        if names is None:
+            return {"CANCELLED"}
         group.material_profile_path = self.filepath
-        abs_path = bpy.path.abspath(self.filepath)
-        names = get_profile_names(abs_path)
         if names:
-            group.material_profile_selection = names[0]
+            choose(self, group, "material_profile_selection", names[0])
         redraw_all_areas(context)
         return {"FINISHED"}
 
@@ -188,21 +221,8 @@ class SCENE_OT_ReloadSceneProfile(Operator):
     bl_options = {"REGISTER", "UNDO"}
 
     def execute(self, context):
-        from ...core.profile import apply_scene_profile, load_profiles
-
         state = get_addon_data(context.scene).state
-        if not state.scene_profile_path or state.scene_profile_selection == "NONE":
-            return {"CANCELLED"}
-        abs_path = bpy.path.abspath(state.scene_profile_path)
-        profiles = load_profiles(abs_path)
-        profile = profiles.get(state.scene_profile_selection)
-        if profile is None:
-            return {"CANCELLED"}
-        apply_scene_profile(profile, state)
-        from ...models.groups import invalidate_overlays
-        invalidate_overlays()
-        redraw_all_areas(context)
-        return {"FINISHED"}
+        return reload_selected(self, context, state, "scene_profile_selection")
 
 
 class SCENE_OT_SaveSceneProfile(Operator):
@@ -225,19 +245,25 @@ class SCENE_OT_SaveSceneProfile(Operator):
         return {"RUNNING_MODAL"}
 
     def execute(self, context):
-        from ...core.profile import read_scene_profile, save_profile_entry
+        from ...core.profile import profile_entry_refusal, read_scene_profile
 
         state = get_addon_data(context.scene).state
         data = read_scene_profile(state)
         if state.scene_profile_path and state.scene_profile_selection != "NONE":
             abs_path = bpy.path.abspath(state.scene_profile_path)
-            save_profile_entry(abs_path, state.scene_profile_selection, data)
+            if not write_profile_entry(self, abs_path, state.scene_profile_selection, data):
+                return {"CANCELLED"}
             self.report({"INFO"}, iface_("Saved to '{name}'").format(name=state.scene_profile_selection))
         else:
-            save_profile_entry(self.filepath, self.entry_name, data)
-            state.scene_profile_path = self.filepath
-            state.scene_profile_selection = self.entry_name
-            self.report({"INFO"}, iface_("Saved to '{name}'").format(name=self.entry_name))
+            entry = self.entry_name.strip()
+            refusal = profile_entry_refusal(entry)
+            if refusal:
+                self.report({"ERROR"}, refusal)
+                return {"CANCELLED"}
+            if not write_profile_entry(self, self.filepath, entry, data):
+                return {"CANCELLED"}
+            bind_saved(state, "scene_profile_selection", self.filepath, entry)
+            self.report({"INFO"}, iface_("Saved to '{name}'").format(name=entry))
         redraw_all_areas(context)
         return {"FINISHED"}
 
@@ -252,23 +278,10 @@ class OBJECT_OT_ReloadMaterialProfile(Operator):
     group_index: IntProperty(options={"HIDDEN"})  # pyright: ignore
 
     def execute(self, context):
-        from ...core.profile import apply_material_profile, load_profiles
-
         group = get_group_from_index(context.scene, self.group_index)
         if group is None:
             return {"CANCELLED"}
-        if not group.material_profile_path or group.material_profile_selection == "NONE":
-            return {"CANCELLED"}
-        abs_path = bpy.path.abspath(group.material_profile_path)
-        profiles = load_profiles(abs_path)
-        profile = profiles.get(group.material_profile_selection)
-        if profile is None:
-            return {"CANCELLED"}
-        apply_material_profile(profile, group)
-        from ...models.groups import invalidate_overlays
-        invalidate_overlays()
-        redraw_all_areas(context)
-        return {"FINISHED"}
+        return reload_selected(self, context, group, "material_profile_selection")
 
 
 class OBJECT_OT_SaveMaterialProfile(Operator):
@@ -293,7 +306,7 @@ class OBJECT_OT_SaveMaterialProfile(Operator):
         return {"RUNNING_MODAL"}
 
     def execute(self, context):
-        from ...core.profile import read_material_profile, save_profile_entry
+        from ...core.profile import profile_entry_refusal, read_material_profile
 
         group = get_group_from_index(context.scene, self.group_index)
         if group is None:
@@ -301,13 +314,19 @@ class OBJECT_OT_SaveMaterialProfile(Operator):
         data = read_material_profile(group)
         if group.material_profile_path and group.material_profile_selection != "NONE":
             abs_path = bpy.path.abspath(group.material_profile_path)
-            save_profile_entry(abs_path, group.material_profile_selection, data)
+            if not write_profile_entry(self, abs_path, group.material_profile_selection, data):
+                return {"CANCELLED"}
             self.report({"INFO"}, iface_("Saved to '{name}'").format(name=group.material_profile_selection))
         else:
-            save_profile_entry(self.filepath, self.entry_name, data)
-            group.material_profile_path = self.filepath
-            group.material_profile_selection = self.entry_name
-            self.report({"INFO"}, iface_("Saved to '{name}'").format(name=self.entry_name))
+            entry = self.entry_name.strip()
+            refusal = profile_entry_refusal(entry)
+            if refusal:
+                self.report({"ERROR"}, refusal)
+                return {"CANCELLED"}
+            if not write_profile_entry(self, self.filepath, entry, data):
+                return {"CANCELLED"}
+            bind_saved(group, "material_profile_selection", self.filepath, entry)
+            self.report({"INFO"}, iface_("Saved to '{name}'").format(name=entry))
         redraw_all_areas(context)
         return {"FINISHED"}
 
@@ -436,17 +455,16 @@ class OBJECT_OT_OpenPinProfile(Operator):
         return {"RUNNING_MODAL"}
 
     def execute(self, context):
-        from ...core.profile import get_profile_names
-
         addon_data = get_addon_data(context.scene)
         group = getattr(addon_data, f"object_group_{self.group_index}", None)
         if group is None:
             return {"CANCELLED"}
+        names = read_profile_names(self, self.filepath)
+        if names is None:
+            return {"CANCELLED"}
         group.pin_profile_path = self.filepath
-        abs_path = bpy.path.abspath(self.filepath)
-        names = get_profile_names(abs_path)
         if names:
-            group.pin_profile_selection = names[0]
+            choose(self, group, "pin_profile_selection", names[0])
         redraw_all_areas(context)
         return {"FINISHED"}
 
@@ -480,31 +498,10 @@ class OBJECT_OT_ReloadPinProfile(Operator):
     group_index: IntProperty(options={"HIDDEN"})  # pyright: ignore
 
     def execute(self, context):
-        from ...core.profile import (
-            PinMotionRefusal,
-            apply_pin_operations,
-            load_profiles,
-        )
-
         group, pin_item = _get_selected_pin(context, self.group_index)
         if pin_item is None:
             return {"CANCELLED"}
-        if not group.pin_profile_path or group.pin_profile_selection == "NONE":
-            return {"CANCELLED"}
-        abs_path = bpy.path.abspath(group.pin_profile_path)
-        profiles = load_profiles(abs_path)
-        profile = profiles.get(group.pin_profile_selection)
-        if profile is None:
-            return {"CANCELLED"}
-        try:
-            apply_pin_operations(profile, pin_item)
-        except PinMotionRefusal as e:
-            self.report({"ERROR"}, iface_(str(e)))
-            return {"CANCELLED"}
-        from ...models.groups import invalidate_overlays
-        invalidate_overlays()
-        redraw_all_areas(context)
-        return {"FINISHED"}
+        return reload_selected(self, context, group, "pin_profile_selection")
 
 
 class OBJECT_OT_SavePinProfile(Operator):
@@ -529,24 +526,50 @@ class OBJECT_OT_SavePinProfile(Operator):
         return {"RUNNING_MODAL"}
 
     def execute(self, context):
-        from ...core.profile import read_pin_operations, save_profile_entry
+        from ...core.profile import profile_entry_refusal, read_pin_operations
 
         group, pin_item = _get_selected_pin(context, self.group_index)
         if pin_item is None:
             self.report({"WARNING"}, iface_("No pin vertex group selected"))
             return {"CANCELLED"}
+        # As MCP save_profile refuses it: the panel draws no pin profile row
+        # for these groups.
+        from ...models.groups import rigid_pin_refusal, static_pin_refusal
+
+        refusal = static_pin_refusal(group) or rigid_pin_refusal(group, iface_("operation profile"))
+        if refusal is not None:
+            self.report({"ERROR"}, refusal)
+            return {"CANCELLED"}
         data = read_pin_operations(pin_item)
         if group.pin_profile_path and group.pin_profile_selection != "NONE":
             abs_path = bpy.path.abspath(group.pin_profile_path)
-            save_profile_entry(abs_path, group.pin_profile_selection, data)
+            if not write_profile_entry(self, abs_path, group.pin_profile_selection, data):
+                return {"CANCELLED"}
             self.report({"INFO"}, iface_("Saved operations to '{name}'").format(name=group.pin_profile_selection))
         else:
-            save_profile_entry(self.filepath, self.entry_name, data)
-            group.pin_profile_path = self.filepath
-            group.pin_profile_selection = self.entry_name
-            self.report({"INFO"}, iface_("Saved operations to '{name}'").format(name=self.entry_name))
+            entry = self.entry_name.strip()
+            refusal = profile_entry_refusal(entry)
+            if refusal:
+                self.report({"ERROR"}, refusal)
+                return {"CANCELLED"}
+            if not write_profile_entry(self, self.filepath, entry, data):
+                return {"CANCELLED"}
+            bind_saved(group, "pin_profile_selection", self.filepath, entry)
+            self.report({"INFO"}, iface_("Saved operations to '{name}'").format(name=entry))
         redraw_all_areas(context)
         return {"FINISHED"}
+
+
+def _rigid_pin_ops_refusal(group):
+    """Why the operation clipboard cannot reach a pin of *group*, or None.
+
+    A STATIC group has no pin row and a rigid (PDRD) group's Pins & Motion
+    section draws no Copy or Paste; MCP copy_pin_operations and
+    paste_pin_operations refuse both, and a script running the operators
+    is refused the same."""
+    from ...models.groups import rigid_pin_refusal, static_pin_refusal
+
+    return static_pin_refusal(group) or rigid_pin_refusal(group, iface_("operation clipboard"))
 
 
 def _copy_operations_collection(src_ops, dst_ops):
@@ -569,9 +592,13 @@ class OBJECT_OT_CopyPinOps(Operator):
     group_index: IntProperty(options={"HIDDEN"})  # pyright: ignore
 
     def execute(self, context):
-        _, pin_item = _get_selected_pin(context, self.group_index)
+        group, pin_item = _get_selected_pin(context, self.group_index)
         if pin_item is None:
             self.report({"WARNING"}, iface_("No pin vertex group selected"))
+            return {"CANCELLED"}
+        refusal = _rigid_pin_ops_refusal(group)
+        if refusal is not None:
+            self.report({"ERROR"}, refusal)
             return {"CANCELLED"}
         wm = context.window_manager
         _copy_operations_collection(pin_item.operations, wm.pin_ops_clipboard.operations)
@@ -595,9 +622,13 @@ class OBJECT_OT_PastePinOps(Operator):
         return getattr(context.window_manager, "pin_ops_clipboard_valid", False)
 
     def execute(self, context):
-        _, pin_item = _get_selected_pin(context, self.group_index)
+        group, pin_item = _get_selected_pin(context, self.group_index)
         if pin_item is None:
             self.report({"WARNING"}, iface_("No pin vertex group selected"))
+            return {"CANCELLED"}
+        refusal = _rigid_pin_ops_refusal(group)
+        if refusal is not None:
+            self.report({"ERROR"}, refusal)
             return {"CANCELLED"}
         wm = context.window_manager
         from ...core.profile import pin_motion_refusal
@@ -632,6 +663,7 @@ classes = [
     OBJECT_OT_SavePinProfile,
     OBJECT_OT_CopyPinOps,
     OBJECT_OT_PastePinOps,
+    PPF_OT_ReportRefusal,
 ]
 
 

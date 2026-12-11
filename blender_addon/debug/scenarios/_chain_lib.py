@@ -374,7 +374,9 @@ def step_abort_midbuild(h):
     h.dh.facade.engine.dispatch(h.dh.events.AbortRequested())
     h.dh.facade.tick()
     s = h.dh.facade.engine.state
-    assert s.activity.name == "ABORTING"
+    # The Abort meets the upload (SENDING), which is the add-on's own job: it
+    # is over at once, with no build owed (an Abort waits only for a build).
+    assert s.activity.name == "IDLE", s.activity.name
     assert s.pending_build is False
     h.wait_until(
         lambda s: s.activity.name == "IDLE",

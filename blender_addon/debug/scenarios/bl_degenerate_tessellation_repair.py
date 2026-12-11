@@ -47,6 +47,8 @@ from . import _runner as r
 
 NEEDS_BLENDER = True
 
+# headless-ok: the dialog is only named in a comment; its draw is not exercised (run with PPF_BLENDER_HEADLESS=1 and passes).
+
 # RUNS ON THE REAL BACKEND, established by RUNNING it rather than by reading
 # it. A full rig sweep against a CPU build passed it, and that run is the
 # evidence this line rests on.

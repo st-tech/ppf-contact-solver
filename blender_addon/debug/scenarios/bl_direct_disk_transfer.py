@@ -22,6 +22,10 @@
 #     via that notice, and the addon's status mirrors both (proving
 #     the notify round-trip ran, not the streamed path which mints a
 #     server-side id);
+#   * an upload refused or aborted leaves the pickles as they were and
+#     nothing staged, in the project or in the staging folder beside the
+#     projects; one refused for a project with no folder (a Delete removed
+#     it) makes no folder: the staging is outside every project;
 #   * a full run + fetch round-trips frames back off disk through the
 #     direct receive_data read and applies them to the mesh.
 
@@ -188,10 +192,23 @@ try:
             failed = str(exc)
         with open(data_pickle, "rb") as f:
             kept = f.read() == data_bytes
-        left = [n for n in os.listdir(root) if ".staged." in n]
+        staging = os.path.join(os.path.dirname(root), backends.UPLOAD_STAGING_DIR)
+        left = [n for d in (root, staging) if os.path.isdir(d)
+                for n in os.listdir(d) if ".staged." in n]
         dh.record(f"{label}_upload_changes_nothing",
                   bool(failed) and kept and not left,
                   {"error": failed, "kept": kept, "left": left})
+
+    absent = os.path.join(os.path.dirname(root), "rig-deleted-project")
+    try:
+        backends._upload_atomic_via_disk(
+            _Refused, absent, b"D", b"P", "rig-deleted-project", None, None, "x", "y")
+        failed = ""
+    except Exception as exc:
+        failed = str(exc)
+    dh.record("refused_upload_makes_no_project_folder",
+              bool(failed) and not os.path.exists(absent),
+              {"error": failed, "folder_made": os.path.exists(absent)})
 
     # End-to-end: run + fetch reads the output frames back off disk via
     # the direct receive_data path and applies them to the mesh.

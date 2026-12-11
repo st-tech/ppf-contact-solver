@@ -66,6 +66,13 @@ pub fn transition(state: ServerState, event: Event) -> (ServerState, Vec<Effect>
                 } else {
                     total_frames
                 };
+                // A build of this payload made outside the server (a
+                // notebook's): its marker is on disk while the state holds
+                // none, which an upload or a build beginning would have
+                // removed. Taken up, as a selection of the project from
+                // another reads it; left, the project read as unbuilt for as
+                // long as it stayed selected.
+                let built_outside = state.build == Build::None && has_app && data == Data::Uploaded;
                 let mut new = ServerState {
                     root,
                     data,
@@ -75,6 +82,10 @@ pub fn transition(state: ServerState, event: Event) -> (ServerState, Vec<Effect>
                     total_frames: preserved_total,
                     ..state
                 };
+                if built_outside {
+                    new.build = Build::Built;
+                    new.exemptions = exemptions;
+                }
                 if new.build == Build::Built {
                     new.resumable = is_resumable;
                 }
@@ -414,11 +425,14 @@ pub fn transition(state: ServerState, event: Event) -> (ServerState, Vec<Effect>
         // with none there is nothing to load, and the latest at the launch
         // could be one a run started outside saved since, past the frame the
         // state names.
-        Event::ResumeRequested { from_frame, latest_saved }
+        Event::ResumeRequested { from_frame, latest_saved, frame_saved }
             if state.build == Build::Built
                 && matches!(state.solver, Solver::Idle | Solver::Failed)
                 && state.resumable
-                && latest_saved >= 0 =>
+                && latest_saved >= 0
+                // A frame between two checkpoints has none to load: launched,
+                // the solver failed to read it and the run read as a crash.
+                && frame_saved =>
         {
             let message = match from_frame {
                 Some(n) => format!("Solver resuming from frame {n}."),
@@ -466,7 +480,13 @@ pub fn transition(state: ServerState, event: Event) -> (ServerState, Vec<Effect>
         // run begun, and the client takes the next run the server names, that
         // other run, for the one it asked for.
         asked @ (Event::StartRequested | Event::ResumeRequested { .. }) => {
-            let reason = launch_refusal(&state, matches!(asked, Event::ResumeRequested { .. }));
+            let resume = match asked {
+                Event::ResumeRequested { from_frame, latest_saved, frame_saved } => {
+                    Some((from_frame, latest_saved, frame_saved))
+                }
+                _ => None,
+            };
+            let reason = launch_refusal(&state, resume);
             (state, vec![Effect::DoRefuseLaunch { reason }])
         }
 
@@ -741,14 +761,20 @@ pub fn upload_context(state: ServerState, name: &str, root: &str) -> ServerState
 
 /// Why a Start or Resume over `state` launches nothing: the guards of the
 /// arms that take one up, in the order a client can act on them.
-fn launch_refusal(state: &ServerState, resume: bool) -> String {
+fn launch_refusal(state: &ServerState, resume: Option<(Option<i32>, i32, bool)>) -> String {
+    let unsaved_frame;
     let why = if matches!(state.solver, Solver::Running | Solver::Saving) {
         "a run of this project is already at work; wait for it to end, or terminate it"
     } else if state.build == Build::Building {
         "the project is being built; wait for the build to end"
     } else if state.build != Build::Built {
         "the project is not built; build it first"
-    } else if resume {
+    } else if let Some((Some(frame), latest, false)) = resume.filter(|r| r.1 >= 0) {
+        unsaved_frame = format!(
+            "frame {frame} has no saved state (the latest is at {latest}); resume from a frame that has one"
+        );
+        &unsaved_frame
+    } else if resume.is_some() {
         "there is no saved state to resume from"
     } else {
         "the server could not take it up"

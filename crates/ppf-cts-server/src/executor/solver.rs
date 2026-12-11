@@ -216,6 +216,17 @@ pub(crate) mod exit_watch {
         }
     }
 
+    /// Release the slot for `root` when the launch it holds has been reaped:
+    /// a run of the project now followed is not that launch's, and its exit
+    /// is not this run's (the monitor's [`adopt`](crate::monitor) does the
+    /// same for a run it adopts). A launcher not reaped is left armed.
+    pub(crate) fn release_reaped(root: &str) {
+        let mut g = slot();
+        if g.as_ref().is_some_and(|s| s.launch.root == root && s.exit.is_some()) {
+            *g = None;
+        }
+    }
+
     /// Record the launcher's reaped status, if the slot still belongs to this
     /// exact launch. A relaunch during the wait re-armed it for a later one.
     pub(crate) fn record(launch: &LaunchToken, status: ExitStatus) {
@@ -434,11 +445,45 @@ async fn session_released(
     }
 }
 
+/// Wait, for a Delete, until no solver of the project at `root` runs and none
+/// holds its session's liveness lock: one told to stop is still writing its
+/// last status record and holds its logs (on Windows a held file cannot be
+/// removed), and a folder removed under it fails half-removed. One that has
+/// not exited a grace after the kill is killed outright; one still there a
+/// grace after that is named in the error, and the folder is left alone.
+pub(crate) async fn project_solvers_gone(root: &str) -> Result<(), String> {
+    use ppf_cts_formats::status::lock;
+    let output_dir = session_output_dir(std::path::Path::new(root));
+    let mut killed = false;
+    let mut deadline = tokio::time::Instant::now() + ENDING_SOLVER_GRACE;
+    loop {
+        let held = lock::is_held_by_other(&output_dir).map_err(|e| {
+            format!("whether a solver still holds the session {} is not known: {e}", output_dir.display())
+        })?;
+        let solvers = own_solvers(root);
+        if !held && solvers.is_empty() {
+            return Ok(());
+        }
+        if tokio::time::Instant::now() >= deadline {
+            if killed {
+                return Err(format!(
+                    "a solver of this project (pids {solvers:?}) is still running, or still holds \
+                     its session, after it was killed"
+                ));
+            }
+            kill_project_solvers(root);
+            killed = true;
+            deadline = tokio::time::Instant::now() + ENDING_SOLVER_GRACE;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+}
+
 /// Kill the solvers of the project at `root` outright: on Unix with SIGKILL,
 /// which a solver cannot hold off; on Windows a terminate already is one.
 fn kill_project_solvers(root: &str) {
     for pid in own_solvers(root) {
-        log::info!(target: "ppf::solver", "DoLaunchSolver: killing prior solver {pid}, which did not exit");
+        log::info!(target: "ppf::solver", "killing solver {pid} of {root}, which did not exit when told to");
         #[cfg(unix)]
         // SAFETY: kill(2) only sends a signal; a pid gone since the scan
         // answers ESRCH, which needs nothing done.
@@ -452,17 +497,26 @@ fn kill_project_solvers(root: &str) {
 
 /// Classify what runs on the host, giving a solver that is ending (a
 /// terminate sends SIGTERM without waiting, and a finished run takes a
-/// moment to exit) [`ENDING_SOLVER_GRACE`] to go. `ended_before`: the
-/// project's record named an outcome when the launch began.
+/// moment to exit) [`ENDING_SOLVER_GRACE`] to go. `ending`: the project's
+/// solvers when the launch began, if its record named an outcome then (the
+/// launch removed that record since).
 async fn running_solver(
     root: &str,
     output_dir: &std::path::Path,
-    ended_before: bool,
+    ending: Option<&[u32]>,
 ) -> std::io::Result<Running> {
     use ppf_cts_formats::status::lock;
     let asked_to_stop = || output_dir.join(TERMINATE_REQUEST).disk_try_exists();
-    // A run that wrote its outcome is ending, whoever holds the lock now.
-    let ended = || ended_before || record_ended(output_dir);
+    // A run that wrote its outcome is ending, whoever holds the lock now. One
+    // whose record the launch removed is ending while a solver it saw then
+    // still runs, and no longer: held for the whole grace, a run started
+    // outside after that solver exited read as the ending one and was killed.
+    // With none seen (the lock's holder not named as the project's), which
+    // run holds it is not known, and it stays the ending one, as before.
+    let ended = || {
+        record_ended(output_dir)
+            || ending.is_some_and(|seen| seen.is_empty() || own_solvers(root).iter().any(|p| seen.contains(p)))
+    };
     let deadline = tokio::time::Instant::now() + ENDING_SOLVER_GRACE;
     loop {
         if !solver_seen(root) {
@@ -521,8 +575,13 @@ pub(super) async fn launch_solver(
     let in_run = |s: &ppf_cts_core::state::ServerState, e: u64| {
         e == epoch && matches!(s.solver, Solver::Running | Solver::Saving)
     };
+    // The run is ended only while the state still tracks it: read now, not
+    // as the launch found it. A Terminate handled meanwhile left the state at
+    // rest in the same epoch, and the launch's refusal then reported an error
+    // and a finished run over it.
     let end = |error: String| async {
-        if in_run(state, epoch) {
+        let (now, now_epoch) = engine.state_and_epoch();
+        if in_run(&now, now_epoch) {
             end_unlaunched_run(engine, epoch, state.resumable, error).await;
         }
     };
@@ -556,6 +615,7 @@ pub(super) async fn launch_solver(
     // one, the earlier run's crash, over the Terminate. A record with no
     // outcome is a live run's, started outside, and stays.
     let ended_before = record_ended(&output_dir);
+    let ending = ended_before.then(|| own_solvers(&root));
     if ended_before {
         if let Err(e) = remove_sentinel(&output_dir.join(STATUS_RECORD)) {
             end(format!("the earlier run's status record could not be removed: {e}; this run was not started")).await;
@@ -565,7 +625,7 @@ pub(super) async fn launch_solver(
     // What already runs on the host decides whether this launch starts a
     // solver, and it is read before the sentinels below are scrubbed (the
     // terminate request among them is part of the reading).
-    let running = match running_solver(&root, &output_dir, ended_before).await {
+    let running = match running_solver(&root, &output_dir, ending.as_deref()).await {
         Ok(running) => running,
         Err(e) => {
             end(format!(
@@ -583,8 +643,14 @@ pub(super) async fn launch_solver(
             // A solver of this project that is ending is still there past
             // the grace: stop it again, and launch once it has released the
             // session. Only it: a solver of another project may run beside it.
-            log::info!(target: "ppf::solver", "DoLaunchSolver: terminating prior solver before relaunch");
-            terminate_project_run(&root);
+            // Only while this launch still owns the run: one the run was ended
+            // for during the grace (and the monitor may have adopted a run
+            // started outside since) has nothing here to stop. The wait below
+            // then ends on that, as it does for a run ended during it.
+            if in_run(&engine.state(), epoch) {
+                log::info!(target: "ppf::solver", "DoLaunchSolver: terminating prior solver before relaunch");
+                terminate_project_run(&root);
+            }
             let released = match session_released(engine, &root, &output_dir, |s, e| in_run(s, e)).await {
                 Ok(released) => released,
                 Err(e) => {
@@ -606,6 +672,17 @@ pub(super) async fn launch_solver(
             // A run of this project the monitor has not adopted yet (started
             // outside the server). Killing it would end a run nobody asked to
             // end; the state is already Running, so the monitor follows it.
+            // Only while this launch still owns the run: one ended during the
+            // grace (a Terminate) is followed by nobody, and answered so.
+            let (now, now_epoch) = engine.state_and_epoch();
+            if !in_run(&now, now_epoch) {
+                log::info!(target: "ppf::solver", "DoLaunchSolver: the run was ended before a live run was found; nothing followed");
+                return LaunchOutcome::NotStarted;
+            }
+            // An earlier launch of this server the slot still holds, reaped,
+            // is not the run followed: left armed, its exit read as this
+            // run's launcher gone, and the live run was reported crashed.
+            exit_watch::release_reaped(&root);
             log::info!(target: "ppf::solver", "DoLaunchSolver: a run of this project is already live; following it");
             return LaunchOutcome::Followed;
         }
@@ -690,7 +767,7 @@ pub(super) async fn launch_solver(
     // or a delete of them waits for it, and finds what it made. The lock is
     // let go before the run is ended (`end`), whose dispatch may carry out
     // effects of its own.
-    let files = engine.project_files().lock().await;
+    let files = engine.lock_project_files().await;
     // A request handled while the launch was on its way (a Delete, which
     // removed the session, or a Terminate) ended the run it was for: the
     // launch makes nothing, neither the session nor its logs. Made first, a
@@ -803,7 +880,8 @@ pub(super) async fn launch_solver(
     // is written after the scrub by its own effect.
     let (now, now_epoch) = engine.state_and_epoch();
     if in_run(&now, now_epoch) && now.solver == Solver::Saving {
-        super::session::request_save_and_quit(engine, &root).await;
+        // The launch holds the project's files already.
+        super::session::write_save_request(engine, &root).await;
     }
 
     log::info!(
@@ -1099,6 +1177,29 @@ mod tests {
         exits.join().unwrap();
     }
 
+    // A Delete over a run removes the folder only once the solver told to
+    // stop has let go of the session: removed under it, the folder was left
+    // half removed by the files the ending solver still wrote.
+    #[tokio::test]
+    async fn a_delete_waits_for_the_ending_solver_to_let_go() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = session_output_dir(dir.path());
+        ppf_cts_disk::create_dir_all(&out).unwrap();
+        let ending = lock::acquire(&out).unwrap();
+        let released = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let r = released.clone();
+        let exits = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            r.store(true, std::sync::atomic::Ordering::SeqCst);
+            drop(ending);
+        });
+        let root = dir.path().to_str().unwrap().to_string();
+        project_solvers_gone(&root).await.unwrap();
+        assert!(released.load(std::sync::atomic::Ordering::SeqCst), "the delete went ahead while the solver held the session");
+        exits.join().unwrap();
+        assert!(project_solvers_gone(&root).await.is_ok(), "a session nobody holds");
+    }
+
     // The run the launch is for is ended (a Terminate) while the ending solver
     // still holds the session: the wait ends, and nothing is launched.
     #[tokio::test]
@@ -1133,5 +1234,69 @@ mod tests {
         let outcome = super::supervised_outcome(&engine, epoch, false, task).await;
         assert_eq!(outcome, LaunchOutcome::Spawned);
         assert!(running(&engine.state(), 0));
+    }
+
+    // A launch that finds a live run of the project follows it only while the
+    // run it is for is current, and lets go of an earlier launch's reaped
+    // exit; one whose run was ended (a Terminate) follows nothing.
+    #[tokio::test]
+    async fn a_launch_follows_a_live_run_only_for_its_own_run() {
+        use ppf_cts_formats::status::lock;
+        let _slot = super::exit_watch::TEST_LOCK.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_str().unwrap().to_string();
+        let out = super::session_output_dir(dir.path());
+        ppf_cts_disk::create_dir_all(&out).unwrap();
+        let Some((_bin, pid)) = super::outside_test_solver(&out) else { return };
+        let held = lock::acquire(&out).unwrap();
+
+        let earlier = super::exit_watch::arm(&root);
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::ExitStatusExt as _;
+            super::exit_watch::record(&earlier, std::process::ExitStatus::from_raw(0));
+        }
+        let engine = launching_engine(dir.path());
+        let (state, epoch) = engine.state_and_epoch();
+        let followed = super::launch_solver(&engine, &state, epoch, None).await;
+        let slot_after = super::exit_watch::snapshot(&root).1;
+
+        let ended = launching_engine(dir.path());
+        let (state, epoch) = ended.state_and_epoch();
+        ended.dispatch(Event::TerminateRequested);
+        let error_before = ended.state().error.clone();
+        let refused = super::launch_solver(&ended, &state, epoch, None).await;
+        let error_after = ended.state().error.clone();
+
+        drop(held);
+        super::kill_test_process(pid);
+        super::exit_watch::disarm(&root);
+        assert_eq!(followed, LaunchOutcome::Followed);
+        assert!(!slot_after, "the earlier launch's reaped exit stayed armed");
+        assert_eq!(refused, LaunchOutcome::NotStarted);
+        assert_eq!(error_after, error_before, "a refusal was reported over the Terminate");
+    }
+
+    // A launch removes an ended record, then waits out the grace. A run of the
+    // project started outside after the ending solver exited is followed, not
+    // read as the ending one (which the launch kills); while a solver the
+    // launch saw ending still runs, the session is still the ending one's.
+    #[tokio::test]
+    async fn a_run_started_outside_during_the_grace_is_followed() {
+        use ppf_cts_formats::status::lock;
+        let _slot = super::exit_watch::TEST_LOCK.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_str().unwrap().to_string();
+        let out = super::session_output_dir(dir.path());
+        ppf_cts_disk::create_dir_all(&out).unwrap();
+        let Some((_bin, pid)) = super::outside_test_solver(&out) else { return };
+        let held = lock::acquire(&out).unwrap();
+        let gone = [u32::MAX - 7];
+        let after_exit = super::running_solver(&root, &out, Some(&gone)).await.unwrap();
+        let still_ending = super::running_solver(&root, &out, Some(&[pid])).await.unwrap();
+        drop(held);
+        super::kill_test_process(pid);
+        assert!(matches!(after_exit, super::Running::ThisProject), "the outside run was read as ending");
+        assert!(matches!(still_ending, super::Running::Dying));
     }
 }

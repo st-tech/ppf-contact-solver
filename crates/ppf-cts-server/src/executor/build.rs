@@ -21,7 +21,7 @@ use tokio::process::{Child, Command};
 use ppf_cts_core::cancel::CancelHandle;
 use ppf_cts_core::events::Event;
 
-use super::dispatch_re_entrant;
+use super::{dispatch_re_entrant, dispatch_re_entrant_on_root};
 use crate::engine::ServerEngine;
 
 /// Worker stderr lines retained for the failure message. Only used when
@@ -205,8 +205,12 @@ pub(super) fn spawn_build_task(engine: &ServerEngine, preserve_output: bool) {
                 // reached it.
                 let left = discard_build(&root, String::new());
                 dispatch_re_entrant(&engine, Event::BuildCancelledEvent).await;
+                // On this project only: once the cancel is taken the project
+                // is no longer busy, and another connection may select
+                // another meanwhile, whose state this error is not about.
                 if !left.is_empty() {
-                    dispatch_re_entrant(&engine, Event::ErrorOccurred { error: left }).await;
+                    log::error!(target: "ppf::build", "[BUILD] {name}: {left}");
+                    dispatch_re_entrant_on_root(&engine, Event::ErrorOccurred { error: left }, &root).await;
                 }
             }
             BuildOutcome::Failed(error) => {
@@ -413,6 +417,28 @@ async fn unless_cancelled<T: Send + 'static>(
         _ = cancel.token().cancelled() => None,
         done = tokio::task::spawn_blocking(step) => Some(done),
     }
+}
+
+/// The notice that the build worker has not stopped [`CANCEL_STOP_GRACE`]
+/// after its cancel: made, and logged, the first time it is due, then the
+/// same text every time after. None while no cancel is overdue.
+fn hang_notice_due(
+    cancel_sent_at: Option<std::time::Instant>,
+    child: &Child,
+    name: &str,
+    notice: &mut Option<String>,
+) -> Option<String> {
+    if notice.is_none() && cancel_sent_at.is_some_and(|at| at.elapsed() >= CANCEL_STOP_GRACE) {
+        let pid = child.id().map_or_else(|| "?".to_string(), |p| p.to_string());
+        let text = format!(
+            "Cancelling: the build worker (pid {pid}) has not stopped {}s \
+             after it was asked to. End that process to free the project.",
+            CANCEL_STOP_GRACE.as_secs_f32()
+        );
+        log::warn!(target: "ppf::build", "[BUILD] {name}: {text}");
+        *notice = Some(text);
+    }
+    notice.clone()
 }
 
 /// Run the build pipeline in a Python subprocess.
@@ -683,7 +709,10 @@ pub(super) async fn drive_build_worker(
     // When the cancel was signalled, and whether the worker's not stopping
     // since has been told; the last progress, which that telling keeps.
     let mut cancel_sent_at: Option<std::time::Instant> = None;
-    let mut hang_told = false;
+    // The notice that the worker has not stopped after its cancel: once
+    // told, it stays the build's text, or the worker's next PROGRESS line
+    // replaced it and the build sat in BUILDING with no word of why.
+    let mut hang_notice: Option<String> = None;
     let mut last_progress = 0.0;
     // EOF on this pipe means every process holding its write end has
     // closed it, which is not the same question as whether the worker
@@ -749,6 +778,10 @@ pub(super) async fn drive_build_worker(
                         last_stage = Some(info.clone());
                     }
                     last_progress = progress;
+                    let info = match hang_notice_due(cancel_sent_at, &child, name, &mut hang_notice) {
+                        Some(notice) => notice,
+                        None => info,
+                    };
                     dispatch_re_entrant(
                         engine,
                         Event::BuildProgress { progress, info },
@@ -792,17 +825,9 @@ pub(super) async fn drive_build_worker(
                     match child.try_wait() {
                         Ok(Some(status)) => worker_exit = Some(status),
                         Ok(None) => {
-                            let overdue = cancel_sent_at
-                                .is_some_and(|at| at.elapsed() >= CANCEL_STOP_GRACE);
-                            if overdue && !hang_told {
-                                hang_told = true;
-                                let pid = child.id().map_or_else(|| "?".to_string(), |p| p.to_string());
-                                let info = format!(
-                                    "Cancelling: the build worker (pid {pid}) has not stopped {}s \
-                                     after it was asked to. End that process to free the project.",
-                                    CANCEL_STOP_GRACE.as_secs_f32()
-                                );
-                                log::warn!(target: "ppf::build", "[BUILD] {name}: {info}");
+                            let first = hang_notice.is_none();
+                            let due = hang_notice_due(cancel_sent_at, &child, name, &mut hang_notice);
+                            if let Some(info) = due.filter(|_| first) {
                                 dispatch_re_entrant(
                                     engine,
                                     Event::BuildProgress { progress: last_progress, info },
@@ -2294,7 +2319,8 @@ mod tests {
             "#!/bin/sh\n\
              trap '' TERM\n\
              echo 'PROGRESS percent=40 info=Decoding'\n\
-             i=0; while [ $i -lt 30 ]; do sleep 0.1; i=$((i+1)); done\n\
+             i=0; while [ $i -lt 30 ]; do sleep 0.1; i=$((i+1)); \
+             [ $i -eq 15 ] && echo 'PROGRESS percent=60 info=Tetrahedralizing'; done\n\
              exit 0\n",
         )
         .unwrap();
@@ -2316,6 +2342,7 @@ mod tests {
         .await
         .expect("the deaf worker's build never returned");
         assert!(matches!(outcome, BuildOutcome::Cancelled), "the deaf worker's build did not end cancelled");
+        // The worker's PROGRESS line after the notice does not replace it.
         let info = engine.state().build_info;
         assert!(info.contains("has not stopped") && info.contains("pid"), "{info}");
     }

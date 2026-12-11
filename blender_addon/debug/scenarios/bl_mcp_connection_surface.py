@@ -34,6 +34,10 @@
 #      container's solver port, and container and path stay required.
 #   G. ``no_gpu_pick_where_no_run_would_use_it`` -- the macOS Native type and
 #      Compute Device CPU refuse a pick and keep clearing open.
+#   G2. ``index_minus_one_is_the_clear`` -- index -1, the automatic value the
+#      schema admits, clears the selection (uuid too) on every type and
+#      device, and says so, rather than being refused as a pick under CPU or
+#      macOS Native.
 
 from __future__ import annotations
 
@@ -190,6 +194,29 @@ try:
             for pick, held, clear in answers)
         and "Metal" in str(answers[0][0]) and "CPU" in str(answers[1][0]),
         {"answers": answers},
+    )
+
+    # ----- G2. index -1 is the clear, wherever the clear is open ----
+    # -1 is automatic, the value a cleared selection stores, so it is read
+    # as the clear: accepted where a pick is refused, and reported as one.
+    minus = []
+    for number, (server_type, device) in enumerate(
+            (("MAC_NATIVE", "GPU"), (kept_type, "CPU"), (kept_type, "GPU"))):
+        props.server_type, props.native_device = server_type, device
+        props.solver_gpu_index, props.solver_gpu_uuid = 1, "GPU-zz"
+        reply, _ = mcp_tool(pkg, url, "set_solver_gpu", {"index": -1},
+                            request_id=40 + number)
+        minus.append((server_type, device, reply,
+                      props.solver_gpu_index, props.solver_gpu_uuid))
+    props.server_type, props.native_device = kept_type, kept_device
+    props.solver_gpu_uuid = ""
+    mcp_check(
+        result, "G2_index_minus_one_is_the_clear",
+        all(reply.get("status") == "success"
+            and "automatic" in str(reply.get("message"))
+            and index == -1 and uuid == ""
+            for _t, _d, reply, index, uuid in minus),
+        {"answers": minus},
     )
 
     # ----- F. the container port is reachable from the tool -------

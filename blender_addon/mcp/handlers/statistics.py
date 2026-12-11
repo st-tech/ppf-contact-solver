@@ -306,7 +306,8 @@ def export_statistics_csv(object_name: str, value: str, filepath: str):
             ANGULAR_VELOCITY, ANGULAR_SPEED, ANGULAR_AXIS or CONTACT_COUNT,
             of those the object measures.
         filepath: Destination ending in .csv, its folder already there; a
-            leading "//" is relative to the .blend.
+            leading "//" is relative to the .blend and "~" is the home
+            folder; any other relative path is refused.
     """
     import os
 

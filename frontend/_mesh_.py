@@ -110,6 +110,32 @@ _TRIANGULATE_AREA_SCALE = 1.6
 # both the fTetWild and TetGen backends so the two cannot drift apart.
 _MIN_TET_VOLUME = 1e-15
 
+# The most interior points TetGen may add to one mesh. TetGen inserts points
+# until every cell meets the quality bound (min_ratio) and the volume cap
+# (max_volume), so a cap far below the mesh's size asks for points without
+# end; it runs inside the build worker, where a cancel cannot interrupt the
+# C++ call. Measured on a CPU rig box (pyvista tetgen 0.8.4): 100000 added
+# points is about 620000 tets, 8 s and 150 MB on a 1280- or 5120-face sphere,
+# and 200000 points about twice that. The bound is passed explicitly (``-S``)
+# rather than left to the package's default, and a run that reaches it is
+# refused rather than handed back coarser than it was asked to be.
+MAX_TETGEN_STEINER_POINTS = 100_000
+
+
+def tetra_cache_kwarg_pairs(kwargs) -> list:
+    """The ``(key, value)`` strings a tetrahedralization's cache key is
+    composed from, for ``tetrahedralize`` and the build planner alike.
+
+    A TetGen ``max_volume`` was once not applied (TetGen reads it only with
+    its fixed-volume switch on), and the mesh built without it was cached
+    under the very same arguments. The marker gives a capped TetGen run a key
+    of its own, so such a file is never read back as the capped mesh.
+    """
+    pairs = [(str(k), str(v)) for k, v in kwargs.items()]
+    if str(kwargs.get("backend", "")).lower() == "tetgen" and "max_volume" in kwargs:
+        pairs.append(("tetgen_volume_cap", "applied"))
+    return pairs
+
 
 class CachePathUnusableError(OSError):
     """A cache path that can be neither read nor shown to be absent.
@@ -941,7 +967,7 @@ class TriMesh(tuple[np.ndarray, np.ndarray]):
         # is the canonical argument string the digested filename stands
         # for; it is stored in the .npz and checked on load.
         arg_strs = [str(a) for a in args]
-        kwarg_pairs = [(str(k), str(v)) for k, v in kwargs.items()]
+        kwarg_pairs = tetra_cache_kwarg_pairs(kwargs)
         cache_name, cache_key = _rust.mesh_tetra_cache_key(
             self.hash, arg_strs, kwarg_pairs
         )
@@ -1253,11 +1279,17 @@ np.savez({output_path!r}, vert=vert, tet=tet)
         F = np.ascontiguousarray(self[1], dtype=np.int32)
         n_input = len(V)
 
-        tg_kwargs = {"order": 1, "nobisect": True, "quality": True}
+        tg_kwargs = {
+            "order": 1, "nobisect": True, "quality": True,
+            "steinerleft": MAX_TETGEN_STEINER_POINTS,
+        }
         if "min_ratio" in kwargs:
             tg_kwargs["minratio"] = float(kwargs["min_ratio"])
         if "max_volume" in kwargs:
+            # TetGen reads maxvolume only under its fixed-volume switch
+            # (``-a``); without it the cap is silently ignored.
             tg_kwargs["maxvolume"] = float(kwargs["max_volume"])
+            tg_kwargs["fixedvolume"] = True
 
         tg = tetgen.TetGen(V, F)
         # tetgen returns (nodes, elems, ...); index rather than unpack so
@@ -1291,6 +1323,13 @@ np.savez({output_path!r}, vert=vert, tet=tet)
                 + _SHELL_NOT_SOLID_HINT
             ) from e
         vert, tet = result[0], result[1]
+        if len(vert) - n_input >= MAX_TETGEN_STEINER_POINTS:
+            raise ValueError(
+                f"TetGen reached its limit of {MAX_TETGEN_STEINER_POINTS} "
+                "added interior points before every cell met its Min "
+                "Radius-Edge Ratio and Max Tet Volume. Raise either of "
+                "them, or tetrahedralize this mesh with fTetWild."
+            )
 
         vert, tri, tet = _rust.mesh_tet_extract_surface(
             np.ascontiguousarray(vert, dtype=np.float64),

@@ -2,6 +2,7 @@
 # Code: Claude Code and Codex
 # Review: Ryoichi Ando (ryoichi.ando@zozo.com)
 # License: GPL-3.0-or-later
+import sys
 import uuid
 
 import bpy  # pyright: ignore
@@ -14,9 +15,10 @@ from bpy.props import (  # pyright: ignore
     StringProperty,
 )
 from bpy.types import PropertyGroup  # pyright: ignore
-from bpy.app.translations import pgettext_iface as iface_, pgettext_tip as tip_  # pyright: ignore
+from ..i18n.text import iface_, tip_
 
 from ..models.enum_props import EnumProperty, dynamic_enum_items, kept_by_name
+from .profile_selection import gate as profile_gate
 from ..models.groups import OBJECT_GROUP_DEFAULTS, get_object_type, get_vertex_group_items
 from ..models.material_locks import LOCKABLE_MATERIAL_PROPS, lock_name, unlocked_values
 from .state_types import (
@@ -25,6 +27,7 @@ from .state_types import (
     IntersectionAllowanceObject,
     MaterialMapItem,
     PinVertexGroupItem,
+    display_name_property,
 )
 
 
@@ -73,17 +76,16 @@ def _get_material_profile_items(self, context):
 
 
 def _on_material_profile_selected(self, context):
-    """Update callback when user picks a material param profile."""
-    from ..core.profile import apply_material_profile, load_profiles
+    """Update callback when user picks a material param profile: apply the
+    entry the dropdown's gate accepted (ui/profile_selection.py). A refused
+    or NONE choice leaves nothing to apply."""
+    from ..core.profile import apply_material_profile
     from ..core.utils import redraw_all_areas
+    from .profile_selection import take_accepted
 
-    if self.material_profile_selection == "NONE":
-        return
-
-    abs_path = bpy.path.abspath(self.material_profile_path)
-    profiles = load_profiles(abs_path)
-    profile = profiles.get(self.material_profile_selection)
+    profile = take_accepted(self, "material_profile_selection")
     if profile is None:
+        redraw_all_areas(context)
         return
     apply_material_profile(profile, self)
     from ..models.groups import invalidate_overlays
@@ -137,51 +139,32 @@ def _on_pin_profile_selected(self, context):
     """Update callback when user picks a pin profile.
 
     Pin profile files store per-pin operation sets (saved by
-    ``SavePinProfile``), NOT the bulk ``{pins: ...}`` format.
-    Apply to the currently selected pin item via
-    ``apply_pin_operations``, matching ``ReloadPinProfile``.
+    ``SavePinProfile``), NOT the bulk ``{pins: ...}`` format. The entry the
+    dropdown's gate accepted (ui/profile_selection.py) is applied to the
+    currently selected pin item via ``apply_pin_operations``, matching
+    ``ReloadPinProfile``; the gate refuses a choice with no pin selected and
+    operations a keyframed or captured pin cannot take.
     """
-    from ..core.profile import (
-        PinMotionRefusal,
-        apply_pin_operations,
-        load_profiles,
-    )
+    from ..core.profile import apply_pin_operations
     from ..core.utils import redraw_all_areas
     from ..models.groups import invalidate_overlays
+    from .profile_selection import take_accepted
 
-    if self.pin_profile_selection == "NONE":
-        return
-
-    abs_path = bpy.path.abspath(self.pin_profile_path)
-    profiles = load_profiles(abs_path)
-    profile = profiles.get(self.pin_profile_selection)
+    profile = take_accepted(self, "pin_profile_selection")
     if profile is None:
+        redraw_all_areas(context)
         return
-    # Apply to the currently selected pin item (not bulk apply).
-    idx = self.pin_vertex_groups_index
-    if idx < 0 or idx >= len(self.pin_vertex_groups):
-        return
-    try:
-        apply_pin_operations(profile, self.pin_vertex_groups[idx])
-    except PinMotionRefusal as e:
-        # An update callback has no operator to report through.
-        message = iface_(str(e))
-        if bpy.app.background:
-            # No window to draw a popup in: Blender 5.2 crashes in
-            # popup_menu_end under --background (the Windows CI leg, a
-            # script). The refusal already left the pin untouched.
-            print(f"ZOZO's Contact Solver: {message}")
-            return
-        context.window_manager.popup_menu(
-            lambda menu, _context: menu.layout.label(text=message), icon="ERROR",
-        )
-        return
+    apply_pin_operations(profile, self.pin_vertex_groups[self.pin_vertex_groups_index])
     invalidate_overlays()
     redraw_all_areas(context)
 
 
 class ObjectGroup(PropertyGroup):
-    name: StringProperty(default="", description="Group name", options=NOT_ANIMATABLE)  # pyright: ignore
+    # Empty is the unnamed group, drawn as "Group N".
+    name: display_name_property(  # pyright: ignore
+        "The group name", allow_empty=True,
+        description="Group name", options=NOT_ANIMATABLE,
+    )
     material_profile_path: StringProperty(
         name="Material Profile",
         subtype="FILE_PATH",
@@ -191,7 +174,8 @@ class ObjectGroup(PropertyGroup):
     )  # pyright: ignore
     material_profile_selection: EnumProperty(
         name="Material Profile",
-        **kept_by_name("material_profile_selection", _get_material_profile_items),
+        **kept_by_name("material_profile_selection", _get_material_profile_items,
+                       gate=profile_gate("material_profile_selection")),
         update=_on_material_profile_selected,
         description="Select a material parameter profile",
         options=NOT_ANIMATABLE,
@@ -215,7 +199,8 @@ class ObjectGroup(PropertyGroup):
     )  # pyright: ignore
     pin_profile_selection: EnumProperty(
         name="Pin Profile",
-        **kept_by_name("pin_profile_selection", _get_pin_profile_items),
+        **kept_by_name("pin_profile_selection", _get_pin_profile_items,
+                       gate=profile_gate("pin_profile_selection")),
         update=_on_pin_profile_selected,
         description="Select a pin configuration profile",
         options=NOT_ANIMATABLE,

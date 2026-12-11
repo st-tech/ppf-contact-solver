@@ -9,7 +9,7 @@ import sys
 import time
 
 import bpy  # pyright: ignore
-from bpy.app.translations import pgettext_iface as iface_  # pyright: ignore
+from ..i18n.text import iface_, join
 from bpy.props import StringProperty  # pyright: ignore
 from bpy.types import Operator  # pyright: ignore
 
@@ -28,6 +28,7 @@ from ..core.utils import (
     resolve_local_path,
 )
 from ..models.groups import get_addon_data
+from .profile_selection import bind_saved, choose, reload_selected
 from ..core.availability import not_taken_up, refuse_when_unavailable
 
 # WHAT EACH REMOTE CONNECTION TYPE NEEDS BEFORE CONNECT CAN START IT, in the
@@ -450,6 +451,36 @@ class REMOTE_OT_Abort(Operator):
         return {"FINISHED"}
 
 
+def start_server_refusal() -> str | None:
+    """Why Start Server cannot run now, or ``None`` when it can.
+
+    The button's poll and the MCP tool's refusal, so the two refuse exactly
+    the same states and the tool can say which one it met.
+    """
+    if not com.is_connected():
+        return "not connected"
+    if com.is_server_running():
+        return "the server is already running"
+    if com.is_server_launching():
+        return "the server is still starting"
+    if com.is_server_stopping():
+        return "the server is stopping"
+    if com.busy():
+        return "an operation is in progress"
+    return None
+
+
+def stop_server_refusal() -> str | None:
+    """Why Stop Server cannot run now, or ``None`` when it can."""
+    if not com.is_connected():
+        return "not connected"
+    if not com.is_server_running():
+        return "no server is running"
+    if com.info.status.abortable():
+        return "an abortable operation is in progress (abort_operation ends it)"
+    return None
+
+
 @refuse_when_unavailable
 class REMOTE_OT_StartServer(AsyncOperator):
     """Start the remote server process."""
@@ -464,13 +495,7 @@ class REMOTE_OT_StartServer(AsyncOperator):
     def poll(cls, _):
         # A start or a stop still in progress is not one to start over: the
         # panel greys the button while the server is starting.
-        return (
-            com.is_connected()
-            and com.is_server_running() is False
-            and not com.is_server_launching()
-            and not com.is_server_stopping()
-            and not com.busy()
-        )
+        return start_server_refusal() is None
 
     def execute(self, context):
         from ..core.gpu_devices import selected_device, validate_selection
@@ -551,11 +576,7 @@ class REMOTE_OT_StopServer(AsyncOperator):
 
     @classmethod
     def poll(cls, _):
-        return (
-            com.is_connected()
-            and com.is_server_running()
-            and not com.info.status.abortable()
-        )
+        return stop_server_refusal() is None
 
     def execute(self, context):
         if not com.stop_server():
@@ -782,10 +803,12 @@ class SOLVER_OT_ForceTerminatePort(AsyncOperator):
         if report.nothing_found:
             self.report(
                 {"WARNING"},
-                iface_("No ppf-cts-server was listening on port {port} ({where}).").format(
-                    port=report.port, where=report.where
-                )
-                + " " + next_step,
+                join(" ", [
+                    iface_("No ppf-cts-server was listening on port {port} ({where}).").format(
+                        port=report.port, where=report.where
+                    ),
+                    next_step,
+                ]),
             )
             return
         text = iface_("Killed pid {pids} on port {port} ({where}).").format(
@@ -794,12 +817,13 @@ class SOLVER_OT_ForceTerminatePort(AsyncOperator):
         level = "INFO"
         if report.survivors:
             left = ", ".join(str(p) for p in report.survivors)
-            text += " " + iface_("Still running after the kill: pid {pids}.").format(pids=left)
+            text = join(" ", [
+                text, iface_("Still running after the kill: pid {pids}.").format(pids=left)])
             level = "WARNING"
         if report.error:
-            text += " " + report.error
+            text = join(" ", [text, report.error])
             level = "WARNING"
-        self.report({level}, text + " " + next_step)
+        self.report({level}, join(" ", [text, next_step]))
 
 
 def connection_settings_open(cls=None) -> bool:
@@ -840,8 +864,8 @@ class REMOTE_OT_OpenProfile(Operator):
         return {"RUNNING_MODAL"}
 
     def execute(self, context):
-        from ..core.profile import get_profile_names
         from ..mcp.handlers.connection import _connection_setting_lock
+        from .dynamics.profile_ops import read_profile_names
 
         # Blender asks the poll before it opens the file browser, not when
         # the browser's Accept runs this, and a connection can come up in
@@ -857,11 +881,12 @@ class REMOTE_OT_OpenProfile(Operator):
             return {"CANCELLED"}
         root = get_addon_data(context.scene)
         props = root.ssh_state
+        names = read_profile_names(self, self.filepath)
+        if names is None:
+            return {"CANCELLED"}
         props.profile_path = self.filepath
-        abs_path = bpy.path.abspath(self.filepath)
-        names = get_profile_names(abs_path)
         if names:
-            props.profile_selection = names[0]
+            choose(self, props, "profile_selection", names[0])
         redraw_all_areas(context)
         return {"FINISHED"}
 
@@ -893,20 +918,8 @@ class REMOTE_OT_ReloadProfile(Operator):
         return connection_settings_open(cls)
 
     def execute(self, context):
-        from ..core.profile import apply_profile, load_profiles
-
         root = get_addon_data(context.scene)
-        props = root.ssh_state
-        if not props.profile_path or props.profile_selection == "NONE":
-            return {"CANCELLED"}
-        abs_path = bpy.path.abspath(props.profile_path)
-        profiles = load_profiles(abs_path)
-        profile = profiles.get(props.profile_selection)
-        if profile is None:
-            return {"CANCELLED"}
-        apply_profile(profile, props)
-        redraw_all_areas(context)
-        return {"FINISHED"}
+        return reload_selected(self, context, root.ssh_state, "profile_selection")
 
 
 class REMOTE_OT_RefreshGpuDevices(Operator):
@@ -950,20 +963,27 @@ class REMOTE_OT_SaveProfile(Operator):
         return {"RUNNING_MODAL"}
 
     def execute(self, context):
-        from ..core.profile import read_connection_profile, save_profile_entry
+        from ..core.profile import profile_entry_refusal, read_connection_profile
+        from .dynamics.profile_ops import write_profile_entry
 
         root = get_addon_data(context.scene)
         props = root.ssh_state
         data = read_connection_profile(props)
         if props.profile_path and props.profile_selection != "NONE":
             abs_path = bpy.path.abspath(props.profile_path)
-            save_profile_entry(abs_path, props.profile_selection, data)
+            if not write_profile_entry(self, abs_path, props.profile_selection, data):
+                return {"CANCELLED"}
             self.report({"INFO"}, iface_("Saved to '{name}'").format(name=props.profile_selection))
         else:
-            save_profile_entry(self.filepath, self.entry_name, data)
-            props.profile_path = self.filepath
-            props.profile_selection = self.entry_name
-            self.report({"INFO"}, iface_("Saved to '{name}'").format(name=self.entry_name))
+            entry = self.entry_name.strip()
+            refusal = profile_entry_refusal(entry)
+            if refusal:
+                self.report({"ERROR"}, refusal)
+                return {"CANCELLED"}
+            if not write_profile_entry(self, self.filepath, entry, data):
+                return {"CANCELLED"}
+            bind_saved(props, "profile_selection", self.filepath, entry)
+            self.report({"INFO"}, iface_("Saved to '{name}'").format(name=entry))
         redraw_all_areas(context)
         return {"FINISHED"}
 

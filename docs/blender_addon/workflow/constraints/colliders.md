@@ -285,11 +285,11 @@ the eye to draw it. See
 [Scene Parameters](../params/scene.md#scene-profiles).
 
 A profile stores each collider's type, name, position, **Normal** or
-**Radius**, **Invert**, **Hemisphere**, **Contact Gap**, **Friction** and
-keyframes. It does not store **Thickness**, **Active Duration** or **Active
-Until (frame)**; they return to their defaults (1 m, off, 60) when a profile
-is opened, so set them again afterwards. Colliders are not stored per material
-profile or per group.
+**Radius**, **Invert**, **Hemisphere**, **Contact Gap**, **Friction**,
+**Thickness**, **Active Duration**, **Active Until (frame)** and keyframes. An
+entry saved by an older add-on holds no **Thickness** or **Active Duration**,
+and its colliders open with the defaults (1 m, off, 60). Colliders are not
+stored per material profile or per group.
 
 ## Blender Python API
 

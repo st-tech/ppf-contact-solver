@@ -48,6 +48,8 @@ from . import REPO_ROOT_POSIX
 
 
 NEEDS_BLENDER = True
+
+# headless-ok: the popup is a recorded layout, not a Blender popup (run with PPF_BLENDER_HEADLESS=1 and passes).
 BACKENDS = ("real",)
 
 _DRIVER_BODY = r"""

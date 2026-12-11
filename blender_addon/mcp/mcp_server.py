@@ -1,8 +1,6 @@
 # License: GPL-3.0-or-later
 """Pure Socket-based MCP Server for Blender integration."""
 
-import contextlib
-import socket
 import threading
 import time
 
@@ -84,13 +82,11 @@ class BlenderMCPServer:
             try:
                 self.server = MCPHTTPServer(("localhost", port), listener)
 
-                # Configure server socket for better shutdown behavior
-                self.server.socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-                if hasattr(socket, "SO_REUSEPORT"):
-                    with contextlib.suppress(OSError):
-                        self.server.socket.setsockopt(
-                            socket.SOL_SOCKET, socket.SO_REUSEPORT, 1
-                        )
+                # No socket option is set here: the socket is bound and
+                # listening, so one set now changes nothing for this run and
+                # only lets a second listener share the port (on Windows
+                # SO_REUSEADDR, on Linux SO_REUSEPORT). What a bind may reuse
+                # is decided before it, in MCPHTTPServer.server_bind.
 
                 print(f"MCP Server: Successfully started on localhost:{port}")
 

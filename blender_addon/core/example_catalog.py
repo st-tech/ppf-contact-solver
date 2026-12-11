@@ -52,6 +52,28 @@ class Param:
         return self.name.replace("_", " ").capitalize()
 
 
+# Why a script cannot be populated, as templates. This module reads scripts
+# where nothing translates (a test, a tool's thread), so it keeps the English
+# in Example.error and the template and its values in Example.error_said; the
+# panel shows the error in the user's language from those (ui/examples.py).
+# An unreadable script is named by its exception, which is no sentence to translate.
+_UNREADABLE = "{kind}: {detail}"
+ERROR_NO_BUILD = "the script defines no build()"
+ERROR_NO_DEFAULT = "build() parameter '{name}' has no default"
+
+
+@dataclass(frozen=True)
+class _Said:
+    template: str
+    values: tuple[tuple[str, str], ...] = ()
+
+
+def _error(template: str, **values) -> dict:
+    """``error`` and ``error_said`` of an Example that cannot be populated."""
+    return {"error": template.format(**values),
+            "error_said": _Said(template, tuple(values.items()))}
+
+
 @dataclass(frozen=True)
 class Example:
     """One script. ``error`` is set, and ``params`` empty, when it cannot be
@@ -65,6 +87,27 @@ class Example:
     params: tuple[Param, ...]
     skipped: tuple[str, ...] = ()
     error: str = ""
+    error_said: "_Said | None" = None
+    # (name, lowest, highest) of each size-driving parameter the script bounds
+    # with a top-level ``LIMITS = {name: (lowest, highest)}``.
+    limits: tuple[tuple[str, float, float], ...] = ()
+
+
+def limit_refusal(example: "Example", values: dict) -> str | None:
+    """Why *values* (parameter name -> value, as ``build()`` takes them) ask
+    for more than the script allows, or None. Run before anything is built:
+    a mesh size read from a parameter is otherwise whatever a typed number
+    makes it."""
+    for name, lowest, highest in example.limits:
+        value = values.get(name)
+        if value is None or isinstance(value, bool):
+            continue
+        if not lowest <= value <= highest:
+            return (
+                f"parameter '{name}' of {example.title} must be from "
+                f"{lowest:g} to {highest:g}, got {value:g}"
+            )
+    return None
 
 
 def addon_root() -> str:
@@ -169,6 +212,17 @@ def _offered(tree: ast.Module) -> bool:
     return True
 
 
+def _limits(tree: ast.Module) -> tuple:
+    """The script's top-level ``LIMITS`` dict as ``(name, lowest, highest)``."""
+    for node in tree.body:
+        if (isinstance(node, ast.Assign)
+                and any(isinstance(t, ast.Name) and t.id == "LIMITS"
+                        for t in node.targets)):
+            table = ast.literal_eval(node.value)
+            return tuple((k, v[0], v[1]) for k, v in table.items())
+    return ()
+
+
 def read_example(path: str) -> Example | None:
     """The script's entry, or None when it opts out of the panel."""
     key = os.path.splitext(os.path.basename(path))[0]
@@ -177,7 +231,8 @@ def read_example(path: str) -> Example | None:
         with open(path, encoding="utf-8") as handle:
             tree = ast.parse(handle.read(), filename=path)
     except (OSError, SyntaxError, UnicodeDecodeError) as exc:
-        return Example(key, path, fallback, "", (), error=f"{type(exc).__name__}: {exc}")
+        return Example(key, path, fallback, "", (),
+                       **_error(_UNREADABLE, kind=type(exc).__name__, detail=str(exc)))
     if not _offered(tree):
         return None
     build = next(
@@ -185,7 +240,8 @@ def read_example(path: str) -> Example | None:
         None,
     )
     if build is None:
-        return Example(key, path, fallback, "", (), error="the script defines no build()")
+        return Example(key, path, fallback, "", (), **_error(ERROR_NO_BUILD))
+    limits = _limits(tree)
     doc = ast.get_docstring(build) or ""
     paragraphs = [" ".join(p.split()) for p in doc.split("\n\n") if p.strip()]
     title = paragraphs[0].rstrip(".") if paragraphs else fallback
@@ -201,7 +257,7 @@ def read_example(path: str) -> Example | None:
         if default is None:
             return Example(
                 key, path, title, description, (),
-                error=f"build() parameter '{arg.arg}' has no default",
+                **_error(ERROR_NO_DEFAULT, name=arg.arg),
             )
         param = _param(arg, default)
         if param is None:
@@ -209,7 +265,8 @@ def read_example(path: str) -> Example | None:
             skipped.append(arg.arg)
         else:
             params.append(param)
-    return Example(key, path, title, description, tuple(params), tuple(skipped))
+    return Example(key, path, title, description, tuple(params), tuple(skipped),
+                   limits=limits)
 
 
 def read_catalog(directory: str | None = None) -> list[Example]:

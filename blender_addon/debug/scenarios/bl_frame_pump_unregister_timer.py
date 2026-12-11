@@ -63,6 +63,12 @@ class PPF_RIG_OT_timer_probe(bpy.types.Operator):
         return {"PASS_THROUGH"}
 
 
+# The probe must hear nothing for SETTLE_QUIET_S before the count starts, for
+# at most SETTLE_MAX_S (a timer that is still live never goes quiet).
+SETTLE_QUIET_S = 0.6
+SETTLE_MAX_S = 20.0
+
+
 def record(name, ok, details=None):
     result["checks"][name] = {"ok": bool(ok), "details": details or {}}
 
@@ -104,11 +110,20 @@ def tick():
         gone = not pump_attached()
         record("B_pump_gone_after_unregister", gone,
                {"pump_attached": not gone})
-        st.update(phase="settle", t=now)
+        st.update(phase="settle", t=now, drain_until=now + SETTLE_MAX_S)
         # A TIMER event already queued when the timer went can still be
-        # delivered once, so the count starts after the queue drains.
-        return 0.3
+        # delivered, and on a loaded host Blender is late in delivering
+        # them: the queue holds the events of every tick it missed. So the
+        # count starts once the probe has heard nothing for a whole
+        # SETTLE_QUIET_S, not after a fixed wait.
+        PPF_RIG_OT_timer_probe.timer_events = 0
+        return SETTLE_QUIET_S
     if st["phase"] == "settle":
+        if PPF_RIG_OT_timer_probe.timer_events and now < st["drain_until"]:
+            # Still draining; a pump timer that was NOT removed never goes
+            # quiet and fails the count below at the deadline.
+            PPF_RIG_OT_timer_probe.timer_events = 0
+            return SETTLE_QUIET_S
         PPF_RIG_OT_timer_probe.timer_events = 0
         st.update(phase="after", t=now)
         return 1.2

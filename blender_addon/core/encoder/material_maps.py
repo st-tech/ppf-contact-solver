@@ -23,6 +23,7 @@ from ...models.material_maps import (
     gate_reason,
     to_solver_value,
 )
+from ...i18n.text import iface_
 
 
 def _weights_from_vertex_group(obj, name):
@@ -35,7 +36,10 @@ def _weights_from_vertex_group(obj, name):
     vg = obj.vertex_groups.get(name)
     if vg is None:
         raise ValueError(
-            f"object '{obj.name}' has no vertex group '{name}' for its material map"
+            iface_(
+                "object '{object}' has no vertex group '{name}' for its material "
+                "map"
+            ).format(object=obj.name, name=name)
         )
     out = []
     for i in range(len(obj.data.vertices)):
@@ -59,40 +63,63 @@ def _weights_from_attribute(obj, name, context):
         # Not a Geometry Nodes problem: the object is not in the depsgraph at
         # all, so no modifier ran and no attribute a modifier writes exists.
         raise ValueError(
-            f"object '{obj.name}' is excluded from evaluation, so its modifier "
-            f"stack did not run and attribute '{name}' cannot be read from it. "
-            "Disable in Viewports (the monitor icon) and excluding the "
-            "collection from the view layer both do this; Hide in Viewport "
-            "(the eye icon) does not."
+            iface_(
+                "object '{object}' is excluded from evaluation, so its modifier "
+                "stack did not run and attribute '{name}' cannot be read from it. "
+                "Disable in Viewports (the monitor icon) and excluding the "
+                "collection from the view layer both do this; Hide in Viewport "
+                "(the eye icon) does not."
+            ).format(object=obj.name, name=name)
         )
     eval_mesh = eval_obj.to_mesh()
     try:
         attr = eval_mesh.attributes.get(name)
         if attr is None:
             raise ValueError(
-                f"object '{obj.name}' has no attribute '{name}' for its "
-                "material map. A vertex group is read by name from the object; "
-                "an attribute is read from the evaluated mesh, so a Geometry "
-                "Nodes output has to reach the modifier stack's result."
+                iface_(
+                    "object '{object}' has no attribute '{name}' for its material "
+                    "map. A vertex group is read by name from the object; an "
+                    "attribute is read from the evaluated mesh, so a Geometry "
+                    "Nodes output has to reach the modifier stack's result."
+                ).format(object=obj.name, name=name)
             )
         if attr.domain != "POINT":
             raise ValueError(
-                f"attribute '{name}' on '{obj.name}' is on the {attr.domain} "
-                "domain; a material map needs per-vertex (POINT) weights"
+                iface_(
+                    "attribute '{name}' on '{object}' is on the {domain} domain; a "
+                    "material map needs per-vertex (POINT) weights"
+                ).format(
+                    name=name,
+                    object=obj.name,
+                    domain=attr.domain,
+                )
             )
         if attr.data_type not in ("FLOAT", "INT"):
             raise ValueError(
-                f"attribute '{name}' on '{obj.name}' has type {attr.data_type}; "
-                "a material map needs a scalar float"
+                iface_(
+                    "attribute '{name}' on '{object}' has type {data_type}; a "
+                    "material map needs a scalar float"
+                ).format(
+                    name=name,
+                    object=obj.name,
+                    data_type=attr.data_type,
+                )
             )
         n_base = len(obj.data.vertices)
         if len(eval_mesh.vertices) != n_base:
             raise ValueError(
-                f"object '{obj.name}' evaluates to {len(eval_mesh.vertices)} "
-                f"vertices but its base mesh has {n_base}, so the weights in "
-                f"attribute '{name}' cannot be matched to the vertices the "
-                "solver receives. Read the map from a vertex group, or move "
-                "the modifier that changes the vertex count."
+                iface_(
+                    "object '{object}' evaluates to {evaluated_count} vertices but "
+                    "its base mesh has {n_base}, so the weights in attribute "
+                    "'{name}' cannot be matched to the vertices the solver "
+                    "receives. Read the map from a vertex group, or move the "
+                    "modifier that changes the vertex count."
+                ).format(
+                    object=obj.name,
+                    evaluated_count=len(eval_mesh.vertices),
+                    n_base=n_base,
+                    name=name,
+                )
             )
         return [float(d.value) for d in attr.data]
     finally:
@@ -112,9 +139,16 @@ def _clamped_weights(w, object_name, source_name):
     for i, x in enumerate(w):
         if not math.isfinite(x):
             raise ValueError(
-                f"weight {x} at vertex {i} of '{object_name}' comes from "
-                f"'{source_name}' and is not a finite number, so it names no "
-                "point between the group's value and the map target"
+                iface_(
+                    "weight {weight} at vertex {vertex} of '{object_name}' comes "
+                    "from '{source_name}' and is not a finite number, so it names "
+                    "no point between the group's value and the map target"
+                ).format(
+                    weight=x,
+                    vertex=i,
+                    object_name=object_name,
+                    source_name=source_name,
+                )
             )
         out.append(min(1.0, max(0.0, x)))
     return out
@@ -175,20 +209,38 @@ def _sample_sources(group, entry, start_frame):
         frame = int(sample.frame)
         if frame <= int(start_frame):
             raise ValueError(
-                f"group '{group.name}' has a '{entry.parameter}' map sample at "
-                f"frame {frame}, at or before the start frame {int(start_frame)}"
-                ". The map's own source is already the weights at the start "
-                "frame."
+                iface_(
+                    "group '{group}' has a '{parameter}' map sample at frame "
+                    "{frame}, at or before the start frame {start_frame}. The "
+                    "map's own source is already the weights at the start frame."
+                ).format(
+                    group=group.name,
+                    parameter=entry.parameter,
+                    frame=frame,
+                    start_frame=int(start_frame),
+                )
             )
         if frame in seen:
             raise ValueError(
-                f"group '{group.name}' has two '{entry.parameter}' map samples "
-                f"at frame {frame}"
+                iface_(
+                    "group '{group}' has two '{parameter}' map samples at frame "
+                    "{frame}"
+                ).format(
+                    group=group.name,
+                    parameter=entry.parameter,
+                    frame=frame,
+                )
             )
         if not sample.source_name:
             raise ValueError(
-                f"group '{group.name}' has a '{entry.parameter}' map sample at "
-                f"frame {frame} with no source name"
+                iface_(
+                    "group '{group}' has a '{parameter}' map sample at frame "
+                    "{frame} with no source name"
+                ).format(
+                    group=group.name,
+                    parameter=entry.parameter,
+                    frame=frame,
+                )
             )
         seen.add(frame)
         sources.append((frame, sample.source_type, sample.source_name))
@@ -206,9 +258,11 @@ def _weights_from_hair(obj, source_type, name, context):
     """
     if source_type == "VERTEX_GROUP":
         raise ValueError(
-            f"Hair Curves '{obj.name}' has no vertex groups, so its material "
-            f"map cannot read vertex group '{name}'. Set the map's Source to "
-            "Attribute and name a float point attribute."
+            iface_(
+                "Hair Curves '{object}' has no vertex groups, so its material map "
+                "cannot read vertex group '{name}'. Set the map's Source to "
+                "Attribute and name a float point attribute."
+            ).format(object=obj.name, name=name)
         )
     from ..hair_curves import eval_point_weights
 
@@ -232,16 +286,19 @@ def _refuse_unmappable_object(group, key, assigned, obj):
         return
     if obj is not None and obj.type == "CURVE":
         raise ValueError(
-            f"group '{group.name}' has a '{key}' map but its object "
-            f"'{assigned.name}' is a Curve, whose rod vertices are sampled "
-            "along the curve and are not points a weight can be authored "
-            "on. Convert it to a mesh or to Hair Curves, or remove it from "
-            "the group."
+            iface_(
+                "group '{group}' has a '{key}' map but its object '{object}' is a "
+                "Curve, whose rod vertices are sampled along the curve and are not "
+                "points a weight can be authored on. Convert it to a mesh or to "
+                "Hair Curves, or remove it from the group."
+            ).format(group=group.name, key=key, object=assigned.name)
         )
     raise ValueError(
-        f"group '{group.name}' has a '{key}' map but its object "
-        f"'{assigned.name}' is missing or is not an object a map can read "
-        "weights from. Re-pick the object, or remove it from the group."
+        iface_(
+            "group '{group}' has a '{key}' map but its object '{object}' is "
+            "missing or is not an object a map can read weights from. Re-pick the "
+            "object, or remove it from the group."
+        ).format(group=group.name, key=key, object=assigned.name)
     )
 
 
@@ -251,8 +308,15 @@ def _property_floor(group, key, prop_name) -> float:
         return float(group.bl_rna.properties[prop_name].hard_min)
     except (KeyError, AttributeError, TypeError) as e:
         raise ValueError(
-            f"group '{group.name}' has a '{key}' map, but its "
-            f"property '{prop_name}' has no readable minimum: {e}"
+            iface_(
+                "group '{group}' has a '{key}' map, but its property '{prop_name}' "
+                "has no readable minimum: {error}"
+            ).format(
+                group=group.name,
+                key=key,
+                prop_name=prop_name,
+                error=e,
+            )
         ) from e
 
 
@@ -286,22 +350,32 @@ def encode_material_maps(context, groups, fps, start_frame):
             key = entry.parameter
             if base_property(key, obj_type) is None:
                 raise ValueError(
-                    f"group '{group.name}' maps '{key}', which is not "
-                    f"available as a map on a {obj_type} group. A map is "
-                    "reduced to one coefficient per element, so the parameter "
-                    "has to be one this group's elements read."
+                    iface_(
+                        "group '{group}' maps '{key}', which is not available as a "
+                        "map on a {obj_type} group. A map is reduced to one "
+                        "coefficient per element, so the parameter has to be one "
+                        "this group's elements read."
+                    ).format(
+                        group=group.name,
+                        key=key,
+                        obj_type=obj_type,
+                    )
                 )
             if not entry.source_name:
                 raise ValueError(
-                    f"group '{group.name}' has a '{key}' map with no source name"
+                    iface_(
+                        "group '{group}' has a '{key}' map with no source name"
+                    ).format(group=group.name, key=key)
                 )
             if key in per_key:
                 # Two maps on one parameter have no defined composition: the
                 # blend is base-to-target, and a second target is a different
                 # answer for the same value, not a refinement of it.
                 raise ValueError(
-                    f"group '{group.name}' has two maps driving '{key}'; "
-                    "each parameter takes at most one"
+                    iface_(
+                        "group '{group}' has two maps driving '{key}'; each "
+                        "parameter takes at most one"
+                    ).format(group=group.name, key=key)
                 )
             # Validate the target against the mapped property's OWN floor, not
             # against zero: `young-mod` has a positive minimum, so a target of
@@ -310,35 +384,63 @@ def encode_material_maps(context, groups, fps, start_frame):
             floor = _property_floor(group, key, prop_name)
             if not math.isfinite(entry.target_value):
                 raise ValueError(
-                    f"group '{group.name}' has a '{key}' map whose target is "
-                    f"{entry.target_value}, which is not a finite number"
+                    iface_(
+                        "group '{group}' has a '{key}' map whose target is "
+                        "{target}, which is not a finite number"
+                    ).format(
+                        group=group.name,
+                        key=key,
+                        target=entry.target_value,
+                    )
                 )
             if entry.target_value < floor:
                 extra = (
-                    " A negative target does not tighten the parameter: it "
-                    "switches the term off on exactly the painted elements."
+                    iface_(
+                        " A negative target does not tighten the parameter: it "
+                        "switches the term off on exactly the painted elements."
+                    )
                     if floor == 0.0 else ""
                 )
                 raise ValueError(
-                    f"group '{group.name}' has a '{key}' map with a target of "
-                    f"{entry.target_value}, below the {floor} minimum the "
-                    f"'{prop_name}' slider itself enforces.{extra}"
+                    iface_(
+                        "group '{group}' has a '{key}' map with a target of "
+                        "{target}, below the {floor} minimum the '{prop_name}' "
+                        "slider itself enforces.{extra}"
+                    ).format(
+                        group=group.name,
+                        key=key,
+                        target=entry.target_value,
+                        floor=floor,
+                        prop_name=prop_name,
+                        extra=extra,
+                    )
                 )
             target = to_solver_value(group, key, entry.target_value)
             if target is None:
                 raise ValueError(
-                    f"group '{group.name}' has a '{key}' map, but "
-                    f"{gate_reason(group, key)}, so the parameter is zero for "
-                    "the whole solve. A map target cannot reintroduce a value "
-                    "the group switched off; turn the parameter on, or remove "
-                    "the map."
+                    iface_(
+                        "group '{group}' has a '{key}' map, but {reason}, so the "
+                        "parameter is zero for the whole solve. A map target "
+                        "cannot reintroduce a value the group switched off; turn "
+                        "the parameter on, or remove the map."
+                    ).format(
+                        group=group.name,
+                        key=key,
+                        reason=gate_reason(group, key),
+                    )
                 )
             sources = _sample_sources(group, entry, start_frame)
             if len(sources) > 1 and obj_type != "SHELL":
                 raise ValueError(
-                    f"group '{group.name}' has a '{key}' map keyed over time, "
-                    f"which a {obj_type} group does not carry: the solver has "
-                    "no per-element material schedule for it."
+                    iface_(
+                        "group '{group}' has a '{key}' map keyed over time, which "
+                        "a {obj_type} group does not carry: the solver has no "
+                        "per-element material schedule for it."
+                    ).format(
+                        group=group.name,
+                        key=key,
+                        obj_type=obj_type,
+                    )
                 )
             per_object = {}
             for assigned in group.assigned_objects:

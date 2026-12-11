@@ -8,6 +8,7 @@ import bpy  # pyright: ignore
 
 from ...models.collection_utils import safe_update_index
 from .._api_markers import blender_api
+from ...i18n.text import iface_
 
 
 # ---------------------------------------------------------------------------
@@ -135,6 +136,29 @@ class _Pin:
         if refusal is not None:
             raise ValueError(refusal)
 
+    def _add_operation(self, op_type: str, **fields) -> "_Pin":
+        """Add an operation by the MCP tool's own body, add_pin_operation.
+
+        The tool owns what a pin may be given: no operation on a pin that
+        carries a keyframed animation, no torque beside the other kinds, the
+        rigid body's short list, a center the mode reads, a center vertex
+        the object has. A refusal is a ValueError and writes nothing.
+        """
+        from ...mcp.handlers import object_ops
+        from ...models.groups import encode_vertex_group_identifier
+        from .solver import _handler_result
+
+        self._require_pin_item()
+        _handler_result(
+            object_ops.add_pin_operation,
+            group_uuid=object.__getattribute__(self, "_group_uuid"),
+            vertex_group_identifier=encode_vertex_group_identifier(
+                self.object_name, self.vertex_group_name),
+            op_type=op_type,
+            **fields,
+        )
+        return self
+
     @blender_api
     def pull(self, strength: float = 1.0) -> "_Pin":
         """Use pull force instead of hard pin constraint.
@@ -153,7 +177,7 @@ class _Pin:
             group.create_pin("Cloth", "shoulder").pull(strength=2.5)
         """
         group, pin_item = self._require_pin_item()
-        self._refuse_rigid(group, "pull force")
+        self._refuse_rigid(group, iface_("pull force"))
         pin_item.use_pull = True
         pin_item.pull_strength = strength
         return self
@@ -188,6 +212,15 @@ class _Pin:
         Returns:
             ``self`` for chaining.
 
+        Raises:
+            ValueError: As the MCP tool add_pin_operation refuses it, and
+                nothing is written: the pin carries a keyframed animation,
+                a torque is mixed with the other kinds (either way), the
+                group is rigid and offers no such operation or center, a
+                center is given that the center mode does not read, or a
+                center vertex is past the object's last.  A frame below 1
+                and a scale factor below 0.01 are stored as those limits.
+
         Example::
 
             # Spin about the centroid at 180 deg/s for frames 1-60
@@ -196,40 +229,18 @@ class _Pin:
             pin.spin(axis=(0, 1, 0), center=(0, 0, 1),
                      frame_start=30, frame_end=90)
         """
-        if center_mode is None:
-            if center_vertex is not None:
-                center_mode = "VERTEX"
-            elif center_direction is not None:
-                center_mode = "MAX_TOWARDS"
-            elif center is not None:
-                center_mode = "ABSOLUTE"
-            else:
-                center_mode = "CENTROID"
-
-        from ...models.groups import RIGID_PIN_SPIN_CENTERS
-
-        group, pin_item = self._require_pin_item()
-        if center_mode not in RIGID_PIN_SPIN_CENTERS:
-            self._refuse_rigid(group, f"{center_mode} spin center")
-        if center is not None or center_direction is not None:
-            self._refuse_rigid(group, "spin center position or direction")
-        op = pin_item.operations.add()
-        op.op_type = "SPIN"
-        op.spin_center_mode = center_mode
-        if center is not None:
-            op.spin_center = center
-        if center_direction is not None:
-            op.spin_center_direction = center_direction
-        if center_vertex is not None:
-            op.spin_center_vertex = center_vertex
-        op.spin_axis = axis
-        op.spin_angular_velocity = angular_velocity
-        op.spin_flip = flip
-        op.frame_start = frame_start
-        op.frame_end = frame_end
-        op.transition = transition
-        pin_item.operations.move(len(pin_item.operations) - 1, 0)
-        return self
+        return self._add_operation(
+            "SPIN",
+            frame_start=max(frame_start, 1), frame_end=max(frame_end, 1),
+            transition=transition,
+            spin_axis=list(axis), spin_angular_velocity=angular_velocity,
+            spin_flip=flip,
+            spin_center=None if center is None else list(center),
+            spin_center_mode=center_mode,
+            spin_center_vertex=center_vertex,
+            spin_center_direction=(
+                None if center_direction is None else list(center_direction)),
+        )
 
     @blender_api
     def scale(self, factor: float = 1.0,
@@ -257,38 +268,32 @@ class _Pin:
         Returns:
             ``self`` for chaining.
 
+        Raises:
+            ValueError: As the MCP tool add_pin_operation refuses it, and
+                nothing is written: the pin carries a keyframed animation,
+                a torque is mixed with the other kinds (either way), the
+                group is rigid and offers no such operation or center, a
+                center is given that the center mode does not read, or a
+                center vertex is past the object's last.  A frame below 1
+                and a scale factor below 0.01 are stored as those limits.
+
         Example::
 
             # Shrink to 50% over frames 1-60 about the centroid
             pin.scale(factor=0.5, transition="SMOOTH")
         """
-        if center_mode is None:
-            if center_vertex is not None:
-                center_mode = "VERTEX"
-            elif center_direction is not None:
-                center_mode = "MAX_TOWARDS"
-            elif center is not None:
-                center_mode = "ABSOLUTE"
-            else:
-                center_mode = "CENTROID"
-
-        group, pin_item = self._require_pin_item()
-        self._refuse_rigid(group, "SCALE operation")
-        op = pin_item.operations.add()
-        op.op_type = "SCALE"
-        op.scale_center_mode = center_mode
-        op.scale_factor = factor
-        if center is not None:
-            op.scale_center = center
-        if center_direction is not None:
-            op.scale_center_direction = center_direction
-        if center_vertex is not None:
-            op.scale_center_vertex = center_vertex
-        op.frame_start = frame_start
-        op.frame_end = frame_end
-        op.transition = transition
-        pin_item.operations.move(len(pin_item.operations) - 1, 0)
-        return self
+        return self._add_operation(
+            "SCALE",
+            frame_start=max(frame_start, 1), frame_end=max(frame_end, 1),
+            transition=transition,
+            # Blender's own clamp, which a script keeps.
+            scale_factor=max(factor, 0.01),
+            scale_center=None if center is None else list(center),
+            scale_center_mode=center_mode,
+            scale_center_vertex=center_vertex,
+            scale_center_direction=(
+                None if center_direction is None else list(center_direction)),
+        )
 
     @blender_api
     def torque(self, magnitude: float = 1.0,
@@ -310,22 +315,26 @@ class _Pin:
         Returns:
             ``self`` for chaining.
 
+        Raises:
+            ValueError: As the MCP tool add_pin_operation refuses it, and
+                nothing is written: the pin carries a keyframed animation,
+                a torque is mixed with the other kinds (either way), the
+                group is rigid and offers no such operation or center, a
+                center is given that the center mode does not read, or a
+                center vertex is past the object's last.  A frame below 1
+                and a scale factor below 0.01 are stored as those limits.
+
         Example::
 
             pin.torque(magnitude=2.0, axis_component="PC1",
                        frame_start=1, frame_end=30)
         """
-        group, pin_item = self._require_pin_item()
-        self._refuse_rigid(group, "TORQUE operation")
-        op = pin_item.operations.add()
-        op.op_type = "TORQUE"
-        op.torque_magnitude = magnitude
-        op.torque_axis_component = axis_component
-        op.torque_flip = flip
-        op.frame_start = frame_start
-        op.frame_end = frame_end
-        pin_item.operations.move(len(pin_item.operations) - 1, 0)
-        return self
+        return self._add_operation(
+            "TORQUE",
+            frame_start=max(frame_start, 1), frame_end=max(frame_end, 1),
+            torque_magnitude=magnitude, torque_axis_component=axis_component,
+            torque_flip=flip,
+        )
 
     @blender_api
     def move_by(self, delta: tuple[float, float, float] = (0, 0, 0),
@@ -342,6 +351,15 @@ class _Pin:
         Returns:
             ``self`` for chaining.
 
+        Raises:
+            ValueError: As the MCP tool add_pin_operation refuses it, and
+                nothing is written: the pin carries a keyframed animation,
+                a torque is mixed with the other kinds (either way), the
+                group is rigid and offers no such operation or center, a
+                center is given that the center mode does not read, or a
+                center vertex is past the object's last.  A frame below 1
+                and a scale factor below 0.01 are stored as those limits.
+
         Example::
 
             # Lift 1.0m along +Z between frames 10 and 90
@@ -349,15 +367,11 @@ class _Pin:
                         frame_start=10, frame_end=90,
                         transition="SMOOTH")
         """
-        _, pin_item = self._require_pin_item()
-        op = pin_item.operations.add()
-        op.op_type = "MOVE_BY"
-        op.delta = delta
-        op.frame_start = frame_start
-        op.frame_end = frame_end
-        op.transition = transition
-        pin_item.operations.move(len(pin_item.operations) - 1, 0)
-        return self
+        return self._add_operation(
+            "MOVE_BY",
+            frame_start=max(frame_start, 1), frame_end=max(frame_end, 1),
+            transition=transition, delta=list(delta),
+        )
 
     @blender_api
     def set_animation(self, positions) -> "_Pin":
@@ -369,7 +383,9 @@ class _Pin:
         in a script and in a ``--background`` Blender. The pinned vertices
         follow the sequence and the rest of the mesh is simulated. Row ``k``
         is the pose ``k`` frames after the solve's starting frame, so row 0
-        is the mesh as it is now.
+        is the mesh as it is now. The animation keeps the starting frame in
+        force and the object's transform now, and a Transfer refuses it once
+        either has changed, until it is set again.
 
         Args:
             positions: ``(n_frames, n_verts, 3)`` positions of EVERY vertex

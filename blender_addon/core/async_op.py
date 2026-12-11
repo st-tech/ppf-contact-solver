@@ -5,10 +5,16 @@
 import time
 
 from bpy.types import Operator  # pyright: ignore
-from bpy.app.translations import pgettext_iface as iface_
+from ..i18n.text import iface_
 
 from . import encode_progress
 from .utils import attach_modal, get_timer_wait_time, redraw_all_areas
+
+
+def _history_moves() -> int:
+    """How many undos, redos and file loads there have been."""
+    from ..mcp.undo_steps import history_moves
+    return history_moves()
 
 
 class StageAbort(Exception):
@@ -19,6 +25,18 @@ class StageAbort(Exception):
     def __init__(self, message: str, level: str = "ERROR"):
         super().__init__(message)
         self.level = level
+
+
+def _group_membership(scene) -> tuple:
+    """What ties the geometry a staged encode sends to its parameters: every
+    active group of *scene*, its type, and the objects it ships."""
+    from ..models.groups import iterate_active_object_groups
+
+    return tuple(
+        (group.uuid, group.object_type,
+         tuple((a.uuid, bool(a.included)) for a in group.assigned_objects))
+        for group in iterate_active_object_groups(scene)
+    )
 
 
 class AsyncOperator(Operator):
@@ -83,6 +101,8 @@ class AsyncOperator(Operator):
         self._stages = list(stages)
         self._stage_index = 0
         self._stage_scene = context.scene.session_uid
+        self._stage_groups = None
+        self._stage_history = _history_moves()
         first_label = self._stages[0][0] if self._stages else ""
         encode_progress.begin(len(self._stages), first_label)
         if at_once:
@@ -118,6 +138,23 @@ class AsyncOperator(Operator):
             if context.scene.session_uid != self._stage_scene:
                 raise StageAbort(iface_(
                     "The scene was switched while preparing; run it again"))
+            # An undo or redo between two stages puts back another state of
+            # the scene: the geometry one stage encoded would go out with the
+            # parameters, pins and topology record of another.
+            if _history_moves() != self._stage_history:
+                raise StageAbort(iface_(
+                    "An undo or redo was made while preparing; run it again"))
+            # The interface runs between two stages, and the groups the
+            # first one encoded must be the ones the next reads: an object
+            # taken out of its group (which deletes its caches and captures)
+            # or added would be sent with geometry and no parameters, or the
+            # other way round.
+            groups = _group_membership(context.scene)
+            if self._stage_groups is None:
+                self._stage_groups = groups
+            elif groups != self._stage_groups:
+                raise StageAbort(iface_(
+                    "The groups changed while preparing; run it again"))
             fn(context)
         except StageAbort as exc:
             self._end_stages()

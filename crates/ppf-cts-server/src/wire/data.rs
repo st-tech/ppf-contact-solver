@@ -19,7 +19,7 @@
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 
-use ppf_cts_formats::files::{DATA_PICKLE, PARAM_PICKLE};
+use ppf_cts_formats::files::{DATA_PICKLE, PARAM_PICKLE, TRANSFER_DIR};
 use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -94,12 +94,43 @@ where
     if let Some(resp) = refuse_payload(&target) {
         return write_response(writer, &resp).await;
     }
-    if let Some(parent) = target.parent() {
-        ppf_cts_disk::tokio::create_dir_all(parent).await?;
+    // Only into the project's transfer folder: the rest is the server's
+    // state (see `TRANSFER_DIR`).
+    // A file in it, not the folder: written as a file, `transfer` turned every
+    // later send away.
+    let transfer = project_root.join(TRANSFER_DIR);
+    if !target.starts_with(&transfer) || target == transfer {
+        let resp = ServerError::BadRequest(format!(
+            "data_send writes only under the project's {TRANSFER_DIR}/ folder, not {path}"
+        ))
+        .into_response();
+        return write_response(writer, &resp).await;
+    }
+    if let Some(resp) = super::upload::deleting_response(engine, name, &project_root) {
+        return write_response(writer, &resp).await;
     }
     let payload = read_exact_n_chunked(reader, size as usize).await?;
-    let tmp = PathBuf::from(format!("{}.tmp.{}", target.display(), crate::upload::temp_suffix()));
-    crate::upload::stage_and_rename(&tmp, &target, &payload).await?;
+    // Written under the project files lock, and refused if a Delete began
+    // while the payload streamed in: written after its removal, the folder
+    // was back after the Delete said done.
+    let _files = engine.lock_project_files().await;
+    if let Some(resp) = super::upload::deleting_response(engine, name, &project_root) {
+        return write_response(writer, &resp).await;
+    }
+    // A write that fails is answered with its cause: returned bare, it closed
+    // the connection with no answer, which the client read as a lost server.
+    let written = async {
+        if let Some(parent) = target.parent() {
+            ppf_cts_disk::tokio::create_dir_all(parent).await?;
+        }
+        let tmp = PathBuf::from(format!("{}.tmp.{}", target.display(), crate::upload::temp_suffix()));
+        crate::upload::stage_and_rename(&tmp, &target, &payload).await
+    }
+    .await;
+    if let Err(e) = written {
+        let resp = ServerError::Internal(format!("data_send {path}: {e}")).into_response();
+        return write_response(writer, &resp).await;
+    }
     writer.write_all(b"OK\n").await?;
     Ok(())
 }
@@ -199,7 +230,7 @@ where
 /// the per-project root and reject anything that escapes it.
 ///
 /// The legitimate caller (`debug.data_send`) builds an absolute path of
-/// the form `{remote_root}/dummy_data.pickle`, where `remote_root` is
+/// the form `{remote_root}/transfer/dummy_data.pickle`, where `remote_root` is
 /// exactly the server's `make_root(name)` directory mirrored back over a
 /// status round-trip. We therefore accept an absolute path iff it lies
 /// inside `root` after the same `..`-rejecting component walk used by

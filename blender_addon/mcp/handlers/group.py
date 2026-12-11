@@ -3,6 +3,7 @@
 
 import contextlib
 import struct
+from typing import Literal
 
 import bpy  # pyright: ignore
 import mathutils  # pyright: ignore
@@ -27,6 +28,7 @@ from ...models.groups import (
     iterate_active_object_groups,
     iterate_object_groups,
     new_pin_refusal,
+    pin_identifier,
 )
 from ...core.encoder.param_anim import keyable_material_props
 from ...models.material_locks import (
@@ -41,6 +43,7 @@ from ..decorators import (
     group_handler,
     integer_argument,
     refuse_long_name,
+    refuse_unreadable_name,
 )
 from ..undo_steps import mark_written
 from ._helpers import refuse_cancelled as _refuse_cancelled
@@ -202,6 +205,13 @@ def _add_pin_vertex_group_impl(
             raise ValidationError(
                 "indices must be a list of integers for curve pins"
             ) from exc
+        stored = (
+            obj.data.attributes.get(vg_name) is not None if obj.type == "CURVES"
+            else f"_pin_{vg_name}" in obj
+        )
+        if not stored:
+            # The call names a pin into being, as the panel's Create does.
+            refuse_unreadable_name("the pin name", vg_name)
         if obj.type == "CURVES":
             # A Hair Curves pin is a point attribute of that name: a boolean
             # one, or a float one when the points carry weights.
@@ -272,7 +282,9 @@ def create_group(name: str = "", type: str = "SOLID"):
     """Create a new dynamics group.
 
     Args:
-        name: Display name for the new group (optional)
+        name: Display name for the new group (optional). Refused when only
+            spaces, or holding a line break, a control character or a
+            bidirectional control, as the panel's field does.
         type: Group type (SOLID, SHELL, ROD, STATIC, PDRD, SAND)
     """
     valid_types = {"SOLID", "SHELL", "ROD", "STATIC", "PDRD", "SAND"}
@@ -280,6 +292,8 @@ def create_group(name: str = "", type: str = "SOLID"):
         raise ValidationError(
             f"Invalid type '{type}'. Valid types: {sorted(valid_types)}"
         )
+    # Before the group is made: a refused name creates nothing.
+    refuse_unreadable_name("name", name, allow_empty=True)
 
     from ...models.groups import N_MAX_GROUPS
 
@@ -422,8 +436,7 @@ def rename_group_object(group_uuid: str, object_name: str, new_name: str):
     obj = resolve_assigned(assigned)
     if obj.library is not None:
         raise MCPError(f"'{object_name}' is library-linked and cannot be renamed")
-    if not new_name.strip():
-        raise MCPError("new_name cannot be empty")
+    refuse_unreadable_name("new_name", new_name)
     if new_name != obj.name and bpy.data.objects.get(new_name) is not None:
         raise MCPError(f"Another object is already named '{new_name}'")
     refuse_long_name("new_name", new_name, "ID")
@@ -447,9 +460,12 @@ def rename_group(group_uuid: str, name: str):
 
     Args:
         group_uuid: UUID of group to rename
-        name: New display name (empty string falls back to 'Group N')
+        name: New display name (empty string falls back to 'Group N').
+            Refused when only spaces, or holding a line break, a control
+            character or a bidirectional control, as the panel's field does.
     """
     group = get_active_group_by_uuid_helper(group_uuid)
+    refuse_unreadable_name("name", name, allow_empty=True)
     old_name = group.name
     group.name = name
     return {
@@ -469,7 +485,12 @@ def bake_group_animation(group_uuid: str, object_name: str):
     the group and keeps its baked animation. An object with no simulated
     animation is refused, as the greyed-out button is.
     So is one whose cache does not fit its mesh or curve (edited since the
-    fetch) or cannot be read, with nothing changed.
+    fetch) or cannot be read, and one whose mesh another object shares (a
+    Linked Duplicate made after it was assigned), with nothing changed.
+    Refused, with the reason, while another bake, a deformation capture, a
+    scene encode, Render Animation or a Resolve Intersections run is going,
+    as the button is greyed then, and while a fetch or a running
+    simulation's frames are being applied.
 
     Args:
         group_uuid: UUID of group containing the object
@@ -506,7 +527,11 @@ def bake_group_single_frame(group_uuid: str, object_name: str):
     takes the pose its own animation shows. Refused, with nothing changed, for
     a mesh with shape keys besides Basis, and before the Starting Frame for
     one disabled in viewports. Refused too for a cache that does not fit the
-    object or cannot be read.
+    object or cannot be read, and for a mesh another object shares.
+    Refused, with the reason, while another bake, a deformation capture, a
+    scene encode, Render Animation or a Resolve Intersections run is going,
+    as the button is greyed then, and while a fetch or a running
+    simulation's frames are being applied.
 
     Args:
         group_uuid: UUID of group containing the object
@@ -780,6 +805,9 @@ def add_objects_to_group(group_uuid: str, object_names: list[str]):
         held = {item.uuid for item in target_group.assigned_objects}
         missing = [o["name"] for o in valid_objects if o["uuid"] not in held]
         if missing:
+            if len(missing) < len(valid_objects):
+                # The others were assigned, and stay so with this answer.
+                mark_written()
             raise MCPError(
                 f"The group did not take {', '.join(missing)}; the Blender "
                 "console holds the reason"
@@ -800,14 +828,21 @@ def remove_object_from_group(group_uuid: str, object_name: str):
     The object's pins, intersection allowance entries and merge pairs in the
     scene go with it, and so does its playback cache of simulated frames.
     A row whose object has been deleted ("missing" in get_group) is removed
-    by the name that row reports.
+    by the name that row reports. Refused, as the Remove button is, while
+    Render Animation runs (get_render_animation_status), since it plays that
+    cache; a bake or a capture of the object stops instead, writing nothing.
 
     Args:
         group_uuid: UUID of group
         object_name: Name of object to remove
     """
+    from ...ui.dynamics.group_ops import group_removal_refusal
+
     # Verify object exists in group and get its index
     group = get_active_group_by_uuid_helper(group_uuid)
+    refusal = group_removal_refusal()
+    if refusal:
+        raise MCPError(f"Cannot remove '{object_name}' from its group: {refusal}")
     from ...core.uuid_registry import get_object_uuid, get_object_by_uuid
     obj = bpy.data.objects.get(object_name)
     obj_uuid = get_object_uuid(obj) if obj else ""
@@ -865,13 +900,19 @@ def remove_all_objects_from_group(group_uuid: str):
     """Remove all objects from a dynamics group.
 
     Each one leaves as remove_object_from_group takes it out: with its pins,
-    intersection allowance entries, merge pairs and playback cache.
+    intersection allowance entries, merge pairs and playback cache, and it is
+    refused when that is: while Render Animation runs.
 
     Args:
         group_uuid: UUID of group to clear
     """
+    from ...ui.dynamics.group_ops import group_removal_refusal
+
     # Verify group exists first
     group = get_active_group_by_uuid_helper(group_uuid)
+    refusal = group_removal_refusal()
+    if refusal and len(group.assigned_objects):
+        raise MCPError(f"Cannot remove the objects of group {group_uuid}: {refusal}")
 
     # Check if there are objects to remove
     if len(group.assigned_objects) == 0:
@@ -1261,20 +1302,44 @@ def _object_mode(obj):
     Mode. Leaving Edit Mode writes the session back to the mesh, so the edit
     the caller made is what the indices then address.
 
-    ``mode_set`` acts on the active object, and an object in Edit Mode is
-    either that object or a participant in the same multi-object edit session,
-    so leaving the mode covers *obj* either way.
+    ``mode_set`` acts on the active object, so *obj* is made active for the
+    switch when another object (or none) is, and the active object is put
+    back afterwards.
     """
     saved_mode = obj.mode
     if saved_mode == "OBJECT":
         yield
         return
+    # mode_set acts on the ACTIVE object. An object left in Edit Mode while
+    # another object (or none) is active is not covered by it, so *obj* is
+    # made active for the switch and the active object is put back after.
+    view_layer = bpy.context.view_layer
+    saved_active = view_layer.objects.active
+    if saved_active is not obj:
+        if obj.name not in view_layer.objects:
+            raise MCPError(
+                f"'{obj.name}' is in {saved_mode} mode but is not in the "
+                "active view layer, so it cannot be taken out of that mode."
+            )
+        view_layer.objects.active = obj
+
+    def _restore_active():
+        if saved_active is not obj:
+            view_layer.objects.active = saved_active
+
     try:
         bpy.ops.object.mode_set(mode="OBJECT")
     except RuntimeError as exc:
+        _restore_active()
         raise MCPError(
             f"Could not leave {saved_mode} mode on '{obj.name}': {exc}"
         ) from exc
+    if obj.mode != "OBJECT":
+        _restore_active()
+        raise MCPError(
+            f"'{obj.name}' is still in {obj.mode} mode after leaving it; "
+            "no vertex group was written."
+        )
     completed = False
     try:
         yield
@@ -1291,6 +1356,8 @@ def _object_mode(obj):
                     f"{saved_mode} mode failed ({exc}). The work it was taken "
                     "out of that mode for did complete."
                 ) from exc
+        finally:
+            _restore_active()
 
 
 def _vertex_group_counts(obj) -> dict[int, int]:
@@ -1324,6 +1391,9 @@ def _create_mesh_vertex_group(
     vg_name = name.strip()
     if not vg_name:
         raise MCPError("Vertex group name cannot be empty")
+    if obj.vertex_groups.get(vg_name) is None:
+        # A new name; an existing group is named as it already is.
+        refuse_unreadable_name("name", vg_name)
     refuse_long_name("name", vg_name, "VertexGroup")
     if obj.library is not None or obj.data.library is not None:
         raise MCPError(
@@ -1593,7 +1663,7 @@ def select_pin_vertices(
 
     Args:
         group_uuid: UUID of the group holding the pin
-        vertex_group_identifier: Pin id in 'object::vertex_group' form
+        vertex_group_identifier: Pin id in 'object::vertex_group' form, as list_pins reports it ('[object][vertex_group]' when a name holds '::')
         select: False deselects
     """
     group = get_active_group_by_uuid_helper(group_uuid)
@@ -1734,6 +1804,20 @@ def add_pin_vertex_group(
     )
 
 
+def _sync_pin_names(group) -> None:
+    """Bring the group's pins up to date with their objects' present names.
+
+    A vertex group renamed outside the add-on, or by another scene's pin
+    rename, leaves the stored name behind until the panel next draws; a reader
+    that never draws (these tools) follows the object here, as the panel does.
+    """
+    from ...core.uuid_registry import resolve_pin
+
+    for pin_item in group.pin_vertex_groups:
+        if pin_item.object_uuid:
+            resolve_pin(pin_item)
+
+
 def _find_deleted_pin(group, obj_name: str, vg_name: str):
     """(index, item) of the pin whose object has been deleted and whose stored
     name is ``obj_name``/``vg_name``, or None."""
@@ -1757,6 +1841,7 @@ def _find_pin(group, group_uuid: str, vertex_group_identifier: str):
     obj_name, vg_name = _parse_pin_identifier(vertex_group_identifier)
     from ...core.uuid_registry import get_object_uuid
 
+    _sync_pin_names(group)
     obj = bpy.data.objects.get(obj_name)
     obj_uuid = get_object_uuid(obj) if obj else None
     if not obj_uuid:
@@ -1783,7 +1868,7 @@ def _pin_order(group) -> list[str]:
     order = []
     for item in group.pin_vertex_groups:
         item_obj, item_vg = decode_vertex_group_identifier(item.name)
-        order.append(f"{item_obj}::{item_vg}")
+        order.append(pin_identifier(item_obj, item_vg))
     return order
 
 
@@ -1852,6 +1937,7 @@ def list_pins(group_uuid: str):
     from ...ui.dynamics import status_notes
 
     group = get_active_group_by_uuid_helper(group_uuid)
+    _sync_pin_names(group)
     pins = []
     for pin_index, pin_item in enumerate(group.pin_vertex_groups):
         obj_name, vg_name = decode_vertex_group_identifier(pin_item.name)
@@ -1860,7 +1946,7 @@ def list_pins(group_uuid: str):
                 "object_name": obj_name,
                 "object_uuid": pin_item.object_uuid,
                 "vertex_group_name": vg_name,
-                "vertex_group_identifier": f"{obj_name}::{vg_name}",
+                "vertex_group_identifier": pin_identifier(obj_name, vg_name),
                 # Every setting set_pin_settings writes, under its name there.
                 **written_values("set_pin_settings", pin_item),
                 "weighted": _pin_is_weighted(pin_item, vg_name),
@@ -2007,7 +2093,7 @@ def rename_pin_vertex_group(
         "object_uuid": obj_uuid,
         "previous_vertex_group_name": vg_name,
         "vertex_group_name": kept,
-        "vertex_group_identifier": f"{obj_name}::{kept}",
+        "vertex_group_identifier": pin_identifier(obj_name, kept),
     }
 
 
@@ -2015,7 +2101,7 @@ def rename_pin_vertex_group(
 def move_pin_vertex_group(
     group_uuid: str,
     vertex_group_identifier: str,
-    direction: str,
+    direction: Literal["UP", "DOWN"],
 ):
     """Move a pin one place up or down its group's pin list.
 
@@ -2683,7 +2769,9 @@ def set_group_material_properties(group_uuid: str, properties: dict):
     to substitute for, so either would leave the group holding something
     other than what was asked for while this call reported success.
     get_group_material_properties reports the range and the accepted
-    identifiers of every parameter this tool takes.
+    identifiers of every parameter this tool takes. An enum value is read as
+    in every enum argument: the identifier, or its letters in another case
+    or with spaces around them.
 
     A value the panel hides or greys out is refused, judged on the state the
     call results in, so its switch can go in the same call: for example
@@ -2945,6 +3033,14 @@ def set_group_material_properties(group_uuid: str, properties: dict):
 
     if invalid_attrs:
         raise ValidationError(f"Invalid property names: {invalid_attrs}")
+
+    # An enum value is read by the one rule of every enum argument: the
+    # identifier, or its letters in another case or with spaces around them.
+    from ..rna_bindings import canonical_property_value
+
+    for prop_name, value in props_to_set.items():
+        props_to_set[prop_name] = canonical_property_value(
+            _material_property(group, prop_name), value)
 
     # Refuse every value the properties would not store as written before
     # writing any of them, so a refused call leaves the group as it was.

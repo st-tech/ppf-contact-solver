@@ -55,6 +55,8 @@ from . import REPO_ROOT_POSIX
 
 NEEDS_BLENDER = True
 
+# headless-ok: the INVOKE_DEFAULT export aborts in its invoke, before any file dialog opens (run with PPF_BLENDER_HEADLESS=1 and passes).
+
 # RUNS ON THE REAL BACKEND, established by RUNNING it rather than by reading
 # it. A full rig sweep against a CPU build passed it, and that run is the
 # evidence this line rests on.

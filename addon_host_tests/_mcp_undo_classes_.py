@@ -154,6 +154,7 @@ def _failing_push(monkeypatch, undo_steps):
     monkeypatch.setattr(undo_steps, "_record_undo_step", push)
     monkeypatch.setattr(undo_steps, "user_operator_running", lambda: None)
     monkeypatch.setattr(undo_steps, "operator_pushes_undo", lambda tool: False)
+    monkeypatch.setattr(undo_steps, "_identifiers", lambda tool: None)
 
 
 def test_a_step_that_cannot_be_recorded_keeps_the_answer(monkeypatch):
@@ -173,6 +174,7 @@ def test_a_recorded_step_adds_nothing(monkeypatch):
     monkeypatch.setattr(undo_steps, "_record_undo_step", pushed.append)
     monkeypatch.setattr(undo_steps, "user_operator_running", lambda: None)
     monkeypatch.setattr(undo_steps, "operator_pushes_undo", lambda tool: False)
+    monkeypatch.setattr(undo_steps, "_identifiers", lambda tool: None)
     tool = _edit_tool(undo_steps)
     reply = undo_steps.run_recorded(tool, lambda args: {"status": "success"}, {})
     assert reply == {"status": "success"} and pushed == [tool]
@@ -188,3 +190,36 @@ def test_a_failed_call_whose_step_failed_reports_both(monkeypatch):
         raise ValueError("half done")
     with pytest.raises(RuntimeError, match="half done.*no undo step was recorded"):
         undo_steps.run_recorded(tool, handler, {})
+
+
+def test_a_refused_edit_gives_back_the_identifiers_it_stamped(monkeypatch):
+    """A refused edit leaves no step, so the identifiers it gave objects while
+    checking them are put back; an accepted one, or one that failed after
+    writing, keeps them, as its step does."""
+    undo_steps = _undo_steps()
+    monkeypatch.setattr(undo_steps, "_record_undo_step", lambda tool: None)
+    monkeypatch.setattr(undo_steps, "user_operator_running", lambda: None)
+    monkeypatch.setattr(undo_steps, "operator_pushes_undo", lambda tool: False)
+    read, restored = [], []
+    monkeypatch.setattr(
+        undo_steps, "_identifiers",
+        lambda tool: (read.append(tool) or {"stamps": tool})
+        if tool in undo_steps.EDITS else None)
+    monkeypatch.setattr(undo_steps, "_restore_identifiers", restored.append)
+    tool = _edit_tool(undo_steps)
+
+    undo_steps.run_recorded(tool, lambda args: {"status": "error"}, {})
+    assert restored == [{"stamps": tool}]
+    with pytest.raises(ValueError):
+        undo_steps.run_recorded(tool, lambda args: (_ for _ in ()).throw(ValueError("x")), {})
+    assert len(restored) == 2
+    undo_steps.run_recorded(tool, lambda args: {"status": "success"}, {})
+
+    def wrote_then_failed(args):
+        undo_steps.mark_written()
+        return {"status": "error"}
+    undo_steps.run_recorded(tool, wrote_then_failed, {})
+    assert len(restored) == 2
+    reads = sorted(undo_steps.READS)[0]
+    undo_steps.run_recorded(reads, lambda args: {"status": "error"}, {})
+    assert len(restored) == 2 and read == [tool] * 4

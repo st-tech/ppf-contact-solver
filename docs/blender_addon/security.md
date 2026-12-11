@@ -256,9 +256,10 @@ The protections are network scoping and a loopback `Origin` gate:
   connection's account (the SSH user, the container, or your own account for
   the native types). Anything that can reach the MCP port can therefore act
   on the solver host as well while a connection is up.
-- Other tools reach beyond the scene. `delete_log_file` deletes the file at
-  any path you give it, on the machine that runs Blender, whether or not the
-  file is a log. `git_pull_local` runs `git pull` in the add-on's own folder.
+- Other tools reach beyond the scene. `delete_log_file` deletes the file the
+  **Console Log Export** field holds, on the machine that runs Blender, as
+  **Delete Log** does, and refuses any other path, but `set_console_log_path` points the field
+  at any file, so it reaches any file you can delete. `git_pull_local` runs `git pull` in the add-on's own folder.
   `git_pull_remote` and `compile_project` run `git pull` and a release build
   in the solver folder of the connected host. `install_paramiko` and
   `install_docker` install the `paramiko` and `docker` packages with `pip`

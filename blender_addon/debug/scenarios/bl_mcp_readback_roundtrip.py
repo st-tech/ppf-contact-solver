@@ -470,6 +470,7 @@ try:
         "get_object_vertices": "mesh data, written by Blender's own tools",
         "get_pin_deformation_status": "status",
         "get_remote_status": "status",
+        "get_resolve_intersections_report": "a recorded result",
         "get_render_animation_status": "status",
         "get_scene_info": "an overview of the scene",
         "get_shell_command_result": "a log",

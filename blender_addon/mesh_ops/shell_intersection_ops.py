@@ -56,16 +56,18 @@ import time
 
 from dataclasses import dataclass, field, replace
 
+from ..core.limits import MAX_INTERSECTION_CLEARANCE
 import bpy  # pyright: ignore
 import numpy as np
 
-from bpy.app.translations import pgettext_iface as iface_  # pyright: ignore
+from ..i18n.text import iface_, join
 from bpy.props import BoolProperty, FloatProperty, IntProperty  # pyright: ignore
 from bpy.types import Operator  # pyright: ignore
 
 from ..core.client import communicator as com
 from ..core.encoder.pin import pin_vertex_indices
 from ..core.intersection_correction import resolvable_clearance
+from ..core import shell_untangle as su
 from ..core.shell_untangle import Report, Run, Settings, Surface, untangle
 from ..core.uuid_registry import resolve_assigned, resolve_pin
 from ..models.groups import (
@@ -513,6 +515,45 @@ def _shell_report(scene: Scene, rep, moved: dict, canceled: bool, passes: int = 
     }
 
 
+# Each SAY_ template of the untangle, as the catalog text it is shown with.
+# The untangle runs where nothing translates, so it reports in English and
+# names its templates; the panel translates them here.
+# _untangle_outcomes_are_catalog_text_ holds this table to the module's
+# SAY_ names.
+_UNTANGLE_TEXT = {
+    su.SAY_RECOVERY_SKIPPED: lambda: iface_("recovery skipped: the start is not embedded"),
+    su.SAY_RECOVERY_CANCELED: lambda: iface_(
+        "recovery canceled; the embedded state reached so far is returned"),
+    su.SAY_NO_PAIR: lambda: iface_("no pair is within its margin"),
+    su.SAY_DIVERGED: lambda: iface_("diverged"),
+    su.SAY_GAVE_UP: lambda: iface_("not embedded after the strongest Gaussian"),
+    su.SAY_BUDGET: lambda: iface_("iteration budget spent"),
+    su.SAY_REMAINING_OF: lambda: iface_(
+        "{remaining} of {initial} pair(s) are still inside their margin"),
+    su.SAY_CANCELED_INPUT: lambda: iface_("canceled; the input is returned unchanged"),
+    su.SAY_CANCELED_PLACES: lambda: iface_("canceled; the places solved so far are kept"),
+    su.SAY_REMAINING_ROUNDS: lambda: iface_(
+        "{remaining} pair(s) are still inside their margin after {rounds} round(s) "
+        "of local solves"),
+    su.SAY_CANCELED_ISLANDS: lambda: iface_("canceled; the islands solved so far are kept"),
+    su.SAY_REMAINING: lambda: iface_("{remaining} pair(s) are still inside their margin"),
+    su.SAY_REMAINING_FAILED: lambda: iface_(
+        "{remaining} pair(s) are still inside their margin; not embedded: {failed}"),
+    su.SAY_HELD: lambda: iface_(
+        "{held} pair(s) of triangles with every vertex held are inside their margin "
+        "and cannot be moved"),
+}
+
+
+def untangle_outcome(rep: Report):
+    """*rep*'s message in the user's language, where it is made of the
+    untangle's templates alone; its English otherwise."""
+    said = rep.said or []
+    if not said or rep.message != "; ".join(t.format(**v) for t, v in said):
+        return rep.message
+    return join("; ", [_UNTANGLE_TEXT[t]().format(**v) for t, v in said])
+
+
 @refuse_when_unavailable
 class OBJECT_OT_ResolveAllIntersections(Operator):
     """Open every overlap in the scene so Transfer accepts it. SOLID and PDRD
@@ -535,17 +576,19 @@ class OBJECT_OT_ResolveAllIntersections(Operator):
         default=50,
         min=1,
         soft_max=200,
+        max=1000,
     )  # pyright: ignore
     clearance: FloatProperty(
         name="Clearance",
         description=(
             "How far apart to leave surfaces that overlap, beyond their "
             "contact offsets, in multiples of each object's contact gap. "
-            "Surfaces closer than half of this count as overlapping"
+            "Surfaces closer than half of this count as overlapping. At most "
+            "10"
         ),
         default=1.0,
         min=0.1,
-        soft_max=10.0,
+        max=MAX_INTERSECTION_CLEARANCE,
     )  # pyright: ignore
     selected_only: BoolProperty(
         name="Selected Only",
@@ -622,7 +665,7 @@ class OBJECT_OT_ResolveAllIntersections(Operator):
                 "Moved {moved} object(s) in {passes} pass(es); no overlap is "
                 "left. Run Transfer again"
             ).format(moved=moved, passes=rigid["iterations"])
-        return line + (f". {note}" if note else "")
+        return join(". ", [line, note]) if note else line
 
     # -- Finish --------------------------------------------------------------
 
@@ -688,7 +731,7 @@ class OBJECT_OT_ResolveAllIntersections(Operator):
             self.report(
                 {"WARNING"},
                 iface_("Shells not resolved: {message}").format(
-                    message=rep.message or iface_("pairs are still inside their margin")
+                    message=untangle_outcome(rep) or iface_("pairs are still inside their margin")
                 ),
             )
         elif not rep.initial:
@@ -956,7 +999,8 @@ def draw_shell_intersection_correction(layout, context):
     volumetric = sum(1 for _entry in volumetric_entries(scene))
     busy = get_busy()
     col = box.column()
-    col.enabled = context.mode == "OBJECT" and (shells >= 1 or volumetric >= 2) and busy is None
+    col.enabled = (context.mode == "OBJECT" and (shells >= 1 or volumetric >= 2)
+                   and busy is None and _no_scene_job())
     op = col.operator(
         "object.resolve_all_intersections",
         text="Resolve All Intersections",

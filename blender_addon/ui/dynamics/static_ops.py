@@ -9,7 +9,7 @@ import bpy  # pyright: ignore
 from bpy.types import Operator  # pyright: ignore
 
 from ...models.enum_props import EnumProperty
-from bpy.app.translations import pgettext_iface as iface_  # pyright: ignore
+from ...i18n.text import iface_
 
 from ...core.pc2 import has_static_deform_animation
 from ...core.utils import has_transform_fcurves, redraw_all_areas

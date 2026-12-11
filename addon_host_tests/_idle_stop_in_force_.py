@@ -30,13 +30,21 @@ def _f():
     (600, {"status": "READY"}, 600),     # an answer without the field
 ])
 def test_accepts(setting, response, want):
-    assert _f()(setting, response) == want
+    assert _f()(setting, response, server_running=True) == want
+
+
+# The last answer outlives its server (it crashed or stopped itself): with no
+# server running, the next is started with the setting, which is what counts.
+@pytest.mark.parametrize("response", [{"idle_timeout_s": 600}, {"idle_timeout_s": 0},
+                                      {"idle_timeout_s": "garbled"}, {}])
+def test_a_gone_servers_stop_is_not_judged(response):
+    assert _f()(30, response, server_running=False) == 30
 
 
 @pytest.mark.parametrize("reported", [None, "60", 60.5, True, []])
 def test_refuses_a_malformed_report(reported):
     with pytest.raises(ValueError, match="idle_timeout_s"):
-        _f()(600, {"idle_timeout_s": reported})
+        _f()(600, {"idle_timeout_s": reported}, server_running=True)
 
 
 def test_every_warning_judges_the_stop_in_force():
@@ -45,4 +53,5 @@ def test_every_warning_judges_the_stop_in_force():
     for rel in ("ui/main_panel.py", "mcp/handlers/connection.py"):
         src = open(os.path.join(_ADDON, rel), encoding="utf-8").read()
         assert "idle_stop_in_force(" in src, rel
+        assert "server_running=" in src, rel
         assert "ping_outlasts_idle_stop(props.server_idle_timeout" not in src, rel

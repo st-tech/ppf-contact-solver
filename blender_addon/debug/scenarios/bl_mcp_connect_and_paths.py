@@ -177,6 +177,14 @@ try:
 
     # ----- E -----------------------------------------------------------------
     unsaved_file = bpy.data.filepath == ""
+    # Under --background there is no OpenGL context: the capture is refused
+    # up front and writes nothing; with a window it writes the file.
+    def capture_ok(answer, path):
+        if bpy.app.background:
+            return refused(answer) and "background" in answer.get("message", "") \
+                and not os.path.exists(path)
+        return answer.get("status") == "success" and os.path.isfile(path)
+
     work = os.path.join(tmp, "cwd")
     os.mkdir(work)
     with contextlib.chdir(work):
@@ -190,8 +198,8 @@ try:
                      {"filepath": "//shot.png", "max_size": 64})
     dh.record("E_blend_relative_output_needs_a_saved_file",
               unsaved_file and refused(unsaved) and "saved" in unsaved.get("message", "")
-              and stray == [] and saved.get("status") == "success"
-              and os.path.isfile(os.path.join(project, "shot.png")),
+              and stray == []
+              and capture_ok(saved, os.path.join(project, "shot.png")),
               {"unsaved": unsaved, "stray": stray, "saved": saved})
 
     # ----- F -----------------------------------------------------------------
@@ -233,7 +241,8 @@ try:
 
     # ----- I -----------------------------------------------------------------
     after_delete = tool("get_connection_info").get("jupyter")
-    empty = {"port": root.state.jupyter_port, "last_export": None, "url": None}
+    empty = {"port": root.state.jupyter_port, "last_export": None,
+             "last_export_server": None, "url": None}
     dh.record("I_notebook_url_is_readable_without_exporting",
               unexported == empty and after_delete == empty and untouched
               and read_back.get("last_export") == relative
@@ -259,7 +268,9 @@ try:
     # ----- K -----------------------------------------------------------------
     # The warning lines of the connection box, read from the settings. The
     # ping warning weighs the idle stop in force: the connected server's when
-    # its answer reports one, else the setting a Start Server would use.
+    # its answer reports one, else the setting a Start Server would use. The
+    # last answer outlives a server that crashed or stopped itself: with none
+    # running, the setting is what counts.
     utils = __import__(pkg + ".core.utils", fromlist=["x"])
     quiet = tool("get_connection_settings").get("warnings")
     props = root.ssh_state
@@ -268,18 +279,22 @@ try:
     real_long = utils.windows_long_paths_enabled
     com_cls = type(__import__(pkg + ".core.client", fromlist=["x"]).communicator)
     real_response = com_cls.response
+    real_running = com_cls.is_server_running
 
-    def answered(response):
+    def answered(response, running=True):
         com_cls.response = property(lambda self: dict(response))
+        com_cls.is_server_running = lambda self: running
         try:
             return tool("get_connection_settings").get("warnings")
         finally:
             com_cls.response = real_response
+            com_cls.is_server_running = real_running
 
     try:
         props.ping_interval, props.server_idle_timeout = 60, 30
         pinged = answered({})
         server_off = answered({"idle_timeout_s": 0})
+        server_gone = answered({"idle_timeout_s": 0}, running=False)
         props.server_idle_timeout = 0
         server_stops = answered({"idle_timeout_s": 30})
         props.ping_interval, props.server_idle_timeout = kept_ping, kept_idle
@@ -294,17 +309,20 @@ try:
         enabled = tool("get_connection_settings").get("warnings")
     finally:
         com_cls.response = real_response
+        com_cls.is_server_running = real_running
         utils.windows_long_paths_enabled = real_long
         props.server_type, props.win_native_path = kept_type, kept_path
         props.ping_interval, props.server_idle_timeout = kept_ping, kept_idle
     dh.record("K_connection_warnings_are_readable",
               quiet == [] and short_path == [] and enabled == []
               and server_off == []
+              and len(server_gone or []) == 1 and "server_idle_timeout" in server_gone[0]
               and len(pinged or []) == 1 and "server_idle_timeout" in pinged[0]
               and len(server_stops or []) == 1
               and "connected server's idle stop" in server_stops[0]
               and len(long_path or []) == 1 and "too long" in long_path[0],
               {"quiet": quiet, "pinged": pinged, "server_off": server_off,
+               "server_gone": server_gone,
                "server_stops": server_stops, "long": long_path,
                "short": short_path, "enabled": enabled})
 
@@ -313,12 +331,12 @@ try:
     # says under the buttons; the refusal says it too.
     solver_ui = __import__(pkg + ".ui.solver", fromlist=["x"])
     bare = tool("run_simulation")
-    real_poll = solver_ui.SOLVER_OT_ClearAnimation.poll
-    solver_ui.SOLVER_OT_ClearAnimation.poll = classmethod(lambda cls, _c: True)
+    real_blocks = solver_ui.local_animation_blocks_run
+    solver_ui.local_animation_blocks_run = lambda _c: True
     try:
         cached = tool("run_simulation")
     finally:
-        solver_ui.SOLVER_OT_ClearAnimation.poll = real_poll
+        solver_ui.local_animation_blocks_run = real_blocks
     dh.record("L_run_refusal_names_the_solved_animation",
               refused(bare) and "clear_local_animation" not in str(bare)
               and refused(cached) and "clear_local_animation" in str(cached),

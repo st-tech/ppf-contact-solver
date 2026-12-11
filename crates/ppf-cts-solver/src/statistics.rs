@@ -43,15 +43,44 @@ use crate::mesh::MeshInfo;
 const CONTACT_COUNT_RECORDED: bool = true;
 
 
-pub struct TimelineStatistics {
-    input: StatisticsInput,
-    manifest: StatisticsManifest,
+/// What each frame's statistics are measured against, per object: the rest
+/// area, length and volume (fixed by frame 0, the rest pose) and the previous
+/// frame's location, velocity and positions. A resumed run is a new process,
+/// so this travels beside each checkpoint (`statstate_<N>.bin.gz`): started
+/// empty, the first resumed frame became the "rest" its stretch was measured
+/// against, and it lost its velocity.
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
+pub struct StatisticsTracking {
     rest_area: Vec<Option<f64>>,
     rest_volume: Vec<Option<f64>>,
     rest_length: Vec<Option<f64>>,
     previous_location: Vec<Option<[f64; 3]>>,
     previous_velocity: Vec<Option<[f64; 3]>>,
     previous_positions: Vec<Option<Vec<[f64; 3]>>>,
+}
+
+impl StatisticsTracking {
+    fn empty(object_count: usize) -> Self {
+        Self {
+            rest_area: vec![None; object_count],
+            rest_volume: vec![None; object_count],
+            rest_length: vec![None; object_count],
+            previous_location: vec![None; object_count],
+            previous_velocity: vec![None; object_count],
+            previous_positions: vec![None; object_count],
+        }
+    }
+}
+
+pub struct TimelineStatistics {
+    input: StatisticsInput,
+    manifest: StatisticsManifest,
+    tracking: StatisticsTracking,
+    /// A resumed run whose checkpoint carries no tracking (one written before
+    /// the solver kept it): the rest shape is not known, so no frame of this
+    /// run reports a stretch. Measured against the first resumed frame
+    /// instead, each read as a valid stretch of an unstretched object.
+    rest_unknown: bool,
     output_dir: String,
     fps: f64,
 }
@@ -100,15 +129,56 @@ impl TimelineStatistics {
         Some(Self {
             input,
             manifest,
-            rest_area: vec![None; object_count],
-            rest_volume: vec![None; object_count],
-            rest_length: vec![None; object_count],
-            previous_location: vec![None; object_count],
-            previous_velocity: vec![None; object_count],
-            previous_positions: vec![None; object_count],
+            tracking: StatisticsTracking::empty(object_count),
+            rest_unknown: false,
             output_dir: output_dir.to_string(),
             fps,
         })
+    }
+
+    /// What the next frame is measured against, to keep beside a checkpoint.
+    pub fn tracking(&self) -> &StatisticsTracking {
+        &self.tracking
+    }
+
+    /// A resumed run takes up the tracking its checkpoint kept. Refused when
+    /// it was kept for other objects (another count, or another vertex count
+    /// for an object's positions).
+    pub fn resume(&mut self, tracking: StatisticsTracking) -> Result<(), String> {
+        let count = self.input.objects.len();
+        let lengths = [
+            tracking.rest_area.len(),
+            tracking.rest_volume.len(),
+            tracking.rest_length.len(),
+            tracking.previous_location.len(),
+            tracking.previous_velocity.len(),
+            tracking.previous_positions.len(),
+        ];
+        if lengths.iter().any(|&n| n != count) {
+            return Err(format!(
+                "it tracks {lengths:?} objects, and the scene records {count}"
+            ));
+        }
+        for (object, positions) in self.input.objects.iter().zip(&tracking.previous_positions) {
+            if let Some(positions) = positions {
+                if positions.len() != object.vertex_indices.len() {
+                    return Err(format!(
+                        "object {} has {} vertices, and its tracked positions {}",
+                        object.object_index,
+                        object.vertex_indices.len(),
+                        positions.len()
+                    ));
+                }
+            }
+        }
+        self.tracking = tracking;
+        Ok(())
+    }
+
+    /// A resumed run whose checkpoint kept no tracking: no stretch is
+    /// reported (see `rest_unknown`), and velocity starts a frame late.
+    pub fn resume_without_tracking(&mut self) {
+        self.rest_unknown = true;
     }
 
     pub fn configure_dataset(&self, dataset: &mut DataSet) {
@@ -212,8 +282,8 @@ impl TimelineStatistics {
             if let Some(area) = area {
                 record.surface_area = area as f32;
                 record.valid_channels |= StatisticChannel::SurfaceArea.bit();
-                let rest = self.rest_area[object_position].get_or_insert(area);
-                if *rest > 0.0 {
+                let rest = self.tracking.rest_area[object_position].get_or_insert(area);
+                if *rest > 0.0 && !self.rest_unknown {
                     record.area_stretch = (area / *rest) as f32;
                     record.valid_channels |= StatisticChannel::AreaStretch.bit();
                 }
@@ -227,8 +297,8 @@ impl TimelineStatistics {
             if let Some(length) = length {
                 record.rod_length = length as f32;
                 record.valid_channels |= StatisticChannel::RodLength.bit();
-                let rest = self.rest_length[object_position].get_or_insert(length);
-                if *rest > 0.0 {
+                let rest = self.tracking.rest_length[object_position].get_or_insert(length);
+                if *rest > 0.0 && !self.rest_unknown {
                     record.length_stretch = (length / *rest) as f32;
                     record.valid_channels |= StatisticChannel::LengthStretch.bit();
                 }
@@ -242,14 +312,14 @@ impl TimelineStatistics {
             if let Some(volume) = object_volume {
                 record.volume = volume as f32;
                 record.valid_channels |= StatisticChannel::Volume.bit();
-                let rest = self.rest_volume[object_position].get_or_insert(volume);
-                if *rest > 0.0 {
+                let rest = self.tracking.rest_volume[object_position].get_or_insert(volume);
+                if *rest > 0.0 && !self.rest_unknown {
                     record.volume_stretch = (volume / *rest) as f32;
                     record.valid_channels |= StatisticChannel::VolumeStretch.bit();
                 }
             }
 
-            if let Some(previous) = self.previous_location[object_position] {
+            if let Some(previous) = self.tracking.previous_location[object_position] {
                 let velocity = scale(sub(location, previous), self.fps);
                 record.velocity = cast3(velocity);
                 record.speed = norm(velocity) as f32;
@@ -258,7 +328,7 @@ impl TimelineStatistics {
                     StatisticChannel::VelocityY,
                     StatisticChannel::VelocityZ,
                 ) | StatisticChannel::Speed.bit();
-                if let Some(previous_velocity) = self.previous_velocity[object_position] {
+                if let Some(previous_velocity) = self.tracking.previous_velocity[object_position] {
                     let acceleration = scale(sub(velocity, previous_velocity), self.fps);
                     record.acceleration = cast3(acceleration);
                     record.acceleration_magnitude = norm(acceleration) as f32;
@@ -268,9 +338,9 @@ impl TimelineStatistics {
                         StatisticChannel::AccelerationZ,
                     ) | StatisticChannel::AccelerationMagnitude.bit();
                 }
-                self.previous_velocity[object_position] = Some(velocity);
+                self.tracking.previous_velocity[object_position] = Some(velocity);
             }
-            if let Some(previous_positions) = &self.previous_positions[object_position] {
+            if let Some(previous_positions) = &self.tracking.previous_positions[object_position] {
                 if let Some(angular_velocity) = angular_velocity(
                     object,
                     object_positions,
@@ -298,8 +368,8 @@ impl TimelineStatistics {
                     }
                 }
             }
-            self.previous_location[object_position] = Some(location);
-            self.previous_positions[object_position] = Some(
+            self.tracking.previous_location[object_position] = Some(location);
+            self.tracking.previous_positions[object_position] = Some(
                 object
                     .vertex_indices
                     .iter()

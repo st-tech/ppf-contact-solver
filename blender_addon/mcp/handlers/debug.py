@@ -8,6 +8,7 @@ import bpy  # pyright: ignore
 from ...core.client import communicator as com
 from ...core import services
 from ...models.groups import get_addon_data
+from ._helpers import same_path
 from ..decorators import (
     MCPError,
     debug_handler,
@@ -18,6 +19,10 @@ from ..decorators import (
 @mcp_handler
 def debug_data_send(data_size_mb: int = 1):
     """Send test data to remote server for debugging data transfer.
+
+    Returns once the upload has started: poll get_remote_status until its
+    `current_status` is no longer sending, and read `error` there for why a
+    send failed. debug_data_receive then checks the round trip.
 
     Args:
         data_size_mb: Size of test data in megabytes (default: 1MB)
@@ -65,10 +70,22 @@ def execute_server_command(server_script: str):
     the console (get_console_lines) between two "------" lines.
 
     Args:
-        server_script: Server script command to execute
+        server_script: The query as "--key value" pairs, for example
+            "--request list". A word that is no key's value, and a key with no
+            value, are refused: the server would never see them. Empty sends a
+            query with no keys
     """
-    from ...ui.debug_ops import DEBUG_OT_ExecuteServer
+    from ...ui.debug_ops import DEBUG_OT_ExecuteServer, parse_server_script
 
+    # The button sends the words that form "--key value" pairs and says
+    # nothing of the others; a call that reports the command sent refuses
+    # what would not be.
+    _query, dropped = parse_server_script(server_script)
+    if dropped:
+        raise MCPError(
+            "server_script is --key value pairs; these words would not be "
+            f"sent: {', '.join(dropped)}"
+        )
     _require_poll(DEBUG_OT_ExecuteServer, "execute server command")
     # The button runs the script the field holds.
     get_addon_data(bpy.context.scene).state.server_script = server_script
@@ -122,7 +139,11 @@ def execute_shell_command(shell_command: str, use_shell: bool = True):
 
 @debug_handler
 def git_pull_remote():
-    """Pull the latest changes from the Git repository on remote server."""
+    """Pull the latest changes from the Git repository on remote server.
+
+    Returns once the command has been sent; get_shell_command_result reports
+    its exit code and output once it has run.
+    """
     services.git_pull()
     return {
         "message": "Git pull on remote server initiated",
@@ -131,7 +152,11 @@ def git_pull_remote():
 
 @debug_handler
 def compile_project():
-    """Compile the project on remote server."""
+    """Compile the project on remote server.
+
+    Returns once the command has been sent; get_shell_command_result reports
+    its exit code and output once it has run.
+    """
     services.compile_project()
     return {
         "message": "Project compilation initiated",
@@ -140,15 +165,29 @@ def compile_project():
 
 @debug_handler
 def delete_log_file(log_file_path: str):
-    """Delete the specified log file.
+    """Delete the console log file, as the Debug panel's Delete Log does.
 
-    The console log destination is left as it is: set_console_log_path sets
-    it. A log still being written to is created again by the next message.
+    The button deletes the file the Console Log Export field holds, which
+    set_console_log_path sets, and only that one. So this refuses a path that
+    is not the field's, and an empty field, rather than delete a file the
+    panel would not. The field is left as it is. A log still being written to is created again by the next message.
 
     Args:
-        log_file_path: Path to the log file to delete
+        log_file_path: The path the Console Log Export field holds, as
+            set_console_log_path set it
     """
-    services.delete_log(log_file_path)
+    held = get_addon_data(bpy.context.scene).state.log_file_path
+    if not held:
+        raise MCPError(
+            "No console log file is set, so there is nothing to delete; "
+            "set_console_log_path sets one"
+        )
+    if not same_path(log_file_path, held):
+        raise MCPError(
+            f"log_file_path is not the console log file, which is {held!r}; "
+            "Delete Log deletes that file only"
+        )
+    services.delete_log(held)
     return {
         "message": f"Log file deleted: {log_file_path}",
         "log_file_path": log_file_path,
@@ -178,8 +217,10 @@ def git_pull_local():
 
 def _require_poll(op_cls, action: str) -> None:
     """Refuse unless the debug operator's own poll would let its button run."""
+    from .simulation import _status_detail
+
     if not op_cls.poll(bpy.context):
-        raise MCPError(f"Cannot {action}: operator conditions not met")
+        raise MCPError(f"Cannot {action}: operator conditions not met ({_status_detail()})")
 
 
 @debug_handler
@@ -265,7 +306,11 @@ def render_animation(overwrite: bool = False):
     true, and the refusal says how many. `existing_frame_files` in the result
     is how many there are, and get_render_animation_status reports what was
     deleted. It is refused while a bake, a deformation capture or a scene
-    encode is running, which step the frame as well. A video output format is
+    encode is running, which step the frame as well, while a Resolve
+    Intersections run moves the objects, and while a fetch brings frames or
+    a simulation runs, which rewrite the caches it plays. Meanwhile objects
+    cannot be taken out of their groups, and Run, Resume and Fetch All are
+    refused, since each would change what it plays. A video output format is
     refused: each frame is written as an image of its own. The render fails if
     another scene is made active while it runs.
 
@@ -279,7 +324,7 @@ def render_animation(overwrite: bool = False):
         render_anim_refusal,
     )
 
-    from ...ui.dynamics.static_deform_ops import capture_refusal
+    from ...ui.debug_ops import render_start_refusal
 
     if is_render_anim_running():
         raise MCPError(
@@ -287,8 +332,9 @@ def render_animation(overwrite: bool = False):
             "or stop it with stop_render_animation"
         )
     # The button's own refusal: a bake, a capture or an encode steps the frame
-    # as well, and the one that ends last would leave the frame it found.
-    busy = capture_refusal("STATIC")
+    # as well, and the one that ends last would leave the frame it found; a
+    # fetch or a running simulation rewrites the caches it would play.
+    busy = render_start_refusal()
     if busy:
         raise MCPError(busy)
     reason = render_anim_refusal(bpy.context.scene)
@@ -367,11 +413,11 @@ def get_debug_operation_results():
     null until one started, else `running`, `exit_code` (null while running,
     and when it was killed at the timeout) and `error`.
     """
-    from ...ui.debug_ops import data_receive_result, debug_results
+    from ...ui.debug_ops import data_receive_result, local_git_pull_result
 
     return {
         "data_receive": data_receive_result(),
-        "local_git_pull": debug_results["local_git_pull"],
+        "local_git_pull": local_git_pull_result(),
     }
 
 

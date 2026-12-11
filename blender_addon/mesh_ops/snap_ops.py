@@ -7,7 +7,7 @@ import json
 import bpy  # pyright: ignore
 
 from bpy.types import Operator  # pyright: ignore
-from bpy.app.translations import pgettext_iface as iface_, pgettext_tip as tip_  # pyright: ignore
+from ..i18n.text import iface_, tip_
 from mathutils import Vector, kdtree  # pyright: ignore
 
 from ..models.collection_utils import find_merge_pair_index
@@ -412,11 +412,10 @@ def _snap_pair(operator, context, obj_a, obj_b):
         operator.report({"ERROR"}, iface_("One or both objects not found"))
         return {"CANCELLED"}
 
-    # A capture or a bake walks the current frame, so where the two objects
-    # are now is a pose nobody chose.
-    from ..ui.dynamics.static_deform_ops import scene_job_refusal
-
-    refusal = scene_job_refusal()
+    # A capture, a bake and Render Animation walk the current frame, so where
+    # the two objects are now is a pose nobody chose; an encode reads the
+    # object the snap moves, and a Resolve run moves both.
+    refusal = snap_refusal()
     if refusal:
         operator.report({"ERROR"}, refusal)
         return {"CANCELLED"}
@@ -568,11 +567,23 @@ def _snap_pair(operator, context, obj_a, obj_b):
     return {"FINISHED"}
 
 
+def snap_refusal() -> str:
+    """Why a snap cannot run now, or "".
+
+    A snap reads both objects where they stand at the current frame and moves
+    one of them, so it waits for every job :func:`mesh_edit_refusal` names: a
+    bake, a capture and Render Animation step the frame, an encode reads the
+    object being moved, and a Resolve run moves both. ``scene_job_refusal``,
+    which the snap read before, leaves out Render Animation and the encode.
+    """
+    from .cleaning_ops import mesh_edit_refusal
+
+    return mesh_edit_refusal()
+
+
 def _frame_job_running(cls) -> bool:
     """Grey a snap button, with the reason, while a job walks the frame."""
-    from ..ui.dynamics.static_deform_ops import scene_job_refusal
-
-    refusal = scene_job_refusal()
+    refusal = snap_refusal()
     if refusal:
         cls.poll_message_set(refusal)
     return bool(refusal)
@@ -648,6 +659,7 @@ class OBJECT_OT_PickSnapObject(Operator):
 
     bl_idname = "object.pick_snap_object"
     bl_label = "Pick from Selection"
+    bl_options = {"UNDO"}
 
     target: bpy.props.StringProperty(options={'HIDDEN'})  # pyright: ignore  # "A" or "B"
 
@@ -656,18 +668,20 @@ class OBJECT_OT_PickSnapObject(Operator):
         return context.active_object is not None
 
     def execute(self, context):
-        from ..core.uuid_registry import get_or_create_object_uuid
+        from ..core.uuid_registry import get_object_uuid, get_or_create_object_uuid
 
         obj = context.active_object
         state = get_addon_data(context.scene).state
-        # The snap enum identifies items by UUID (see ui/state.py::get_snap_objects).
+        # The snap enum identifies items by UUID (see ui/state.py::get_snap_objects),
+        # and lists every mesh that has one: a mesh is eligible before it is
+        # given one, and nothing is stamped on an object that is refused.
         valid = {item[0] for item in get_snap_objects(state, context)}
+        if obj.type != "MESH" and get_object_uuid(obj) not in valid:
+            self.report({"WARNING"}, iface_("'{name}' is not a snap-eligible object").format(name=obj.name))
+            return {"CANCELLED"}
         identifier = get_or_create_object_uuid(obj)
         if not identifier:
             self.report({"WARNING"}, iface_("'{name}' is not writable (library-linked)").format(name=obj.name))
-            return {"CANCELLED"}
-        if identifier not in valid:
-            self.report({"WARNING"}, iface_("'{name}' is not a snap-eligible object").format(name=obj.name))
             return {"CANCELLED"}
         if self.target == "A":
             state.snap_object_a = identifier

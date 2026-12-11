@@ -37,7 +37,7 @@ BACKENDS = ("real",)
 
 
 _DRIVER_TEMPLATE = r"""
-import bpy, os, tempfile, traceback
+import bpy, os, tempfile, time, traceback
 from dataclasses import replace as _replace
 result.setdefault("errors", [])
 result.setdefault("checks", {})
@@ -88,12 +88,40 @@ def accept():
     return None
 
 
+def browser_area():
+    for win in bpy.context.window_manager.windows:
+        for area in win.screen.areas:
+            if area.type == "FILE_BROWSER":
+                return area
+    return None
+
+
+# The browser is a window of its own, opened on a later tick, and Blender lists
+# its folder after that. Accepting a browser still being opened or listed ends
+# Blender (SIGSEGV on a loaded host, where the fixed half second was not
+# enough), so the Accept waits until the browser is there and has been there
+# for a settle time, up to a deadline; a browser that never comes is a failed
+# check, not a crash.
+SETTLE_S = 1.0
+DEADLINE_S = 30.0
+
+
+def browser_settled(state):
+    now = time.monotonic()
+    if browser_area() is None:
+        state["seen"] = None
+        return now - state["since"] > DEADLINE_S
+    if state["seen"] is None:
+        state["seen"] = now
+    return now - state["seen"] >= SETTLE_S
+
+
 def snapshot():
     return {"server_type": props.server_type, "host": props.host,
             "profile_path": props.profile_path}
 
 
-step = {"n": 0, "invoked": None, "accepted": None}
+step = {"n": 0, "invoked": None, "accepted": None, "seen": None, "since": 0.0}
 
 
 def DEFERRED():
@@ -102,7 +130,11 @@ def DEFERRED():
     try:
         if step["n"] == 1:
             step["invoked"] = open_browser()
+            step.update(seen=None, since=time.monotonic())
             return 0.5
+        if step["n"] in (2, 4) and not browser_settled(step):
+            step["n"] -= 1
+            return 0.2
         if step["n"] == 2:
             set_phase(Phase.ONLINE)
             step["accepted"] = accept()
@@ -119,6 +151,7 @@ def DEFERRED():
                             "accepted": step["accepted"], "after": after},
             }
             step["invoked"] = open_browser()
+            step.update(seen=None, since=time.monotonic())
             return 0.5
         if step["n"] == 4:
             step["accepted"] = accept()

@@ -160,7 +160,9 @@ try:
                         "hook_before_answer": before_answer, "hook": calls},
         }
 
-        # C. A Fetch All behind the queued answer of an accepted Run.
+        # C. A Fetch All behind the queued answer of an accepted Run: the
+        # answer is handled first, and a Fetch All while the run goes is
+        # refused, so it hands over nothing.
         resumable()
         stub.refuse = False
         com.run(bpy.context)
@@ -169,7 +171,7 @@ try:
         handed = sorted(runner._fetched)
         state = (engine.state.solver.name, engine.state.activity.name)
         result["checks"]["C_fetch_behind_answer_hands_nothing"] = {
-            "ok": state == ("RUNNING", "FETCHING") and handed == [],
+            "ok": state == ("RUNNING", "IDLE") and handed == [],
             "details": {"after_fetch": state, "handed": handed},
         }
     finally:

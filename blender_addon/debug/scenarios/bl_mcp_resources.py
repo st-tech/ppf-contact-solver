@@ -24,6 +24,10 @@
 #   F. ``F_templates_list_is_empty_and_cacheable`` -- this server templates no
 #      URI, so resources/templates/list answers with an empty list rather than
 #      an error, and carries the caching hints too.
+#   G. ``G_the_scene_resource_is_what_blender_holds`` -- after a group is made
+#      and an object added over MCP and the frame moved, the resource's scene
+#      block, frame count, objects (name, type, visibility, membership) and
+#      groups (name, uuid, type) equal what Blender holds, read directly.
 
 from __future__ import annotations
 
@@ -149,6 +153,49 @@ try:
             "ttlMs": res.get("ttlMs"),
         },
     )
+
+    # ----- G. what the resource says is what Blender holds -------
+    import bpy
+
+    made, _ = mcp_tool(pkg, url, "create_group", {"name": "Resource Group", "type": "SHELL"},
+                       request_id=40)
+    cube = next((o.name for o in bpy.context.scene.objects if o.type == "MESH"), None)
+    if cube is not None:
+        mcp_tool(pkg, url, "add_objects_to_group",
+                 {"group_uuid": made["group_uuid"], "object_names": [cube]}, request_id=41)
+    bpy.context.scene.frame_set(7)
+    env, resp = mcp_call(pkg, url, "resources/read", {"uri": SCENE_URI}, request_id=42,
+                         timeout=30.0)
+    try:
+        read = json.loads(((env.get("result") or {}).get("contents") or [{}])[0].get("text") or "{}")
+    except Exception:
+        read = {}
+    scene = bpy.context.scene
+    grp_mod = __import__(pkg + ".models.groups", fromlist=["_"])
+    state = grp_mod.get_addon_data(scene).state
+    held = {
+        "scene": [scene.name, scene.frame_start, scene.frame_end, scene.frame_current,
+                  scene.render.fps],
+        "simulation": [state.frame_count],
+        "objects": sorted((o.name, o.type, bool(o.visible_get())) for o in scene.objects),
+        "groups": [(g.name, g.uuid, g.object_type) for g in grp_mod.iterate_active_object_groups(scene)],
+        "blend_file": bpy.data.filepath,
+    }
+    said = {
+        "scene": [read.get("scene", {}).get(k) for k in
+                  ("name", "frame_start", "frame_end", "frame_current", "blender_fps")],
+        "simulation": [read.get("simulation", {}).get("frame_count")],
+        "objects": sorted((o.get("name"), o.get("type"), o.get("visible"))
+                          for o in read.get("objects", [])),
+        "groups": [(g.get("name"), g.get("uuid"), g.get("object_type"))
+                   for g in read.get("groups", [])],
+        "blend_file": read.get("blend_file"),
+    }
+    in_group = sorted(o.get("name") for o in read.get("objects", []) if o.get("in_group"))
+    mcp_check(result, "G_the_scene_resource_is_what_blender_holds",
+              said == held and in_group == ([cube] if cube else [])
+              and ("Resource Group", made["group_uuid"], "SHELL") in said["groups"],
+              {"held": held, "said": said, "in_group": in_group})
 
     # ----- E. a URI the server does not serve --------------------
     refusals = {}

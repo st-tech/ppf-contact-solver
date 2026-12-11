@@ -10,7 +10,7 @@ import bpy  # pyright: ignore
 
 from bpy.types import Operator  # pyright: ignore
 
-from bpy.app.translations import pgettext_iface as iface_
+from ...i18n.text import iface_
 
 from ...core.utils import get_vertices_in_group, redraw_all_areas
 from ...models.collection_utils import safe_update_index
@@ -189,6 +189,18 @@ class OBJECT_OT_CreatePinVertexGroup(Operator):
         if not name:
             self.report({"ERROR"}, iface_("Name cannot be empty"))
             return {"CANCELLED"}
+        stored = (
+            obj.vertex_groups.get(name) is not None if obj.type == "MESH"
+            else obj.data.attributes.get(name) is not None if obj.type == "CURVES"
+            else f"_pin_{name}" in obj
+        )
+        if not stored:
+            # A new name, held to the rule every route that names a pin uses.
+            from ...core.display_names import name_text_refusal
+            refusal = name_text_refusal(iface_("The pin name"), name)
+            if refusal:
+                self.report({"ERROR"}, refusal)
+                return {"CANCELLED"}
 
         selected, hair_weights = edit_selection(obj)
 
@@ -480,6 +492,10 @@ class OBJECT_OT_RenamePinVertexGroup(Operator):
         pin_item.name = encode_vertex_group_identifier(obj.name, new_vg)
         pin_item.vg_hash = str(compute_vg_hash(obj, new_vg))
 
+        # The pins of other groups and scenes that name the same group.
+        from ...core.uuid_registry import sync_pins_of_object
+        sync_pins_of_object(pin_item.object_uuid)
+
         apply_object_overlays()
         self.report({"INFO"}, iface_("Renamed '{old_name}' to '{new_name}'").format(old_name=old_vg, new_name=new_vg))
         return {"FINISHED"}
@@ -532,6 +548,11 @@ def _pin_select(operator, context, select):
         operator.report({"ERROR"}, iface_("Edit object must be '{name}'").format(name=expected_name))
         return {"CANCELLED"}
 
+    if obj.type == "MESH":
+        # A vertex group edited in this Edit Mode session (Ctrl+G, Assign)
+        # lives in the edit mesh only: the membership read below is the
+        # mesh's, so it is written back first.
+        obj.update_from_editmode()
     pin_indices = pin_member_indices(obj, vg_name)
     if pin_indices is None:
         operator.report({"ERROR"}, iface_("Vertex group '{name}' not found").format(name=vg_name))
@@ -621,16 +642,12 @@ class OBJECT_OT_MakePinKeyframe(Operator):
 
     @classmethod
     def poll(cls, context):
-        # A capture or a bake walks the current frame, so a key made now would
-        # land on a frame nobody chose; a pin's own capture would also end up
-        # beside the manual keys it refuses to start over.
-        from .static_deform_ops import scene_job_refusal
+        # A capture, a bake or Render Animation walks the current frame, so a
+        # key made now would land on a frame nobody chose; a pin's own capture
+        # would also end up beside the manual keys it refuses to start over.
+        from .static_deform_ops import poll_timeline_idle
 
-        refusal = scene_job_refusal()
-        if refusal:
-            cls.poll_message_set(refusal)
-            return False
-        return True
+        return poll_timeline_idle(cls)
 
     def execute(self, context):
         from ...models.groups import decode_vertex_group_identifier
@@ -1173,6 +1190,16 @@ class OBJECT_OT_PickVertexCenter(Operator):
         if idx < 0 or idx >= len(group.pin_vertex_groups):
             return {"CANCELLED"}
         pin_item = group.pin_vertex_groups[idx]
+        # The index counts the vertices of the pin's own object; a vertex of
+        # whatever else is in Edit Mode would name another point of it.
+        from ...core.uuid_registry import get_object_by_uuid, get_object_uuid
+        if get_object_uuid(obj) != pin_item.object_uuid:
+            owner = get_object_by_uuid(pin_item.object_uuid)
+            self.report({"ERROR"}, iface_(
+                "The vertex must be picked on the pin's object '{name}': "
+                "enter its Edit Mode"
+            ).format(name=owner.name if owner else "<unknown>"))
+            return {"CANCELLED"}
         op_idx = pin_item.operations_index
         if op_idx < 0 or op_idx >= len(pin_item.operations):
             return {"CANCELLED"}

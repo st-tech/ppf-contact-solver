@@ -128,6 +128,7 @@ try:
     # E. An Abort during Fetch All that the worker sees between frames: the
     # worker still reports the frames it got, and that report must not turn
     # the abort into an apply (the abort has already dropped those frames).
+    # The Abort ends the fetch at once (it waits only for a build).
     # The worker's own loop runs here against a backend that hands back
     # small frames and takes the Abort while frame 2's last file is read.
     import numpy
@@ -140,6 +141,9 @@ try:
 
         def dispatch(self, event):
             self.events.append(event)
+
+        def has_pending(self):
+            return False
 
     sink = _Sink()
     runner = runner_mod.EffectRunner(sink)
@@ -172,9 +176,12 @@ try:
     after_worker = s_e.activity.name
     s_e, eff_e = tr.transition(s_e, events.PollTick())
     s_e, _ = tr.transition(s_e, events.ServerPolled(response=ready_resp))
+    # An Abort waits only for a build (an Abort of a Fetch All ends at once,
+    # the worker's report then meeting an idle add-on), so the report leaves
+    # it idle: no apply of frames the Abort dropped.
     record("E_fetch_report_after_abort_resolves",
-           after_worker == "ABORTING" and has_query(eff_e)
-           and s_e.activity == stm.Activity.IDLE,
+           after_worker == "IDLE" and s_e.activity == stm.Activity.IDLE
+           and not any(type(f).__name__ == "DoApplyFrames" for f in eff_e),
            {"worker_events": [repr(e) for e in worker_end],
             "after_worker": after_worker,
             "poll_effects": [type(e).__name__ for e in eff_e],
@@ -206,6 +213,9 @@ try:
     class _Engine:
         def dispatch(self, event):
             self.event = event
+
+        def has_pending(self):
+            return False
 
     requests_f = _Engine()
     com_f = facade.CommunicatorFacade(requests_f, runner_f)

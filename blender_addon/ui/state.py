@@ -19,7 +19,7 @@ from bpy.props import (  # pyright: ignore
     StringProperty,
 )
 from bpy.types import PropertyGroup  # pyright: ignore
-from bpy.app.translations import pgettext_iface as iface_, pgettext_tip as tip_  # pyright: ignore
+from ..i18n.text import iface_, tip_
 
 from ..models.defaults import (
     DEFAULT_IDLE_STOP_S,
@@ -29,6 +29,7 @@ from ..models.defaults import (
     DEFAULT_SERVER_PORT,
 )
 from ..models.enum_props import EnumProperty, dynamic_enum_items, kept_by_name
+from .profile_selection import gate as profile_gate
 # `decode_vertex_group_identifier`, `assign_display_indices`,
 # `find_available_group_slot` are imported here because ui.dynamics
 # submodules import them via ``from ..state import ...``.
@@ -66,7 +67,7 @@ from .state_types import (
     CollisionWindowEntry,
 )
 from .object_group import ObjectGroup
-from ..core.limits import MAX_STEP_SIZE
+from ..core.limits import MAX_INTERSECTION_CLEARANCE, MAX_STEP_SIZE, MAX_TIMELINE_FRAME
 from ..core.utils import stored_json_record
 
 
@@ -225,19 +226,15 @@ def _set_solver_gpu(self, value):
 
 
 def _on_profile_selected(self, context):
-    """Update callback when user picks a profile from the dropdown."""
-    from ..core.profile import apply_profile, load_profiles
+    """Update callback when user picks a profile from the dropdown: apply the
+    entry the dropdown's gate accepted (ui/profile_selection.py)."""
+    from ..core.profile import apply_profile
     from ..core.utils import redraw_all_areas
+    from .profile_selection import take_accepted
 
-    if self.profile_selection == "NONE":
-        return
-
-    abs_path = bpy.path.abspath(self.profile_path)
-    profiles = load_profiles(abs_path)
-    profile = profiles.get(self.profile_selection)
-    if profile is None:
-        return
-    apply_profile(profile, self)
+    profile = take_accepted(self, "profile_selection")
+    if profile is not None:
+        apply_profile(profile, self)
     redraw_all_areas(context)
 
 
@@ -265,7 +262,8 @@ class SSHState(PropertyGroup):
     )  # pyright: ignore
     profile_selection: EnumProperty(
         name="Profile",
-        **kept_by_name("profile_selection", _get_profile_items),
+        **kept_by_name("profile_selection", _get_profile_items,
+                       gate=profile_gate("profile_selection")),
         update=_on_profile_selected,
         description="Select a connection profile",
         options=NOT_ANIMATABLE,
@@ -607,18 +605,16 @@ def _get_scene_profile_items(self, context):
 
 
 def _on_scene_profile_selected(self, context):
-    """Update callback when user picks a scene param profile."""
-    from ..core.profile import apply_scene_profile, load_profiles
+    """Update callback when user picks a scene param profile: apply the entry
+    the dropdown's gate accepted (ui/profile_selection.py)."""
+    from ..core.profile import apply_scene_profile
     from ..core.utils import redraw_all_areas
     from ..models.groups import invalidate_overlays
+    from .profile_selection import take_accepted
 
-    if self.scene_profile_selection == "NONE":
-        return
-
-    abs_path = bpy.path.abspath(self.scene_profile_path)
-    profiles = load_profiles(abs_path)
-    profile = profiles.get(self.scene_profile_selection)
+    profile = take_accepted(self, "scene_profile_selection")
     if profile is None:
+        redraw_all_areas(context)
         return
     apply_scene_profile(profile, self)
     invalidate_overlays()
@@ -668,6 +664,7 @@ BACKEND_STATE_PROPS = frozenset({
     "reload_port",
     "jupyter_port",
     "jupyter_last_export",
+    "jupyter_last_export_server",
     "show_connection",
     "show_connection_advanced",
     "show_hardware",
@@ -708,12 +705,20 @@ def carry_backend_settings(src_scene, dst_scene) -> None:
 
     if src_scene is None or src_scene == dst_scene:
         return
+    from ..core.selected_row import name_key
+
     src, dst = get_addon_data(src_scene), get_addon_data(dst_scene)
-    # The profile goes first: selecting one applies it to the other fields,
-    # which then take the source's values, edits made after the profile
-    # included.
+    # The profile row is carried as it reads, without applying its entry: the
+    # fields copied next are the source's own values, edits made after the
+    # profile included, and applying the entry is refused while a
+    # connection is up, which is when a new scene is usually made.
     profile = frozenset({"profile_path", "profile_selection"})
-    copy_scalar_props(src.ssh_state, dst.ssh_state, filter_fn=lambda n: n in profile)
+    dst.ssh_state.profile_path = src.ssh_state.profile_path
+    chosen = src.ssh_state.get(name_key("profile_selection"))
+    if chosen is None:
+        dst.ssh_state.pop(name_key("profile_selection"), None)
+    else:
+        dst.ssh_state[name_key("profile_selection")] = chosen
     copy_scalar_props(src.ssh_state, dst.ssh_state, exclude=profile)
     copy_scalar_props(src.state, dst.state, filter_fn=lambda n: n in BACKEND_STATE_PROPS)
     # The session is the .blend's, mirrored on every scene. The transfer
@@ -750,7 +755,8 @@ class State(PropertyGroup):
     )  # pyright: ignore
     scene_profile_selection: EnumProperty(
         name="Scene Profile",
-        **kept_by_name("scene_profile_selection", _get_scene_profile_items),
+        **kept_by_name("scene_profile_selection", _get_scene_profile_items,
+                       gate=profile_gate("scene_profile_selection")),
         update=_on_scene_profile_selected,
         description="Select a scene parameter profile",
         options=NOT_ANIMATABLE,
@@ -1088,6 +1094,9 @@ class State(PropertyGroup):
         name="Starting Frame",
         default=1,
         min=0,
+        # The last frame a Blender timeline holds (Scene.frame_end's own
+        # hard max): output frames land on Blender frames.
+        max=MAX_TIMELINE_FRAME,
         update=_sync_scene_timeline_to_sim,
         description=(
             "Blender frame the simulation's first output frame lands on, so a "
@@ -1111,6 +1120,10 @@ class State(PropertyGroup):
         name="Frame Count",
         default=180,
         min=10,
+        # A frame past the timeline's last cannot be played or fetched, and
+        # Transfer samples every keyframed setting at every frame, so an
+        # unbounded count made it build a list of billions of frames.
+        max=MAX_TIMELINE_FRAME,
         update=_sync_scene_timeline_to_sim,
         description="Number of frames for simulation",
         options=NOT_ANIMATABLE,
@@ -1161,13 +1174,6 @@ class State(PropertyGroup):
         name="Advanced Params",
         default=False,
         description="Toggle visibility of advanced parameters",
-        options=NOT_ANIMATABLE,
-    )  # pyright: ignore
-    contact_nnz: IntProperty(
-        name="Max Contact",
-        default=100000000,
-        min=10000000,
-        description="Number of non-zero entries in the contact matrix",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
     line_search_max_t: FloatProperty(
@@ -1347,6 +1353,11 @@ class State(PropertyGroup):
         name="Last Export Path",
         default="",
         description="Path of the last exported JupyterLab notebook",
+    )  # pyright: ignore
+    jupyter_last_export_server: StringProperty(
+        name="Last Export Server",
+        default="",
+        description="The server the last exported JupyterLab notebook was written through",
     )  # pyright: ignore
     max_console_lines: IntProperty(
         name="Max Console Lines",
@@ -1554,6 +1565,7 @@ class State(PropertyGroup):
         default=50,
         min=1,
         soft_max=200,
+        max=1000,
         description=(
             "How many passes to spend. Each pass finds the overlaps that are "
             "left and moves the objects once"
@@ -1564,11 +1576,12 @@ class State(PropertyGroup):
         name="Clearance",
         default=1.0,
         min=0.1,
-        soft_max=10.0,
+        max=MAX_INTERSECTION_CLEARANCE,
         description=(
             "How far apart to leave surfaces that overlap, beyond their "
             "contact offsets, in multiples of each object's contact gap. "
-            "Surfaces closer than half of this count as overlapping"
+            "Surfaces closer than half of this count as overlapping. At most "
+            "10"
         ),
         options=NOT_ANIMATABLE,
     )  # pyright: ignore

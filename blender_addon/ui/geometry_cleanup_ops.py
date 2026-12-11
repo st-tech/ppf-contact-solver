@@ -14,9 +14,10 @@ import textwrap
 
 import bmesh
 import bpy  # pyright: ignore
-from bpy.app.translations import pgettext_iface as iface_
+from ..i18n.text import iface_, join
 from bpy.props import BoolProperty, StringProperty  # pyright: ignore
 
+from ..core.availability import refuse_when_unavailable
 from ..core.client import communicator as com
 from ..core.utils import (
     DegenerateTessellationError,
@@ -24,7 +25,7 @@ from ..core.utils import (
     redraw_all_areas,
     triangulate_degenerate_faces,
 )
-from ..mesh_ops.cleaning_ops import edit_mode_refusal
+from ..mesh_ops.cleaning_ops import edit_mode_refusal, poll_mesh_edit
 
 
 def _static_isolated_offenders(context):
@@ -80,6 +81,7 @@ def _delete_vertices(obj, indices):
 
 
 # Credit: Added for heyitsmeniraj's report (GitHub issue #69).
+@refuse_when_unavailable
 class MESH_OT_RemoveIsolatedVertices(bpy.types.Operator):
     """Remove stray vertices that belong to no face from the assigned STATIC
     collider meshes, so the scene can be transferred. Only vertices in no
@@ -88,6 +90,12 @@ class MESH_OT_RemoveIsolatedVertices(bpy.types.Operator):
     bl_idname = "ssh.remove_isolated_vertices"
     bl_label = "Remove Isolated Vertices"
     bl_options = {"REGISTER", "UNDO"}
+
+    @classmethod
+    def poll(cls, context):
+        # The button stays beside the Transfer error while a bake or a
+        # capture reads the meshes across timer ticks.
+        return poll_mesh_edit(cls)
 
     def execute(self, context):
         # bmesh from_mesh/to_mesh read/write the mesh datablock, which is
@@ -159,6 +167,7 @@ def _degenerate_tessellation_offenders(context):
     return list(offenders.values())
 
 
+@refuse_when_unavailable
 class MESH_OT_TriangulateDegenerateFaces(bpy.types.Operator):
     """Triangulate only the faces whose tessellation leaves the solver no
     usable rest shape, so the scene can be transferred. Every other face keeps
@@ -168,6 +177,10 @@ class MESH_OT_TriangulateDegenerateFaces(bpy.types.Operator):
     bl_idname = "ssh.triangulate_degenerate_faces"
     bl_label = "Triangulate Faces"
     bl_options = {"REGISTER", "UNDO"}
+
+    @classmethod
+    def poll(cls, context):
+        return poll_mesh_edit(cls)
 
     def execute(self, context):
         # bmesh from_mesh/to_mesh read and write the mesh datablock, which is
@@ -218,22 +231,21 @@ class MESH_OT_TriangulateDegenerateFaces(bpy.types.Operator):
             redraw_all_areas(context)
         if remaining:
             obj, found = remaining[0]
-            com.set_error(
-                iface_(
-                    "Object '{name}' still tessellates into {count} "
-                    "triangle(s) with no usable rest shape, from face index "
-                    "{faces}."
-                ).format(
-                    name=obj.name,
-                    count=found["count"],
-                    faces=", ".join(str(p) for p in found["polygons"][:8]),
-                )
-                + (
+            refusal = iface_(
+                "Object '{name}' still tessellates into {count} "
+                "triangle(s) with no usable rest shape, from face index "
+                "{faces}."
+            ).format(
+                name=obj.name,
+                count=found["count"],
+                faces=", ".join(str(p) for p in found["polygons"][:8]),
+            )
+            if found["all_repairable_by_triangulation"]:
+                refusal = join("", [refusal, iface_(
                     " Select the mesh in Edit Mode and run Face > Triangulate "
                     "Faces (Ctrl+T) before transferring."
-                    if found["all_repairable_by_triangulation"] else ""
-                )
-            )
+                )])
+            com.set_error(refusal)
         elif total:
             com.set_error("")
 

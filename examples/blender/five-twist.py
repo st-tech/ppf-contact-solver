@@ -155,6 +155,11 @@ def _add_vertex_group(obj, name: str, indices):
     return vg
 
 
+# The most a panel field or an MCP call may ask of a size-driving parameter:
+# {name: (lowest, highest)}. A value outside is refused before anything is built.
+LIMITS = {"n": (4, 720), "n_cylinders": (1, 16)}
+
+
 def build(n: int = 180, n_cylinders: int = 5, ring_radius: float = 1.0,
           cylinder_radius: float = 0.55, half_length: float = 2.6,
           angular_velocity: float = 360.0, move_delta: float = 1.0,

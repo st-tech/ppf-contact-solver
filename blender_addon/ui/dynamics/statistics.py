@@ -11,7 +11,7 @@ import os
 
 import bpy  # pyright: ignore
 from bpy.app.handlers import persistent  # pyright: ignore
-from bpy.app.translations import pgettext_iface as iface_
+from ...i18n.text import iface_
 from bpy.props import StringProperty  # pyright: ignore
 from bpy.types import Operator, Panel  # pyright: ignore
 from bpy_extras.io_utils import ExportHelper  # pyright: ignore

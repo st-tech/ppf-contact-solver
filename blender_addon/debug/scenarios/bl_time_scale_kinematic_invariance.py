@@ -151,7 +151,7 @@ try:
     cube_def.name = "DeformCube"
     pc2 = __import__(pkg + ".core.pc2", fromlist=["write_static_deform_pc2"])
     pc2.write_static_deform_pc2(
-        cube_def, _solver_world_rows(cube_def, FRAME_COUNT, 0.05))
+        cube_def, _solver_world_rows(cube_def, FRAME_COUNT, 0.05), pc2.written_capture_record(cube_def))
     g_def = dh.api.solver.create_group("StatDeform", "STATIC")
     g_def.add(cube_def.name)
 

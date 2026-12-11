@@ -436,7 +436,12 @@ def _register_body():
         for h in bpy.app.handlers.load_post
     ):
         bpy.app.handlers.load_post.append(_release_force_field_cache_on_load)
-    from .ui.debug_ops import end_render_anim_on_load, forget_render_run_on_load
+    from .ui.debug_ops import (
+        end_render_anim_on_load,
+        forget_render_run_on_load,
+        restore_render_run_after_reload,
+    )
+    restore_render_run_after_reload()
     if not any(
         getattr(h, "__name__", "") == "forget_render_run_on_load"
         for h in bpy.app.handlers.load_pre
@@ -533,6 +538,14 @@ def unregister():
         mark_addon_ready(False)
     except Exception as e:
         print(f"mark_addon_ready(False) failed: {e}")
+
+    # A Debug Render's frame timer outlives the add-on's classes.
+    from .ui.debug_ops import end_render_anim_on_unregister
+    end_render_anim_on_unregister()
+    # The jobs it cuts short, recorded before any is taken down: the resolve
+    # run's state goes with mesh_ops.
+    from .ui.dynamics.job_outcomes import record_cut_short_by_reload
+    record_cut_short_by_reload()
 
     # Let go of the cache files a run kept open for writing.
     try:

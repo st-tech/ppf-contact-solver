@@ -93,11 +93,11 @@ def _group_report(group) -> dict:
 
 def _pin_identifier(item) -> str:
     from ...core.uuid_registry import get_object_by_uuid
-    from ...models.groups import decode_vertex_group_identifier
+    from ...models.groups import decode_vertex_group_identifier, pin_identifier
 
     obj_name, vg_name = decode_vertex_group_identifier(item.name)
     obj = get_object_by_uuid(item.object_uuid) if item.object_uuid else None
-    return f"{obj.name if obj else obj_name}::{vg_name}"
+    return pin_identifier(obj.name if obj else obj_name, vg_name)
 
 
 @mcp_handler(annotations={"readOnlyHint": True})
@@ -165,7 +165,7 @@ def set_viewport_preview(
         lock_translation: Show the translation and rotation lock glyphs
         pdrd_hinge: Show the hinge axle of a PDRD group
         pin_size: Size of the group's pin overlay circles
-        vertex_group_identifier: Pin id in 'object::vertex_group' form
+        vertex_group_identifier: Pin id in 'object::vertex_group' form, as list_pins reports it ('[object][vertex_group]' when a name holds '::')
         operation_index: Operation of that pin, as list_pin_operations numbers
         object_name: Object of a Static group
         static_op_index: Operation of that object, as list_static_ops numbers

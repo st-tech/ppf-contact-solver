@@ -14,6 +14,7 @@
 # three `force_field_script_*` properties of its own.
 
 from __future__ import annotations
+from ..i18n.text import iface_
 
 SCRIPT = "SCRIPT"
 
@@ -97,9 +98,10 @@ def ref_problem(scene, ref) -> str | None:
 
     group = get_group_by_uuid(scene, ref.uuid)
     if group is None or not group.active:
-        return f"group '{ref.name}' no longer exists"
+        return iface_("group '{name}' no longer exists").format(name=ref.name)
     if str(group.object_type) == "STATIC":
-        return f"group '{group.name}' is Static, and colliders ignore force fields"
+        return iface_("group '{name}' is Static, and colliders ignore force fields").format(
+            name=group.name)
     return None
 
 
@@ -118,7 +120,9 @@ def set_targets(scene, state, source, group_uuids) -> None:
             if group is None or not group.active:
                 raise ValueError(f"no active group has uuid {uid!r}")
             if str(group.object_type) == "STATIC":
-                raise ValueError(f"group '{group.name}' is Static, and colliders ignore force fields")
+                raise ValueError(iface_(
+                    "group '{name}' is Static, and colliders ignore force fields"
+                ).format(name=group.name))
     if source == SCRIPT:
         groups = state.force_field_script_groups
         if group_uuids is None:

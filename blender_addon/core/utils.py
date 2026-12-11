@@ -7,6 +7,7 @@ import json
 import os
 
 import bpy  # pyright: ignore
+from ..i18n.text import iface_
 
 from ..models.groups import decode_vertex_group_identifier, iterate_active_object_groups
 from .transform import world_matrix
@@ -1088,16 +1089,25 @@ def validate_bend_reference(source_obj, ref_obj, context=None, group_type="SHELL
     if context is None:
         context = bpy.context
     if source_obj is None:
-        return False, "Source object not found."
+        return False, iface_("Source object not found.")
     if ref_obj is None:
-        return False, "Reference object not found."
+        return False, iface_("Reference object not found.")
     if ref_obj == source_obj:
-        return False, "The reference object must be different from the object itself."
+        return False, iface_(
+            "The reference object must be different from the object itself."
+        )
     if ref_obj.type != source_obj.type:
         return False, (
-            f"Reference '{ref_obj.name}' is a {ref_obj.type.title()} but "
-            f"'{source_obj.name}' is a {source_obj.type.title()}; the "
-            f"reference must be the same object type."
+            iface_(
+                "Reference '{reference}' is a {ref_type} but '{object}' "
+                "is a {object_type}; the reference must be the same "
+                "object type."
+            ).format(
+                reference=ref_obj.name,
+                ref_type=ref_obj.type.title(),
+                object=source_obj.name,
+                object_type=source_obj.type.title(),
+            )
         )
 
     # Curve rod: compare sampled rod vertices (control-point level).
@@ -1108,23 +1118,37 @@ def validate_bend_reference(source_obj, ref_obj, context=None, group_type="SHELL
         ref_v, ref_e, _ = sample_curve(ref_obj, Matrix.Identity(4))
         if len(ref_v) != len(src_v):
             return False, (
-                f"Reference '{ref_obj.name}' samples to {len(ref_v)} rod "
-                f"vertices but '{source_obj.name}' samples to {len(src_v)}. A "
-                f"reference curve must have the same spline structure (only "
-                f"control-point positions may change)."
+                iface_(
+                    "Reference '{reference}' samples to {ref_v} rod vertices but "
+                    "'{object}' samples to {src_v}. A reference curve must have "
+                    "the same spline structure (only control-point positions may "
+                    "change)."
+                ).format(
+                    reference=ref_obj.name,
+                    ref_v=len(ref_v),
+                    object=source_obj.name,
+                    src_v=len(src_v),
+                )
             )
         if not np.array_equal(np.asarray(ref_e), np.asarray(src_e)):
             return False, (
-                f"Reference '{ref_obj.name}' has different rod connectivity "
-                f"than '{source_obj.name}'. Only control-point positions may "
-                f"change in a reference curve."
+                iface_(
+                    "Reference '{reference}' has different rod connectivity than "
+                    "'{object}'. Only control-point positions may change in a "
+                    "reference curve."
+                ).format(
+                    reference=ref_obj.name,
+                    object=source_obj.name,
+                )
             )
         return True, ""
 
     if source_obj.type != "MESH":
         return False, (
-            f"'{source_obj.name}' is neither a mesh nor a curve rod; "
-            f"reference rest angles are not supported for it."
+            iface_(
+                "'{object}' is neither a mesh nor a curve rod; reference rest "
+                "angles are not supported for it."
+            ).format(object=source_obj.name)
         )
 
     is_rod = group_type == "ROD"
@@ -1132,10 +1156,8 @@ def validate_bend_reference(source_obj, ref_obj, context=None, group_type="SHELL
     n_src = len(src_mesh.vertices)
     if is_rod:
         src_conn = [tuple(sorted(e.vertices)) for e in src_mesh.edges]
-        conn_label = "edge"
     else:
         src_conn = [tuple(p.vertices) for p in src_mesh.polygons]
-        conn_label = "face"
 
     deps = context.evaluated_depsgraph_get()
     eval_obj = ref_obj.evaluated_get(deps)
@@ -1144,10 +1166,17 @@ def validate_bend_reference(source_obj, ref_obj, context=None, group_type="SHELL
         n_ref = len(eval_mesh.vertices)
         if n_ref != n_src:
             return False, (
-                f"Reference '{ref_obj.name}' has {n_ref} vertices after "
-                f"evaluating its modifiers / geometry nodes, but "
-                f"'{source_obj.name}' has {n_src}. A reference must be a "
-                f"topological copy with only vertex positions changed."
+                iface_(
+                    "Reference '{reference}' has {n_ref} vertices after evaluating "
+                    "its modifiers / geometry nodes, but '{object}' has {n_src}. A "
+                    "reference must be a topological copy with only vertex "
+                    "positions changed."
+                ).format(
+                    reference=ref_obj.name,
+                    n_ref=n_ref,
+                    object=source_obj.name,
+                    n_src=n_src,
+                )
             )
         if is_rod:
             ref_conn = [tuple(sorted(e.vertices)) for e in eval_mesh.edges]
@@ -1157,11 +1186,19 @@ def validate_bend_reference(source_obj, ref_obj, context=None, group_type="SHELL
         eval_obj.to_mesh_clear()
 
     if ref_conn != src_conn:
-        return False, (
-            f"Reference '{ref_obj.name}' has different {conn_label} "
-            f"connectivity than '{source_obj.name}' after evaluation. Only "
-            f"vertex positions may change in a reference object."
-        )
+        if is_rod:
+            why = iface_(
+                "Reference '{reference}' has different edge connectivity than "
+                "'{object}' after evaluation. Only vertex positions may change "
+                "in a reference object."
+            )
+        else:
+            why = iface_(
+                "Reference '{reference}' has different face connectivity than "
+                "'{object}' after evaluation. Only vertex positions may change "
+                "in a reference object."
+            )
+        return False, why.format(reference=ref_obj.name, object=source_obj.name)
     return True, ""
 
 
@@ -1286,20 +1323,27 @@ def validate_bend_shape_key_mix(source_obj):
     Returns ``(True, "")`` on success or ``(False, message)``.
     """
     if source_obj is None:
-        return False, "Source object not found."
+        return False, iface_("Source object not found.")
     if source_obj.type != "MESH":
         return False, (
-            f"'{source_obj.name}' is a {source_obj.type.title()}; a shape-key "
-            f"rest angle needs a mesh object. Use a Reference Object instead."
+            iface_(
+                "'{object}' is a {object_type}; a shape-key rest angle "
+                "needs a mesh object. Use a Reference Object instead."
+            ).format(
+                object=source_obj.name,
+                object_type=source_obj.type.title(),
+            )
         )
     keys = source_obj.data.shape_keys
     if keys is None or len(keys.key_blocks) == 0:
-        return False, f"'{source_obj.name}' has no shape keys."
+        return False, iface_("'{object}' has no shape keys.").format(object=source_obj.name)
     if not keys.use_relative:
         return False, (
-            f"'{source_obj.name}' uses absolute shape keys (Relative is off), "
-            f"whose mix is driven by an Evaluation Time rather than key "
-            f"weights. Turn Relative on, or pick one shape key instead."
+            iface_(
+                "'{object}' uses absolute shape keys (Relative is off), whose mix "
+                "is driven by an Evaluation Time rather than key weights. Turn "
+                "Relative on, or pick one shape key instead."
+            ).format(object=source_obj.name)
         )
     return True, ""
 

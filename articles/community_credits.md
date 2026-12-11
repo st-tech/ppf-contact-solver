@@ -27,6 +27,7 @@ This solver is better because people reported bugs, asked for features, shared s
 | Who | Thread | What it led to | Code |
 |---|---|---|---|
 | [PhysicalTesting](https://github.com/PhysicalTesting) | [#108](https://github.com/st-tech/ppf-contact-solver/issues/108) | Pin setup became very slow on dense characters. | [`_decoder_.py`](../frontend/_decoder_.py) |
+| [keqingsdog](https://github.com/keqingsdog) | [#174](https://github.com/st-tech/ppf-contact-solver/issues/174) | A CCD early-out made CPU solves slower, shown with a replay that measured both builds. The CPU backend now skips it, with identical results. | [`seam_host.h`](../crates/ppf-cts-solver/src/kernels/seam/seam_host.h) |
 | [Hurleyworks](https://github.com/Hurleyworks) | [D86](https://github.com/st-tech/ppf-contact-solver/discussions/86) | Found large speedups in the CUDA backend, including the synchronization inside PCG, and kept benchmarking. | [`pcg.rs`](../crates/ppf-cts-solver/src/driver/pcg.rs) |
 | [subfauna](https://github.com/subfauna) | [#92](https://github.com/st-tech/ppf-contact-solver/issues/92) | The solver failed to launch on an RTX 50-series GPU. | [`Makefile`](../crates/ppf-cts-compute/cuda/Makefile) |
 | [Nimrod-Yohan](https://github.com/Nimrod-Yohan) | [#141](https://github.com/st-tech/ppf-contact-solver/issues/141) | Asked for older NVIDIA architectures and tested the builds. CUDA support for the oldest ones was later dropped in favor of the CPU backend. | [`Makefile`](../crates/ppf-cts-compute/cuda/Makefile) |

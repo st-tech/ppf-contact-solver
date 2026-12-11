@@ -38,13 +38,14 @@ from . import (
     solver_wind,
 )
 from .curve_refusal import refuse_unsampled_curves
-from ..limits import step_size_refusal
+from ..limits import frame_range_refusal, step_size_refusal
 from .dyn import _encode_dyn_params, _encode_invisible_colliders
 from .scene_anim import encode_scene_param_anim
 from .param_anim import encode_param_anim
 from .material_maps import encode_material_maps
 from .mesh import compute_object_bounding_box_diagonal, evaluate_at_start_frame
 from .pin import _encode_pin_config
+from ...i18n.text import iface_
 
 
 _FTETWILD_FLOAT_FIELDS = ("edge_length_fac", "epsilon", "stop_energy")
@@ -112,11 +113,13 @@ def _encode_soft_constraint(group) -> dict:
         # to drop, with nothing in the UI or the log to say so. The UI minimum
         # does not cover the MCP or material-profile paths that also write it.
         raise ValueError(
-            f"STATIC group '{group.name}' has soft constraints enabled with "
-            f"stiffness {stiffness}, which must be strictly positive. Zero is "
-            "how the solver spells an exact pin, so it would silently keep the "
-            "collider rigid. Raise Stiffness, or uncheck Apply Soft "
-            "Constraints."
+            iface_(
+                "STATIC group '{group}' has soft constraints enabled with "
+                "stiffness {stiffness}, which must be strictly positive. Zero is "
+                "how the solver spells an exact pin, so it would silently keep the "
+                "collider rigid. Raise Stiffness, or uncheck Apply Soft "
+                "Constraints."
+            ).format(group=group.name, stiffness=stiffness)
         )
     return {
         assigned.uuid: stiffness
@@ -166,6 +169,9 @@ def _encode_scene_params(context, state, fps):
     refusal = step_size_refusal(float(state.step_size))
     if refusal is not None:
         raise ValueError(refusal)
+    refusal = frame_range_refusal(resolve_start_frame(state), frame_count)
+    if refusal is not None:
+        raise ValueError(refusal)
 
     scene_params = {
         "dt": np.float32(state.step_size),
@@ -177,14 +183,13 @@ def _encode_scene_params(context, state, fps):
         "schwarz-levels": 1 if state.schwarz_levels == "LEVEL_1" else 2,
         "gravity": solver_gravity(resolve_gravity_3d(state)),
         "wind": solver_wind(
-            state.wind_direction, state.wind_strength, "Wind",
+            state.wind_direction, state.wind_strength, iface_("Wind"),
         ),
         # A count, so the starting frame does not enter: the solve always
         # produces remote frames 0..N-1, which playback places on Blender
         # frames start..start+N-1.
         "frames": frame_count - 1,
         "fps": fps,
-        "csrmat-max-nnz": int(state.contact_nnz),
         "isotropic-air-friction": np.float32(state.vertex_air_damp),
         "fix-xz": np.float32(state.fix_xz),
         "world-scaling": np.float32(world_scaling),
@@ -256,7 +261,7 @@ def _initial_translational_velocity(assigned, start_frame, time_scale):
         return np.array([0.0, 0.0, 0.0], dtype=np.float32)
     return _swap_axes(_normalize_and_scale(
         chosen.direction, chosen.speed * time_scale,
-        f"The velocity keyframe at frame {chosen.frame} of '{assigned.name}'",
+        iface_("The velocity keyframe at frame {frame} of '{object}'").format(frame=chosen.frame, object=assigned.name),
     ))
 
 
@@ -273,8 +278,9 @@ def _encode_collision_windows(group, assigned, fps, start_frame):
     windows = []
     for cw in assigned.collision_windows:
         check_frame_window(
-            f"Object '{assigned.name}' in group '{group.name}': its "
-            "collision window",
+            iface_(
+                "Object '{object}' in group '{group}': its collision window"
+            ).format(object=assigned.name, group=group.name),
             cw.frame_start, cw.frame_end, start_frame,
         )
         windows.append((
@@ -301,15 +307,21 @@ def _encode_lock_translation_axis(assigned) -> list[float]:
     )
     if not np.all(np.isfinite(axis)):
         raise ValueError(
-            f"Object '{assigned.name}': Lock Translation axis must be finite; "
-            f"got {tuple(assigned.lock_translation_axis)!r}"
+            iface_(
+                "Object '{object}': Lock Translation axis must be finite; got "
+                "{axis}"
+            ).format(
+                object=assigned.name,
+                axis=repr(tuple(assigned.lock_translation_axis)),
+            )
         )
     norm = float(np.linalg.norm(axis))
     if norm <= 0.0:
         raise ValueError(
-            f"Object '{assigned.name}': Lock Translation is enabled with a "
-            "zero-length axis. Set a non-zero direction or disable Lock "
-            "Translation."
+            iface_(
+                "Object '{object}': Lock Translation is enabled with a zero-length "
+                "axis. Set a non-zero direction or disable Lock Translation."
+            ).format(object=assigned.name)
         )
     return _swap_axes((axis / norm).tolist())
 
@@ -333,15 +345,20 @@ def _encode_lock_rotation_axis(assigned) -> list[float]:
     )
     if not np.all(np.isfinite(axis)):
         raise ValueError(
-            f"Object '{assigned.name}': Lock Rotation axis must be finite; "
-            f"got {tuple(assigned.lock_rotation_axis)!r}"
+            iface_(
+                "Object '{object}': Lock Rotation axis must be finite; got {axis}"
+            ).format(
+                object=assigned.name,
+                axis=repr(tuple(assigned.lock_rotation_axis)),
+            )
         )
     norm = float(np.linalg.norm(axis))
     if norm <= 0.0:
         raise ValueError(
-            f"Object '{assigned.name}': Lock Rotation is enabled with a "
-            "zero-length axis. Set a non-zero direction or disable Lock "
-            "Rotation."
+            iface_(
+                "Object '{object}': Lock Rotation is enabled with a zero-length "
+                "axis. Set a non-zero direction or disable Lock Rotation."
+            ).format(object=assigned.name)
         )
     return _swap_axes((axis / norm).tolist())
 
@@ -473,8 +490,11 @@ def _encode_group_params(context, groups, state, fps, start_frame):
         for assigned in group.assigned_objects:
             if assigned.included and not assigned.uuid:
                 raise RuntimeError(
-                    f"Assigned object '{assigned.name}' in group '{group.name}' "
-                    "has no UUID after resolve. All objects must have UUIDs before encoding."
+                    iface_(
+                        "Assigned object '{object}' in group '{group}' has no UUID "
+                        "after resolve. All objects must have UUIDs before "
+                        "encoding."
+                    ).format(object=assigned.name, group=group.name)
                 )
         objects = [assigned.name for assigned in group.assigned_objects if assigned.included]
         object_uuids = [assigned.uuid for assigned in group.assigned_objects if assigned.included]
@@ -721,16 +741,20 @@ def _encode_group_params(context, groups, state, fps, start_frame):
             # file, and shipping without it would start a scene the artist
             # expects to tolerate an overlap that the solver will refuse.
             raise ValueError(
-                f"Group '{group.name}': Allow Existing Intersections is not "
-                "supported on sand, whose grains overlapping at the start are "
-                "not exempted from contact. Turn it off on this group."
+                iface_(
+                    "Group '{group}': Allow Existing Intersections is not "
+                    "supported on sand, whose grains overlapping at the start are "
+                    "not exempted from contact. Turn it off on this group."
+                ).format(group=group.name)
             )
         if group.object_type == "SAND" and group.allow_rest_proximity:
             # Refused for the reason Allow Existing Intersections is above.
             raise ValueError(
-                f"Group '{group.name}': Allow Rest Proximity is not supported "
-                "on sand, whose grains form no element the scene-build check "
-                "could find. Set it to 0 on this group."
+                iface_(
+                    "Group '{group}': Allow Rest Proximity is not supported on "
+                    "sand, whose grains form no element the scene-build check "
+                    "could find. Set it to 0 on this group."
+                ).format(group=group.name)
             )
         if group.object_type == "SAND":
             # The group ships one grain radius as its contact offset
@@ -741,9 +765,11 @@ def _encode_group_params(context, groups, state, fps, start_frame):
             if radii is not None:
                 listed = ", ".join(f"'{name}' at {radius:g}" for name, radius in radii)
                 raise ValueError(
-                    f"Group '{group.name}': its grains were converted at "
-                    f"different radii ({listed}), and a SAND group is solved "
-                    "at one. Convert them at one radius or split the group."
+                    iface_(
+                        "Group '{group}': its grains were converted at different "
+                        "radii ({listed}), and a SAND group is solved at one. "
+                        "Convert them at one radius or split the group."
+                    ).format(group=group.name, listed=listed)
                 )
 
         # World-space lengths, scaled like the geometry: the solver shrinks
@@ -762,14 +788,24 @@ def _encode_group_params(context, groups, state, fps, start_frame):
         conflict = rest_shape_plasticity_conflict(group, groups)
         if conflict is not None:
             owner, pin = conflict
-            where = ("its" if owner is group
-                     else f"group '{owner.name}''s")
+            if owner is group:
+                raise ValueError(
+                    iface_(
+                        "Group '{group}' has Plasticity on, and pin '{pin}' tracks "
+                        "its captured rest shape (Track Rest-Pose Deformation). "
+                        "The tracked rest shape replaces the rest shape of every "
+                        "object each frame, which would erase the plastic creep, "
+                        "so turn one of them off."
+                    ).format(group=group.name, pin=pin.name)
+                )
             raise ValueError(
-                f"Group '{group.name}' has Plasticity on, and pin "
-                f"'{pin.name}' tracks {where} captured rest shape (Track "
-                "Rest-Pose Deformation). The tracked rest shape replaces the "
-                "rest shape of every object each frame, which would erase the "
-                "plastic creep, so turn one of them off."
+                iface_(
+                    "Group '{group}' has Plasticity on, and pin '{pin}' tracks "
+                    "group '{other_group}''s captured rest shape (Track Rest-Pose "
+                    "Deformation). The tracked rest shape replaces the rest shape "
+                    "of every object each frame, which would erase the plastic "
+                    "creep, so turn one of them off."
+                ).format(group=group.name, pin=pin.name, other_group=owner.name)
             )
 
         params = {
@@ -880,8 +916,13 @@ def _encode_group_params(context, groups, state, fps, start_frame):
                             kf.direction,
                             # Animation m/s -> physical (see resolve_time_scale).
                             kf.speed * resolve_world_scaling(state) * resolve_time_scale(state),
-                            f"The velocity keyframe at frame {kf.frame} of "
-                            f"'{assigned.name}'",
+                            iface_(
+                                "The velocity keyframe at frame {frame} of "
+                                "'{object}'"
+                            ).format(
+                                frame=kf.frame,
+                                object=assigned.name,
+                            ),
                         )),
                     )
                     for kf in assigned.velocity_keyframes
@@ -925,8 +966,13 @@ def _encode_group_params(context, groups, state, fps, start_frame):
                         _swap_axes(_normalize_and_scale(
                             _angular_axis_blender_vector(kf),
                             np.radians(kf.angular_speed) * resolve_time_scale(state),
-                            f"The angular velocity keyframe at frame {kf.frame} "
-                            f"of '{assigned.name}'",
+                            iface_(
+                                "The angular velocity keyframe at frame {frame} of "
+                                "'{object}'"
+                            ).format(
+                                frame=kf.frame,
+                                object=assigned.name,
+                            ),
                         )),
                     )
                     for kf in assigned.velocity_keyframes
@@ -1072,7 +1118,7 @@ def _encode_cross_stitch(context):
     for pair in state.merge_pairs:
         problem = merge_pair_problem(scene, pair)
         if problem is not None:
-            raise ValueError(f"Merge pair {pair_label(pair)}: {problem}.")
+            raise ValueError(iface_("Merge pair {pair}: {problem}.").format(pair=pair_label(pair), problem=problem))
         data = json.loads(pair.cross_stitch_json)
         # Upgrade 4-wide rows [si, t0, t1, t2] / [ws, a, b, c] to the 6-wide
         # barycentric-barycentric layout with a degenerate source
@@ -1138,6 +1184,13 @@ def _build_param_dict(context) -> dict:
             f"the param encode is evaluating frame {scene.frame_current}, "
             f"but the starting frame resolves to {start_frame}"
         )
+        # A collider's capture rides in the geometry, which Update Params
+        # leaves on the server, so a capture the new parameters no longer
+        # line up with is refused here as well as at Transfer.
+        from .capture_refusal import static_captures_refusal
+        why = static_captures_refusal(context, groups, start_frame)
+        if why:
+            raise ValueError(why)
         scene_params = _encode_scene_params(context, state, fps)
         group_params = _encode_group_params(context, groups, state, fps, start_frame)
         pin_config = _encode_pin_config(context, groups, state, fps, start_frame)

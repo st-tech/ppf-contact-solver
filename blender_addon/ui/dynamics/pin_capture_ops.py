@@ -24,10 +24,13 @@ import bpy  # pyright: ignore
 import numpy as np
 
 from bpy.types import Operator  # pyright: ignore
-from bpy.app.translations import pgettext_iface as iface_
+from ...i18n.text import iface_
 
 from ...core.pc2 import (
+    CAPTURE_SAMPLED,
+    capture_record_for,
     display_only_modifier_names,
+    pin_capture_held_elsewhere,
     remove_pin_anim_pc2,
     resume_mesh_cache_display,
     suspend_mesh_cache_display,
@@ -259,6 +262,11 @@ def _build_entry(scene, group_index, pin_index, error_collector: list):
             ).format(pin=vg_name, object=obj.name, start=frame_start, end=frame_end)
         )
         return None
+    from .static_deform_ops import capture_size_refusal
+    too_big = capture_size_refusal(obj.name, n_frames, len(pin_indices))
+    if too_big:
+        error_collector.append(too_big)
+        return None
     return {
         "obj_uuid": uid,
         "obj_name": obj.name,
@@ -327,9 +335,12 @@ def _process_one_frame(scene, depsgraph, entry, frame: int) -> tuple[bool, str]:
                 "again."
             ).format(pin=entry['vg_name'], object=entry['obj_name'], frame=frame)
         )
-    world = _sample_pin_frame_world(
-        obj.evaluated_get(depsgraph), local[pin_idx],
-    )
+    eval_obj = obj.evaluated_get(depsgraph)
+    if entry["frames_done"] == 0:
+        # The transform row 0 is placed with, which the capture's record
+        # keeps: the encoder refuses the capture once it changes.
+        entry["start_matrix"] = [list(row) for row in eval_obj.matrix_world]
+    world = _sample_pin_frame_world(eval_obj, local[pin_idx])
     if world.shape != (len(pin_idx), 3):
         return False, (
             iface_(
@@ -379,6 +390,49 @@ def _start_job(context, entries: list) -> tuple[bool, str]:
 
 
 def _tick_job(context, *, budget_ms: int = 40) -> bool:
+    """Capture frames until the per-tick budget expires; once the last frame
+    is in, stop instead of finishing if a pin's vertices changed meanwhile
+    (:func:`changed_pin_refusal`)."""
+    more = _tick_frames(context, budget_ms=budget_ms)
+    if not more and not _capture_job["aborted"]:
+        refusal = changed_pin_refusal(_capture_job["entries"])
+        if refusal:
+            _capture_job["error"] = refusal
+            _capture_job["aborted"] = True
+    return more
+
+
+def changed_pin_refusal(entries: list) -> str:
+    """Why a capture whose frames are all in must not be written because a
+    pin's vertices changed while it ran, or "".
+
+    The vertices a pin holds are read once, when the capture starts, and each
+    frame records those. The panel, the MCP tools and Blender's own vertex
+    group tools stay live meanwhile, so the pin's vertex group can be given
+    other vertices (Create Pin Vertex Group over an existing name,
+    create_vertex_group with replace). The cache would then hold the motion of
+    the old vertices and be played on the new ones, which the encoder cannot
+    tell when the count is the same. The job ends with this reason and writes
+    nothing.
+    """
+    from ...core.encoder.pin import _get_pin_indices
+    from ...core.uuid_registry import get_object_by_uuid
+
+    for entry in entries:
+        obj = get_object_by_uuid(entry["obj_uuid"])
+        if obj is None:
+            continue
+        live = np.asarray(_get_pin_indices(obj, entry["vg_name"]), dtype=np.int64)
+        if not np.array_equal(live, entry["pin_indices"]):
+            return iface_(
+                "Pin '{pin}' on '{object}' holds other vertices than when its "
+                "capture started, so the capture was stopped and nothing was "
+                "written. Capture it again."
+            ).format(pin=entry["vg_name"], object=entry["obj_name"])
+    return ""
+
+
+def _tick_frames(context, *, budget_ms: int) -> bool:
     """Capture frames until the per-tick budget expires."""
     deadline = time.perf_counter() + budget_ms / 1000.0
     entries = _capture_job["entries"]
@@ -492,7 +546,12 @@ def _finalize_job(context) -> tuple[int, int]:
         pin_item = _live_pin(context.scene, entry)
         if pin_item is None:
             continue
-        write_pin_anim_pc2(obj, entry["vg_name"], entry["frames"])
+        write_pin_anim_pc2(
+            obj, entry["vg_name"], entry["frames"],
+            capture_record_for(
+                entry["start_matrix"], entry["frame_start"], CAPTURE_SAMPLED,
+            ),
+        )
         pin_item.has_captured_anim = True
         _ensure_embedded_move_op(pin_item)
         pins_written += 1
@@ -703,7 +762,11 @@ class OBJECT_OT_ClearPinDeformation(Operator):
 
     @classmethod
     def poll(cls, context):
-        return not _capture_job["active"]
+        # The encoder reads the captures across timer ticks, and the other
+        # jobs that do read their files hold them: a capture deleted under
+        # one is gone from what it already started on.
+        from .static_deform_ops import poll_capture_clear
+        return poll_capture_clear(cls)
 
     def execute(self, context):
         from ...core.uuid_registry import resolve_pin
@@ -731,7 +794,18 @@ class OBJECT_OT_ClearPinDeformation(Operator):
         if not vg_name:
             self.report({"ERROR"}, iface_("Invalid pin identifier"))
             return {"CANCELLED"}
-        remove_pin_anim_pc2(obj, vg_name)
+        # The file is the object's and the vertex group's, so a pin of the
+        # same group in another scene (a Linked Copy shares the object) that
+        # still holds a capture keeps playing it.
+        if not pin_capture_held_elsewhere(pin_item):
+            try:
+                remove_pin_anim_pc2(obj, vg_name)
+            except OSError as exc:
+                self.report({"ERROR"}, iface_(
+                    "The captured deformation of pin '{pin}' on '{object}' "
+                    "could not be deleted and is still used: {error}"
+                ).format(pin=vg_name, object=obj.name, error=exc))
+                return {"CANCELLED"}
         pin_item.has_captured_anim = False
         # Drop the sentinel only if the manual Make Keyframe path
         # didn't author its own fcurves. Otherwise it still owns the
@@ -983,12 +1057,24 @@ def collect_pins_with_captured_anim(context) -> list:
     return specs
 
 
+def drop_captured_flag(pin_item) -> None:
+    """The flag side of clearing a pin's capture, for a pin whose file is
+    already gone: the flag, and the embedded-move sentinel when the pin has
+    no keyframes of its own."""
+    from .pin_ops import _remove_embedded_move_ops
+
+    pin_item.has_captured_anim = False
+    if not _pin_has_vertex_co_fcurves(pin_item):
+        _remove_embedded_move_ops(pin_item)
+
+
 def clear_captured_pin(context, group_index: int, pin_index: int) -> bool:
     """Drop one pin's captured-deformation cache, clear its
     ``has_captured_anim`` flag, and (when the pin carries no manual vertex-co
     fcurves) remove the EMBEDDED_MOVE sentinel. Returns True if a pin was
     cleared. Mirrors ``OBJECT_OT_ClearPinDeformation.execute`` for the
-    batch "Clear All Deformations" path."""
+    batch "Clear All Deformations" path. A cache file that cannot be deleted
+    raises ``OSError`` with the pin left as it was."""
     from ...core.uuid_registry import resolve_pin
     from ...models.groups import decode_vertex_group_identifier
     from .pin_ops import _remove_embedded_move_ops
@@ -1006,7 +1092,8 @@ def clear_captured_pin(context, group_index: int, pin_index: int) -> bool:
     _, vg_name = decode_vertex_group_identifier(pin_item.name)
     if not vg_name:
         return False
-    remove_pin_anim_pc2(obj, vg_name)
+    if not pin_capture_held_elsewhere(pin_item):
+        remove_pin_anim_pc2(obj, vg_name)
     pin_item.has_captured_anim = False
     if not _pin_has_vertex_co_fcurves(pin_item):
         _remove_embedded_move_ops(pin_item)
@@ -1047,7 +1134,7 @@ def write_pin_animation(group, pin_item, obj, vg_name: str, positions,
             f"'{obj.name}' is in a STATIC group, whose motion is its own "
             "transform or a Capture Deformation of the whole object"
         )
-    refusal = rigid_pin_refusal(group, "captured animation")
+    refusal = rigid_pin_refusal(group, iface_("captured animation"))
     if refusal is not None:
         raise ValueError(refusal)
     if any(op.op_type == "TORQUE" for op in pin_item.operations):
@@ -1089,7 +1176,14 @@ def write_pin_animation(group, pin_item, obj, vg_name: str, positions,
             f"Pin '{vg_name}' on '{obj.name}' would keep its animation in the "
             f"same file as pin '{other}'; rename one of them"
         )
-    write_pin_anim_pc2(obj, vg_name, world.astype(np.float32))
+    from ...core.pc2 import written_capture_record
+
+    # Row 0 is the pose at the starting frame in force now, placed with the
+    # transform the object has now; the record keeps both, and the encoder
+    # refuses the animation once either changes.
+    write_pin_anim_pc2(
+        obj, vg_name, world.astype(np.float32), written_capture_record(obj),
+    )
     pin_item.has_captured_anim = True
     _ensure_embedded_move_op(pin_item)
     return int(frames.shape[0])

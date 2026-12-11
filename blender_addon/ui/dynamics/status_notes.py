@@ -11,7 +11,7 @@
 # its placeholders take. Everything here reads declarations only, so a draw may
 # ask on every redraw.
 
-from bpy.app.translations import pgettext_iface as iface_
+from ...i18n.text import iface_
 
 from ...core.hair_curves import pin_is_weighted
 from ...core.utils import shape_key_mix_animated, validate_bend_shape_key_mix

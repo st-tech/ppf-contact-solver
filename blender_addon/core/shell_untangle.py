@@ -323,6 +323,32 @@ class _NotEmbeddedError(Exception):
     """Every rung of the contact ladder ended without embedding the surface."""
 
 
+# The outcomes a run reports, as templates. A run fills one or more of them
+# into Report.message (English, which the add-on's logs and tool answers read)
+# and records which in Report.said, so the panel can show each in the user's
+# language: this module runs where no translation is available (a child
+# process, a test), so it never translates.
+SAY_RECOVERY_SKIPPED = "recovery skipped: the start is not embedded"
+SAY_RECOVERY_CANCELED = "recovery canceled; the embedded state reached so far is returned"
+SAY_NO_PAIR = "no pair is within its margin"
+SAY_DIVERGED = "diverged"
+SAY_GAVE_UP = "not embedded after the strongest Gaussian"
+SAY_BUDGET = "iteration budget spent"
+SAY_REMAINING_OF = "{remaining} of {initial} pair(s) are still inside their margin"
+SAY_CANCELED_INPUT = "canceled; the input is returned unchanged"
+SAY_CANCELED_PLACES = "canceled; the places solved so far are kept"
+SAY_REMAINING_ROUNDS = (
+    "{remaining} pair(s) are still inside their margin after {rounds} round(s) of local solves"
+)
+SAY_CANCELED_ISLANDS = "canceled; the islands solved so far are kept"
+SAY_REMAINING = "{remaining} pair(s) are still inside their margin"
+SAY_REMAINING_FAILED = "{remaining} pair(s) are still inside their margin; not embedded: {failed}"
+SAY_HELD = (
+    "{held} pair(s) of triangles with every vertex held are inside their margin "
+    "and cannot be moved"
+)
+
+
 @dataclass
 class Report:
     iterations: int = 0
@@ -359,6 +385,23 @@ class Report:
     # overlapped at the start; side is 0 where the vote was too close to call.
     sides: list = field(default_factory=list)
     message: str = ""
+    # (template, values) of each part of `message`, joined by "; ", when the
+    # message is made of SAY_ templates alone; empty when it is not.
+    said: list = field(default_factory=list)
+
+    def say(self, template: str, **values) -> None:
+        """Set the message to *template* filled with *values*."""
+        self.message = template.format(**values)
+        self.said = [(template, values)]
+
+    def say_also(self, template: str, **values) -> None:
+        """Add *template* filled with *values* to the message after "; "."""
+        part = template.format(**values)
+        if self.message and not self.said:
+            self.message = self.message + "; " + part
+            return
+        self.message = (self.message + "; " if self.message else "") + part
+        self.said = self.said + [(template, values)]
 
 
 # ---------------------------------------------------------------------------
@@ -1506,7 +1549,7 @@ def _recover(sc, ev, x_start, x_orig, st, edge, rep, note, basis=None):
     f, g = ev(x)
     if ev.active:
         sc.guard = sc.quad = 0.0
-        note("recovery skipped: the start is not embedded")
+        note(SAY_RECOVERY_SKIPPED)
         return x
     it = 0
     canceled = False
@@ -1514,7 +1557,7 @@ def _recover(sc, ev, x_start, x_orig, st, edge, rep, note, basis=None):
         try:
             x = _reduced_run(st, ev, basis, x, "recover", cap, cap, True, st.coarse_recover_iter)
         except RunCanceledError:
-            note("recovery canceled; the embedded state reached so far is returned")
+            note(SAY_RECOVERY_CANCELED)
             sc.guard = sc.quad = 0.0
             return x
     def band(scale, gain, limit):
@@ -1534,7 +1577,7 @@ def _recover(sc, ev, x_start, x_orig, st, edge, rep, note, basis=None):
             try:
                 _tick(st, "recover", it, ev.active)
             except RunCanceledError:
-                note("recovery canceled; the embedded state reached so far is returned")
+                note(SAY_RECOVERY_CANCELED)
                 canceled = True
                 break
             xn, fn, gn, taken = solver.step(ev, x, f, g, first=cap, cap=cap, feasible=True, shortest=1e-3, relative=True)
@@ -1665,10 +1708,10 @@ def _untangle_once(surfaces: list[Surface], st: Settings, prep: _Prepared, mink_
             out.append(res)
         return out
 
-    def note(message: str):
-        rep.message = message
+    def note(template: str):
+        rep.say(template)
         if st.verbose:
-            print(message)
+            print(rep.message)
 
     ev = _Evaluator(sc, coarse, area)
     total_area = float(area.sum())
@@ -1687,7 +1730,7 @@ def _untangle_once(surfaces: list[Surface], st: Settings, prep: _Prepared, mink_
     rep.initial = ev.active
     if rep.initial == 0:
         rep.converged = True
-        note("no pair is within its margin")
+        note(SAY_NO_PAIR)
         rep.seconds = time.perf_counter() - t0
         return finish(sc.vert), rep
 
@@ -1793,11 +1836,11 @@ def _untangle_once(surfaces: list[Surface], st: Settings, prep: _Prepared, mink_
     if outcome == "embedded":
         rep.converged = True
     elif outcome == "diverged":
-        note("diverged")
+        note(SAY_DIVERGED)
     elif outcome == "gave up":
-        note("not embedded after the strongest Gaussian")
+        note(SAY_GAVE_UP)
     else:
-        note("iteration budget spent")
+        note(SAY_BUDGET)
     rep.untangled_move = float(np.linalg.norm((x - x_orig).reshape(-1, 3), axis=1).mean()) / sc.scale
     if rep.converged and st.recover:
         x = _recover(sc, ev, x, x_orig, st, edge, rep, note, _basis_for(prep, st))
@@ -1848,7 +1891,8 @@ def _untangle_surfaces(surfaces: list[Surface], st: Settings):
             except MemoryError as error:
                 # A push strong enough to collapse triangles makes the broad
                 # phase report more pairs than fit: the attempt has diverged.
-                rep = Report(message="diverged")
+                rep = Report()
+                rep.say(SAY_DIVERGED)
                 notes.append(f"{label}: diverged ({error})")
                 continue
             notes.append(f"{label}: {rep.message or 'embedded'} ({rep.iterations} iterations)")
@@ -1860,21 +1904,21 @@ def _untangle_surfaces(surfaces: list[Surface], st: Settings):
             if best is None:
                 raise _NotEmbeddedError
             out, rep = best
-            rep.message = f"{rep.remaining} of {rep.initial} pair(s) are still inside their margin"
+            rep.say(SAY_REMAINING_OF, remaining=rep.remaining, initial=rep.initial)
     except RunCanceledError:
         out = [np.array(s.vert, dtype=np.float64) for s in surfaces]
-        rep = Report(message="canceled; the input is returned unchanged")
+        rep = Report()
+        rep.say(SAY_CANCELED_INPUT)
     except _NotEmbeddedError:
         out = [np.array(s.vert, dtype=np.float64) for s in surfaces]
         rep.max_move = rep.mean_move = 0.0
         rep.message = "not embedded; the input is returned unchanged (" + "; ".join(notes) + ")"
+        rep.said = []
     rep.attempts = notes
     rep.sides = sides
     rep.held_pairs = held_pairs
     if held_pairs:
-        rep.message = (rep.message + "; " if rep.message else "") + (
-            f"{held_pairs} pair(s) of triangles with every vertex held are inside their margin and cannot be moved"
-        )
+        rep.say_also(SAY_HELD, held=held_pairs)
     rep.seconds = time.perf_counter() - t0
     return out, rep
 
@@ -2265,9 +2309,9 @@ def _untangle_local(surfaces: list[Surface], st: Settings):
     rep.groups = groups_last
     rep.attempts = notes
     if canceled[0]:
-        rep.message = "canceled; the places solved so far are kept"
+        rep.say(SAY_CANCELED_PLACES)
     elif remaining:
-        rep.message = f"{remaining} pair(s) are still inside their margin after {rounds} round(s) of local solves"
+        rep.say(SAY_REMAINING_ROUNDS, remaining=remaining, rounds=rounds)
     moved = np.linalg.norm(pos - first, axis=1)[free]
     rep.max_move = float(moved.max()) if len(moved) else 0.0
     rep.mean_move = float(moved.mean()) if len(moved) else 0.0
@@ -2390,15 +2434,13 @@ def _untangle_islands(surfaces: list[Surface], islands: list[list[int]], st: Set
     rep.sides = sides
     rep.held_pairs = _count_held_pairs(sc)
     if canceled[0]:
-        rep.message = "canceled; the islands solved so far are kept"
+        rep.say(SAY_CANCELED_ISLANDS)
+    elif remaining and failed:
+        rep.say(SAY_REMAINING_FAILED, remaining=remaining, failed="; ".join(failed))
     elif remaining:
-        rep.message = f"{remaining} pair(s) are still inside their margin" + (
-            f"; not embedded: {'; '.join(failed)}" if failed else ""
-        )
+        rep.say(SAY_REMAINING, remaining=remaining)
     if rep.held_pairs:
-        rep.message = (rep.message + "; " if rep.message else "") + (
-            f"{rep.held_pairs} pair(s) of triangles with every vertex held are inside their margin and cannot be moved"
-        )
+        rep.say_also(SAY_HELD, held=rep.held_pairs)
     free = [np.broadcast_to(np.asarray(s.movable, dtype=bool), (len(s.vert),)) for s in surfaces]
     moved = np.concatenate([np.linalg.norm(p - f, axis=1)[m] for p, f, m in zip(pos, first, free, strict=True)])
     rep.max_move = float(moved.max()) if len(moved) else 0.0

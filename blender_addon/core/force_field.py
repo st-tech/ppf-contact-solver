@@ -59,7 +59,7 @@ import zlib
 from typing import NamedTuple
 
 import numpy as np
-from bpy.app.translations import pgettext_iface as iface_
+from ..i18n.text import iface_, join
 
 from . import field_eval as _field_eval
 from . import noise as _noise
@@ -179,7 +179,8 @@ def refusal(obj, frames=None) -> str | None:
             return iface_("Multiple Springs is not supported; turn it off")
         return iface_("2D has no effect on cloth in Blender either; turn it off")
     if f.use_absorption:
-        return iface_("Absorption is not supported yet; turn it off") + _hidden_on_fluid_flow(f)
+        return join("", [iface_("Absorption is not supported yet; turn it off"),
+                          _hidden_on_fluid_flow(f)])
     if not f.apply_to_location:
         return iface_("Affect Location is off, so the field would move nothing; turn it on")
     # Apply Density weighs a field by the density of the smoke it acts in,
@@ -203,11 +204,13 @@ def refusal(obj, frames=None) -> str | None:
         # the one Blender ignores there (both moved identically), so
         # `_discrete` sends it off instead of refusing it.
         if float(f.noise) != 0.0:
-            return (iface_("Noise Amount on a Fluid Flow field is not supported; set it to 0")
-                    + _hidden_on_fluid_flow(f))
+            return join("", [
+                iface_("Noise Amount on a Fluid Flow field is not supported; set it to 0"),
+                _hidden_on_fluid_flow(f)])
         if float(f.wind_factor) != 0.0:
-            return (iface_("Wind Factor on a Fluid Flow field is not supported; set it to 0")
-                    + _hidden_on_fluid_flow(f))
+            return join("", [
+                iface_("Wind Factor on a Fluid Flow field is not supported; set it to 0"),
+                _hidden_on_fluid_flow(f)])
     # A new Turbulence field has Size 0, and the swirls are Size across, so
     # at 0 the noise would vary from one vertex to the next.
     if f.type == "TURBULENCE" and float(f.size) <= 0.0:
@@ -408,19 +411,19 @@ def _fluid_cache_owner(path: str) -> str | None:
     or None."""
     import bpy
 
-    target = os.path.realpath(path)
+    from .file_identity import is_within
+
+    # Asked of the file system, folder by folder: macOS ignores case, so a
+    # Volume reading //cache/data/ reads the grids of a domain whose cache
+    # is //Cache, which a comparison of the two spellings (realpath keeps
+    # the given case there) missed.
     for ob in bpy.data.objects:
         domain = _fluid_domain(ob)
         if domain is None or not domain.cache_directory:
             continue
-        root = os.path.realpath(bpy.path.abspath(domain.cache_directory))
+        root = bpy.path.abspath(domain.cache_directory)
         for folder in MANTAFLOW_GRID_FOLDERS:
-            grids = os.path.join(root, folder)
-            try:
-                inside = os.path.commonpath([target, grids]) == grids
-            except ValueError:  # on different drives
-                inside = False
-            if inside:
+            if is_within(path, os.path.join(root, folder)):
                 return ob.name
     return None
 
@@ -907,7 +910,7 @@ def _no_file_reason(data, live) -> str:
         reasons.append(iface_("it names no file"))
     elif data.filepath.startswith("//") and not bpy.data.filepath:
         reasons.append(iface_("its path is relative to the .blend file, which is not saved"))
-    return "; ".join(reasons) or iface_("Blender resolved no file for it")
+    return join("; ", reasons) or iface_("Blender resolved no file for it")
 
 
 def volume_velocity_names(data) -> list[str]:
@@ -1210,7 +1213,7 @@ def _size(nbytes: int) -> str:
         return f"{nbytes / 1024 ** 2:.1f} MiB"
     if nbytes >= 1024:
         return f"{nbytes / 1024:.1f} KiB"
-    return f"{nbytes:,} bytes"
+    return iface_("{count} bytes").format(count=f"{nbytes:,}")
 
 
 def _past_cap(nbytes: int) -> str:
@@ -1218,7 +1221,8 @@ def _past_cap(nbytes: int) -> str:
     :func:`_size` gives them, or in bytes where those would read alike."""
     total, cap = _size(nbytes), _size(TRANSPORT_CAP_BYTES)
     if total == cap:
-        total, cap = f"{nbytes:,} bytes", f"{TRANSPORT_CAP_BYTES:,} bytes"
+        total = iface_("{count} bytes").format(count=f"{nbytes:,}")
+        cap = iface_("{count} bytes").format(count=f"{TRANSPORT_CAP_BYTES:,}")
     return iface_("{total}, past the {cap} a transfer carries").format(total=total, cap=cap)
 
 

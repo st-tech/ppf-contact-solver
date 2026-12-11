@@ -464,6 +464,11 @@ pub struct Backend {
     /// its own file, beside the state, like the friction memory.
     #[serde(skip)]
     pub run_state: Option<crate::driver::run_state::RunState>,
+    /// A resumed run's timeline-statistics tracking, read from the
+    /// checkpoint's `statstate_<N>.bin.gz` and taken up once the scene's
+    /// statistics are loaded. Travels in its own file, like the run state.
+    #[serde(skip)]
+    pub statistics_tracking: Option<crate::statistics::StatisticsTracking>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -549,7 +554,7 @@ impl Backend {
             "#v = {}, #f = {}, #tet = {}",
             mesh.mesh.mesh.vertex_count, num_face, num_tet
         );
-        Self { state, mesh, friction_memory: None, run_state: None }
+        Self { state, mesh, friction_memory: None, run_state: None, statistics_tracking: None }
     }
 
     fn fetch_state(&mut self, dataset: &DataSet, param: &ParamSet) {
@@ -603,7 +608,7 @@ impl Backend {
             let state = super::read(&super::read_gz(path_state.as_str()));
             (mesh, state)
         };
-        Self { state, mesh, friction_memory: None, run_state: None }
+        Self { state, mesh, friction_memory: None, run_state: None, statistics_tracking: None }
     }
 
     /// Write `vert_<n>.bin`, `time_per_frame.out`, and
@@ -916,24 +921,11 @@ impl Backend {
                 inv_world as f64,
             );
         }
-        // Build the final path explicitly rather than stripping ".tmp" with
-        // String::replace, which would also rewrite any ".tmp" inside the
-        // output directory path. This mirrors the temp-path construction above
-        // with the same {output}/vert_{frame} stem.
-        let final_path = format!(
-            "{}/{}",
-            program_args.output,
-            ppf_cts_formats::files::vert_filename(frame)
-        );
-        ppf_cts_disk::rename(&path, &final_path).unwrap();
-        super::remove_old_files(
-            &program_args.output,
-            ppf_cts_formats::files::VERT_PREFIX,
-            ppf_cts_formats::files::VERT_SUFFIX,
-            sim_args.keep_verts,
-            frame,
-        );
-        // Display pins: the scripted positions, at t_frame, of the Blender
+        // Display pins, in place before the frame's vertices: a reader finds
+        // the frames by their vertex files (Fetch All lists `vert_*.bin`) and
+        // then reads each one's pins, so a frame whose vertices were renamed
+        // in first was found without its pins, and the whole fetch failed.
+        // They are the scripted positions, at t_frame, of the Blender
         // vertices exact SOLID pins hold (see `Scene::display_pin_positions`).
         // The file is one byte per block, 1 while the block is still pinned
         // and 0 once it is released, followed by every position as three
@@ -965,6 +957,23 @@ impl Backend {
                 frame,
             );
         }
+        // Build the final path explicitly rather than stripping ".tmp" with
+        // String::replace, which would also rewrite any ".tmp" inside the
+        // output directory path. This mirrors the temp-path construction above
+        // with the same {output}/vert_{frame} stem.
+        let final_path = format!(
+            "{}/{}",
+            program_args.output,
+            ppf_cts_formats::files::vert_filename(frame)
+        );
+        ppf_cts_disk::rename(&path, &final_path).unwrap();
+        super::remove_old_files(
+            &program_args.output,
+            ppf_cts_formats::files::VERT_PREFIX,
+            ppf_cts_formats::files::VERT_SUFFIX,
+            sim_args.keep_verts,
+            frame,
+        );
         // Save a resumable state when this frame hits the auto-save cadence
         // or appears in the explicit checkpoint list. Both use the same
         // `frame` convention so a checkpoint saves the exact frame the
@@ -984,12 +993,18 @@ impl Backend {
             .any(|c| c == frame);
         if frame > 0 && (is_auto_save || is_checkpoint) {
             info!("saving state (auto_save={is_auto_save}, checkpoint={is_checkpoint})...");
-            self.save_state(program_args, sim_args, dataset);
+            self.save_state(program_args, sim_args, dataset, statistics);
         }
         *last_time = Instant::now();
     }
 
-    fn save_state(&self, program_args: &ProgramArgs, sim_args: &SimArgs, dataset: &DataSet) {
+    fn save_state(
+        &self,
+        program_args: &ProgramArgs,
+        sim_args: &SimArgs,
+        dataset: &DataSet,
+        statistics: &Option<crate::statistics::TimelineStatistics>,
+    ) {
         use ppf_cts_formats::files;
         let path_mesh = format!("{}/{}", program_args.output, files::MESHSET);
         let path_dataset = format!("{}/{}", program_args.output, files::DATASET);
@@ -1028,6 +1043,7 @@ impl Backend {
         self.save_plastic_state(program_args, sim_args, dataset);
         self.save_friction_memory(program_args, sim_args, dataset);
         self.save_run_state(program_args, sim_args);
+        self.save_statistics_tracking(program_args, sim_args, statistics);
         let path_state = format!(
             "{}/{}",
             program_args.output,
@@ -1035,13 +1051,12 @@ impl Backend {
         );
         info!("saving state to {path_state}...");
         super::save(&self.state, path_state.as_str());
-        super::remove_old_files(
-            &program_args.output,
-            files::STATE_PREFIX,
-            files::STATE_SUFFIX,
-            sim_args.keep_states,
-            self.state.curr_frame,
-        );
+        // Pruned as one checkpoint, after its state: each companion kind
+        // pruned on its own as it was written lost the companions of the
+        // oldest kept state whenever the save was cut short before the state
+        // (a Terminate, a crash), and orphans left that way later counted in
+        // a kind's budget and took a listed checkpoint's companions with them.
+        super::prune_checkpoints(&program_args.output, sim_args.keep_states);
         // A resumable checkpoint now exists on disk; reflect it in the
         // status record's `resumable` flag.
         crate::status_writer::note_saved();
@@ -1089,13 +1104,6 @@ impl Backend {
         );
         info!("saving plastic rest shape to {path}");
         super::save(&PlasticState::extract(dataset, kinds), path.as_str());
-        super::remove_old_files(
-            &program_args.output,
-            files::PLASTIC_PREFIX,
-            files::PLASTIC_SUFFIX,
-            sim_args.keep_states,
-            self.state.curr_frame,
-        );
     }
 
     /// Write `friction_<frame>.bin.gz`, the friction's memory of where each
@@ -1118,13 +1126,6 @@ impl Backend {
         );
         info!("saving friction memory ({} pairs) to {path}", memory.word0.len());
         super::save(&memory, path.as_str());
-        super::remove_old_files(
-            &program_args.output,
-            files::FRICTION_PREFIX,
-            files::FRICTION_SUFFIX,
-            sim_args.keep_states,
-            self.state.curr_frame,
-        );
     }
 
     /// Write `runstate_<frame>.bin.gz`, the rotational state a step reads from
@@ -1147,13 +1148,30 @@ impl Backend {
         );
         info!("saving run state ({}) to {path}", kinds.describe());
         super::save(&run, path.as_str());
-        super::remove_old_files(
-            &program_args.output,
-            files::RUNSTATE_PREFIX,
-            files::RUNSTATE_SUFFIX,
-            sim_args.keep_states,
-            self.state.curr_frame,
+    }
+
+    /// Write `statstate_<frame>.bin.gz`, what the next frame's timeline
+    /// statistics are measured against, for a scene that records them.
+    ///
+    /// Before the state, for the reason the rest shape is, and retained with
+    /// the state checkpoints.
+    fn save_statistics_tracking(
+        &self,
+        program_args: &ProgramArgs,
+        sim_args: &SimArgs,
+        statistics: &Option<crate::statistics::TimelineStatistics>,
+    ) {
+        use ppf_cts_formats::files;
+        let Some(statistics) = statistics else {
+            return;
+        };
+        let path = format!(
+            "{}/{}",
+            program_args.output,
+            files::statstate_filename(self.state.curr_frame)
         );
+        info!("saving timeline-statistics tracking to {path}");
+        super::save(statistics.tracking(), path.as_str());
     }
 
     /// Hold the run at the current frame until the caller releases it.
@@ -1256,6 +1274,34 @@ impl Backend {
             &self.mesh.mesh.mesh,
             sim_args.fps,
         );
+        // A RESUMED RUN'S STATISTICS go on from what the checkpoint kept:
+        // started empty, the first resumed frame became the rest shape every
+        // later stretch was measured against. A checkpoint written before the
+        // solver kept it reports no stretch for the resumed frames rather
+        // than a wrong one.
+        if program_args.load > 0 {
+            let tracking = self.statistics_tracking.take();
+            let path = ppf_cts_formats::files::statstate_filename(program_args.load);
+            match (&mut timeline_statistics, tracking) {
+                (Some(statistics), Some(tracking)) => {
+                    if let Err(why) = statistics.resume(tracking) {
+                        panic!("{path} cannot be resumed: {why}");
+                    }
+                }
+                (Some(statistics), None) => {
+                    info!(
+                        "checkpoint {} has no {path}: the resumed frames report no stretch",
+                        ppf_cts_formats::files::state_filename(program_args.load)
+                    );
+                    statistics.resume_without_tracking();
+                }
+                (None, Some(_)) => panic!(
+                    "{path} cannot be resumed: the checkpoint tracks timeline statistics and \
+                     the scene records none"
+                ),
+                (None, None) => {}
+            }
+        }
         if let Some(statistics) = &timeline_statistics {
             statistics.configure_dataset(&mut dataset);
         }
@@ -1549,7 +1595,7 @@ impl Backend {
                     self.state.curr_frame.max(0),
                     self.state.time,
                 );
-                self.save_state(program_args, sim_args, &dataset);
+                self.save_state(program_args, sim_args, &dataset, &timeline_statistics);
                 ppf_cts_disk::remove_file(save_and_quit_path).unwrap_or_else(|err| {
                     println!("Failed to delete 'save_and_quit' file: {err}");
                 });
@@ -1560,7 +1606,7 @@ impl Backend {
             if self.state.curr_frame >= sim_args.frames {
                 if sim_args.auto_save > 0 || sim_args.save_state_on_finish {
                     info!("simulation finished, saving state...");
-                    self.save_state(program_args, sim_args, &dataset);
+                    self.save_state(program_args, sim_args, &dataset, &timeline_statistics);
                 } else {
                     info!("simulation finished, not saving state...");
                 }

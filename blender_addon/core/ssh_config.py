@@ -82,7 +82,7 @@ def _parse_ssh_config_file(
         None if patterns is None else SSHHostConfig(patterns=patterns))
 
     try:
-        with open(config_path, "r") as f:
+        with open(config_path, encoding="utf-8") as f:
             for line in f:
                 # Strip whitespace and skip empty lines/comments
                 line = line.strip()

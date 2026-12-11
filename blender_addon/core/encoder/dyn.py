@@ -10,6 +10,7 @@ from . import (
     solver_gravity,
     solver_wind,
 )
+from ...i18n.text import iface_
 
 
 _DYN_PARAM_SOLVER_KEYS = {
@@ -52,12 +53,17 @@ def _active_duration_cutoff(item, fps, start_frame):
         return -1.0
     if int(item.active_duration) <= int(start_frame):
         raise ValueError(
-            f"Invisible collider '{item.name}' is Active Until frame "
-            f"{int(item.active_duration)}, which is not after the starting "
-            f"frame {int(start_frame)}, so it would never act in this "
-            f"simulation. Set Active Until after frame {int(start_frame)}, "
-            "turn Active Duration off, or start the simulation before frame "
-            f"{int(item.active_duration)}."
+            iface_(
+                "Invisible collider '{name}' is Active Until frame {until}, which "
+                "is not after the starting frame {start_frame}, so it would never "
+                "act in this simulation. Set Active Until after frame "
+                "{start_frame}, turn Active Duration off, or start the simulation "
+                "before frame {until}."
+            ).format(
+                name=item.name,
+                until=int(item.active_duration),
+                start_frame=int(start_frame),
+            )
         )
     cutoff_frame = float(item.active_duration) - _COLLIDER_CUTOFF_MARGIN_FRAMES
     return frame_to_time(cutoff_frame, fps, start_frame)
@@ -89,18 +95,30 @@ def _keyframe_times(owner, keyframes, fps, start_frame):
         frame = int(kf.frame)
         if frame <= start_frame:
             raise ValueError(
-                f"{owner} has a keyframe at frame {frame}, at or before the "
-                f"starting frame {start_frame}. Its initial keyframe already "
-                "holds the state at the starting frame, so every later "
-                f"keyframe has to come after frame {start_frame}: move this "
-                f"one past it, or start the simulation before frame {frame}."
+                iface_(
+                    "{owner} has a keyframe at frame {frame}, at or before the "
+                    "starting frame {start_frame}. Its initial keyframe already "
+                    "holds the state at the starting frame, so every later "
+                    "keyframe has to come after frame {start_frame}: move this one "
+                    "past it, or start the simulation before frame {frame}."
+                ).format(
+                    owner=owner,
+                    frame=frame,
+                    start_frame=start_frame,
+                )
             )
         if prev_frame is not None and frame <= prev_frame:
             raise ValueError(
-                f"{owner} has a keyframe at frame {frame} listed after the "
-                f"keyframe at frame {prev_frame}, and each keyframe has to "
-                "come at a later frame than the one listed before it. Change "
-                "one of the two frames."
+                iface_(
+                    "{owner} has a keyframe at frame {frame} listed after the "
+                    "keyframe at frame {prev_frame}, and each keyframe has to come "
+                    "at a later frame than the one listed before it. Change one of "
+                    "the two frames."
+                ).format(
+                    owner=owner,
+                    frame=frame,
+                    prev_frame=prev_frame,
+                )
             )
         times.append(frame_to_time(frame, fps, start_frame))
         prev_frame = frame
@@ -130,7 +148,7 @@ def _encode_dyn_params(state, fps, start_frame):
             continue
 
         times = _keyframe_times(
-            f"Dynamic parameter {dyn_item.param_type}", dyn_item.keyframes,
+            iface_("Dynamic parameter {param_type}").format(param_type=dyn_item.param_type), dyn_item.keyframes,
             fps, start_frame,
         )
         entries = []
@@ -143,7 +161,7 @@ def _encode_dyn_params(state, fps, start_frame):
                     value = solver_gravity(state.gravity_3d)
                 elif dyn_item.param_type == "WIND":
                     value = solver_wind(
-                        state.wind_direction, state.wind_strength, "Wind")
+                        state.wind_direction, state.wind_strength, iface_("Wind"))
                 elif dyn_item.param_type == "AIR_DENSITY":
                     value = [float(state.air_density)]
                 elif dyn_item.param_type == "AIR_FRICTION":
@@ -161,7 +179,7 @@ def _encode_dyn_params(state, fps, start_frame):
                 elif dyn_item.param_type == "WIND":
                     value = solver_wind(
                         kf.wind_direction_value, kf.wind_strength_value,
-                        f"The wind keyframe at frame {kf.frame}")
+                        iface_("The wind keyframe at frame {frame}").format(frame=kf.frame))
                 else:
                     value = [float(kf.scalar_value)]
 
@@ -204,7 +222,7 @@ def _encode_invisible_colliders(state, fps, start_frame):
                 "keyframes": [],
             }
             times = _keyframe_times(
-                f"Invisible collider '{item.name}'", item.keyframes,
+                iface_("Invisible collider '{name}'").format(name=item.name), item.keyframes,
                 fps, start_frame,
             )
             for i, kf in enumerate(item.keyframes):
@@ -232,7 +250,7 @@ def _encode_invisible_colliders(state, fps, start_frame):
                 "keyframes": [],
             }
             times = _keyframe_times(
-                f"Invisible collider '{item.name}'", item.keyframes,
+                iface_("Invisible collider '{name}'").format(name=item.name), item.keyframes,
                 fps, start_frame,
             )
             for i, kf in enumerate(item.keyframes):

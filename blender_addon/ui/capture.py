@@ -167,6 +167,8 @@ def _x11_grab(path: str, display: str) -> bool:
     """
     import subprocess
     import time
+
+    from ..core.child_process import NO_WINDOW
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
         return False
@@ -189,7 +191,7 @@ def _x11_grab(path: str, display: str) -> bool:
     proc = subprocess.run(
         [ffmpeg, "-loglevel", "error", "-f", "x11grab",
          "-draw_mouse", "0", "-i", display, "-frames:v", "1", "-y", path],
-        capture_output=True, text=True,
+        capture_output=True, encoding="utf-8", creationflags=NO_WINDOW,
     )
     if proc.returncode != 0 or not os.path.exists(path):
         return False

@@ -15,7 +15,7 @@
 import os
 import tomllib
 
-from bpy.app.translations import pgettext_iface as iface_
+from ..i18n.text import iface_
 
 from .param_introspect import MATERIAL_CLIPBOARD_EXCLUDE
 from ..models.material_locks import locked_props

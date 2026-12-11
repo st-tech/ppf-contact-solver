@@ -10,9 +10,11 @@ import posixpath
 import subprocess
 import sys
 
+from .child_process import NO_WINDOW
 from .gpu_devices import AUTOMATIC, apply_selection
 from .protocol import PROTOCOL_VERSION
 from .status import ConnectionInfo
+from ..i18n.text import iface_
 
 
 class PortInUseByForeignProcess(Exception):
@@ -25,13 +27,12 @@ class PortInUseByForeignProcess(Exception):
     """
 
     def __init__(self, port: int, detail: str = ""):
-        msg = f"Port {port} is in use"
-        if detail:
-            msg += f" ({detail})"
-        msg += (
-            "; press Force Terminate Process, or stop the process holding it yourself, "
+        held = (iface_("Port {port} is in use ({detail})").format(port=port, detail=detail)
+                if detail else iface_("Port {port} is in use").format(port=port))
+        msg = iface_(
+            "{held}; press Force Terminate Process, or stop the process holding it yourself, "
             "before starting the solver server."
-        )
+        ).format(held=held)
         super().__init__(msg)
         self.port = port
         self.detail = detail
@@ -258,7 +259,7 @@ class _Disk:
     @staticmethod
     def read_marker(directory):
         try:
-            with open(os.path.join(directory, _BACKEND_MARKER)) as handle:
+            with open(os.path.join(directory, _BACKEND_MARKER), encoding="utf-8") as handle:
                 return handle.read().strip()
         except OSError:
             return None
@@ -361,10 +362,10 @@ class NoUsableGpuBackend(Exception):
     def __init__(self, reasons):
         self.reasons = dict(reasons)
         detail = "; ".join(f"{name}: {why}" for name, why in self.reasons.items())
-        super().__init__(
-            f"No GPU build in this folder has a usable device ({detail}). Set "
-            f"Compute Device to CPU to run without a GPU."
-        )
+        super().__init__(iface_(
+            "No GPU build in this folder has a usable device ({detail}). Set "
+            "Compute Device to CPU to run without a GPU."
+        ).format(detail=detail))
 
 
 def _recorded_backend(directory, fs=_DISK):
@@ -445,9 +446,10 @@ def probe_gpu_build(server_binary, root):
         result = subprocess.run(
             [solver, "--probe"],
             capture_output=True,
-            text=True,
+            encoding="utf-8",
             timeout=_PROBE_TIMEOUT_S,
             env=env,
+            creationflags=NO_WINDOW,
         )
     except (OSError, subprocess.SubprocessError) as error:
         return False, f"its solver could not be asked: {error}"
@@ -771,14 +773,20 @@ def ping_outlasts_idle_stop(idle_timeout, ping_interval) -> bool:
     return int(idle_timeout) > 0 and int(ping_interval) >= int(idle_timeout)
 
 
-def idle_stop_in_force(setting, response) -> int:
+def idle_stop_in_force(setting, response, *, server_running: bool) -> int:
     """The idle stop the pings must beat: the one the connected server
     reports (``idle_timeout_s`` in its status answer), else the add-on's
     setting, which is what Start Server passes. A server started elsewhere,
     or before the setting changed, stops after its own time, so a warning
     judged on the setting alone would miss it. A reported value that is not
-    a whole number of seconds is refused, not read as the setting."""
-    if "idle_timeout_s" not in response:
+    a whole number of seconds is refused, not read as the setting.
+
+    ``response`` is the last answer, which outlives its server: one that
+    crashed or stopped itself is still cached. With no server running
+    (``server_running`` false) the next one is started with the setting, so
+    the setting is what the pings must beat; judged on the gone server's
+    time, the warning was missing where Start Server then refused."""
+    if not server_running or "idle_timeout_s" not in response:
         return int(setting)
     reported = response["idle_timeout_s"]
     if isinstance(reported, bool) or not isinstance(reported, int):
@@ -923,8 +931,6 @@ def spawn_win_native_server(
     # solver is on.
     apply_selection(env, cuda_device, cuda_device_uuid)
 
-    creation_flags = subprocess.CREATE_NO_WINDOW if hasattr(subprocess, "CREATE_NO_WINDOW") else 0
-
     # Redirect to a real file, NOT subprocess.PIPE. With PIPE the addon
     # owns the read end and never drains it; on Windows the OS pipe
     # buffer is only a few KB, and once the server's log4rs console
@@ -943,7 +949,7 @@ def spawn_win_native_server(
             env=env,
             stdout=log_fp,
             stderr=subprocess.STDOUT,
-            creationflags=creation_flags,
+            creationflags=NO_WINDOW,
         )
     finally:
         log_fp.close()
@@ -1516,6 +1522,7 @@ def clear_mac_native_quarantine(root):
         subprocess.run(
             ["/usr/bin/xattr", "-s", "-d", "-r", _QUARANTINE_ATTR, root],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=300,
+            creationflags=NO_WINDOW,
         )
     except (OSError, subprocess.SubprocessError):
         pass
@@ -1538,6 +1545,7 @@ def _count_quarantined(root):
         found = subprocess.run(
             ["/usr/bin/find", root, "-xattrname", _QUARANTINE_ATTR, "-print"],
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=120,
+            creationflags=NO_WINDOW,
         )
     except (OSError, subprocess.SubprocessError):
         return None
@@ -1694,6 +1702,7 @@ def spawn_mac_native_server(root, port, device=DEVICE_GPU, idle_timeout=None):
             env=env,
             stdout=log_fp,
             stderr=subprocess.STDOUT,
+            creationflags=NO_WINDOW,
         )
     finally:
         log_fp.close()
@@ -1920,6 +1929,7 @@ def spawn_linux_native_server(
             env=env,
             stdout=log_fp,
             stderr=subprocess.STDOUT,
+            creationflags=NO_WINDOW,
         )
     finally:
         log_fp.close()

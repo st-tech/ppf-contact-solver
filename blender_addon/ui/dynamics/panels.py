@@ -7,7 +7,7 @@ import os
 import bpy  # pyright: ignore
 
 from bpy.types import Panel  # pyright: ignore
-from bpy.app.translations import pgettext_iface as iface_
+from ...i18n.text import iface_
 
 from ...core.utils import get_category_name
 from ...models.groups import (
@@ -17,6 +17,7 @@ from ...models.groups import (
     has_addon_data,
     pair_supports_cross_stitch,
 )
+from ..profile_selection import draw_refusal
 from ..state import iterate_active_object_groups
 from . import status_notes
 from .utils import get_assigned_by_selection_uuid
@@ -1254,6 +1255,7 @@ class MAIN_PT_SceneConfiguration(Panel):
         # Scene param profile
         profile_row = layout.row(align=True)
         _draw_profile_row(profile_row, params, "scene", "scene")
+        draw_refusal(layout, params, "scene_profile_selection")
 
         # Always name the rate the solver will actually run at. The FPS field
         # keeps its last value while the scene override is on, so showing the
@@ -1312,7 +1314,8 @@ class MAIN_PT_SceneConfiguration(Panel):
                 system, "LENGTH", scale, precision=4, split_unit=False)
             row = scale_box.row()
             row.label(text="World Scaling (from Scene):")
-            row.label(text=f"{scale:.4g} (1 unit = {one_unit})")
+            row.label(text=iface_("{scale:.4g} (1 unit = {one_unit})").format(
+                scale=scale, one_unit=one_unit))
         else:
             scale_box.prop(params, "world_scaling")
         # Same shape as the FPS box: under Take Gravity from Scene, show the
@@ -1521,7 +1524,6 @@ class MAIN_PT_SceneConfiguration(Panel):
         )
         row.label(text="Advanced Params", icon="PREFERENCES")
         if params.show_advanced_parameters:
-            advanced_box.prop(params, "contact_nnz")
             advanced_box.prop(params, "vertex_air_damp")
             advanced_box.prop(params, "line_search_max_t")
             advanced_box.prop(params, "constraint_ghat")
@@ -1704,12 +1706,13 @@ class DYNAMICS_PT_Groups(Panel):
                 # column is greyed out unless the active object is a convertible
                 # solid mesh, with an INFO label explaining the disabled state.
                 if group.object_type == "SAND":
+                    from ...mesh_ops.cleaning_ops import mesh_edit_refusal
                     from .sand_ops import _is_convertible_solid_mesh
                     _sand_obj = context.active_object
                     _convertible = _is_convertible_solid_mesh(_sand_obj)
                     conv_box = box.box()
                     col = conv_box.column()
-                    col.enabled = _convertible
+                    col.enabled = _convertible and not mesh_edit_refusal()
                     col.operator(
                         "ppf.convert_to_particle_mesh",
                         icon="STICKY_UVS_DISABLE",
@@ -1996,6 +1999,7 @@ class DYNAMICS_PT_Groups(Panel):
                         # Pin operations profile
                         pin_prof_row = col.row(align=True)
                         _draw_profile_row(pin_prof_row, group, "pin", "object", actual_index)
+                        draw_refusal(col, group, "pin_profile_selection")
                         col.template_list(
                             "OBJECT_UL_PinOperationsList", "",
                             pin_item, "operations",
@@ -2148,6 +2152,7 @@ class DYNAMICS_PT_Groups(Panel):
                 # Material param profile
                 mat_profile_row = param_box.row(align=True)
                 _draw_profile_row(mat_profile_row, group, "material", "object", actual_index)
+                draw_refusal(param_box, group, "material_profile_selection")
                 if group.show_parameters:
                     if group.object_type == "SOLID":
                         param_box.prop(group, "solid_model")
@@ -2505,8 +2510,10 @@ class UTILITY_PT_UtilityTools(Panel):
             text="Poke each quad into a 4-triangle fan (mirror-symmetric)."
         )
         n_mesh = sum(1 for o in context.selected_objects if o.type == "MESH")
+        from ...mesh_ops.cleaning_ops import mesh_edit_refusal
+
         col = tri_box.column()
-        col.enabled = context.mode == "OBJECT" and n_mesh > 0
+        col.enabled = context.mode == "OBJECT" and n_mesh > 0 and not mesh_edit_refusal()
         col.operator(
             "object.symmetric_triangulate",
             text="Symmetric Triangulate Selected",

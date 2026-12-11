@@ -17,6 +17,8 @@
 # NUMERIC IDS ARE PERMANENT. Blender stores the number, not the identifier, in
 # the .blend, so renumbering silently repoints every saved map at a different
 # parameter. Append new entries with the next unused number; never reuse one.
+from ..i18n.text import iface_
+
 MATERIAL_MAP_KEYS = [
     ("young-mod", "Young's Modulus", "Membrane stiffness", 1),
     ("bend", "Bending Stiffness", "Isotropic hinge bending stiffness", 2),
@@ -227,10 +229,12 @@ def gate_reason(group, key: str):
     """
     gate = MATERIAL_GATE.get(key)
     if gate is not None and not getattr(group, gate):
-        return f"'{gate}' is off"
+        return iface_("'{gate}' is off").format(gate=gate)
     if key == "strain-limit" and group.object_type == "SHELL":
         if group.shrink_x != 1.0 or group.shrink_y != 1.0:
-            return "the shell is shrunk, which leaves the strain limit undefined"
+            return iface_(
+                "the shell is shrunk, which leaves the strain limit undefined"
+            )
     return None
 
 

@@ -311,9 +311,9 @@ try:
                 "last_shift": last_shift, "applied": applied, "total": total}
 
     def s11_abort_midbuild():
-        # Fire build then abort in the same tick. AbortRequested has
-        # no busy guard so it should always set ABORTING and clear
-        # pending_build.
+        # Fire build then abort in the same tick. The abort meets the
+        # upload (SENDING), the add-on's own job: it is over at once (an
+        # Abort waits only for a build) and the build is no longer owed.
         dh_data, dh_param, data_bytes, param_bytes = encode_payload()
         dh.facade.engine.dispatch(dh.events.BuildPipelineRequested(
             data=data_bytes, param=param_bytes,
@@ -323,7 +323,7 @@ try:
         dh.facade.engine.dispatch(dh.events.AbortRequested())
         dh.facade.tick()
         s = dh.facade.engine.state
-        assert s.activity.name == "ABORTING"
+        assert s.activity.name == "IDLE", s.activity.name
         assert s.pending_build is False
         # Drain to IDLE so the next step starts clean.
         wait_until(

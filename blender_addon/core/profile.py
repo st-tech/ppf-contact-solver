@@ -11,6 +11,7 @@ import sys
 import tomllib
 
 from .replace_file import replacing
+from ..i18n.text import iface_
 
 # TOML "type" string → SSHState.server_type enum value
 PROFILE_TYPE_MAP = {
@@ -189,7 +190,6 @@ _SCENE_PARAM_FIELDS = {
     "inactive_momentum_frames": "inactive_momentum_frames",
     "wind_direction": "wind_direction",
     "wind_strength": "wind_strength",
-    "contact_nnz": "contact_nnz",
     "vertex_air_damp": "vertex_air_damp",
     "auto_save": "auto_save",
     "auto_save_interval": "auto_save_interval",
@@ -490,6 +490,11 @@ def read_collider_profile(state) -> dict:
             "position": list(item.position),
             "contact_gap": item.contact_gap,
             "friction": item.friction,
+            # Loading an entry's colliders rebuilds the list, so a setting
+            # not saved here was lost on every load (back to its default).
+            "thickness": item.thickness,
+            "enable_active_duration": item.enable_active_duration,
+            "active_duration": item.active_duration,
         }
         if item.collider_type == "WALL":
             entry["normal"] = list(item.normal)
@@ -536,6 +541,11 @@ def apply_collider_profile(profile: dict, state) -> bool:
             item.invert = entry.get("invert", False)
         item.contact_gap = entry.get("contact_gap", 0.001)
         item.friction = entry.get("friction", 0.0)
+        # An entry an older add-on wrote has none of these, and the new
+        # collider keeps its defaults, as it did then.
+        for key in ("thickness", "enable_active_duration", "active_duration"):
+            if key in entry:
+                setattr(item, key, entry[key])
         for i, kf_entry in enumerate(entry.get("keyframes", [])):
             kf = item.keyframes.add()
             kf.frame = kf_entry.get("frame", 1)
@@ -707,6 +717,32 @@ def apply_pin_profiles(profile: dict, object_group) -> list[str]:
     return kept
 
 
+# The identifier the profile dropdowns give "no selection".
+NO_PROFILE_SELECTION = "NONE"
+
+
+def profile_entry_refusal(name: str) -> str:
+    """Why a new profile entry cannot be saved under *name*, or "".
+
+    The entry's name is what its dropdown lists and selects it by, so it is
+    held to the rule every user-visible name is (``display_names``), and may
+    not be the identifier the dropdowns use for no selection. The panel's
+    Save dialogs and the MCP tool both ask here.
+    """
+    from .display_names import name_text_refusal
+
+    refusal = name_text_refusal(iface_("The profile entry name"), name)
+    if refusal:
+        return refusal
+    if name == NO_PROFILE_SELECTION:
+        return iface_(
+            "'{name}' is the identifier the profile dropdowns "
+            "use for no selection, so an entry saved under that name could "
+            "never be selected. Pick another name."
+        ).format(name=NO_PROFILE_SELECTION)
+    return ""
+
+
 def save_profile_entry(path: str, entry_name: str, data: dict):
     """Save a profile entry to a TOML file, preserving other entries.
 
@@ -718,6 +754,10 @@ def save_profile_entry(path: str, entry_name: str, data: dict):
     """
     path = os.path.expanduser(path)
     profiles = load_profiles(path) if os.path.exists(path) else {}
+    if entry_name not in profiles:
+        refusal = profile_entry_refusal(entry_name)
+        if refusal:
+            raise ProfileFileError(f"{refusal}; nothing was written")
     profiles[entry_name] = data
     outside = sorted(k for k, v in profiles.items() if not isinstance(v, dict))
     if outside:

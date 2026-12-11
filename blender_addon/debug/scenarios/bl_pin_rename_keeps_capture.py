@@ -68,7 +68,7 @@ try:
     def capture(item, name):
         frames = np.zeros((3, 2, 3), dtype=np.float32)
         frames[:, :, 1] = np.arange(3, dtype=np.float32)[:, None]
-        pc2.write_pin_anim_pc2(plane, name, frames)
+        pc2.write_pin_anim_pc2(plane, name, frames, pc2.written_capture_record(plane))
         item.has_captured_anim = True
         pin_ops._ensure_embedded_move_op(item)
 

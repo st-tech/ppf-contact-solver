@@ -34,12 +34,21 @@ def clear_solver():
     settings and material parameters included.
 
     The groups and settings reset are the active scene's. Playback is cleared
-    across the whole .blend, other scenes included: every mesh object loses
-    its solver cache (modifier and PC2 file) and every mesh data-block its
-    animation.
+    across the whole .blend: every mesh object loses its solver cache
+    (modifier and PC2 file) and every mesh data-block its animation, except
+    an object a group of another scene still holds (a Linked Copy shares its
+    objects), whose cache that group keeps playing.
+
+    Refused, with nothing changed, while a bake, a capture, a scene encode,
+    Render Animation, Resolve Intersections, a fetch or a simulation runs:
+    each reads or writes the caches this deletes.
     """
     from ...ops.api import solver as solver_api
+    from ...ui.solver import solver_cache_delete_refusal
 
+    refusal = solver_cache_delete_refusal()
+    if refusal:
+        raise MCPError(f"Cannot clear the solver: {refusal}")
     solver_api.clear()
     return "Solver state cleared"
 
@@ -267,13 +276,19 @@ def snap_to_vertices(object_a: str, object_b: str):
     offsets, and the two become a merge pair whose stitch is built from the
     points near the seam. Group types that cannot be stitched are refused,
     and so is an object disabled in viewports or excluded from the view
-    layer, which Blender does not place. Refused while a deformation capture
-    or a bake is running, since those step the current frame.
+    layer, which Blender does not place. Refused while a deformation capture,
+    a bake or Render Animation is running, since those step the current frame,
+    while a Transfer is encoding the scene, while a Resolve Intersections
+    run moves the objects, and while a Run waits for the server to take it
+    up (it then puts every shape back).
 
     Args:
         object_a: Name of the object that moves (see above).
         object_b: Name of the object it is snapped to.
     """
+    if object_a != object_b:
+        _call(mutation.refuse_unsnappable, object_a)
+        _call(mutation.refuse_unsnappable, object_b)
     name_a, uuid_a = _resolve_name_to_uuid(object_a)
     name_b, uuid_b = _resolve_name_to_uuid(object_b)
     _call(mutation.snap_to_vertices, name_a, name_b)
@@ -295,10 +310,11 @@ def _refuse_nothing_to_bake() -> None:
     """Say that there is nothing to bake, where the button is only greyed and
     the operator's poll would answer with no reason. A running job is left to
     the poll, which names it."""
-    from ...ui.dynamics.bake_ops import _has_animated_objects
-    from ...ui.dynamics.static_deform_ops import capture_refusal
+    from ...ui.dynamics.bake_ops import _bake_refusal, _has_animated_objects
 
-    if not capture_refusal("BAKE") and not _has_animated_objects(bpy.context):
+    # The button is greyed by a fetch or a run as well (``_bake_refusal``),
+    # which "nothing to bake" used to stand in for.
+    if not _bake_refusal() and not _has_animated_objects(bpy.context):
         raise MCPError(
             "Nothing was baked: no object in an active group carries simulated "
             "animation that can be baked (a Hair Curves object keeps its "
@@ -313,8 +329,12 @@ def bake_all_animation():
     As the Bake All button: every assigned mesh and curve then leaves its
     group, colliders and objects with no simulated animation included. It is
     refused when no object has any, and, with nothing changed, when one
-    object's cache does not fit its mesh or curve or cannot be read. Poll
-    get_modal_job_status for how the bake ended.
+    object's cache does not fit its mesh or curve or cannot be read, or when
+    one baked object's mesh is shared with another object. Poll
+    get_modal_job_status for how the bake ended. Refused, with the reason, while another bake, a deformation capture, a
+    scene encode, Render Animation or a Resolve Intersections run is going,
+    as the button is greyed then, and while a fetch or a running
+    simulation's frames are being applied.
     """
     _refuse_nothing_to_bake()
     # Call via bpy.ops so the operator's modal/confirm flow runs in the
@@ -338,7 +358,11 @@ def bake_all_single_frame():
     it; before the Starting Frame it takes the pose its own animation shows.
     Refused, with nothing changed, if any such mesh has shape keys besides
     Basis, or is disabled in viewports before the Starting Frame, or if any
-    object's cache does not fit it or cannot be read.
+    object's cache does not fit it or cannot be read, or if its mesh is
+    shared with another object. Refused, with the reason, while another bake, a deformation capture, a
+    scene encode, Render Animation or a Resolve Intersections run is going,
+    as the button is greyed then, and while a fetch or a running
+    simulation's frames are being applied.
     """
     from ...models.groups import iterate_active_object_groups
 
@@ -632,8 +656,10 @@ def resnap_merge_pair(object_a: str, object_b: str):
     This is what makes a pair's stitch anchors current after either mesh was
     edited, and what gives a pair anchors at all when it was created without
     a snap. A pair whose ``stitch_row_count`` stays 0 forms no stitch at
-    solve time. Refused while a deformation capture or a bake is running,
-    since those step the current frame.
+    solve time. Refused while a deformation capture, a bake or Render
+    Animation is running, since those step the current frame, while a
+    Transfer is encoding the scene, and while a Resolve Intersections run
+    moves the objects.
 
     Args:
         object_a: Name of one object in the pair.

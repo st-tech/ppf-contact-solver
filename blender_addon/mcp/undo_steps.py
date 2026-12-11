@@ -39,7 +39,7 @@ READS = frozenset({
     "get_modal_job_status", "get_object_bounding_box_diagonal",
     "get_object_statistics", "get_object_statistics_series",
     "get_object_vertices", "get_pin_deformation_status",
-    "get_remote_status", "get_render_animation_status",
+    "get_remote_status", "get_resolve_intersections_report", "get_render_animation_status",
     "get_scene_info", "get_scene_parameters", "get_shell_command_result",
     "get_static_deformation_status", "get_ui_element_status",
     "get_viewport_previews", "get_visualization_settings", "is_remote_server_running",
@@ -363,12 +363,30 @@ def _removes_an_object(args: dict) -> bool:
         and any(obj.name == name for obj in bpy.data.objects)
 
 
+def _identifiers(tool: str):
+    """Every object's identifier before an edit, or None for another tool.
+
+    Read for EDITS only: those answer a refusal with no undo step, and a
+    handler checking object after object stamps each with its identifier as
+    it goes (a stamp can also renew the identifier of a copy that shared
+    one), so the third object refused would leave the first two stamped.
+    """
+    if tool not in EDITS:
+        return None
+    import bpy  # pyright: ignore
+
+    from ..core.uuid_registry import identifiers_of
+    return identifiers_of(bpy.data.objects)
+
+
+def _restore_identifiers(stamps) -> None:
+    from ..core.uuid_registry import restore_identifiers
+    restore_identifiers(stamps)
+
+
 def _record_undo_step(tool: str) -> None:
     import bpy  # pyright: ignore
 
-    # A background Blender keeps no undo history.
-    if bpy.app.background:
-        return
     window = bpy.context.window or bpy.context.window_manager.windows[0]
     with bpy.context.temp_override(window=window):
         bpy.ops.ed.undo_push(message=f"MCP: {tool}")
@@ -399,12 +417,19 @@ def run_recorded(tool: str, handler: Callable, args: dict) -> dict:
     _wrote = False
     result = None
     raised = None
+    stamps = _identifiers(tool)
     try:
         result = handler(args)
     except BaseException as exc:
         raised = exc
         raise
     finally:
+        # A refused edit gives back the identifiers it stamped on objects
+        # while it checked them: it leaves no undo step to take them back.
+        if stamps is not None and not _wrote and (
+                raised is not None or result is None
+                or result.get("status") == "error"):
+            _restore_identifiers(stamps)
         # Also on the way out of a SystemExit, which leaves the writes made
         # before it. An undo, redo or file load during the call (a script can
         # do each) has moved the history; a step pushed now would cut off its

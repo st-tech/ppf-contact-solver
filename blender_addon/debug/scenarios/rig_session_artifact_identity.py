@@ -204,7 +204,7 @@ def snapshot():
         "upload_id": runner._anim_upload_id,
         "manifest": (runner._anim_statistics_manifest or b"").decode() or None,
         "map_keys": sorted(runner._anim_map),
-        "zero_fetched": runner._anim_statistics_zero_fetched,
+        "zero_fetched": runner._anim_statistics_zero_generation is not None,
     }
 
 
@@ -263,6 +263,53 @@ poll("d")
 live_fetch()
 runner._do_disconnect()
 out["after_disconnect"] = snapshot()
+
+# 7. statistics_0 is asked for again once the statistics cache is cleared
+#    (a Run taken up, or Clear, under the same upload), and only then. The
+#    real clear runs over a scratch directory, never the host's own cache.
+import tempfile
+stats_mod = load("core.statistics_cache")
+stats_mod.get_pc2_dir = lambda scratch=tempfile.mkdtemp(prefix="ppf-stats-probe-"): scratch
+stats_mod.bpy_data_is_saved = lambda: True
+runner._backend = backend  # step 6 disconnected it
+runner._project_name = "probe"
+poll("f")
+backend.files = artifacts("f")
+live_fetch()
+out["zero_kept"] = [n for n in live_fetch() if n.startswith("statistics_")]
+stats_mod.clear_statistics_cache()
+out["zero_after_clear"] = [n for n in live_fetch() if n.startswith("statistics_")]
+
+# 8. Only "File not found" reads as a session without statistics: any other
+#    failure to read the manifest is an error, and leaves it to be read again.
+#    A live fetch (this one) logs it and the next poll asks again; no frame
+#    is recorded without its statistics.
+poll("g")
+backend.files = artifacts("g")
+backend.files.pop("statistics_manifest.cbor")
+real_receive = backend.receive_data
+
+
+def failing(path, *a, **k):
+    if os.path.basename(path) == "statistics_manifest.cbor":
+        raise Exception(failure)
+    return real_receive(path, *a, **k)
+
+
+backend.receive_data = failing
+for failure, key in (("Server error: timed out", "manifest_failed"),
+                     ("Server error: File not found", "manifest_absent")):
+    reported = len(engine.events)
+    try:
+        live_fetch()
+        raised = ""
+    except Exception as exc:
+        raised = str(exc)
+    out[key] = {"raised": raised, "events": engine.events[reported:],
+                "fetched": list(runner._fetched),
+                "manifest": None if runner._anim_statistics_manifest is None
+                else runner._anim_statistics_manifest.decode()}
+backend.receive_data = real_receive
 
 runner.stop()
 print("PROBE_JSON " + json.dumps(out))
@@ -340,6 +387,20 @@ def _violations(out: dict) -> list[str]:
             f"the applied counter survived the queue it counts "
             f"({queue['applied']}), so the fetch reports progress it lost"
         )
+
+    if out["zero_kept"] != ["statistics_1.cbor"]:
+        v.append(f"a second fetch under the same upload read {out['zero_kept']}; "
+                 "statistics_0 should be read once")
+    if out["zero_after_clear"] != ["statistics_0.cbor", "statistics_1.cbor"]:
+        v.append(f"after the statistics cache was cleared the fetch read "
+                 f"{out['zero_after_clear']}: statistics_0 never came back")
+    failed, absent = out["manifest_failed"], out["manifest_absent"]
+    if failed["manifest"] is not None or failed["fetched"] or failed["raised"]:
+        v.append(f"a manifest read that timed out was {failed}: read as a "
+                 "session without statistics, they stay off for the upload")
+    if absent["raised"] or absent["manifest"] != "" or absent["fetched"] != [1]:
+        v.append(f"a session without a manifest was {absent}: expected none, "
+                 "no error")
 
     for name in ("after_reset", "after_disconnect"):
         state = out[name]

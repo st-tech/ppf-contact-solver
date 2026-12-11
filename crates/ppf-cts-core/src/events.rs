@@ -98,10 +98,14 @@ pub enum Event {
     /// `Some(n)` to resume from frame `n`. `latest_saved` is the latest
     /// checkpoint's frame on disk when the request was read (-1: none; a
     /// checkpoint at frame 0 is one), the frame a resume without
-    /// `from_frame` resumes from.
+    /// `from_frame` resumes from. `frame_saved` says the frame asked for has
+    /// a checkpoint on disk too (true for none asked for, and for one past
+    /// the latest, which loads the latest): checkpoints are sparse, and a
+    /// frame between two of them has nothing to load.
     ResumeRequested {
         from_frame: Option<i32>,
         latest_saved: i32,
+        frame_saved: bool,
     },
 
     /// Client requested solver termination.

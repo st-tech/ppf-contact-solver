@@ -179,6 +179,27 @@ def transition(state: AppState, event: Event) -> tuple[AppState, list[Effect]]:
         if taken_up:
             effects = [DoRunTakenUp(), *effects]
         new_state = replace(new_state, run_clears_record=False)
+    if new_state.activity != Activity.ABORTING \
+            and (state.activity == Activity.ABORTING
+                 or any(isinstance(f, DoSetInterrupt) for f in effects)) \
+            and not any(isinstance(f, DoClearInterrupt) for f in effects):
+        # THE INTERRUPT FLAG IS UP ONLY WHILE ABORTING: a step that ends the
+        # abort (its answer, a refusal, the server lost or stopped), or an
+        # Abort over with nothing to wait for, takes it down (see below
+        # for where). Left up, every job queued after it carried the raised flag,
+        # so the live fetch of a run followed later (one started outside, or
+        # seen after a reconnect) stopped before its first frame and nothing
+        # but a Run, a Fetch or a transfer took it down. A job queued before
+        # keeps the flag it was queued under, raised, and stays aborted.
+        #
+        # It goes down AHEAD of the step's other effects (after a flag the
+        # step raises itself): an answer that ends the abort may queue a
+        # fetch, the final frame of a run that just finished among them,
+        # which queued after the abort's flag and before its clear stopped
+        # before its first frame.
+        last_set = max((i for i, f in enumerate(effects) if isinstance(f, DoSetInterrupt)),
+                       default=-1)
+        effects = [*effects[:last_set + 1], DoClearInterrupt(), *effects[last_set + 1:]]
     return new_state, effects
 
 
@@ -210,9 +231,24 @@ def _start_turned_down(state: AppState, event: Event) -> bool:
     over the connection, saying the server took no run up for it: refused
     (``start_refused``) or busy with another project."""
     if isinstance(event, ServerLost):
+        # A transport found gone by another request: a start still waiting
+        # for its answer never reached the server. Had it run before, its own
+        # answer came first (the worker is serial) and settled it; one queued
+        # meanwhile, before or after this report, runs over the dead transport
+        # or is dropped with it. Taken for sent, its acceptance cleared the
+        # scene's fetched frames and animation for a run that never started.
+        if event.transport_dead and not event.answers_start:
+            return True
         # The request never left, so the server cannot have started the run.
         return event.answers_start and event.unsent
-    if isinstance(event, (DisconnectRequested, ConnectionLost)):
+    if isinstance(event, ConnectionLost):
+        # A command found the transport gone (the worker reports it; a start
+        # request reports its own loss as ServerLost): a start still waiting
+        # for its answer never reached the server, by the same reading. Its
+        # ``unsent``, taken as the loss is reported, misses a Run clicked
+        # between that report and this.
+        return True
+    if isinstance(event, DisconnectRequested):
         # The connection ended with the start still queued.
         return event.unsent
     if not (isinstance(event, ServerPolled) and event.answers_start
@@ -439,7 +475,13 @@ def _transition(state: AppState, event: Event) -> tuple[AppState, list[Effect]]:
         # not, but an answer queued ahead of the click can say it is; taken,
         # the launch went over the running server, and a launch that failed
         # left the state showing the server not running beside what that
-        # answer said of it (the other project it is busy with).
+        # answer said of it (the other project it is busy with). Nor while a
+        # launch or a stop is under way, which only its own report ends: a
+        # Start taken during a stop was queued behind it, the stop's report
+        # then showed the server not running, and the launch that followed
+        # brought it up unseen (its report no longer waited for). The button
+        # and the MCP tool refuse these too (start_server_refusal); the engine
+        # refuses them itself, for any caller.
         case StartServerRequested(
             cuda_device=device,
             cuda_device_uuid=device_uuid,
@@ -447,7 +489,7 @@ def _transition(state: AppState, event: Event) -> tuple[AppState, list[Effect]]:
             gpu_backend=gpu_backend,
             idle_timeout=idle_timeout,
         ) if state.phase == Phase.ONLINE and not state.busy \
-                and state.server != Server.RUNNING:
+                and state.server not in (Server.RUNNING, Server.LAUNCHING, Server.STOPPING):
             return (
                 replace(state, server=Server.LAUNCHING),
                 [DoLaunchServer(
@@ -505,17 +547,18 @@ def _transition(state: AppState, event: Event) -> tuple[AppState, list[Effect]]:
             return _transition(state, ConnectionLost(
                 cause="the connection to the solver host is closed"))
 
-        case ServerLost(answers_start=start_lost, answers_build=build_lost):
+        case ServerLost(answers_start=start_lost, answers_build=build_lost,
+                        command_id=lost_id):
             own_build, build_requests = _build_answer(state, build_lost)
             return (
-                replace(_server_lost(state, start_lost, own_build),
+                replace(_server_lost(state, start_lost, own_build, lost_id),
                         build_requests=build_requests),
                 [DoLog("Server not responding.")],
             )
 
         # ── Server response interpretation ─────────────────
         case ServerPolled(response=r, answers_start=answers_start,
-                          answers_build=answers_build) \
+                          answers_build=answers_build, command_id=answer_id) \
                 if state.phase == Phase.ONLINE:
             # Only over the connection: an answer processed after a
             # disconnect (a poll the worker reported while the disconnect
@@ -526,6 +569,14 @@ def _transition(state: AppState, event: Event) -> tuple[AppState, list[Effect]]:
             new_state, effects = _interpret_response(
                 state, r, answers_start, own_build)
             new_state = replace(new_state, build_requests=build_requests)
+            if state.server == Server.STOPPING and new_state.server == Server.RUNNING:
+                # A stop is settled by its own report (ServerStopped, or the
+                # error of a stop that failed), never by an answer: the
+                # answer of a poll in flight when the stop was asked for
+                # showed the server running again, so Force Terminate ended
+                # at once with the kill report of an earlier stop, and Stop
+                # was offered again while the first one ran.
+                new_state = replace(new_state, server=Server.STOPPING)
             # A user-initiated query (EXECUTING) completes as soon as the
             # response arrives — independent of what solver state the
             # server reports. BUILDING/ABORTING are long-running client
@@ -538,8 +589,11 @@ def _transition(state: AppState, event: Event) -> tuple[AppState, list[Effect]]:
             # was shown done while it ran, and a caller waiting for it read
             # the output of the command before it.
             build_refusal = _build_refusal_in(r) if own_build else ""
-            if state.activity == Activity.EXECUTING and not state.command_id:
-                new_state = replace(new_state, activity=Activity.IDLE, message="")
+            if state.activity == Activity.EXECUTING and (
+                    not state.command_id or answer_id == state.command_id):
+                # A status update ends on any answer (its request is the poll);
+                # a named query on its own.
+                new_state = replace(new_state, activity=Activity.IDLE, message="", command_id=0)
             elif new_state.activity == Activity.IDLE:
                 # Activity already cleared by _interpret_response (desync
                 # path). Nothing further to do.
@@ -776,10 +830,20 @@ def _transition(state: AppState, event: Event) -> tuple[AppState, list[Effect]]:
             # queued ahead of the abort could change it: an upload that
             # completed meanwhile started its build after the click, which
             # then ran to its end with the add-on ABORTING the whole time.
+            #
+            # ONLY A BUILD IS WAITED ON: its cancel is the server's, and the
+            # answer showing the solver at rest is its end. Any other job
+            # aborted (a fetch, a transfer, a command, a status query) is the
+            # add-on's own, and its reports are told apart by their own ids
+            # (fetch_id, upload_req, command_id), so it is over at once. Kept
+            # ABORTING over a run (a status query or a command asked during
+            # it, or a run started outside just after a Fetch All was
+            # aborted), nothing but the run's end ended it, and every live
+            # fetch queued meanwhile carried the raised flag.
+            waits = state.server == Server.RUNNING and state.activity == Activity.BUILDING
             return (
                 replace(state,
-                        activity=(Activity.ABORTING if state.server == Server.RUNNING
-                                  else Activity.IDLE),
+                        activity=Activity.ABORTING if waits else Activity.IDLE,
                         pending_build=False,
                         pending_build_preserve_output=False),
                 [*_cancel_build(state), DoSetInterrupt(), DoClearAnimation()],
@@ -845,7 +909,10 @@ def _transition(state: AppState, event: Event) -> tuple[AppState, list[Effect]]:
                 if state.can_operate and state.remote_root \
                 and not _run_active(state):
             if not d and not p:
-                return state, [DoLog("BuildPipelineRequested: no payload.")]
+                # Refused: no effects, so the caller reads it refused (a log
+                # alone read as accepted, and the upload's hook waited for a
+                # landing that never came).
+                return state, []
             return (
                 replace(
                     state,
@@ -871,7 +938,10 @@ def _transition(state: AppState, event: Event) -> tuple[AppState, list[Effect]]:
                 if state.can_operate and state.remote_root \
                 and not _run_active(state):
             if not d and not p:
-                return state, [DoLog("UploadOnlyRequested: no payload.")]
+                # Refused: no effects, so the caller reads it refused (a log
+                # alone read as accepted, and the upload's hook waited for a
+                # landing that never came).
+                return state, []
             return (
                 replace(
                     state,
@@ -997,10 +1067,14 @@ def _transition(state: AppState, event: Event) -> tuple[AppState, list[Effect]]:
         #
         # Not while a run is starting: until the solver sets the scene up, the
         # output holds the run before it, and a Fetch All took those frames
-        # as this run's and recorded them fetched. The panel's Fetch is
+        # as this run's and recorded them fetched. Nor while it runs or saves
+        # (a poll answer naming a run, queued ahead of the click): the live
+        # fetch brings that run's frames, and an Abort of a Fetch All taken
+        # up then waited, ABORTING, for the run to end, every live frame's
+        # download stopped by the interrupt it raised. The panel's Fetch is
         # greyed out then; the engine refuses it itself, for any caller.
         case FetchRequested(fetch_id=f, fetched=fetched) \
-                if not state.busy and state.solver != Solver.STARTING:
+                if not state.busy and not _run_active(state):
             return (
                 replace(
                     state,
@@ -1147,11 +1221,16 @@ def _transition(state: AppState, event: Event) -> tuple[AppState, list[Effect]]:
         # way EXECUTING never ended. The callers check for both, but a loss
         # queued ahead of the click (a ConnectionLost or a ServerLost the
         # worker reported) is processed first, by the same tick.
-        case QueryRequested(request=req, message=m) \
+        case QueryRequested(request=req, message=m, command_id=cid) \
                 if state.server == Server.RUNNING and not state.busy:
+            # A query with a request is named (``command_id``) and ended by
+            # its own answer only: a poll already in flight when it was asked
+            # for answered first, the query was shown done while its request
+            # was still queued, and Stop Other Solvers was offered again.
             return (
-                replace(state, activity=Activity.EXECUTING, message=m),
-                [DoQuery(req)],
+                replace(state, activity=Activity.EXECUTING, message=m,
+                        command_id=cid if req else 0),
+                [DoQuery(req, command_id=cid if req else 0)],
             )
 
         # ── Progress from background threads ───────────────
@@ -1177,7 +1256,9 @@ def _transition(state: AppState, event: Event) -> tuple[AppState, list[Effect]]:
             return replace(state, error=e), ([DoLog(e)] if e else [])
 
         case ErrorOccurred(error=e, source=src, answers_start=start_failed,
-                           answers_build=build_failed):
+                           answers_build=build_failed, ends_launch=launch_job,
+                           ends_stop=stop_job, query_failed=query_failed,
+                           command_id=failed_id):
             msg = f"[{src}] {e}" if src else e
             # A launch that errors out (e.g. the server bound its port on the
             # remote but the client can't reach it because the port isn't
@@ -1187,8 +1268,17 @@ def _transition(state: AppState, event: Event) -> tuple[AppState, list[Effect]]:
             # shown and the user can retry. A RUNNING server that hit an
             # unrelated error (a failed data send, say) keeps its state.
             # STOPPING likewise: a stop job that raises reports only this.
+            # Only the launch's or the stop's own report: another job's error
+            # (a shell command, a build request ahead of a queued Stop Server)
+            # ended the stop shown, Start Server was offered over it, and the
+            # stop then ran and showed the server just launched as not running.
+            # And only its own job's: a Cancel of a launch queues the stop
+            # behind it, and the launch failing then ended the STOPPING shown;
+            # Start Server was offered with the stop still to run.
             server = (
-                Server.UNKNOWN if state.server in (Server.LAUNCHING, Server.STOPPING)
+                Server.UNKNOWN
+                if (launch_job and state.server == Server.LAUNCHING)
+                or (stop_job and state.server == Server.STOPPING)
                 else state.server
             )
             # A start request that fails while no server is known to run (a
@@ -1201,16 +1291,39 @@ def _transition(state: AppState, event: Event) -> tuple[AppState, list[Effect]]:
                 and server != Server.RUNNING
                 else state.solver
             )
+            # A server no longer known to run is shown with nothing of what an
+            # answer once told of it (as ``_server_lost`` leaves it): a Stop
+            # Server that failed while another project held the server went on
+            # showing the server busy with that project, and its solvers,
+            # beside a status that said it was not known.
+            unknown = server == Server.UNKNOWN
+            # A request query left unanswered ends only what it is waited on
+            # for: its build, its own named query, an Abort's cancel. Another
+            # request shown since (a Fetch All accepted while an Abort's
+            # cancel was still queued, a Transfer) went on running unseen,
+            # its reports dropped against an idle add-on.
+            ends = not query_failed or (
+                state.activity in (Activity.IDLE, Activity.ABORTING)
+                or (build_failed and state.activity == Activity.BUILDING)
+                or (failed_id != 0 and failed_id == state.command_id))
             return (
                 replace(
                     state,
                     server=server,
                     solver=solver,
                     error=e,
-                    activity=Activity.IDLE,
-                    progress=0.0,
-                    pending_build=False,
-                    pending_build_preserve_output=False,
+                    activity=Activity.IDLE if ends else state.activity,
+                    progress=0.0 if ends else state.progress,
+                    pending_build=False if ends else state.pending_build,
+                    pending_build_preserve_output=(
+                        False if ends else state.pending_build_preserve_output),
+                    command_id=0 if ends else state.command_id,
+                    solver_loaded=False if unknown else state.solver_loaded,
+                    busy_project="" if unknown else state.busy_project,
+                    busy_with="" if unknown else state.busy_with,
+                    other_solvers=0 if unknown else state.other_solvers,
+                    other_solver_projects=(
+                        () if unknown else state.other_solver_projects),
                     # A start request that failed is not going to be
                     # answered: the next poll says where the server is. Any
                     # other error (an earlier command's, landing after the
@@ -1227,11 +1340,10 @@ def _transition(state: AppState, event: Event) -> tuple[AppState, list[Effect]]:
                     own_start=state.own_start and not start_failed,
                     build_requests=_build_answer(state, build_failed)[1],
                 ),
-                # An abort that failed leaves the run at work: with the flag
-                # still raised, none of its frames were fetched.
-                ([DoClearInterrupt()]
-                 if state.activity == Activity.ABORTING and not start_failed else [])
-                + [DoLog(msg)],
+                # An abort that failed leaves the run at work: the flag goes
+                # down as ABORTING ends (``transition``), or none of its
+                # frames were fetched.
+                [DoLog(msg)],
             )
 
         # ── Guard-rejected or unknown events ───────────────
@@ -1341,8 +1453,14 @@ def _interpret_response(
             f"releases: update the add-on, or pull the solver image, Windows "
             f"bundle or macOS bundle that matches it."
         )
+        # The stop is shown (STOPPING, as Stop Server shows it) and asked for
+        # once: every answer of the mismatched server meanwhile (a poll in
+        # flight, the queued commands' answers) asked for another, and the
+        # panel offered Stop and Run over a server being stopped.
+        if state.server == Server.STOPPING:
+            return replace(state, version_ok=False, error=mismatch), []
         return (
-            replace(state, version_ok=False, error=mismatch),
+            replace(state, version_ok=False, error=mismatch, server=Server.STOPPING),
             [DoLog(mismatch), DoStopServer()],
         )
 
@@ -1389,7 +1507,16 @@ def _interpret_response(
     if exemptions == state.exemptions:
         exemptions = state.exemptions
     info_msg = r.get("info", "")
+    # The folder the project's files are in. The answer to a delete names none
+    # ("root": ""): the server forgets its selection of the project with its
+    # data and takes it up again with the next request, so until that answer
+    # arrives an upload made on the strength of the delete's own would find
+    # no folder and be refused, though nothing about the connection changed.
+    # An answer that names none leaves the record as it is; a project switch
+    # clears it (ProjectSwitched) until the new project's answer names one.
     root = r.get("root", state.remote_root)
+    if not root:
+        root = state.remote_root
     frame = int(r.get("frame", 0))
     # ``initialized`` reflects whether the running solver has finished
     # its in-process initialize() call (the server flips it on observing
@@ -1690,7 +1817,9 @@ def _interpret_response(
     # over a resumable run read as a failed run, and the next poll, with no
     # error, read it resumable again, the reason gone with it. The reason is
     # kept apart (``start_refusal``) and the state is the server's.
-    refusal_only = bool(refusal) and error_msg == refusal
+    request_refusal = "" if answers_build else _build_refusal_in(r)
+    refusal_only = (bool(refusal) and error_msg == refusal) or (
+        bool(request_refusal) and error_msg == request_refusal)
     if error_msg and (is_terminal_with_error or is_build_failure) \
             and not refusal_only:
         solver = Solver.FAILED
@@ -2097,7 +2226,7 @@ def _build_answer(state: AppState, answers_build: bool) -> tuple[bool, int]:
 
 
 def _server_lost(
-    state: AppState, answers_start: bool, answers_build: bool,
+    state: AppState, answers_start: bool, answers_build: bool, command_id: int = 0,
 ) -> AppState:
     """``_server_gone`` for a server found not answering, except that a run
     whose start request is still unanswered stays starting, its guard up,
@@ -2116,7 +2245,7 @@ def _server_lost(
     """
     gone = _server_gone(state)
     if state.activity in (Activity.SENDING, Activity.FETCHING, Activity.APPLYING) \
-            or state.command_id:
+            or (state.command_id and command_id != state.command_id):
         # An upload or a Fetch All is a job of the worker that ends with its
         # own report, whatever became of the server meanwhile: the upload's
         # landing (which goes on to the build a Transfer owes) or its
@@ -2129,7 +2258,8 @@ def _server_lost(
         # So is a data send, a data receive or a shell command
         # (``command_id``): the worker carries each to its end, and its
         # report ends it. A status query the user asked for is not kept: it
-        # is a poll, and the loss is its answer.
+        # is a poll, and the loss is its answer. A named query (one with a
+        # request) is kept until its own loss (``command_id``) or answer.
         gone = replace(gone, activity=state.activity, progress=state.progress,
                        traffic=state.traffic, message=state.message)
     if state.solver == Solver.STARTING and state.starting_poll_guard > 0 \

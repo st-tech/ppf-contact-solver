@@ -413,7 +413,7 @@ fn a_run_request_drops_the_crashed_runs_violations() {
     };
     for event in [
         Event::StartRequested,
-        Event::ResumeRequested { from_frame: None, latest_saved: 4 },
+        Event::ResumeRequested { from_frame: None, latest_saved: 4, frame_saved: true },
     ] {
         let (s2, _) = transition(crashed.clone(), event.clone());
         assert_eq!(s2.solver, Solver::Running, "{event:?}");
@@ -647,7 +647,7 @@ fn resume() {
         resumable: true,
         ..Default::default()
     };
-    let (s2, fx) = transition(s, Event::ResumeRequested { from_frame: None, latest_saved: 6 });
+    let (s2, fx) = transition(s, Event::ResumeRequested { from_frame: None, latest_saved: 6, frame_saved: true });
     assert_eq!(s2.solver, Solver::Running);
     let launch = fx.iter().find_map(|e| match e {
         Effect::DoLaunchSolver { resume_from } => Some(*resume_from),
@@ -665,7 +665,7 @@ fn resume_from_specific_frame() {
         resumable: true,
         ..Default::default()
     };
-    let (s2, fx) = transition(s, Event::ResumeRequested { from_frame: Some(80), latest_saved: 90 });
+    let (s2, fx) = transition(s, Event::ResumeRequested { from_frame: Some(80), latest_saved: 90, frame_saved: true });
     assert_eq!(s2.solver, Solver::Running);
     let launch = fx.iter().find_map(|e| match e {
         Effect::DoLaunchSolver { resume_from } => Some(*resume_from),
@@ -689,7 +689,7 @@ fn resume_names_the_frame_it_resumes_from() {
     };
     for (from_frame, resumed_from) in [(Some(3), 3), (None, 7), (Some(-1), 7), (Some(0), 0), (Some(8), 7)] {
         let (s2, fx) =
-            transition(s.clone(), Event::ResumeRequested { from_frame, latest_saved: 7 });
+            transition(s.clone(), Event::ResumeRequested { from_frame, latest_saved: 7, frame_saved: true });
         assert_eq!(s2.frame, resumed_from, "{from_frame:?}");
         // And the launch loads that frame, not the latest checkpoint or the
         // frame asked for as read at the launch: a run started outside may
@@ -713,7 +713,7 @@ fn a_resume_over_only_a_frame_zero_checkpoint_loads_it() {
         ..Default::default()
     };
     for from_frame in [None, Some(0), Some(5)] {
-        let (s2, fx) = transition(s.clone(), Event::ResumeRequested { from_frame, latest_saved: 0 });
+        let (s2, fx) = transition(s.clone(), Event::ResumeRequested { from_frame, latest_saved: 0, frame_saved: true });
         assert_eq!((s2.solver, s2.frame), (Solver::Running, 0), "{from_frame:?}");
         assert!(fx.contains(&Effect::DoLaunchSolver { resume_from: Some(0) }), "{from_frame:?}: {fx:?}");
     }
@@ -731,13 +731,42 @@ fn a_resume_over_no_checkpoint_is_refused() {
         ..Default::default()
     };
     for from_frame in [None, Some(3)] {
-        let (s2, fx) = transition(s.clone(), Event::ResumeRequested { from_frame, latest_saved: -1 });
+        let (s2, fx) = transition(s.clone(), Event::ResumeRequested { from_frame, latest_saved: -1, frame_saved: true });
         assert_eq!(s2, s);
         assert!(
             matches!(fx.as_slice(), [Effect::DoRefuseLaunch { reason }] if reason.contains("no saved state")),
             "{fx:?}"
         );
     }
+}
+
+// A frame between two checkpoints has none to load: refused, and saying so,
+// where it was launched and the solver failed to read it (a crash).
+#[test]
+fn resume_from_a_frame_without_checkpoint_is_refused() {
+    let s = ServerState {
+        build: Build::Built,
+        solver: Solver::Idle,
+        resumable: true,
+        ..Default::default()
+    };
+    let (s2, fx) = transition(
+        s.clone(),
+        Event::ResumeRequested { from_frame: Some(7), latest_saved: 10, frame_saved: false },
+    );
+    assert_eq!(s2, s);
+    match fx.as_slice() {
+        [Effect::DoRefuseLaunch { reason }] => {
+            assert!(reason.contains("frame 7 has no saved state"), "{reason}")
+        }
+        other => panic!("{other:?}"),
+    }
+    let (s3, fx) = transition(
+        s,
+        Event::ResumeRequested { from_frame: Some(10), latest_saved: 10, frame_saved: true },
+    );
+    assert_eq!(s3.frame, 10);
+    assert!(fx.contains(&Effect::DoLaunchSolver { resume_from: Some(10) }), "{fx:?}");
 }
 
 #[test]
@@ -750,7 +779,7 @@ fn resume_after_failed_simulation() {
         resumable: true,
         ..Default::default()
     };
-    let (s2, fx) = transition(s, Event::ResumeRequested { from_frame: Some(20), latest_saved: 30 });
+    let (s2, fx) = transition(s, Event::ResumeRequested { from_frame: Some(20), latest_saved: 30, frame_saved: true });
     assert_eq!(s2.solver, Solver::Running);
     let launch = fx.iter().find_map(|e| match e {
         Effect::DoLaunchSolver { resume_from } => Some(*resume_from),
@@ -767,7 +796,7 @@ fn resume_rejected_not_resumable() {
         resumable: false,
         ..Default::default()
     };
-    let (s2, _) = transition(s.clone(), Event::ResumeRequested { from_frame: None, latest_saved: 0 });
+    let (s2, _) = transition(s.clone(), Event::ResumeRequested { from_frame: None, latest_saved: 0, frame_saved: true });
     assert_eq!(s2, s);
 }
 
@@ -1043,7 +1072,7 @@ fn resume_resets_initialized() {
         initialized: true,
         ..Default::default()
     };
-    let (s2, _) = transition(s, Event::ResumeRequested { from_frame: None, latest_saved: 2 });
+    let (s2, _) = transition(s, Event::ResumeRequested { from_frame: None, latest_saved: 2, frame_saved: true });
     assert_eq!(s2.solver, Solver::Running);
     assert!(!s2.initialized, "resume clears the prior run's initialized flag");
 }
@@ -1720,4 +1749,29 @@ fn terminate_clears_only_the_exiting_run_refusal() {
     let (other, _) = transition(refused, Event::ErrorOccurred { error: "load failed".into() });
     let (s, _) = transition(other, Event::TerminateRequested);
     assert_eq!(s.error, "load failed");
+}
+
+// A build of the selected project made outside the server (a notebook's)
+// is taken up by the next selection of the same project, with its
+// exemptions, as a selection from another project reads it; a project with
+// no marker, or with no full payload, stays unbuilt, and a build in flight
+// is left alone.
+#[test]
+fn a_reselection_takes_up_a_build_made_outside_the_server() {
+    let record = r#"{"type":"existing_intersection","count":1}"#.to_string();
+    let (s, _) = transition(ServerState::default(), select("p", false, vec![]));
+    assert_eq!(s.build, Build::None);
+    let (unmarked, _) = transition(s.clone(), select("p", false, vec![]));
+    assert_eq!(unmarked.build, Build::None);
+    let mut partial = select("p", true, vec![]);
+    if let Event::ProjectSelected { has_param, .. } = &mut partial {
+        *has_param = false;
+    }
+    assert_eq!(transition(s.clone(), partial).0.build, Build::None);
+    let (s, fx) = transition(s, select("p", true, vec![record.clone()]));
+    assert_eq!(s.build, Build::Built, "the outside build was not taken up");
+    assert_eq!(s.exemptions, vec![record]);
+    assert!(fx.is_empty());
+    let building = ServerState { build: Build::Building, ..s };
+    assert_eq!(transition(building, select("p", true, vec![])).0.build, Build::Building);
 }

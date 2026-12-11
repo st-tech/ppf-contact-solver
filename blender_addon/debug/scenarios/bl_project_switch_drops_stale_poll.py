@@ -19,6 +19,11 @@
 #      the old folder. The state keeps no folder and the cached response
 #      holds nothing of the old project; the new project's own poll then
 #      gives the new folder.
+#   B. poll_in_switch_window_names_new_project: a poll queued while the
+#      switch drops the old project's data (as the ping thread may) goes out
+#      under the new project's name, and its answer gives the new folder.
+#      The name used to move after the generation, so such a poll ran under
+#      the old name, passed the generation check, and put the old folder back.
 #
 # No server, no solver: the real reducer, facade and runner, with a stub
 # backend.
@@ -120,6 +125,42 @@ try:
                         "cached_after_stale": cached_after_stale,
                         "settled": settled, "root": engine.state.remote_root,
                         "asked": asked},
+        }
+
+        # B: a poll queued in the window between the generation moving and
+        # the switch returning.
+        for gate in gates.values():
+            gate.set()
+        with engine._lock:
+            engine._state = replace(
+                stm.AppState(), phase=stm.Phase.ONLINE, server=stm.Server.RUNNING,
+                solver=stm.Solver.READY, remote_root=roots["rig-switch-old"])
+        settle(lambda: not runner.commands_pending(), 1.0)
+        runner.project_name = "rig-switch-old"
+        forget = runner._forget_project_data
+        window = {}
+
+        def forget_with_a_poll():
+            window["name"] = runner._project_name
+            before = len(asked)
+            runner._submit_poll(runner._do_query, {})
+            end = time.monotonic() + 3.0
+            while len(asked) == before and time.monotonic() < end:
+                time.sleep(0.01)
+            window["asked"] = asked[before:]
+            forget()
+
+        runner._forget_project_data = forget_with_a_poll
+        try:
+            refused_b = com.switch_project("rig-switch-new")
+        finally:
+            del runner._forget_project_data
+        settle(lambda: False, 0.5)
+        result["checks"]["B_poll_in_switch_window_names_new_project"] = {
+            "ok": bool(not refused_b and window.get("asked") == ["rig-switch-new"]
+                       and engine.state.remote_root != roots["rig-switch-old"]),
+            "details": {"refused": refused_b, "window": window,
+                        "root": engine.state.remote_root},
         }
     finally:
         for gate in gates.values():

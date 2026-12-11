@@ -396,14 +396,21 @@ class CommunicatorFacade:
         that record), or one the server refuses or answers busy with another
         project, leaves the scene as it was and never calls the hook.
         """
+        # The hook is in place before the request is: the start's answer comes
+        # from the worker, and the tick that takes the Run up goes on draining
+        # the queue, so an answer queued meanwhile settled the Run within that
+        # tick. Installed after it, the scene's animation was not cleared for
+        # the new run and the hook stayed for a later one. A Run refused puts
+        # back the hook it found (a Run waiting to be settled keeps its own).
+        previous = self._runner.on_run_taken_up
+        self._runner.on_run_taken_up = on_taken_up
         effects = self._dispatch_and_tick(
             RunRequested(fetched=() if context else None))
         accepted = bool(effects)
         if accepted:
-            # The start's answer comes from the worker, after this call:
-            # nothing settles the Run before the hook is in place.
-            self._runner.on_run_taken_up = on_taken_up
             self._bind_apply_scene(context)
+        elif self._runner.on_run_taken_up is on_taken_up:
+            self._runner.on_run_taken_up = previous
         return accepted
 
     def resume(self, context=None, from_frame=None) -> bool:
@@ -469,29 +476,41 @@ class CommunicatorFacade:
     def fetch(self, context=None) -> int:
         """Request a Fetch All; returns the fetch's id, or 0 when the add-on
         refused the request."""
-        fetched = None
-        if context:
-            from ..models.groups import get_addon_data
-            fetched = get_addon_data(context.scene).state.convert_fetched_frames_to_list()
-            # A Resume whose start is not settled yet has its record still
-            # to trim, and the answer that settles it may be queued ahead of
-            # this request: its frames past the resume point are not handed
-            # over as fetched, or the fetch skipped the frames the resumed
-            # run rewrites.
-            # A Run's record is to be cleared the same way.
-            point = self._engine.state.resume_point
-            if self._engine.state.run_clears_record:
-                fetched = []
-            elif point >= 0:
-                fetched = [f for f in fetched if f <= point]
-            fetched = tuple(fetched)
-        # Animation buffer reset runs via DoResetAnimationBuffer emitted by
-        # the FetchRequested transition — no direct mutation here.
+        # The scene's record is read with nothing queued ahead of the request,
+        # under the lock the worker holds while it records an answer and
+        # queues its event (``EffectRunner._report``), and the request queued
+        # in that same step: read first, an answer queued ahead of it (a run
+        # or an upload from elsewhere, which clears the record) was processed
+        # after the read, and the request handed the runner the frames it had
+        # just cleared, so the Fetch All downloaded none of the new run's.
         fetch_id = self._next_fetch_id
         self._next_fetch_id += 1
-        effects = self._dispatch_and_tick(
-            FetchRequested(fetch_id=fetch_id, fetched=fetched))
-        if not effects:
+        while True:
+            tick()
+            with self._runner._io_lock:
+                if self._engine.has_pending():
+                    continue
+                fetched = None
+                if context:
+                    from ..models.groups import get_addon_data
+                    fetched = get_addon_data(context.scene).state.convert_fetched_frames_to_list()
+                    # A Resume whose start is not settled yet has its record
+                    # still to trim: its frames past the resume point are not
+                    # handed over as fetched, or the fetch skipped the frames
+                    # the resumed run rewrites. A Run's record is to be
+                    # cleared the same way.
+                    point = self._engine.state.resume_point
+                    if self._engine.state.run_clears_record:
+                        fetched = []
+                    elif point >= 0:
+                        fetched = [f for f in fetched if f <= point]
+                    fetched = tuple(fetched)
+                # Animation buffer reset runs via DoResetAnimationBuffer
+                # emitted by the FetchRequested transition.
+                event = FetchRequested(fetch_id=fetch_id, fetched=fetched)
+                self._engine.dispatch(event)
+                break
+        if not tick(event):
             return 0
         self._bind_apply_scene(context)
         return fetch_id
@@ -613,6 +632,7 @@ class CommunicatorFacade:
     def query(self, args=None, message="") -> bool:
         return bool(self._dispatch_and_tick(QueryRequested(
             request=args or {}, message=message,
+            command_id=self._command_id(),
         )))
 
     # -- status accessors (backward-compatible) --
@@ -773,6 +793,10 @@ class CommunicatorFacade:
         """Changes when the animation being applied is cleared or replaced."""
         return self._runner.animation_epoch
 
+    def carried_epoch(self, epoch: int) -> int:
+        """*epoch* followed through the artifact drops of its own frame jobs."""
+        return self._runner.carried_epoch(epoch)
+
     @property
     def applying(self) -> bool:
         """True while the frame pump is part way through writing a frame."""
@@ -783,6 +807,11 @@ class CommunicatorFacade:
 
     def return_animation_frame(self, frame: tuple) -> None:
         self._runner.return_animation_frame(frame)
+
+    def drop_pending_animation(self) -> int:
+        """Drop the queued frames and end the animation being applied; the
+        number of frames dropped."""
+        return self._runner.drop_pending_animation()
 
     @property
     def animation(self):

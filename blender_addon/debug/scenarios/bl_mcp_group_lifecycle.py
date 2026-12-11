@@ -241,6 +241,8 @@ try:
     call("delete_all_groups")
     after_all = curve_paths()
     keyed_group()
+    # A keyed wind strength needs a direction (a zero one is refused).
+    call("set_scene_parameters", {"wind_direction": [1.0, 0.0, 0.0]})
     call("set_scene_keyframe",
          {"setting": "wind_strength", "frame": 3, "value": 2.0})
     before_clear = len(curve_paths())

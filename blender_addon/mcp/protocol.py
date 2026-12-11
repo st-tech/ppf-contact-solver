@@ -286,6 +286,78 @@ def normalize_header_fields(
     return read, repeated
 
 
+# RFC 9110 5.6.2: the characters a field name (a token) is made of.
+_TOKEN_CHARS = frozenset(
+    "!#$%&'*+-.^_`|~0123456789"
+    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+)
+
+
+def malformed_header_section(headers) -> str | None:
+    """Why the header section *headers* (an ``email.message.Message``) cannot
+    be read as HTTP defines it, or None when it can.
+
+    The standard library's parser is a mail parser. It joins a line that
+    starts with space or tab onto the field above it (obs-fold), drops a
+    first line that does so, and stops reading fields at a line that is not
+    one (``Host : x`` among them), keeping what follows as a body. A server
+    must refuse each with 400 (RFC 9112 5.1 and 5.2), since a proxy in front
+    of it may read the same bytes as different fields. A value holding CR, LF
+    or NUL is refused for the same reason (RFC 9110 5.5).
+    """
+    if headers.defects:
+        return (
+            "Malformed header section: "
+            + ", ".join(type(defect).__name__ for defect in headers.defects)
+        )
+    for name, value in headers.items():
+        if not name or not set(name) <= _TOKEN_CHARS:
+            return f"Malformed header field name {name!r}"
+        if "\n" in value or "\r" in value:
+            return (
+                f"Header {name} is folded over several lines (obs-fold), "
+                "which HTTP/1.1 no longer allows"
+            )
+        if "\0" in value:
+            return f"Header {name} holds a NUL character"
+    return None
+
+
+def validate_content_type(value: str | None) -> None:
+    """Refuse a request body that is not declared as JSON.
+
+    The body is read as JSON in UTF-8 and nothing else, so one declared as
+    another media type (a form, plain text) or in another charset would be
+    read as something its sender did not write. RFC 9110 15.5.16 answers such
+    a body 415. Parameters are allowed; a ``charset`` among them must name
+    UTF-8, the only encoding JSON has (RFC 8259 8.1).
+    """
+    if value is None or not value.strip():
+        raise ProtocolError(
+            INVALID_REQUEST,
+            "Missing Content-Type: a request body is application/json",
+            http_status=415,
+        )
+    media_type, *params = (part.strip() for part in value.split(";"))
+    if media_type.lower() != "application/json":
+        raise ProtocolError(
+            INVALID_REQUEST,
+            f"Unsupported Content-Type {value!r}: a request body is application/json",
+            http_status=415,
+        )
+    for param in params:
+        name, _, param_value = param.partition("=")
+        if name.strip().lower() != "charset":
+            continue
+        charset = param_value.strip().strip('"').lower()
+        if charset not in ("utf-8", "utf8"):
+            raise ProtocolError(
+                INVALID_REQUEST,
+                f"Unsupported charset {param_value.strip()!r}: a JSON body is UTF-8",
+                http_status=415,
+            )
+
+
 def repeated_header_error(names: list[str]) -> ProtocolError:
     """The refusal of a request that repeats a single-valued header."""
     mirrored = any(name.lower() in ("mcp-method", "mcp-name") for name in names)
@@ -379,6 +451,17 @@ def validate_request_headers(
     method_header = header("Mcp-Method")
     if method_header is None:
         raise ProtocolError(HEADER_MISMATCH, "Missing required header: Mcp-Method")
+    # The Base64 sentinel is defined for Mcp-Name and Mcp-Param-* only, so an
+    # Mcp-Method value is compared as sent. The parser reads header bytes as
+    # Latin-1, so a value outside visible ASCII could otherwise equal a body
+    # method spelled in those characters: it is refused for what it holds.
+    for name, value in (("MCP-Protocol-Version", version_header),
+                        ("Mcp-Method", method_header)):
+        if not _header_value_is_transmittable(value):
+            raise ProtocolError(
+                HEADER_MISMATCH,
+                f"{name} contains characters a header value may not carry",
+            )
     if method_header != method:
         raise ProtocolError(
             HEADER_MISMATCH,
@@ -427,6 +510,22 @@ def _finite_float(text: str) -> float:
     return value
 
 
+def _object_without_repeats(pairs: list) -> dict:
+    """A JSON object whose member names are all different.
+
+    A name given twice is read by one party as its first value and by another
+    as its last, so a header mirrored from the body (``Mcp-Method``) could
+    agree with the one and the dispatcher act on the other.
+    """
+    names = [name for name, _ in pairs]
+    if len(set(names)) != len(names):
+        repeated = next(name for name in names if names.count(name) > 1)
+        raise ProtocolError(
+            PARSE_ERROR, f"Parse error: the member {repeated!r} appears twice"
+        )
+    return dict(pairs)
+
+
 def parse_message(raw: bytes) -> Any:
     """The JSON value a request body holds.
 
@@ -439,11 +538,41 @@ def parse_message(raw: bytes) -> Any:
             raw.decode("utf-8"),
             parse_constant=_refuse_constant,
             parse_float=_finite_float,
+            object_pairs_hook=_object_without_repeats,
         )
     # ValueError covers bad syntax, bad UTF-8 and an integer with more digits
     # than the interpreter reads.
     except (ValueError, RecursionError) as exc:
         raise ProtocolError(PARSE_ERROR, "Parse error") from exc
+
+
+def refuse_unencodable_text(message: Any) -> None:
+    """Refuse a message holding a string that is not Unicode text.
+
+    JSON's ``\\ud800`` escape spells half of a surrogate pair, which is no
+    character at all: such a string cannot be written as UTF-8, and RFC 7493
+    2.1 has a receiver refuse it rather than pass it on. Here it would be
+    echoed back as the response's id or progress token, quoted in an error
+    message, or handed to Blender as a name. The whole message is refused as
+    an invalid request, without its id, since the id may be the string.
+    """
+    pending = [message]
+    while pending:
+        value = pending.pop()
+        if isinstance(value, dict):
+            pending.extend(value.keys())
+            pending.extend(value.values())
+        elif isinstance(value, list):
+            pending.extend(value)
+        elif isinstance(value, str):
+            try:
+                value.encode("utf-8")
+            except UnicodeEncodeError as exc:
+                raise ProtocolError(
+                    INVALID_REQUEST,
+                    "The message holds a string that is not Unicode text (an "
+                    "unpaired surrogate escape)",
+                ) from exc
 
 
 def is_request_id(value: Any) -> bool:
@@ -512,8 +641,9 @@ def validate_envelope(message: Any) -> None:
         raise ProtocolError(
             INVALID_REQUEST, "A request id must be a string or an integer"
         )
-    params = message.get("params")
-    if params is not None and not isinstance(params, dict):
+    # Present, it is an object: JSON-RPC's "params" is a structured value, so
+    # null is no more an empty one than a null id is a missing id.
+    if "params" in message and not isinstance(message["params"], dict):
         raise ProtocolError(INVALID_REQUEST, '"params" must be an object')
 
 
@@ -749,8 +879,14 @@ def is_loopback_authority(authority: str) -> bool:
     if not authority:
         return False
     try:
-        host = urlsplit("//" + authority).hostname or ""
+        parts = urlsplit("//" + authority)
+        parts.port  # noqa: B018 - raises ValueError for a malformed port
+        host = parts.hostname or ""
     except ValueError:
+        return False
+    # A Host value is host[:port]. userinfo is not part of it, and a browser
+    # never sends one, so a value carrying it is not from a page.
+    if "@" in authority:
         return False
     return host.lower() in _LOOPBACK_NAMES
 
@@ -761,7 +897,12 @@ def is_loopback_origin(origin: str) -> bool:
     An empty, unparseable or opaque origin (``null``, ``file://``) is not.
     """
     try:
-        host = urlsplit(origin).hostname or ""
+        parts = urlsplit(origin)
+        parts.port  # noqa: B018 - raises ValueError for a malformed port
+        host = parts.hostname or ""
     except ValueError:
+        return False
+    # An origin is scheme://host[:port]; userinfo is never part of one.
+    if "@" in parts.netloc:
         return False
     return host.lower() in _LOOPBACK_NAMES

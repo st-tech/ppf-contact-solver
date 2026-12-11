@@ -152,8 +152,17 @@ try:
     # ----- E. a refused upload leaves the server's data ------------------------
     state = dh.groups.get_addon_data(bpy.context.scene).state
 
+    def answered():
+        # A status request is answered after every command queued before it
+        # (commands go first, the poll after), so a delete or upload the
+        # refused call left behind would have run by now: a wait for the
+        # answer, in place of a fixed few seconds that proved less on a
+        # loaded host and cost more on an idle one.
+        asked = dh.com.query({}, "settling")
+        return asked and wait(lambda: not dh.com.busy(), 30.0)
+
     def kept():
-        wait(lambda: False, 3.0)
+        answered()
         return (dh.facade.engine.state.solver.name,
                 dh.com.info.response.get("data"))
 
@@ -252,7 +261,8 @@ try:
     dh.record("F_upload_without_build_records_the_scene",
               answers[-1] == {"FINISHED"} and landed and bool(shifted),
               {"answer": sorted(answers[-1]), "reports": press.reports,
-               "landed": landed, "before": before, "after": record})
+               "landed": landed, "before": before, "after": record,
+               "engine": repr(dh.facade.engine.state)})
 
     # ----- G. an upload aborted ----------------------------------------------
     press = _Operator()
@@ -280,7 +290,7 @@ try:
     wait(lambda: not dh.com.is_connected(), 30.0)
     dh.connect(local_path=LOCAL_PATH, server_port=SERVER_PORT, project_name=PROJECT)
     ended = wait(step, 30.0)
-    wait(lambda: False, 5.0)
+    answered()
     dh.record("H_a_later_connection_receives_nothing",
               built_again and deleting == "delete" and deleted and ended
               and answers[-1] == {"CANCELLED"}

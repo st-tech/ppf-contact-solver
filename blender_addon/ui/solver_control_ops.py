@@ -7,7 +7,7 @@
 
 import bpy  # pyright: ignore
 from bpy.types import Operator  # pyright: ignore
-from bpy.app.translations import pgettext_iface as iface_
+from ..i18n.text import iface_
 
 from ..core.client import RemoteStatus, communicator as com
 from ..core.derived import is_sim_running_from_response as is_simulating
@@ -106,7 +106,10 @@ class SOLVER_OT_Terminate(Operator):
     @classmethod
     def poll(cls, _):
         # The two places the panel draws the button.
-        return run_is_simulating() or refusal_asks_for_terminate()
+        # Over a server that answers: the request goes to it, and one sent to
+        # a server that is gone ends nothing while clearing the animation.
+        return com.is_server_running() and (
+            run_is_simulating() or refusal_asks_for_terminate())
 
     def execute(self, _):
         if not com.terminate():

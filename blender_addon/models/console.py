@@ -12,9 +12,56 @@ from datetime import datetime
 from threading import Lock
 
 import bpy  # pyright: ignore
-from bpy.app.translations import pgettext_iface as iface_  # pyright: ignore
+from ..i18n.text import english, iface_
 
-from .groups import get_addon_data
+from .groups import get_addon_data, has_addon_data
+
+
+# (path, is a folder) -> (time.monotonic() of the probe, its failure or ""),
+# Windows only. The panel
+# asks log_path_refusal on every redraw of the Debug panel, and a probe there
+# creates a file, which real-time antivirus scans; a verdict is reused for
+# this long.
+_WINDOWS_PROBE_SECONDS = 2.0
+_windows_probes: dict[tuple[str, bool], tuple[float, str]] = {}
+
+
+def _write_failure(path: str, folder: bool) -> str:
+    """Why no line could be appended to the file *path*, or no file made in
+    the existing *folder* path, or "" when it could.
+
+    ``os.access`` answers from the permission bits on POSIX. On Windows it
+    reads only the read-only attribute, which a folder never carries, so a
+    folder the account may not write (C:\\Program Files, a share with a
+    deny entry) and a file another process holds were reported writable:
+    the path was accepted and every line failed. There the system is asked
+    by doing it: the file is opened to append, writing nothing, or a file is
+    made in the folder and removed, and its refusal is the answer.
+    """
+    if os.name != "nt":
+        if os.access(path, os.W_OK | (os.X_OK if folder else 0)):
+            return ""
+        return iface_("permission denied")
+    import time
+
+    now = time.monotonic()
+    held = _windows_probes.get((path, folder))
+    if held is not None and now - held[0] < _WINDOWS_PROBE_SECONDS:
+        return held[1]
+    failure = ""
+    try:
+        if folder:
+            import tempfile
+
+            with tempfile.TemporaryFile(dir=path):
+                pass
+        else:
+            with open(path, "a", encoding="utf-8"):
+                pass
+    except OSError as e:
+        failure = e.strerror or str(e)
+    _windows_probes[(path, folder)] = (now, failure)
+    return failure
 
 
 def log_path_refusal(path: str) -> str:
@@ -31,21 +78,39 @@ def log_path_refusal(path: str) -> str:
             "The log path does not expand Blender's \"//\" prefix; give an "
             "absolute path"
         )
+    if not os.path.isabs(path):
+        # The writer opens the path as it stands, so a relative one (and a
+        # "~", which nothing expands) lands in whatever folder Blender was
+        # started in: "~/x.log" made a folder named "~" there.
+        return iface_(
+            "The log path is not absolute, so it would be written in the "
+            "folder Blender was started in; give an absolute path: {path}"
+        ).format(path=path)
     if os.path.isdir(path):
         return iface_("The log path is a folder: {path}").format(path=path)
     if os.path.exists(path):
-        writable = os.access(path, os.W_OK)
+        failure = _write_failure(path, folder=False)
     else:
         parent = os.path.dirname(os.path.abspath(path))
         while not os.path.exists(parent):
-            parent = os.path.dirname(parent)
+            above = os.path.dirname(parent)
+            if above == parent:
+                # The top of the path is not there either: a drive letter or
+                # a network share that does not exist. On Windows
+                # dirname("Z:\\") is "Z:\\", so this walk never ended there.
+                return iface_("The log path cannot be written: {path}").format(
+                    path=path
+                )
+            parent = above
         if not os.path.isdir(parent):
             return iface_("The log path lies under a file: {path}").format(
                 path=parent
             )
-        writable = os.access(parent, os.W_OK | os.X_OK)
-    if not writable:
-        return iface_("The log path cannot be written: {path}").format(path=path)
+        failure = _write_failure(parent, folder=True)
+    if failure:
+        return iface_("The log path cannot be written: {path}").format(
+            path=f"{path} ({failure})"
+        )
     return ""
 
 
@@ -95,7 +160,13 @@ class Console:
             area.spaces.active.top = max(0, len(console_text.lines) - last_lines)
 
     def write(self, message, timestamp=True):
-        """Add a message to the queue."""
+        """Add a message to the queue.
+
+        The console is a log, read on the panel and by get_console_lines over
+        MCP alike, and its lines are English: a message made for the panel
+        (``i18n.text``) is written as its English.
+        """
+        message = english(message)
         with self.lock:
             if timestamp:
                 timestamp_str = datetime.now().strftime("[%Y-%m-%d %H:%M:%S]")
@@ -111,6 +182,7 @@ class Console:
         For a cause that a redraw or a poll meets on every call: it is
         reported when it first appears, not once per redraw.
         """
+        message = english(message)
         with self.lock:
             if message in self._reported:
                 return
@@ -134,6 +206,12 @@ class Console:
                     # file is a scan under real-time antivirus protection, so
                     # opening per message multiplies that cost by the batch.
                     try:
+                        if log_path.startswith("//") or not os.path.isabs(log_path):
+                            # Held to log_path_refusal's rule: a .blend saved
+                            # with such a path must not write into the folder
+                            # Blender happened to start in, nor "//x" at the
+                            # root of the file system.
+                            raise OSError(log_path_refusal(log_path))
                         log_dir = os.path.dirname(log_path)
                         if log_dir and not os.path.exists(log_dir):
                             os.makedirs(log_dir, exist_ok=True)
@@ -150,17 +228,25 @@ class Console:
                         ).format(error=e)
                         if failure != self._log_failure:
                             self._log_failure = failure
-                            console_text.write(f"{failure}\n")
+                            console_text.write(english(failure) + "\n")
                 else:
                     self._log_failure = ""
+            self._trim()
 
-                max_lines = get_addon_data(bpy.context.scene).state.max_console_lines + 1
-                if len(console_text.lines) > max_lines:
-                    new_content = "\n".join(
-                        line.body for line in console_text.lines[-max_lines:]
-                    )
-                    console_text.clear()
-                    console_text.from_string(new_content)
+    def _trim(self):
+        """Drop the oldest lines past Max Console Lines. Run on every flush,
+        not only one that wrote: lowering the setting must bound the text at
+        once, with no message to come."""
+        console_text = bpy.data.texts.get(self.console_name)
+        if console_text is None or not has_addon_data(bpy.context.scene):
+            return
+        max_lines = get_addon_data(bpy.context.scene).state.max_console_lines + 1
+        if len(console_text.lines) > max_lines:
+            new_content = "\n".join(
+                line.body for line in console_text.lines[-max_lines:]
+            )
+            console_text.clear()
+            console_text.from_string(new_content)
 
 
 console = Console()

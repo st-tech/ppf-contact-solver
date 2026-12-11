@@ -26,7 +26,26 @@ pub(super) async fn request_save_and_quit(engine: &ServerEngine, root: &str) {
         dispatch_re_entrant_on_root(engine, Event::ErrorOccurred { error: msg }, root).await;
         return;
     }
-    let path = session_output_dir(&PathBuf::from(root)).join(SAVE_AND_QUIT);
+    // Under the lock a Delete takes.
+    let _files = engine.lock_project_files().await;
+    write_save_request(engine, root).await;
+}
+
+/// [`request_save_and_quit`]'s write, by a caller that holds
+/// [`ServerEngine::project_files`] (the launch, which puts back a save asked
+/// for while it was on its way). Only into a session that is there: a Delete
+/// carried out since the save was asked for removed it, and made again here
+/// the project's folder came back after the Delete said done.
+pub(super) async fn write_save_request(engine: &ServerEngine, root: &str) {
+    let project = PathBuf::from(root);
+    let session = ppf_cts_formats::files::session_dir(&project);
+    if engine.is_deleting(root) || !session.disk_exists() {
+        let msg = format!("the save was not requested: the session {} is gone (the project was deleted)", session.display());
+        log::error!(target: "ppf::session", "DoRequestSaveAndQuit: {msg}");
+        dispatch_re_entrant_on_root(engine, Event::ErrorOccurred { error: msg }, root).await;
+        return;
+    }
+    let path = session_output_dir(&project).join(SAVE_AND_QUIT);
     if let Some(parent) = path.parent() {
         if let Err(e) = ppf_cts_disk::create_dir_all(parent) {
             log::error!(target: "ppf::session", "DoRequestSaveAndQuit: mkdir {parent:?} failed: {e}");
@@ -76,6 +95,14 @@ pub(super) async fn request_save_and_quit(engine: &ServerEngine, root: &str) {
 pub(super) async fn load_app(engine: &ServerEngine, name: &str, root: &str) {
     if root.is_empty() {
         log::warn!(target: "ppf::session", "DoLoadApp: empty root for project {name:?}");
+        return;
+    }
+    // Under the lock a Delete takes, and only for the project still selected
+    // at this root: a Delete carried out since the selection emptied the
+    // state's root, and the folder made here came back after it said done.
+    let _files = engine.lock_project_files().await;
+    if engine.is_deleting(root) || engine.state().root != root {
+        log::info!(target: "ppf::session", "DoLoadApp: {name:?} at {root} is no longer selected there (deleted or moved off); nothing made");
         return;
     }
     let path = Path::new(root);

@@ -45,6 +45,10 @@
 #define SM_NUMERIC_MAX(T) std::numeric_limits<T>::max()
 #define ACCD_UNDEF_NUMERIC_MAX
 #endif
+#ifndef SM_CCD_FAR_PAIR
+#define SM_CCD_FAR_PAIR 0
+#define ACCD_UNDEF_CCD_FAR_PAIR
+#endif
 
 namespace accd {
 
@@ -865,7 +869,10 @@ __device__ inline float edge_edge_ccd_advance(
 }
 
 // The four queries the sweeps call: the far-pair answer first, then the
-// advance. See `far_pair` for why the two agree bit for bit.
+// advance. See `far_pair` for why the two agree bit for bit. The far-pair
+// answer is asked only where `SM_CCD_FAR_PAIR` says it pays, which is on a GPU
+// and not on the host; the seam's prologues say why. It is a constant, so the
+// branch and the test both compile away where it is 0.
 __device__ inline float point_triangle_ccd(
     SM_THREAD const Vec3f &p0, SM_THREAD const Vec3f &p1,
     SM_THREAD const Vec3f &t00, SM_THREAD const Vec3f &t01,
@@ -877,7 +884,7 @@ __device__ inline float point_triangle_ccd(
     const Vec3f b0[3] = {t00, t01, t02}, b1[3] = {t10, t11, t12};
     const float reach =
         offset + 0.5f * SM_MAX(2.0f * ccd_eps, park_floor(ghat));
-    if (far_pair<1, 3>(a0, a1, b0, b1, reach, max_t)) {
+    if (SM_CCD_FAR_PAIR && far_pair<1, 3>(a0, a1, b0, b1, reach, max_t)) {
         return max_t;
     }
     return point_triangle_ccd_advance(p0, p1, t00, t01, t02, t10, t11, t12, offset, ghat, max_t,
@@ -894,7 +901,7 @@ __device__ inline float point_edge_ccd(
     const Vec3f b0[2] = {e00, e01}, b1[2] = {e10, e11};
     const float reach =
         offset + 0.5f * SM_MAX(2.0f * ccd_eps, park_floor(ghat));
-    if (far_pair<1, 2>(a0, a1, b0, b1, reach, max_t)) {
+    if (SM_CCD_FAR_PAIR && far_pair<1, 2>(a0, a1, b0, b1, reach, max_t)) {
         return max_t;
     }
     return point_edge_ccd_advance(p0, p1, e00, e01, e10, e11, offset, ghat, max_t, cap, ccd_eps,
@@ -910,7 +917,7 @@ __device__ inline float point_point_ccd(
     const Vec3f b0[1] = {q0}, b1[1] = {q1};
     const float reach =
         offset + 0.5f * SM_MAX(2.0f * ccd_eps, park_floor(ghat));
-    if (far_pair<1, 1>(a0, a1, b0, b1, reach, max_t)) {
+    if (SM_CCD_FAR_PAIR && far_pair<1, 1>(a0, a1, b0, b1, reach, max_t)) {
         return max_t;
     }
     return point_point_ccd_advance(p0, p1, q0, q1, offset, ghat, max_t, cap, ccd_eps, overlap);
@@ -927,7 +934,7 @@ __device__ inline float edge_edge_ccd(
     const Vec3f b0[2] = {eb00, eb01}, b1[2] = {eb10, eb11};
     const float reach =
         offset + 0.5f * SM_MAX(2.0f * ccd_eps, park_floor(ghat));
-    if (far_pair<2, 2>(a0, a1, b0, b1, reach, max_t)) {
+    if (SM_CCD_FAR_PAIR && far_pair<2, 2>(a0, a1, b0, b1, reach, max_t)) {
         return max_t;
     }
     return edge_edge_ccd_advance(ea00, ea01, eb00, eb01, ea10, ea11, eb10, eb11, offset,
@@ -938,6 +945,10 @@ __device__ inline float edge_edge_ccd(
 
 #undef ACCD_FOUR_ULP
 
+#ifdef ACCD_UNDEF_CCD_FAR_PAIR
+#undef SM_CCD_FAR_PAIR
+#undef ACCD_UNDEF_CCD_FAR_PAIR
+#endif
 #ifdef ACCD_UNDEF_NUMERIC_MAX
 #undef SM_NUMERIC_MAX
 #undef ACCD_UNDEF_NUMERIC_MAX

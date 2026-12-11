@@ -16,8 +16,10 @@ import bpy  # pyright: ignore
 
 from mathutils import Vector  # pyright: ignore
 
+from ..core.image_check import incomplete_image
+from ..core.replace_file import replacing
 from ..models.groups import get_addon_data
-from .decorators import MCPError, ValidationError, mcp_handler, refuse_long_name
+from .decorators import MCPError, ValidationError, mcp_handler, refuse_long_name, refuse_unreadable_name
 from .undo_steps import mark_written, note_history_moved
 
 _PENDING_CURVE_BUILDERS: dict[str, object] = {}
@@ -163,29 +165,37 @@ def run_python_script(code: str):
 _CAPTURE_FORMATS = {".png": "PNG", ".jpg": "JPEG", ".jpeg": "JPEG"}
 
 
-def _file_stamp(path: str):
-    """When *path* was last written, or None when there is no such file."""
-    return os.stat(path).st_mtime_ns if os.path.exists(path) else None
+def _find_viewport_area():
+    """The first 3D viewport area of the active screen, or None."""
+    for area in bpy.context.screen.areas:
+        if area.type == "VIEW_3D":
+            return area
+    return None
 
 
 @mcp_handler
 def capture_viewport_image(filepath: str, max_size: int = 800):
     """Capture a screenshot of the current 3D viewport and save it to specified file path.
 
+    Needs a window with an OpenGL context: Blender run with --background
+    refuses it.
+
     Args:
         filepath: File path where to save the screenshot, ending in .png,
             .jpg or .jpeg, which picks the format. Its folder must exist.
+            Absolute, '~' for the home folder, or '//' relative to a saved
+            .blend; any other relative path is refused.
         max_size: Maximum size in pixels for the largest dimension, at least 4
     """
-    # Find the 3D viewport area
-    viewport_area = None
-    for area in bpy.context.screen.areas:
-        if area.type == "VIEW_3D":
-            viewport_area = area
-            break
-
-    if not viewport_area:
+    viewport_area = _find_viewport_area()
+    if viewport_area is None:
         raise MCPError("No 3D viewport found")
+    if viewport_area.width < 1 or viewport_area.height < 1:
+        raise MCPError(
+            "The 3D viewport has no visible size "
+            f"({viewport_area.width} x {viewport_area.height} pixels), so "
+            "there is nothing to capture. Enlarge or unhide the area."
+        )
 
     file_format = _CAPTURE_FORMATS.get(os.path.splitext(filepath)[1].lower())
     if file_format is None:
@@ -201,6 +211,13 @@ def capture_viewport_image(filepath: str, max_size: int = 800):
     if not os.path.isdir(os.path.dirname(resolved)):
         raise MCPError(
             f"Destination directory does not exist: {os.path.dirname(resolved)}"
+        )
+
+    # A viewport render needs an OpenGL context, which Blender --background has not.
+    if bpy.app.background:
+        raise MCPError(
+            "capture_viewport_image needs a window with an OpenGL context; "
+            "Blender is running in background mode (--background)"
         )
 
     # Set up render settings for viewport screenshot
@@ -228,7 +245,6 @@ def capture_viewport_image(filepath: str, max_size: int = 800):
             new_y = min(max_size, current_y)
             new_x = max(4, int((current_x / current_y) * new_y))
 
-        render.filepath = resolved
         render.use_file_extension = False
         render.resolution_x = new_x
         render.resolution_y = new_y
@@ -236,13 +252,30 @@ def capture_viewport_image(filepath: str, max_size: int = 800):
         image.media_type = "IMAGE"
         image.file_format = file_format
 
-        before = _file_stamp(resolved)
-        # Override context to render from 3D viewport
-        with bpy.context.temp_override(area=viewport_area):
-            bpy.ops.render.opengl(write_still=True)
-        after = _file_stamp(resolved)
-        if after is None or after == before:
-            raise MCPError(f"Blender wrote no image at {resolved}")
+        # Rendered beside the destination and put in its place only once
+        # whole: Blender writes the image into the file it is given, so a
+        # write that failed part way left a truncated image where the
+        # previous one was.
+        try:
+            with replacing(resolved) as staged:
+                render.filepath = staged
+                # Override context to render from 3D viewport
+                with bpy.context.temp_override(area=viewport_area):
+                    bpy.ops.render.opengl(write_still=True)
+                if not os.path.isfile(staged):
+                    raise MCPError(
+                        f"Blender wrote no image at {resolved}; the file "
+                        "there, if any, is as it was"
+                    )
+                # Blender answers FINISHED for an image it could not write
+                # to the end, so the staged file is read for its end.
+                cut_short = incomplete_image(staged)
+                if cut_short is not None:
+                    raise MCPError(
+                        f"{cut_short}; {resolved} was not replaced and is as it was"
+                    )
+        except OSError as e:
+            raise MCPError(f"{e}; nothing was written") from e
 
         return {
             "message": f"Viewport screenshot saved to '{resolved}'",
@@ -287,6 +320,7 @@ def create_curve(
     # Blender names an unnamed object "Object", which is not the name asked for.
     if not name:
         raise ValidationError("name cannot be empty")
+    refuse_unreadable_name("name", name)
     refuse_long_name("name", name, "ID")
     builder = _CurveBuilder(
         name,
@@ -368,6 +402,7 @@ def set_curve_material(
         raise ValidationError(str(exc)) from exc
     material = bpy.data.materials.get(material_name)
     if material is None and create_if_missing:
+        refuse_unreadable_name("material_name", material_name)
         refuse_long_name("material_name", material_name, "ID")
         material = bpy.data.materials.new(material_name)
     if material is None:

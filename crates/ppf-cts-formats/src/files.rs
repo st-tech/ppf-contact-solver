@@ -70,6 +70,27 @@ pub fn session_data_dir(root: &Path) -> PathBuf {
 /// data.pickle for back-compat with existing project layouts).
 pub const DATA_PICKLE: &str = "data.pickle";
 
+/// The folder beside the projects (in the folder that holds them) where a
+/// co-located add-on stages an upload's pickles before it tells the server
+/// (`upload_notify_staged`). Outside every project, so a Delete never meets
+/// staged files and a staging never makes a deleted project's folder again;
+/// the server moves them in as the upload lands. Its name holds a space, which
+/// no project name may, so it is never a project's folder.
+pub const UPLOAD_STAGING_DIR: &str = "upload staging";
+
+/// The name of a staged pickle `pickle` (`DATA_PICKLE` or `PARAM_PICKLE`) of
+/// upload `upload_id` to project `project`, in `UPLOAD_STAGING_DIR`.
+pub fn staged_upload_filename(project: &str, pickle: &str, upload_id: &str) -> String {
+    format!("{project}.{pickle}.staged.{upload_id}")
+}
+
+/// The one folder of a project `data_send` writes into. Everything else in
+/// the project is the server's: its payload, the build's products and
+/// marker, the upload record, the session. A file sent over one of those
+/// (the build marker, say) made the project read back built with no payload,
+/// and one sent during a delete made the folder again.
+pub const TRANSFER_DIR: &str = "transfer";
+
 /// CBOR-enveloped parameter set uploaded alongside the scene (filename
 /// kept as param.pickle for back-compat).
 pub const PARAM_PICKLE: &str = "param.pickle";
@@ -195,6 +216,13 @@ pub const RUNSTATE_PREFIX: &str = "runstate_";
 /// Trailing fragment of a per-frame run-state name.
 pub const RUNSTATE_SUFFIX: &str = ".bin.gz";
 
+/// Leading fragment of a per-frame statistics-tracking name
+/// (`statstate_<N>.bin.gz`).
+pub const STATSTATE_PREFIX: &str = "statstate_";
+
+/// Trailing fragment of a per-frame statistics-tracking name.
+pub const STATSTATE_SUFFIX: &str = ".bin.gz";
+
 /// Leading fragment of a per-frame display-pin name (`display_pin_<N>.bin`):
 /// the scripted positions, at that frame's time, of the Blender vertices an
 /// exact SOLID pin holds.
@@ -246,6 +274,12 @@ pub const CHECKPOINT_LAYOUT_NOTE: &str = concat!(
     "                      history, the SAND grains' spin, and the PDRD\n",
     "                      bodies' running rotation. Paired 1:1 with\n",
     "                      state_<N>.bin.gz whenever the scene has any.\n",
+    "  statstate_<N>.bin.gz per-frame timeline-statistics tracking: each\n",
+    "                      object's rest area, length and volume and its\n",
+    "                      previous location, velocity and positions, which\n",
+    "                      the next frame's statistics are measured against.\n",
+    "                      Paired 1:1 with state_<N>.bin.gz whenever the\n",
+    "                      scene records timeline statistics.\n",
 );
 
 /// Per-frame vertex bin written by the solver as `vert_<N>.bin`.
@@ -294,6 +328,15 @@ pub fn friction_filename(frame: i32) -> String {
 /// full-name forms cannot drift.
 pub fn runstate_filename(frame: i32) -> String {
     format!("{RUNSTATE_PREFIX}{frame}{RUNSTATE_SUFFIX}")
+}
+
+/// Per-frame timeline-statistics tracking written by the solver as
+/// `statstate_<N>.bin.gz`, alongside the `state_<N>.bin.gz` it belongs to:
+/// what the next frame's statistics are measured against (each object's rest
+/// area, length and volume, and its previous location, velocity and
+/// positions). Present only for a scene that records timeline statistics.
+pub fn statstate_filename(frame: i32) -> String {
+    format!("{STATSTATE_PREFIX}{frame}{STATSTATE_SUFFIX}")
 }
 
 /// Per-frame display-pin positions written by the solver as

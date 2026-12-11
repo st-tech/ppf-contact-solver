@@ -165,5 +165,7 @@ def test_initialized_resumed_run_reads_running(mods, tmp_path):
     r.dispatch(events.ResumeRequested(from_frame=2, fetched=(1, 2)))
     r.answer(2, initialized=True, answers_start=True)
     assert r.state.solver == state_mod.Solver.RUNNING
+    # Running, the run's frames come by the live fetch: a Fetch All is
+    # refused, as the panel's Fetch is greyed out then.
     effects = r.dispatch(events.FetchRequested(fetch_id=1, fetched=(1, 2)))
-    assert effects and r.state.activity == state_mod.Activity.FETCHING
+    assert effects == [] and r.state.activity == state_mod.Activity.IDLE

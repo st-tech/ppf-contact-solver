@@ -15,15 +15,40 @@ The server answers every JSON-RPC request synchronously over the POST
 response, so there is no server-initiated push. A GET event stream only waits
 for the session to end; ``close()`` sets an event, which wakes every stream
 the session has, however many its client opened.
+
+A client that never sends DELETE leaves its session behind, and the revisions
+let a server end a session at any time. The table therefore holds at most
+``_MAX_SESSIONS``: a new session past that ends the least recently used one
+that is idle, with nothing in flight and no event stream open, and a request
+naming it is then answered 404 like any unknown session, which tells its
+client to initialize again. A session with work in flight or a stream open is
+never ended this way, since a cancellation or the stream still needs it; when
+every session is busy, the new one is refused instead.
 """
 
+import collections
 import threading
 import time
 import uuid
 
 from .listener import stopped_error
-from .protocol import INVALID_REQUEST, ProtocolError
+from .protocol import INTERNAL_ERROR, INVALID_REQUEST, ProtocolError
 from .task_system import cancel_mcp_task, mcp_task_pending
+
+
+# The most sessions the table holds at once. Each costs a little over a
+# kilobyte, so the bound is on memory a client can make the add-on keep.
+_MAX_SESSIONS = 4096
+
+UNKNOWN_SESSION_MESSAGE = (
+    "Unknown or ended Mcp-Session-Id: start a new session with an "
+    "initialize request that names no session"
+)
+
+
+def unknown_session_error() -> ProtocolError:
+    """The 404 the revisions give a request naming a session that has ended."""
+    return ProtocolError(INVALID_REQUEST, UNKNOWN_SESSION_MESSAGE, http_status=404)
 
 
 class Session:
@@ -32,6 +57,8 @@ class Session:
         self.protocol_version = protocol_version
         self.created_at = time.monotonic()
         self.ended = threading.Event()
+        self.evicted = False
+        self._streams = 0
         self._in_flight: dict = {}
         self._lock = threading.Lock()
 
@@ -46,6 +73,9 @@ class Session:
         one of the two.
         """
         with self._lock:
+            if self.evicted:
+                # Ended to make room after its request looked it up.
+                raise unknown_session_error()
             self._release_ended()
             if request_id in self._in_flight:
                 raise ProtocolError(
@@ -75,6 +105,29 @@ class Session:
         """Say that no thread is left serving *entry*: its client is gone."""
         with self._lock:
             entry.dropped = True
+
+    def open_stream(self) -> bool:
+        """Count a GET event stream as open. False if the session was evicted."""
+        with self._lock:
+            if self.evicted:
+                return False
+            self._streams += 1
+            return True
+
+    def close_stream(self) -> None:
+        with self._lock:
+            self._streams -= 1
+
+    def _evict_if_idle(self) -> bool:
+        """Mark the session evicted if nothing is in flight on it and no
+        stream is open. Its ended dropped calls are released first: they
+        hold nothing."""
+        with self._lock:
+            self._release_ended()
+            if self._in_flight or self._streams:
+                return False
+            self.evicted = True
+            return True
 
     def _release_ended(self) -> None:
         """Forget the dropped requests whose call has ended. The caller holds
@@ -110,17 +163,34 @@ class InFlight:
         self.dropped = False
 
 
-_sessions: dict = {}
+# Least recently used first: a lookup moves a session to the end.
+_sessions: collections.OrderedDict = collections.OrderedDict()
 _sessions_lock = threading.Lock()
 
 
 def create_session(protocol_version: str, listener) -> Session:
     session_id = uuid.uuid4().hex
     session = Session(session_id, protocol_version)
+    evicted = None
     with _sessions_lock:
         if listener.closed:
             raise stopped_error()
+        if len(_sessions) >= _MAX_SESSIONS:
+            evicted = next(
+                (s for s in _sessions.values() if s._evict_if_idle()), None
+            )
+            if evicted is None:
+                raise ProtocolError(
+                    INTERNAL_ERROR,
+                    f"Too many open sessions ({_MAX_SESSIONS}), every one with "
+                    "a request in flight or an event stream open: end one "
+                    "with DELETE, or send a stateless request",
+                    http_status=503,
+                )
+            del _sessions[evicted.id]
         _sessions[session_id] = session
+    if evicted is not None:
+        evicted.close()
     return session
 
 
@@ -128,7 +198,10 @@ def get_session(session_id: str):
     if not session_id:
         return None
     with _sessions_lock:
-        return _sessions.get(session_id)
+        session = _sessions.get(session_id)
+        if session is not None:
+            _sessions.move_to_end(session_id)
+        return session
 
 
 def delete_session(session_id: str) -> bool:

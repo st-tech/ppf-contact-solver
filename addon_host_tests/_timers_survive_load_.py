@@ -21,6 +21,9 @@ DROPPED_BY_A_LOAD = {
     # A dialog about the file that was open.
     ("ui/geometry_cleanup_ops.py", "_open"),
     ("core/pc2.py", "_popup"),
+    # The Info log report of a profile refusal about the file that was open;
+    # the refusal was already printed and drawn under its row.
+    ("ui/profile_selection.py", "start"),
     # The load_post handler resets the flag that says one is waiting.
     ("ui/dynamics/group_ops.py", "_apply_cleanup"),
     # The load_post handler ends the Debug Render this advances.

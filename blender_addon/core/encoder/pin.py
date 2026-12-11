@@ -26,6 +26,7 @@ from . import (
     resolve_start_frame,
     resolve_time_scale,
 )
+from ...i18n.text import iface_
 
 
 def _solver_rot_matrix(obj):
@@ -114,31 +115,39 @@ def pin_vertex_indices(obj, vg_name, pin_label, group_name):
         raw = obj.get(f"_pin_{vg_name}") if vg_name else None
         present = raw is not None
         indices = json.loads(raw) if raw else []
-        held = "control points"
+        held = iface_("control points")
     elif obj.type == "CURVES":
         from ..hair_curves import pin_exists, pin_indices, pin_weights
         present = pin_exists(obj, vg_name)
         if present:
             pin_weights(obj, vg_name)
         indices = pin_indices(obj, vg_name) if present else []
-        held = "points"
+        held = iface_("points")
     else:
         vg = obj.vertex_groups.get(vg_name) if vg_name else None
         present = vg is not None
         indices = get_vertices_in_group(obj, vg) if present else []
-        held = "vertices"
+        held = iface_("vertices")
     where = (
-        f"Pin '{vg_name or pin_label}' on '{obj.name}' in group '{group_name}'"
+        iface_("Pin '{pin}' on '{object}' in group '{group_name}'").format(
+            pin=vg_name or pin_label,
+            object=obj.name,
+            group_name=group_name,
+        )
     )
     if not present:
         raise ValueError(
-            f"{where}: its vertex group no longer exists (deleted, or renamed "
-            "and then edited). Pin the group you mean again, or remove the pin."
+            iface_(
+                "{where}: its vertex group no longer exists (deleted, or renamed "
+                "and then edited). Pin the group you mean again, or remove the pin."
+            ).format(where=where)
         )
     if not indices:
         raise ValueError(
-            f"{where}: its vertex group holds no {held}, so the pin holds "
-            f"nothing. Assign {held} to the group, or remove the pin."
+            iface_(
+                "{where}: its vertex group holds no {held}, so the pin holds "
+                "nothing. Assign {held} to the group, or remove the pin."
+            ).format(where=where, held=held)
         )
     return list(indices)
 
@@ -164,9 +173,11 @@ def _max_towards_center(obj, vg_name, state, direction, frame=None, eps=1e-3):
     d_norm = np.linalg.norm(d)
     if not d_norm >= 1e-12:
         raise ValueError(
-            f"Pin '{vg_name}' on '{obj.name}': the Max Towards center has a "
-            "zero-length direction, which picks no vertex as furthest; give "
-            "it a direction"
+            iface_(
+                "Pin '{vg_name}' on '{object}': the Max Towards center has a "
+                "zero-length direction, which picks no vertex as furthest; give it "
+                "a direction"
+            ).format(vg_name=vg_name, object=obj.name)
         )
     d = d / d_norm
     saved_frame = bpy.context.scene.frame_current
@@ -319,8 +330,10 @@ def _encode_pin_config(context, groups, state, fps=None, start_frame=None):
             # can come from the captured cache alone.
             if has_embedded_move and obj.type not in ("MESH", "CURVES"):
                 raise ValueError(
-                    f"Pin '{vg_name}' on '{obj_name}': keyframed pin "
-                    "animation is only supported for mesh objects"
+                    iface_(
+                        "Pin '{vg_name}' on '{object}': keyframed pin animation is "
+                        "only supported for mesh objects"
+                    ).format(vg_name=vg_name, object=obj_name)
                 )
             # Keyframed pin animation composes cleanly with Move/Spin/
             # Scale via ``embedded_move_index`` (the decoder splices
@@ -331,8 +344,10 @@ def _encode_pin_config(context, groups, state, fps=None, start_frame=None):
             if has_embedded_move and has_operations:
                 if any(op.op_type == "TORQUE" for op in pin_item.operations):
                     raise ValueError(
-                        f"Pin '{vg_name}' on '{obj_name}': keyframed pin "
-                        "animation cannot be combined with Torque operations"
+                        iface_(
+                            "Pin '{vg_name}' on '{object}': keyframed pin "
+                            "animation cannot be combined with Torque operations"
+                        ).format(vg_name=vg_name, object=obj_name)
                     )
             cfg = {}
             if pin_item.use_pin_duration:
@@ -352,10 +367,12 @@ def _encode_pin_config(context, groups, state, fps=None, start_frame=None):
             if pin_tracks_rest_shape(group, pin_item):
                 if not pin_covers_all_vertices(obj, vg_name):
                     raise ValueError(
-                        f"Pin '{vg_name}' on '{obj_name}': Track Rest-Pose "
-                        "Deformation needs the pin to hold every vertex of the "
-                        "object, and this one holds only some. Pin every "
-                        "vertex, or turn the tracking off."
+                        iface_(
+                            "Pin '{vg_name}' on '{object}': Track Rest-Pose "
+                            "Deformation needs the pin to hold every vertex of the "
+                            "object, and this one holds only some. Pin every "
+                            "vertex, or turn the tracking off."
+                        ).format(vg_name=vg_name, object=obj_name)
                     )
                 cfg["rest_shape_track"] = True
             # Per-pin intersection allowance (issue #138). Unlike
@@ -389,8 +406,10 @@ def _encode_pin_config(context, groups, state, fps=None, start_frame=None):
                 has_kinematic = op_types & {"MOVE_BY", "SPIN", "SCALE"}
                 if has_torque and has_kinematic:
                     raise ValueError(
-                        f"Pin '{vg_name}' on '{obj_name}': "
-                        "torque cannot be mixed with Move/Spin/Scale operations"
+                        iface_(
+                            "Pin '{vg_name}' on '{object}': torque cannot be mixed "
+                            "with Move/Spin/Scale operations"
+                        ).format(vg_name=vg_name, object=obj_name)
                     )
                 # Object's solver-space translation (displacement).
                 # Subtract from absolute centers so they match the solver's
@@ -406,8 +425,13 @@ def _encode_pin_config(context, groups, state, fps=None, start_frame=None):
                     # Checked before anything else is read off the op, so a
                     # window the solve cannot honor is what gets reported.
                     check_frame_window(
-                        f"Pin '{vg_name}' on '{obj_name}': its "
-                        f"{op_type_label(op)} operation",
+                        iface_(
+                            "Pin '{vg_name}' on '{object}': its {operation} "
+                            "operation"
+                        ).format(
+                            vg_name=vg_name, object=obj_name,
+                            operation=op_type_label(op),
+                        ),
                         op.frame_start, op.frame_end, start_frame,
                     )
                     op_dict = {"type": op.op_type.lower()}
@@ -426,8 +450,14 @@ def _encode_pin_config(context, groups, state, fps=None, start_frame=None):
                         elif op.spin_center_mode == "VERTEX":
                             if op.spin_center_vertex < 0:
                                 raise ValueError(
-                                    f"Pin '{vg_name}' on '{obj_name}': "
-                                    "Spin center vertex not set: pick a vertex in Edit Mode"
+                                    iface_(
+                                        "Pin '{vg_name}' on '{object}': Spin "
+                                        "center vertex not set: pick a vertex in "
+                                        "Edit Mode"
+                                    ).format(
+                                        vg_name=vg_name,
+                                        object=obj_name,
+                                    )
                                 )
                             op_dict["center_mode"] = "absolute"
                             mat_nt = _solver_rot_matrix(obj)
@@ -450,10 +480,15 @@ def _encode_pin_config(context, groups, state, fps=None, start_frame=None):
                             axis_arr = axis_arr / axis_norm
                         elif float(op.spin_angular_velocity) != 0.0:
                             raise ValueError(
-                                f"Pin '{vg_name}' on '{obj_name}': Spin has a "
-                                "zero-length axis but an angular velocity of "
-                                f"{float(op.spin_angular_velocity)} deg/s; "
-                                "give it an axis"
+                                iface_(
+                                    "Pin '{vg_name}' on '{object}': Spin has a "
+                                    "zero-length axis but an angular velocity of "
+                                    "{angular_velocity} deg/s; give it an axis"
+                                ).format(
+                                    vg_name=vg_name,
+                                    object=obj_name,
+                                    angular_velocity=float(op.spin_angular_velocity),
+                                )
                             )
                         if op.spin_flip:
                             axis_arr = -axis_arr
@@ -479,8 +514,14 @@ def _encode_pin_config(context, groups, state, fps=None, start_frame=None):
                         elif op.scale_center_mode == "VERTEX":
                             if op.scale_center_vertex < 0:
                                 raise ValueError(
-                                    f"Pin '{vg_name}' on '{obj_name}': "
-                                    "Scale center vertex not set: pick a vertex in Edit Mode"
+                                    iface_(
+                                        "Pin '{vg_name}' on '{object}': Scale "
+                                        "center vertex not set: pick a vertex in "
+                                        "Edit Mode"
+                                    ).format(
+                                        vg_name=vg_name,
+                                        object=obj_name,
+                                    )
                                 )
                             op_dict["center_mode"] = "absolute"
                             mat_nt = _solver_rot_matrix(obj)
@@ -501,9 +542,15 @@ def _encode_pin_config(context, groups, state, fps=None, start_frame=None):
                         pin_indices_hint = _get_pin_indices(obj, vg_name)
                         if len(pin_indices_hint) < 3:
                             raise ValueError(
-                                f"Pin '{vg_name}' on '{obj_name}': TORQUE "
-                                f"requires at least 3 vertices for PCA axis "
-                                f"(got {len(pin_indices_hint)})"
+                                iface_(
+                                    "Pin '{vg_name}' on '{object}': TORQUE "
+                                    "requires at least 3 vertices for PCA axis "
+                                    "(got {count})"
+                                ).format(
+                                    vg_name=vg_name,
+                                    object=obj_name,
+                                    count=len(pin_indices_hint),
+                                )
                             )
                         mat_hint = world_matrix(obj)
                         pos_hint = np.array([
@@ -520,8 +567,13 @@ def _encode_pin_config(context, groups, state, fps=None, start_frame=None):
                         projections = centered_hint @ axis_hint
                         if not np.all(np.isfinite(projections)):
                             raise ValueError(
-                                f"Pin '{vg_name}' on '{obj_name}': TORQUE "
-                                f"PCA produced non-finite axis (are pins collinear?)"
+                                iface_(
+                                    "Pin '{vg_name}' on '{object}': TORQUE PCA "
+                                    "produced non-finite axis (are pins collinear?)"
+                                ).format(
+                                    vg_name=vg_name,
+                                    object=obj_name,
+                                )
                             )
                         # Store Blender vertex index for axis orientation hint
                         if op.torque_flip:
@@ -572,8 +624,10 @@ def _encode_pin_config(context, groups, state, fps=None, start_frame=None):
             )
             if embedded_move_count > 1:
                 raise ValueError(
-                    f"Pin '{vg_name}' on '{obj_name}': more than one "
-                    "EMBEDDED_MOVE operation is not supported"
+                    iface_(
+                        "Pin '{vg_name}' on '{object}': more than one "
+                        "EMBEDDED_MOVE operation is not supported"
+                    ).format(vg_name=vg_name, object=obj_name)
                 )
 
             # PC2-wins: check the captured cache first. Only a pin captured
@@ -587,22 +641,44 @@ def _encode_pin_config(context, groups, state, fps=None, start_frame=None):
                 other = pin_anim_key_clash(obj, vg_name)
                 if other:
                     raise ValueError(
-                        f"Pins '{vg_name}' and '{other}' on '{obj_name}' keep "
-                        "their captured deformation in the same file. Rename "
-                        "one and capture both again."
+                        iface_(
+                            "Pins '{vg_name}' and '{other}' on '{object}' keep "
+                            "their captured deformation in the same file. Rename "
+                            "one and capture both again."
+                        ).format(
+                            vg_name=vg_name,
+                            other=other,
+                            object=obj_name,
+                        )
                     )
                 pin_cache = get_pin_anim_cache(obj, vg_name)
             if pin_cache is not None and pin_cache.shape[0] >= 2:
                 live_pin_indices = _get_pin_indices(obj, vg_name)
                 if pin_cache.shape[1] != len(live_pin_indices):
                     raise ValueError(
-                        f"Pin '{vg_name}' on '{obj_name}': captured "
-                        f"deformation cache has {pin_cache.shape[1]} "
-                        f"vertices but the live pin has "
-                        f"{len(live_pin_indices)}. The vertex group "
-                        "changed since capture; press Clear Deformation "
-                        "Cache and Capture Deformation again."
+                        iface_(
+                            "Pin '{vg_name}' on '{object}': captured deformation "
+                            "cache has {cache_count} vertices but the live pin has "
+                            "{live_count}. The vertex group changed since capture; "
+                            "press Clear Deformation Cache and Capture Deformation "
+                            "again."
+                        ).format(
+                            vg_name=vg_name,
+                            object=obj_name,
+                            cache_count=pin_cache.shape[1],
+                            live_count=len(live_pin_indices),
+                        )
                     )
+                from ..pc2 import get_pin_anim_record
+                from .capture_refusal import capture_refusal, pin_capture_label
+                why = capture_refusal(
+                    pin_capture_label(obj, vg_name),
+                    get_pin_anim_record(obj, vg_name),
+                    int(pin_cache.shape[0]), obj, context.scene,
+                    context.evaluated_depsgraph_get(), start_frame,
+                )
+                if why:
+                    raise ValueError(why)
                 n_frames_cache = pin_cache.shape[0]
                 # Cache row 0 is the pose at the starting frame, which is
                 # simulated time zero, so row k is simply k / fps.
@@ -633,10 +709,12 @@ def _encode_pin_config(context, groups, state, fps=None, start_frame=None):
                 # keyframes to fall back on, shipping it would hold the
                 # points still where the artist recorded them moving.
                 raise ValueError(
-                    f"Pin '{vg_name}' on '{obj_name}': its captured "
-                    "deformation cache is missing. Press Capture "
-                    "Deformation again, or Clear Deformation Cache to "
-                    "hold the points where they start."
+                    iface_(
+                        "Pin '{vg_name}' on '{object}': its captured deformation "
+                        "cache is missing. Press Capture Deformation again, or "
+                        "Clear Deformation Cache to hold the points where they "
+                        "start."
+                    ).format(vg_name=vg_name, object=obj_name)
                 )
             else:
                 has_embedded_move_fcurves = (

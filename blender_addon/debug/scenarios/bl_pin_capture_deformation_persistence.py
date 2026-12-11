@@ -77,7 +77,7 @@ try:
     frames = np.zeros((3, n_pin, 3), dtype=np.float32)
     frames[1, :, 0] = 0.1
     frames[2, :, 0] = 0.2
-    pc2.write_pin_anim_pc2(plane, "AllPin", frames)
+    pc2.write_pin_anim_pc2(plane, "AllPin", frames, pc2.written_capture_record(plane))
     pin_item.has_captured_anim = True
     pin_ops._ensure_embedded_move_op(pin_item)
 

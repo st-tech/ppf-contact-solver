@@ -93,8 +93,8 @@ fn event() -> impl Strategy<Value = Event> {
         any::<bool>().prop_map(|p| Event::BuildRequested { preserve_output: p }),
         Just(Event::CancelBuildRequested),
         Just(Event::StartRequested),
-        (prop::option::of(0..4i32), -1..4i32)
-            .prop_map(|(f, l)| Event::ResumeRequested { from_frame: f, latest_saved: l }),
+        (prop::option::of(0..4i32), -1..4i32, any::<bool>())
+            .prop_map(|(f, l, saved)| Event::ResumeRequested { from_frame: f, latest_saved: l, frame_saved: saved }),
         Just(Event::TerminateRequested),
         Just(Event::SaveAndQuitRequested),
         Just(Event::DeleteRequested),
@@ -206,8 +206,9 @@ fn check_step(
     let idle_or_failed = matches!(s.solver, Solver::Idle | Solver::Failed);
     let refused = match e {
         Event::StartRequested => !(s.build == Build::Built && idle_or_failed),
-        Event::ResumeRequested { latest_saved, .. } => {
-            !(s.build == Build::Built && idle_or_failed && s.resumable && *latest_saved >= 0)
+        Event::ResumeRequested { latest_saved, frame_saved, .. } => {
+            !(s.build == Build::Built && idle_or_failed && s.resumable && *latest_saved >= 0
+                && *frame_saved)
         }
         Event::BuildRequested { .. } => !build_accepted(s),
         Event::CancelBuildRequested => s.build != Build::Building,
@@ -389,6 +390,7 @@ fn selection_keeps_or_resets(
         run_parent_id,
         upload_id,
         total_frames,
+        exemptions,
         ..
     } = e
     else {
@@ -403,7 +405,10 @@ fn selection_keeps_or_resets(
     prop_assert_eq!(&next.upload_id, upload_id);
     prop_assert_eq!(next.data == Data::Uploaded, *has_data && *has_param);
     if *name == s.name {
-        prop_assert_eq!(next.build, s.build);
+        // A build made outside the server: its marker with the full payload,
+        // the state holding none.
+        let outside = s.build == Build::None && *has_app && *has_data && *has_param;
+        prop_assert_eq!(next.build, if outside { Build::Built } else { s.build });
         prop_assert_eq!(next.solver, s.solver);
         prop_assert_eq!(next.frame, s.frame);
         prop_assert_eq!(&next.run_id, &s.run_id);
@@ -413,10 +418,10 @@ fn selection_keeps_or_resets(
         prop_assert_eq!(&next.error, &s.error);
         prop_assert_eq!(&next.crash_kind, &s.crash_kind);
         prop_assert_eq!(&next.violations, &s.violations);
-        prop_assert_eq!(&next.exemptions, &s.exemptions);
+        prop_assert_eq!(&next.exemptions, if outside { exemptions } else { &s.exemptions });
         let tf = if s.total_frames > 0 { s.total_frames } else { *total_frames };
         prop_assert_eq!(next.total_frames, tf);
-        let r = if s.build == Build::Built { *is_resumable } else { s.resumable };
+        let r = if next.build == Build::Built { *is_resumable } else { s.resumable };
         prop_assert_eq!(next.resumable, r);
     } else {
         prop_assert_eq!(next.build == Build::Built, *has_app);

@@ -31,7 +31,11 @@ import bpy  # pyright: ignore
 # labels, and our runtime pgettext_iface() calls use the default "*" context.
 # Registering under both guarantees a hit regardless of which surface the
 # string came from, and costs only a second dict entry per message.
-_CONTEXTS = ("*", bpy.app.translations.contexts.operator_default)
+# Read when the catalogs are built, not at import: every module imports this
+# package for its translators (``i18n.text``), some on a plain interpreter.
+def _contexts():
+    return ("*", bpy.app.translations.contexts.operator_default)
+
 
 _HERE = os.path.dirname(__file__)
 _MASTER = "en.json"       # source / key list, never registered as a translation
@@ -71,7 +75,7 @@ def _build_translations():
             continue
         entries = {}
         for msgid, msgstr in messages.items():
-            for ctx in _CONTEXTS:
+            for ctx in _contexts():
                 entries[(ctx, msgid)] = msgstr
         translations[locale] = entries
     return translations

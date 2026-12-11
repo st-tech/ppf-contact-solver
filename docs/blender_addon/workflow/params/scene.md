@@ -49,7 +49,7 @@ From top to bottom the panel holds:
   - **Linear System Solver**: **PCG Max Iterations**, **PCG Tolerance**,
     **Preconditioner** and, only while **Schwarz** is selected, **Schwarz
     Levels**. See [Linear System Solver](#linear-system-solver).
-  - **Advanced Params**: **Max Contact**, **Vertex Air Damping**, **Line
+  - **Advanced Params**: **Vertex Air Damping**, **Line
     Search Max T**, **Constraint Gap**, **Include Face Mass**, **Friction
     Mode** and **Disable Contact**. See [Advanced Params](#advanced-params).
 
@@ -159,7 +159,6 @@ time_scale = 1.0
 inactive_momentum_frames = 0
 wind_direction = [0.0, 0.0, 0.0]
 wind_strength = 0.0
-contact_nnz = 100000000
 vertex_air_damp = 0.0
 auto_save = false
 auto_save_interval = 10
@@ -467,7 +466,6 @@ drawn only while **Schwarz** is selected.
 
 | UI label               | Python property     | Default     | Description                                                                                             |
 | ---------------------- | ------------------- | ----------- | ------------------------------------------------------------------------------------------------------- |
-| **Max Contact**        | `contact_nnz`       | 100 000 000 | Stored with the scene and sent to the solver, which sizes the contact matrix itself and does not read it, so changing it has no effect. Minimum 10 000 000. |
 | **Vertex Air Damping** | `vertex_air_damp`   | 0.0         | Per-vertex isotropic air damping. Range 0 – 1.                                                          |
 | **Line Search Max T**  | `line_search_max_t` | 1.25        | Factor that extends the time of impact found by continuous collision detection, to avoid possible solver divergence. Range 0.1 – 10. |
 | **Constraint Gap**     | `constraint_ghat`   | 0.001       | Gap distance at which boundary-condition barriers activate, in scene units; scales with **World Scaling**. Range 0.0001 – 0.1. |
@@ -476,7 +474,7 @@ drawn only while **Schwarz** is selected.
 | **Disable Contact**    | `disable_contact`   | `False`     | Turn off all contact detection in the simulation.                                                       |
 
 ```{figure} ../../images/scene_params/advanced_expanded.png
-:alt: Scene Configuration panel with the Advanced Params box expanded, showing Max Contact, Vertex Air Damping, Line Search Max T, Constraint Gap, Include Face Mass, Friction Mode and Disable Contact
+:alt: Scene Configuration panel with the Advanced Params box expanded, showing Vertex Air Damping, Line Search Max T, Constraint Gap, Include Face Mass, Friction Mode and Disable Contact
 :width: 500px
 
 The **Advanced Params** box. **Linear System Solver** and **Save and

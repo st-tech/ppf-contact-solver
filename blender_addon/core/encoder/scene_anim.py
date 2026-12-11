@@ -29,6 +29,7 @@ from ..utils import get_id_fcurves
 from . import frame_to_time, solver_gravity, solver_wind
 from .param_anim import _drop_collinear
 from ..limits import step_size_refusal
+from ...i18n.text import iface_
 
 
 _STATE_PATH = "zozo_contact_solver.state."
@@ -77,6 +78,27 @@ def keyed_scene_settings(scene) -> dict:
     return keyed
 
 
+def keyed_write_refusal(scene, names) -> str | None:
+    """Why a write to the scene settings *names* is refused, or None.
+
+    A setting that carries keyframes on the timeline is driven by them, and
+    the solve follows them in place of a static value. MCP's
+    set_scene_parameters and the scripting API's ``solver.param`` read it
+    here, so the two refuse the same writes in the same words.
+    """
+    keyed = sorted(name for name in keyed_scene_settings(scene) if name in names)
+    if not keyed:
+        return None
+    return (
+        iface_(
+            "Keyframed on the timeline: {keyed}. The solve follows the keyframes, "
+            "which replace a static value at the next frame; change them with "
+            "set_scene_keyframe and remove_scene_keyframe instead. Nothing was "
+            "written."
+        ).format(keyed=', '.join(keyed))
+    )
+
+
 def unused_list_entry_reason(scene, state, param_type: str) -> str | None:
     """Why the encoder would not read a keyframe list entry of *param_type*.
 
@@ -87,14 +109,17 @@ def unused_list_entry_reason(scene, state, param_type: str) -> str | None:
     if spec is None:
         return None
     if param_type == "GRAVITY" and state.use_scene_gravity:
-        return ("Take Gravity from Scene is on, so no gravity keyframe of the "
-                "add-on is used; turn use_scene_gravity off first")
+        return (iface_(
+            "Take Gravity from Scene is on, so no gravity keyframe of the add-on "
+            "is used; turn use_scene_gravity off first"
+        ))
     keyed = [p for p in spec["props"] if p in keyed_scene_settings(scene)]
     if keyed:
-        return (f"{', '.join(keyed)} carries keyframes on the timeline, which "
-                f"replace the {param_type} schedule; edit them with "
-                "set_scene_keyframe and remove_scene_keyframe, or remove them "
-                "first")
+        return (iface_(
+            "{keyed} carries keyframes on the timeline, which replace the "
+            "{param_type} schedule; edit them with set_scene_keyframe and "
+            "remove_scene_keyframe, or remove them first"
+        ).format(keyed=', '.join(keyed), param_type=param_type))
     return None
 
 
@@ -114,6 +139,72 @@ def _sample(curves_by_key, state, prop, frame, length):
         fc = curves_by_key.get((prop, i))
         out.append(float(fc.evaluate(frame)) if fc is not None else float(static[i]))
     return out
+
+
+class ConstantCurve:
+    """A curve that holds one value: what a key inserted on a property with
+    no curve yet leaves behind, for ``wind_sample_refusal``'s *curves*."""
+
+    def __init__(self, value: float):
+        self.value = float(value)
+        self.keyframe_points = ()
+
+    def evaluate(self, _frame) -> float:
+        return self.value
+
+
+def wind_sample_refusal(scene, state, curves=None, extra_frames=()) -> str | None:
+    """Why the scene's wind, as Transfer reads it, is refused, or None.
+
+    The static wind always ships, and a keyframed wind is sampled at every
+    solve frame; both go through ``solver_wind``, which refuses a zero-length
+    direction carrying a nonzero strength. This reads the same values at the
+    same frames, and at every key of the two wind curves as well, so a key
+    outside the current frame range is judged before the range moves over it.
+
+    A call is judged before it writes: *state* may be a view with the call's
+    values laid over it (``direction_pairs.Resulting``), *curves* maps
+    ``(property, index)`` to the curve the call leaves there (an F-curve with
+    the call's key in it, or a ``ConstantCurve``; one with no key left is no
+    curve), and *extra_frames* adds the frames the call keys.
+    """
+    from ..direction_pairs import wind_refusal
+    from . import resolve_start_frame
+
+    by_prop = {}
+    for fc in get_id_fcurves(scene):
+        if fc.data_path.startswith(_STATE_PATH):
+            prop = fc.data_path[len(_STATE_PATH):]
+            if prop in ("wind_direction", "wind_strength"):
+                by_prop[(prop, fc.array_index)] = fc
+    by_prop.update(curves or {})
+    by_prop = {
+        key: fc for key, fc in by_prop.items()
+        if isinstance(fc, ConstantCurve) or len(fc.keyframe_points)
+    }
+    # The static wind ships as the fields read at Transfer, which a curve
+    # drives to its value at the current frame.
+    current = scene.frame_current
+    refusal = wind_refusal(
+        "Wind",
+        _sample(by_prop, state, "wind_direction", current, 3),
+        _sample(by_prop, state, "wind_strength", current, 0),
+    )
+    if refusal or not by_prop:
+        return refusal
+    start = resolve_start_frame(state)
+    frames = {start + i for i in range(max(1, int(state.frame_count)))}
+    frames.update(float(f) for f in extra_frames)
+    for fc in by_prop.values():
+        frames.update(float(kp.co[0]) for kp in fc.keyframe_points)
+    for frame in sorted(frames):
+        direction = _sample(by_prop, state, "wind_direction", frame, 3)
+        strength = _sample(by_prop, state, "wind_strength", frame, 0)
+        refusal = wind_refusal(
+            iface_("The keyframed wind at frame {frame:g}").format(frame=frame), direction, strength)
+        if refusal:
+            return refusal
+    return None
 
 
 def encode_scene_param_anim(state, fps, start_frame, frame_count):
@@ -166,13 +257,13 @@ def encode_scene_param_anim(state, fps, start_frame, frame_count):
             elif kind == "wind":
                 values.append(solver_wind(
                     read["wind_direction"], read["wind_strength"],
-                    f"The keyframed wind at frame {frame}"))
+                    iface_("The keyframed wind at frame {frame}").format(frame=frame)))
             else:
                 if key == "dt":
                     # An F-curve is evaluated past the field's maximum, and a
                     # Bezier handle can overshoot between keys inside it.
                     refusal = step_size_refusal(
-                        read[watched[0]], f"The keyframed Step Size at frame {frame}")
+                        read[watched[0]], iface_("The keyframed Step Size at frame {frame}").format(frame=frame))
                     if refusal is not None:
                         raise ValueError(refusal)
                 values.append([read[watched[0]]])

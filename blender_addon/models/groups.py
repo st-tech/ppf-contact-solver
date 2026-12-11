@@ -11,6 +11,7 @@ import re
 import bpy  # pyright: ignore
 
 from .enum_props import dynamic_enum_items
+from ..i18n.text import iface_
 
 N_MAX_GROUPS = 32
 _ADDON_NAMESPACE = "zozo_contact_solver"
@@ -365,10 +366,12 @@ def withdrawn_shell_model_refusal(group):
     if group.object_type != "SHELL" or group.shell_model != WITHDRAWN_SHELL_MODEL:
         return None
     return (
-        f"Group '{group.name}' is a Shell group whose Model is Stable "
-        "NeoHookean, which the Model picker does not offer for shells; a "
-        ".blend or material profile saved with it still loads it. Choose "
-        "ARAP or Baraff-Witkin as the group's Model."
+        iface_(
+            "Group '{group}' is a Shell group whose Model is Stable NeoHookean, "
+            "which the Model picker does not offer for shells; a .blend or "
+            "material profile saved with it still loads it. Choose ARAP or "
+            "Baraff-Witkin as the group's Model."
+        ).format(group=group.name)
     )
 
 
@@ -446,6 +449,20 @@ def decode_vertex_group_identifier(identifier: str):
     return None, None
 
 
+def _split_pin_identifier(identifier: str):
+    """``(object, vertex_group)`` an identifier names, or None when it names none."""
+    if identifier.startswith("["):
+        # The bracket form first: an object named "a::b" is in it unambiguous,
+        # which the scripting API's proxies pass.
+        obj_name, vg_name = decode_vertex_group_identifier(identifier)
+        if obj_name is not None:
+            return obj_name, vg_name
+    if "::" in identifier:
+        obj_name, vg_name = identifier.split("::", 1)
+        return obj_name, vg_name
+    return None
+
+
 def parse_pin_identifier(
     identifier: str, error_cls,
 ) -> tuple[str, str]:
@@ -454,19 +471,32 @@ def parse_pin_identifier(
     Raises `error_cls` on malformed input. Callers plug in their layer's
     exception type (MCPError, ValidationError, ...).
     """
-    if "::" in identifier:
-        obj_name, vg_name = identifier.split("::", 1)
-        return obj_name, vg_name
+    pair = _split_pin_identifier(identifier)
+    if pair is not None:
+        return pair
     if identifier.startswith("["):
-        obj_name, vg_name = decode_vertex_group_identifier(identifier)
-        if obj_name is None:
-            raise error_cls(
-                "Invalid identifier format. Use 'object_name::vertex_group_name'"
-            )
-        return obj_name, vg_name
+        raise error_cls(
+            "Invalid identifier format. Use 'object_name::vertex_group_name'"
+        )
     raise error_cls(
         "vertex_group_identifier must be in format 'object_name::vertex_group_name'"
     )
+
+
+def pin_identifier(obj_name: str, vg_name: str) -> str:
+    """The identifier a client passes back to address the pin (object, vertex group).
+
+    ``object::vgroup`` where that reads back as the same pair, which it does
+    unless a name holds ``::`` (``a::b`` + ``c`` and ``a`` + ``b::c`` are both
+    ``a::b::c``); then the bracket form ``[object][vgroup]``, which
+    ``parse_pin_identifier`` reads first and which keeps ``::`` in a name.
+    A reply that reports an identifier is therefore one the tools accept for
+    the pin it names, whatever the object and the vertex group are called.
+    """
+    plain = f"{obj_name}::{vg_name}"
+    if _split_pin_identifier(plain) == (obj_name, vg_name):
+        return plain
+    return encode_vertex_group_identifier(obj_name, vg_name)
 
 
 def iterate_object_groups(scene):
@@ -522,10 +552,12 @@ def multigrid_refusal(scene, state):
         return None
     names = ", ".join(f"'{name}'" for name in rigid)
     return (
-        "The Multigrid preconditioner does not solve PDRD groups, and this "
-        f"scene has {names}. Choose Block Jacobi or Schwarz as the "
-        "Preconditioner under Linear System Solver, or delete the PDRD group "
-        "or uncheck Include on its objects."
+        iface_(
+            "The Multigrid preconditioner does not solve PDRD groups, and this "
+            "scene has {names}. Choose Block Jacobi or Schwarz as the "
+            "Preconditioner under Linear System Solver, or delete the PDRD group "
+            "or uncheck Include on its objects."
+        ).format(names=names)
     )
 
 
@@ -537,7 +569,7 @@ def static_pin_refusal(group):
     """
     if group.object_type != "STATIC":
         return None
-    return (
+    return iface_(
         "A STATIC group takes no pins: the solver is sent none for a collider. "
         "Move it with its Transform ops (add_static_op) or its own animation."
     )
@@ -559,10 +591,10 @@ def new_pin_refusal(group, obj):
     uid = get_object_uuid(obj)
     if uid and any(a.uuid == uid for a in group.assigned_objects):
         return None
-    return (
-        f"'{obj.name}' is not in this group, so a pin on it would hold nothing; "
+    return iface_(
+        "'{name}' is not in this group, so a pin on it would hold nothing; "
         "add the object to the group first."
-    )
+    ).format(name=obj.name)
 
 
 # What a pin of a rigid (PDRD) group can be given: Pins & Motion draws these and
@@ -576,22 +608,22 @@ def rigid_pin_refusal(group, what: str):
     """Why a pin of *group* cannot take *what*, or None when it can."""
     if group.object_type != "PDRD":
         return None
-    return (
-        f"A pin of a PDRD group takes no {what}: the body moves as one rigid "
+    return iface_(
+        "A pin of a PDRD group takes no {what}: the body moves as one rigid "
         "transform, and its Pins & Motion section offers Release, Allow "
         "Intersections Here, and Translate and Rotate steps about the "
         "Centroid or a Vertex."
-    )
+    ).format(what=what)
 
 
 def unsent_spin_refusal(group):
     """Why *group* takes no angular velocity, or None when it takes one."""
     if group.object_type not in ("ROD", "SAND"):
         return None
-    return (
-        f"A {group.object_type} group takes no angular velocity: the solver "
+    return iface_(
+        "A {object_type} group takes no angular velocity: the solver "
         "receives a spin for SOLID, SHELL and PDRD objects only."
-    )
+    ).format(object_type=group.object_type)
 
 
 def has_simulatable_dynamics(scene) -> bool:
@@ -674,7 +706,7 @@ def unstitchable_pair_refusal(type_a, type_b):
     """Why objects of these two group types cannot form a stitch, or None."""
     if pair_supports_cross_stitch(type_a, type_b):
         return None
-    return f"a {type_a} object and a {type_b} object cannot be stitched"
+    return iface_("a {type_a} object and a {type_b} object cannot be stitched").format(type_a=type_a, type_b=type_b)
 
 
 def assign_display_indices(scene):

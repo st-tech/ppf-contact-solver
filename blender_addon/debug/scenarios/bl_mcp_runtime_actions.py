@@ -468,7 +468,7 @@ try:
         second_install = tool("install_cbor2")
     finally:
         module.threading.Thread = real_thread
-        module.is_installing = False
+        module._install_state()["installing"] = False
     dh.record("O_install_is_in_flight_at_once",
               status.get("installing") is True and refused(second_install),
               {"status": status, "second": second_install.get("message")})

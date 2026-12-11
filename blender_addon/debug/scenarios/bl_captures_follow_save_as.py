@@ -89,8 +89,8 @@ try:
     shell.create_pin("Cloth", "Pin")
     groups = __import__(pkg + ".models.groups",
                         fromlist=["get_addon_data"])
-    pc2.write_static_deform_pc2(collider, np.zeros((3, 4, 3), dtype="<f"))
-    pc2.write_pin_anim_pc2(cloth, "Pin", np.zeros((4, 1, 3), dtype="<f"))
+    pc2.write_static_deform_pc2(collider, np.zeros((3, 4, 3), dtype="<f"), pc2.written_capture_record(collider))
+    pc2.write_pin_anim_pc2(cloth, "Pin", np.zeros((4, 1, 3), dtype="<f"), pc2.written_capture_record(cloth))
     for group in groups.iterate_active_object_groups(bpy.context.scene):
         for pin in group.pin_vertex_groups:
             pin.has_captured_anim = True
@@ -233,7 +233,7 @@ try:
     # G. Never saved: the captures sit in the temp folder.
     bpy.ops.wm.read_homefile(use_empty=True)
     loose = sheet("Loose", 0.0)
-    pc2.write_static_deform_pc2(loose, np.zeros((2, 4, 3), dtype="<f"))
+    pc2.write_static_deform_pc2(loose, np.zeros((2, 4, 3), dtype="<f"), pc2.written_capture_record(loose))
     temp_file = pc2.get_pc2_path(pc2.static_deform_pc2_key(loose))
     bpy.ops.wm.save_as_mainfile(filepath=blend("loose"), copy=True)
     name = os.path.basename(temp_file)

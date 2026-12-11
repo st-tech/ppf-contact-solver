@@ -246,8 +246,19 @@ try:
         )
 
     # ----- A: the predicate sees the rig's server ------------------------
-    conn_ops._listener_cache = None
-    text, icon = conn_ops.force_terminate_status(props)
+    # The predicate asks the server for a ping with half a second to answer
+    # (it runs in a panel draw), and a program that holds the port without
+    # answering in that time is reported as another program's. The rig's
+    # server is alive here (the port is open), but on a host running dozens of
+    # Blenders at once an answer can be later than that, so the question is
+    # asked again, with the cache cleared, until the server answers it.
+    deadline = time.time() + 30.0
+    while True:
+        conn_ops._listener_cache = None
+        text, icon = conn_ops.force_terminate_status(props)
+        if icon == "CHECKMARK" or time.time() > deadline:
+            break
+        time.sleep(0.5)
     dh.record(
         "A_status_says_server_listening",
         icon == "CHECKMARK" and str(SERVER_PORT) in text,

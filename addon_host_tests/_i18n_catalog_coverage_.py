@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import ast
 import json
+import re
 from pathlib import Path
 
 
@@ -287,3 +288,91 @@ def test_every_locale_carries_every_key():
             f"{path.name} lacks {len(absent)} key(s) of en.json, so a "
             f"translator working from it cannot see them: {absent[:10]!r}"
         )
+
+
+# A sentence built at run time is not in any catalog: Blender looks the whole
+# text up, and ``f"Frame {n}"`` is a different text for every n. The template
+# is what the catalog holds, so the text is written as
+# ``iface_("Frame {frame}").format(frame=n)``.
+
+_BUILT_TEXT_CALLS = {"label", "operator", "prop", "menu", "separator"}
+
+
+def _words_outside_translators(node):
+    """The English words a built text spells itself, not through ``iface_``."""
+    pieces = []
+
+    def walk(n):
+        if isinstance(n, ast.Call):
+            if _call_name(n) in _TRANSLATE_CALLS:
+                return
+        if isinstance(n, ast.Constant) and isinstance(n.value, str):
+            pieces.append(n.value)
+        if isinstance(n, ast.Subscript):
+            # report["iterations"] is a key, not text.
+            walk(n.value)
+            return
+        for child in ast.iter_child_nodes(n):
+            walk(child)
+
+    walk(node)
+    text = " ".join(pieces)
+    return text if re.search(r"[A-Za-z]{3,}", text) else None
+
+
+def _built_texts():
+    found = []
+    for path in sorted(ADDON_ROOT.rglob("*.py")):
+        rel = path.relative_to(ADDON_ROOT)
+        if rel.parts[0] in _SKIP_DIRS:
+            continue
+        tree = _tree(path)
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            name = _call_name(node)
+            shown = []
+            if name == "report" and len(node.args) >= 2:
+                shown.append(node.args[1])
+            if name in _BUILT_TEXT_CALLS:
+                shown += [kw.value for kw in node.keywords if kw.arg == "text"]
+            for arg in shown:
+                built = isinstance(arg, (ast.JoinedStr, ast.BinOp)) or (
+                    isinstance(arg, ast.Call)
+                    and isinstance(arg.func, ast.Attribute)
+                    and arg.func.attr == "format"
+                    and isinstance(arg.func.value, ast.Constant)
+                )
+                words = _words_outside_translators(arg) if built else None
+                if words:
+                    found.append(f"{rel}:{node.lineno}: {words[:60]!r}")
+    return found
+
+
+def test_a_text_built_at_run_time_goes_through_a_catalog_template():
+    built = _built_texts()
+    assert not built, (
+        "These texts are assembled from words at run time, so no catalog can "
+        "hold them. Write the sentence as a template, "
+        'iface_("... {name} ...").format(name=...), and add it to every catalog:\n'
+        + "\n".join("  " + b for b in built)
+    )
+
+
+def test_no_sentence_is_left_untranslated_and_placeholders_agree():
+    """A locale value is either filled in or empty for a bare word Blender
+    translates itself; a sentence has no such fallback, and a translation
+    whose placeholders differ from its key is ignored at run time."""
+    import re
+
+    placeholder = re.compile(r"\{[^{}]*\}")
+    master = _messages(I18N_DIR / "en.json")
+    for path in sorted(I18N_DIR.glob("*.json")):
+        if path.name == "en.json":
+            continue
+        messages = _messages(path)
+        bare = [k for k in master if messages.get(k) == "" and len(k.split()) > 2]
+        assert not bare, f"{path.name} leaves sentences untranslated: {bare[:5]!r}"
+        wrong = [k for k, v in messages.items()
+                 if v and sorted(placeholder.findall(k)) != sorted(placeholder.findall(v))]
+        assert not wrong, f"{path.name}: placeholders differ from the key in {wrong[:5]!r}"

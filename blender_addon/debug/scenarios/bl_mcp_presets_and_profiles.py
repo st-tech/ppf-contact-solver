@@ -253,6 +253,8 @@ try:
     path_s = os.path.join(workdir, "keyed_scene.toml")
     call("save_profile", {"kind": "MATERIAL", "name": "m",
                           "group_uuid": keyed, "path": path_m})
+    # A keyed wind strength needs a direction, in the scene and in the profile.
+    call("set_scene_parameters", {"wind_direction": [1.0, 0.0, 0.0]})
     call("save_profile", {"kind": "SCENE", "name": "s", "path": path_s})
     call("copy_material_parameters", {"group_uuid": keyed})
     load_m = {"kind": "MATERIAL", "name": "m", "group_uuid": keyed,

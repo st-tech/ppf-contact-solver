@@ -5,6 +5,7 @@
 import bpy  # pyright: ignore
 
 from ..transform import _normalize_and_scale, _swap_axes, _to_solver
+from ...i18n.text import iface_
 
 
 def resolve_fps(state) -> float:
@@ -62,7 +63,7 @@ def resolve_time_scale(state) -> float:
     """
     scale = float(getattr(state, "time_scale", 1.0))
     if scale <= 0.0:
-        raise ValueError(f"Time Scale must be positive, got {scale}")
+        raise ValueError(iface_("Time Scale must be positive, got {scale}").format(scale=scale))
     return scale
 
 
@@ -102,7 +103,7 @@ def resolve_world_scaling(state) -> float:
     else:
         scale = float(state.world_scaling)
     if not scale > 0.0:
-        raise ValueError(f"World Scaling must be positive, got {scale}")
+        raise ValueError(iface_("World Scaling must be positive, got {scale}").format(scale=scale))
     return scale
 
 
@@ -211,7 +212,7 @@ def op_type_label(op) -> str:
     Read off the op's own enum so a pin operation and a STATIC operation are
     both named the way their dropdown names them.
     """
-    return op.bl_rna.properties["op_type"].enum_items[op.op_type].name
+    return iface_(op.bl_rna.properties["op_type"].enum_items[op.op_type].name)
 
 
 def seed_window_at_start(item, state) -> None:
@@ -258,17 +259,30 @@ def check_frame_window(owner: str, frame_start, frame_end, start_frame: int):
     start_frame = int(start_frame)
     if frame_end <= frame_start:
         raise ValueError(
-            f"{owner} runs from frame {frame_start} to frame {frame_end}, but "
-            "it has to end after it starts: set its End frame after frame "
-            f"{frame_start}."
+            iface_(
+                "{owner} runs from frame {frame_start} to frame {frame_end}, but "
+                "it has to end after it starts: set its End frame after frame "
+                "{frame_start}."
+            ).format(
+                owner=owner,
+                frame_start=frame_start,
+                frame_end=frame_end,
+            )
         )
     if frame_start < start_frame:
         raise ValueError(
-            f"{owner} runs from frame {frame_start} to frame {frame_end}, "
-            f"which starts before the starting frame {start_frame}, where the "
-            "simulation begins, so its first part would never run. Move its "
-            f"Start frame to {start_frame} or later, or start the simulation "
-            f"at frame {frame_start} or earlier."
+            iface_(
+                "{owner} runs from frame {frame_start} to frame {frame_end}, which "
+                "starts before the starting frame {start_frame}, where the "
+                "simulation begins, so its first part would never run. Move its "
+                "Start frame to {start_frame} or later, or start the simulation at "
+                "frame {frame_start} or earlier."
+            ).format(
+                owner=owner,
+                frame_start=frame_start,
+                frame_end=frame_end,
+                start_frame=start_frame,
+            )
         )
 
 

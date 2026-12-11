@@ -266,17 +266,37 @@ def test_stop_server_looks_at_the_port_once_ours_is_gone(mods, monkeypatch,
     assert asked == [9090]
 
 
-# A run starting when the transport is found closed: the start is settled
-# once. Delegated through the public ``transition``, the loss settled it
-# twice, running the run's clearing effects a second time.
+def _starting(state):
+    return state.AppState(phase=state.Phase.ONLINE, server=state.Server.RUNNING,
+                          remote_root="/r", solver=state.Solver.STARTING,
+                          run_clears_record=True, start_drops_buffer=True,
+                          starting_poll_guard=1)
+
+
+# The start request itself finds the transport closed after it was sent: the
+# start is settled once. Delegated through the public ``transition``, the
+# loss settled it twice, running the run's clearing effects a second time.
 def test_a_closed_transport_settles_a_starting_run_once(mods):
     state, events, transitions, _, _ = mods
-    s = state.AppState(phase=state.Phase.ONLINE, server=state.Server.RUNNING,
-                       remote_root="/r", solver=state.Solver.STARTING,
-                       run_clears_record=True, start_drops_buffer=True,
-                       starting_poll_guard=1)
-    s2, effects = transitions.transition(s, events.ServerLost(transport_dead=True))
+    s2, effects = transitions.transition(
+        _starting(state), events.ServerLost(transport_dead=True, answers_start=True))
     names = [type(e).__name__ for e in effects]
     assert names.count("DoRunTakenUp") == 1, names
+    assert names.count("DoDisconnect") == 1, names
+    assert s2.phase == state.Phase.OFFLINE
+
+
+# Another request (a poll, a build) or a command finds the transport closed
+# while a Run waits for its answer: that start never reached the server (had
+# it run first, its own answer settled it), so the scene's fetched frames and
+# animation are kept. Taken up, they were cleared for a run that never began.
+@pytest.mark.parametrize("loss", ["poll", "command"])
+def test_a_loss_found_by_another_request_turns_the_start_down(mods, loss):
+    state, events, transitions, _, _ = mods
+    event = (events.ServerLost(transport_dead=True) if loss == "poll"
+             else events.ConnectionLost(cause="closed", unsent=False))
+    s2, effects = transitions.transition(_starting(state), event)
+    names = [type(e).__name__ for e in effects]
+    assert "DoRunTakenUp" not in names, names
     assert names.count("DoDisconnect") == 1, names
     assert s2.phase == state.Phase.OFFLINE

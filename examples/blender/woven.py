@@ -77,6 +77,11 @@ def _strand_material(name: str, rgb: tuple):
     return mat
 
 
+# The most a panel field or an MCP call may ask of a size-driving parameter:
+# {name: (lowest, highest)}. A value outside is refused before anything is built.
+LIMITS = {"n": (4, 1024)}
+
+
 def build(n: int = 256, offset: float = 4e-3, scale: float = 2.0,
           bevel_depth: float = 3e-3, object_name: str = "WovenCylinder",
           group_name: str = "WovenStrands", colorize: bool = True,

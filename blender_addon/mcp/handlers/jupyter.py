@@ -54,7 +54,9 @@ def delete_jupyter_notebook():
     """Delete the notebook export_jupyter_notebook last wrote.
 
     Deleted through the solver server, so it needs a connection. Refused when
-    no notebook has been exported from this scene.
+    no notebook has been exported from this scene, and when the connection is
+    to another server than the one that wrote it (the notebook is still on
+    that one: connect to it and delete again).
     """
     from ...ui.jupyter_ops import NotebookError, delete_notebook
 

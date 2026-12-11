@@ -174,7 +174,7 @@ try:
     cap = np.zeros((5, len(pin_indices), 3), dtype=np.float32)
     for k in range(cap.shape[0]):
         cap[k, :, 1] = 0.05 * k
-    pc2.write_pin_anim_pc2(plane_cap, "CapPin", cap)
+    pc2.write_pin_anim_pc2(plane_cap, "CapPin", cap, pc2.written_capture_record(plane_cap))
     addon_root = dh.groups.get_addon_data(bpy.context.scene)
     # Mirror the modal capture finalize (bl_pin_capture_deformation).
     cap_group = None
@@ -219,7 +219,7 @@ try:
     rows = np.zeros((FRAME_COUNT, n_cv, 3), dtype=np.float32)
     for k in range(FRAME_COUNT):
         rows[k, :, 1] = 0.02 * k
-    pc2.write_static_deform_pc2(cube_def, rows)
+    pc2.write_static_deform_pc2(cube_def, rows, pc2.written_capture_record(cube_def))
     g_def = dh.api.solver.create_group("StatDeform", "STATIC")
     g_def.add(cube_def.name)
 

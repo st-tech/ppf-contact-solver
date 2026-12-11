@@ -10,6 +10,8 @@ import sys
 import threading
 
 from ..models.console import console
+from .child_process import NO_WINDOW
+from ..i18n.text import iface_
 
 
 def get_install_target():
@@ -110,10 +112,45 @@ def module_exists(packages):
     )
 
 
-is_installing = False
-install_result = None  # None: not run, True: success, False: failed
-install_error_message = ""
-install_mutex = threading.Lock()
+def _run_python(args: list) -> subprocess.CompletedProcess:
+    """Run Blender's Python with *args*, both pipes drained and read as text.
+
+    The child is told to write UTF-8, and its output is read as UTF-8. Left
+    to itself, a Python whose output is a pipe writes in the system's locale
+    encoding (an ANSI code page such as cp932 on Windows), while Blender reads
+    text as UTF-8: the first line naming a path under a user folder with a
+    non-ASCII name (ensurepip prints its temporary directory every time) then
+    fails to decode, and an install that worked is reported as failed.
+
+    capture_output drains both pipes via communicate(), so the child cannot
+    deadlock filling an undrained OS pipe buffer.
+    """
+    env = dict(os.environ, PYTHONIOENCODING="utf-8")
+    return subprocess.run(
+        [sys.executable, *args],
+        capture_output=True,
+        encoding="utf-8",
+        env=env,
+        creationflags=NO_WINDOW,
+    )
+
+
+_INSTALL_KEY = "_ppf_install"
+
+
+def _install_state() -> dict:
+    """The install's state, kept in ``bpy.app.driver_namespace`` so it is one
+    record across an add-on reload. An install thread outlives the module
+    that started it: a record in module globals would leave the reloaded
+    module reading "not installing, never run" while the old thread still
+    runs, and accept a second install beside it. ``result`` is None when not
+    run, True on success, False on failure."""
+    import bpy  # pyright: ignore
+
+    return bpy.app.driver_namespace.setdefault(
+        _INSTALL_KEY,
+        {"lock": threading.Lock(), "installing": False, "result": None, "error": ""},
+    )
 
 
 def install_module(packages):
@@ -124,25 +161,21 @@ def install_module(packages):
         packages (list): List of package names to install.
     """
 
-    global is_installing, install_result, install_error_message
+    rec = _install_state()
+    install_mutex = rec["lock"]
 
     # Raised before the thread starts: until it ran, a poll read the install
     # as already over and a second one was accepted beside it.
     with install_mutex:
-        is_installing = True
-        install_result = None
-        install_error_message = ""
+        rec["installing"] = True
+        rec["result"] = None
+        rec["error"] = ""
 
     def install_task():
-        global is_installing, install_result, install_error_message
-
         try:
             target_path = get_install_target()
             console.write(f"Installing packages to {target_path}: {', '.join(packages)}")
 
-            # capture_output drains both pipes via communicate(), so the
-            # child can't deadlock filling an undrained OS pipe buffer.
-            #
             # The return code is checked by hand rather than with
             # ``check=True``: CalledProcessError stringifies as
             # "Command '[...]' returned non-zero exit status 1." and carries
@@ -150,11 +183,7 @@ def install_module(packages):
             # worth naming lives (a read-only Python install, a stripped
             # ensurepip, a proxy). This is the message the recovery button
             # shows, so it has to carry that text.
-            ensurepip_result = subprocess.run(
-                [sys.executable, "-m", "ensurepip", "--upgrade"],
-                capture_output=True,
-                text=True,
-            )
+            ensurepip_result = _run_python(["-m", "ensurepip", "--upgrade"])
             if ensurepip_result.stdout:
                 console.write(ensurepip_result.stdout.strip())
             if ensurepip_result.stderr:
@@ -167,14 +196,10 @@ def install_module(packages):
                     + (f": {detail}" if detail else "")
                 )
 
-            process = subprocess.Popen(
-                [sys.executable, "-m", "pip", "install", "--target", target_path]
-                + packages,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
+            process = _run_python(
+                ["-m", "pip", "install", "--target", target_path] + packages
             )
-            stdout, stderr = process.communicate()
+            stdout, stderr = process.stdout, process.stderr
 
             if stdout:
                 console.write(stdout.strip())
@@ -182,14 +207,16 @@ def install_module(packages):
                 console.write(stderr.strip())
 
             if process.returncode != 0:
-                error_msg = f"Failed to install {', '.join(packages)}"
-                if stderr:
-                    error_msg += f": {stderr.strip()}"
+                error_msg = (
+                    iface_("Failed to install {packages}: {detail}").format(
+                        packages=", ".join(packages), detail=stderr.strip())
+                    if stderr else
+                    iface_("Failed to install {packages}").format(packages=", ".join(packages)))
                 console.write(error_msg, timestamp=True)
 
                 with install_mutex:
-                    install_result = False
-                    install_error_message = error_msg
+                    rec["result"] = False
+                    rec["error"] = error_msg
             else:
                 # Python's PathFinder caches a "no such package" answer
                 # the first time a name is looked up under each
@@ -209,27 +236,28 @@ def install_module(packages):
                 console.write(success_msg, timestamp=True)
 
                 with install_mutex:
-                    install_result = True
-                    install_error_message = ""
+                    rec["result"] = True
+                    rec["error"] = ""
 
         except Exception as e:
-            error_msg = f"Error during installation: {e}"
+            error_msg = iface_("Error during installation: {error}").format(error=e)
             console.write(error_msg, timestamp=True)
 
             with install_mutex:
-                install_result = False
-                install_error_message = error_msg
+                rec["result"] = False
+                rec["error"] = error_msg
         finally:
             with install_mutex:
-                is_installing = False
+                rec["installing"] = False
 
     threading.Thread(target=install_task, daemon=True).start()
 
 
 def get_installing_status():
     """Safely get the current installation status."""
-    with install_mutex:
-        return is_installing
+    rec = _install_state()
+    with rec["lock"]:
+        return rec["installing"]
 
 
 def get_install_result():
@@ -240,19 +268,21 @@ def get_install_result():
         True: Last installation succeeded
         False: Last installation failed
     """
-    with install_mutex:
-        return install_result
+    rec = _install_state()
+    with rec["lock"]:
+        return rec["result"]
 
 
 def get_install_error_message():
     """Safely get the last installation error message."""
-    with install_mutex:
-        return install_error_message
+    rec = _install_state()
+    with rec["lock"]:
+        return rec["error"]
 
 
 def clear_install_status():
     """Clear the installation status and error message."""
-    global install_result, install_error_message
-    with install_mutex:
-        install_result = None
-        install_error_message = ""
+    rec = _install_state()
+    with rec["lock"]:
+        rec["result"] = None
+        rec["error"] = ""

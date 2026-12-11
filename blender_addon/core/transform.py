@@ -5,6 +5,7 @@
 import numpy as np
 
 from mathutils import Matrix  # pyright: ignore
+from ..i18n.text import iface_
 
 
 def _swap_axes(v) -> list[float]:
@@ -48,8 +49,10 @@ def _normalize_and_scale(direction, strength, what: str) -> list[float]:
         d = d / norm
     elif float(strength) != 0.0:
         raise ValueError(
-            f"{what} has a zero-length direction but a magnitude of "
-            f"{float(strength)}; give it a direction"
+            iface_(
+                "{what} has a zero-length direction but a magnitude of {strength}; "
+                "give it a direction"
+            ).format(what=what, strength=float(strength))
         )
     return (d * float(strength)).tolist()
 

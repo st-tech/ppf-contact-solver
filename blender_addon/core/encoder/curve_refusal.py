@@ -29,6 +29,7 @@ import re
 from ...models.material_locks import ANIMATABLE_MATERIAL_PROPS
 from ..utils import get_id_fcurves
 from .scene_anim import SCENE_ANIM_KEYS
+from ...i18n.text import iface_, join
 
 
 # Every add-on property lives under this namespace on the scene
@@ -44,24 +45,33 @@ SAMPLED_STATE_PROPS = frozenset(
 SAMPLED_GROUP_PROPS = frozenset(ANIMATABLE_MATERIAL_PROPS)
 
 # Paths whose reason is more specific than "read once". Matched by substring.
-_SPECIFIC_REASONS = (
-    (
-        "zozo_contact_solver.state.inactive_momentum_frames",
-        "Inactive Momentum Frames counts frames from the start of the solve "
-        "and cannot change over it; delete its keyframes",
-    ),
-    (
-        ".material_maps[",
-        "a material map's own fields are not animated. Key the map's weights "
-        "by adding map samples, and delete this curve",
-    ),
-)
+# Each reason is translated when a refusal is written (``_reason``), not when
+# this module loads, so it follows the interface language of that moment.
+def _specific_reasons():
+    return (
+        (
+            "zozo_contact_solver.state.inactive_momentum_frames",
+            iface_(
+                "Inactive Momentum Frames counts frames from the start of the "
+                "solve and cannot change over it; delete its keyframes"
+            ),
+        ),
+        (
+            ".material_maps[",
+            iface_(
+                "a material map's own fields are not animated. Key the map's "
+                "weights by adding map samples, and delete this curve"
+            ),
+        ),
+    )
 
-_READ_ONCE_REASON = (
-    "nothing samples this setting over time (the solver reads it once, at "
-    "the starting frame, if at all), so the curve would be ignored for the "
-    "whole solve; delete its keyframes"
-)
+
+def _read_once_reason():
+    return iface_(
+        "nothing samples this setting over time (the solver reads it once, "
+        "at the starting frame, if at all), so the curve would be ignored "
+        "for the whole solve; delete its keyframes"
+    )
 
 
 def is_sampled_path(data_path: str) -> bool:
@@ -80,10 +90,10 @@ def _is_addon_path(data_path: str) -> bool:
 
 
 def _reason(data_path: str) -> str:
-    for needle, reason in _SPECIFIC_REASONS:
+    for needle, reason in _specific_reasons():
         if needle in data_path:
             return reason
-    return _READ_ONCE_REASON
+    return _read_once_reason()
 
 
 def _nla_curves(scene):
@@ -121,29 +131,40 @@ def refuse_unsampled_curves(scene) -> None:
     for fc in get_id_fcurves(scene):
         path = fc.data_path
         if _is_addon_path(path) and not is_sampled_path(path):
-            raise ValueError(f"The scene keyframes '{path}': {_reason(path)}.")
+            raise ValueError(iface_("The scene keyframes '{path}': {reason}.").format(path=path, reason=_reason(path)))
     for fc in ad.drivers:
         path = fc.data_path
         if _is_addon_path(path):
             raise ValueError(
-                f"The scene drives '{path}' with a driver, but the solver never "
-                "evaluates a driver: it reads the value once, at the starting "
-                "frame, and holds it for the whole solve. Remove the driver"
-                + (
-                    " and keyframe the setting instead."
-                    if is_sampled_path(path) else "."
-                )
+                join("", [
+                    iface_(
+                        "The scene drives '{path}' with a driver, but the solver never "
+                        "evaluates a driver: it reads the value once, at the starting "
+                        "frame, and holds it for the whole solve. Remove the driver"
+                    ).format(path=path),
+                    iface_(" and keyframe the setting instead.")
+                    if is_sampled_path(path) else ".",
+                ])
             )
     for track, strip, fc in _nla_curves(scene):
         path = fc.data_path
         if _is_addon_path(path):
             reason = (
-                "the solver samples the scene's active action only, so this "
-                "curve would be ignored; move its keys into the active action "
-                "or delete them"
+                iface_(
+                    "the solver samples the scene's active action only, so this "
+                    "curve would be ignored; move its keys into the active action "
+                    "or delete them"
+                )
                 if is_sampled_path(path) else _reason(path)
             )
             raise ValueError(
-                f"The scene keyframes '{path}' in NLA strip '{strip.name}' of "
-                f"track '{track.name}': {reason}."
+                iface_(
+                    "The scene keyframes '{path}' in NLA strip '{strip}' of track "
+                    "'{track}': {reason}."
+                ).format(
+                    path=path,
+                    strip=strip.name,
+                    track=track.name,
+                    reason=reason,
+                )
             )

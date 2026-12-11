@@ -122,6 +122,11 @@ def _add_link(master_mesh, idx: int, rotate_x_deg: float, location):
     return obj
 
 
+# The most a panel field or an MCP call may ask of a size-driving parameter:
+# {name: (lowest, highest)}. A value outside is refused before anything is built.
+LIMITS = {"n_links": (1, 64)}
+
+
 def build(
     n_links: int = 8,
     anchor_x: float = 0.0,

@@ -50,6 +50,9 @@ try:
     def call(tool, **args):
         return registry[tool]["func"](args)
 
+    # A wind with strength needs a direction: set_scene_parameters refuses a
+    # nonzero strength along a zero-length one, whatever its type.
+    state.wind_direction = (1.0, 0.0, 0.0)
     state.wind_strength = 1.5
     colliders_before = len(state.invisible_colliders)
     calls = {

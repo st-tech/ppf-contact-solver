@@ -7,12 +7,17 @@ from . import _disk_
 import os
 import pickle
 from dataclasses import dataclass
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from . import _rust  # type: ignore[attr-defined]
 
 from ._asset_ import AssetManager
-from ._mesh_ import CachePathUnusableError, MeshManager, _cache_probe
+from ._mesh_ import (
+    CachePathUnusableError,
+    MeshManager,
+    _cache_probe,
+    tetra_cache_kwarg_pairs,
+)
 from ._plot_ import PlotManager
 from ._scene_ import FixedScene, Scene
 from ._session_ import FixedSession, Session
@@ -348,7 +353,11 @@ class BlenderApp:
         )
         return self
 
-    def make(self, preserve_output: bool = False) -> "BlenderApp":
+    def make(
+        self,
+        preserve_output: bool = False,
+        before_marker: "Callable[[BlenderApp], None] | None" = None,
+    ) -> "BlenderApp":
         """Apply ``param.pickle`` to the populated scene and build a runnable session.
 
         Applies per-object parameters, pin configuration, cross-stitch
@@ -361,6 +370,11 @@ class BlenderApp:
                 subtree (saved checkpoints) while re-exporting the scene
                 input, so a resume can re-decode edited animation without
                 wiping the states.
+            before_marker: Called with this app once the session is built
+                and before ``app_state.pickle`` is written, whose presence
+                tells the server the project is built. What it writes beside
+                the build is then on disk before the project reads as built,
+                and an exception it raises leaves the project unbuilt.
 
         Example:
             Finish the build after :meth:`populate`, then run the session::
@@ -456,6 +470,8 @@ class BlenderApp:
         # parameters..." for the entire export/serialize phase.
         self._report_progress(0.96, "Exporting solver input...")
         self._fixed_session = self._session.build(preserve_output=preserve_output)
+        if before_marker is not None:
+            before_marker(self)
         self._report_progress(0.99, "Saving build state...")
         self._persist_app_state()
         self._report_progress(1.0, "Build decode complete.")
@@ -3285,7 +3301,7 @@ class SceneDecoder:
         drives ``tetrahedralize`` with keyword arguments only, so there are
         no positional arguments to carry.
         """
-        pairs = [(str(k), str(v)) for k, v in (ftw_kwargs or {}).items()]
+        pairs = tetra_cache_kwarg_pairs(ftw_kwargs or {})
         name, _cache_key = _rust.mesh_tetra_cache_key(tri_mesh.hash, [], pairs)
         return name
 
@@ -3612,6 +3628,12 @@ class SceneDecoder:
         # canonical_meshes is keyed by UUID (encoder sends mesh_ref as UUID).
         # Also keep asset_name (Blender name) for asset registration.
         canonical_asset_name: dict = {}
+        # The group type each canonical mesh is built as. A duplicate reuses
+        # the canonical object's asset, which is the asset of that type (a
+        # tetrahedralized one for SOLID, a surface for SHELL and PDRD), so a
+        # reference across group types is refused rather than built as the
+        # wrong kind of body.
+        canonical_type: dict = {}
         for group in self._data:
             objects = group.get("object", None)
             assert objects is not None, "Object data not found in the group."
@@ -3629,6 +3651,7 @@ class SceneDecoder:
                         "stitch": obj.get("stitch", None),
                     }
                     canonical_asset_name[obj_uuid] = name
+                    canonical_type[obj_uuid] = group.get("type")
 
         planning_increment = planning_weight / planning_steps if planning_steps > 0 else 0.0
         report("Scanning build plan...", planning_weight)
@@ -3651,6 +3674,14 @@ class SceneDecoder:
                     _rust.validate_mesh_ref_known(
                         name, str(mesh_ref), mesh_ref in canonical_meshes
                     )
+                    if canonical_type.get(mesh_ref) != group_type:
+                        raise ValueError(
+                            f"Object {name!r} in a {group_type} group shares "
+                            f"the mesh of an object in a "
+                            f"{canonical_type.get(mesh_ref)} group, which is "
+                            "built as another kind of body; a mesh is shared "
+                            "only within one group type"
+                        )
                 if mesh_ref is not None and mesh_ref in canonical_meshes:
                     # Duplicate: get local mesh from canonical, apply transform
                     ref = canonical_meshes[mesh_ref]

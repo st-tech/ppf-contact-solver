@@ -41,8 +41,9 @@
 
 import numpy as np
 
+from ..core.limits import MAX_INTERSECTION_CLEARANCE
 import bpy  # pyright: ignore
-from bpy.app.translations import pgettext_iface as iface_  # pyright: ignore
+from ..i18n.text import iface_, join
 from bpy.props import BoolProperty, FloatProperty, IntProperty  # pyright: ignore
 from bpy.types import Operator  # pyright: ignore
 from mathutils import Matrix  # pyright: ignore
@@ -82,12 +83,26 @@ def clear_last_report():
     _last_report = None
 
 
-def _no_scene_job() -> bool:
-    """False while a bake, a capture or an encode reads the scene across timer
-    ticks: Resolve moves vertices and objects under it."""
-    from ..ui.dynamics.static_deform_ops import capture_refusal
+def resolve_start_refusal() -> str:
+    """Why no Resolve run can start now because of another job, or "".
 
-    return not capture_refusal("BAKE")
+    Resolve moves vertices and objects across timer ticks from the poses it
+    read at the starting frame: a bake, a capture, an encode and Render
+    Animation read or step them (``capture_refusal("OTHER")``); frames
+    being fetched or simulated move the frame and the caches under it, and a
+    Run's start puts every shape back once the server takes it up
+    (``frames_arriving_refusal``, which names a start too). The two
+    operators' polls and their MCP tools read this.
+    """
+    from ..ui.dynamics.static_deform_ops import capture_refusal
+    from ..ui.solver import frames_arriving_refusal
+
+    return capture_refusal("OTHER") or frames_arriving_refusal()
+
+
+def _no_scene_job() -> bool:
+    """False while :func:`resolve_start_refusal` refuses."""
+    return not resolve_start_refusal()
 
 
 def get_busy():
@@ -331,17 +346,19 @@ class OBJECT_OT_ResolveIntersections(Operator):
         default=50,
         min=1,
         soft_max=200,
+        max=1000,
     )  # pyright: ignore
     clearance: FloatProperty(
         name="Clearance",
         description=(
             "How far apart to leave surfaces that overlap, beyond their "
             "contact offsets, in multiples of each object's contact gap. "
-            "Surfaces closer than half of this count as overlapping"
+            "Surfaces closer than half of this count as overlapping. At most "
+            "10"
         ),
         default=1.0,
         min=0.1,
-        soft_max=10.0,
+        max=MAX_INTERSECTION_CLEARANCE,
     )  # pyright: ignore
     selected_only: BoolProperty(
         name="Selected Only",
@@ -394,20 +411,20 @@ class OBJECT_OT_ResolveIntersections(Operator):
         elif left:
             self.report(
                 {"WARNING"},
-                iface_(
+                join(". ", [iface_(
                     "Moved {moved} object(s); {left} pair(s) still overlap "
                     "after {passes} pass(es)"
-                ).format(moved=moved, left=left, passes=report["iterations"])
-                + (f". {note}" if note else ""),
+                ).format(moved=moved, left=left, passes=report["iterations"]),
+                    *([note] if note else [])]),
             )
         else:
             self.report(
                 {"INFO"},
-                iface_(
+                join(". ", [iface_(
                     "Moved {moved} object(s) in {passes} pass(es); no overlap "
                     "is left. Run Transfer again"
-                ).format(moved=moved, passes=report["iterations"])
-                + (f". {note}" if note else ""),
+                ).format(moved=moved, passes=report["iterations"]),
+                    *([note] if note else [])]),
             )
         return {"FINISHED"}
 

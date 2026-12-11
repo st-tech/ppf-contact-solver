@@ -299,10 +299,12 @@ def inv_give_up_drops_owed_build(m, s, e, t, fx):
     ev, st = m.events, m.state
     if _is_refused(m, s, e):
         return None
-    if isinstance(e, ev.AbortRequested) and s.server != st.Server.RUNNING:
-        # No server running: no answer to wait for, so the abort is over.
+    if isinstance(e, ev.AbortRequested) and not (
+            s.server == st.Server.RUNNING and s.activity == st.Activity.BUILDING):
+        # Only a build's cancel is waited on (the server's); with no server
+        # running, or another job aborted, the abort is over at once.
         if t.activity != st.Activity.IDLE:
-            return "abort with no server running did not end at once"
+            return "an abort with no build to wait for did not end at once"
     elif isinstance(e, (ev.AbortRequested, ev.TerminateRequested)):
         if t.activity != st.Activity.ABORTING:
             return "abort or terminate did not enter ABORTING"

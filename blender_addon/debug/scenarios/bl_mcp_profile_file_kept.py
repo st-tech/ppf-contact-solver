@@ -130,7 +130,7 @@ try:
     where = {"group_uuid": static, "object_name": "Collider"}
     first = call("add_static_op", dict(where, op_type="MOVE_BY"))
     pc2 = __import__(pkg + ".core.pc2", fromlist=["write_static_deform_pc2"])
-    pc2.write_static_deform_pc2(cube, numpy.zeros((3, 8, 3), dtype="<f4"))
+    pc2.write_static_deform_pc2(cube, numpy.zeros((3, 8, 3), dtype="<f4"), pc2.written_capture_record(cube))
     second = call("add_static_op", dict(where, op_type="SPIN"))
     listed = call("list_static_ops", where)
     pc2.remove_static_deform_pc2(cube)

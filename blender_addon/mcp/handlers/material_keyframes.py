@@ -97,6 +97,20 @@ def list_group_material_keyframes(group_uuid: str):
     }
 
 
+def _check_frame(frame: int) -> None:
+    """Refuse a frame before the earliest the simulation can start on.
+
+    A key is a Blender frame, and Starting Frame (min 0) is the earliest
+    Blender frame simulated time zero can sit on, so a simulation starting at
+    0 is keyed at 0, as Insert Keyframe does with the timeline there. A key
+    before it can never be the first value a solve samples.
+    """
+    earliest = get_addon_data(bpy.context.scene).state.bl_rna.properties[
+        "frame_start"].hard_min
+    if frame < earliest:
+        raise MCPError(f"frame must be at least {earliest}, got {frame}")
+
+
 @group_handler
 def set_group_material_keyframe(
     group_uuid: str, property_name: str, frame: int, value: float,
@@ -129,6 +143,7 @@ def set_group_material_keyframe(
     from ...core.encoder.param_anim import refuse_shrink_conflicts
     from ...models.groups import iterate_active_object_groups
 
+    _check_frame(frame)
     group = get_active_group_by_uuid_helper(group_uuid)
     name = _check_property(group, property_name)
     if name in LOCKABLE_MATERIAL_PROPS and is_locked(group, name):
@@ -224,6 +239,79 @@ def _scene_keys(scene) -> dict:
     return out
 
 
+_WIND_PROPS = ("wind_direction", "wind_strength")
+
+
+def _point_values(kp) -> dict:
+    """Every writable setting of a keyframe point, to put it back as it was."""
+    out = {}
+    for prop in kp.bl_rna.properties:
+        if prop.is_readonly or prop.identifier == "rna_type":
+            continue
+        value = getattr(kp, prop.identifier)
+        if hasattr(value, "__len__") and not isinstance(value, str):
+            value = tuple(value)
+        out[prop.identifier] = value
+    return out
+
+
+def _restore_points(fcurve, saved: list) -> None:
+    """Put *fcurve*'s keyframe points back to *saved* (``_point_values`` of
+    each, in order). Handle types go first: a point given an automatic one
+    would otherwise recompute the handles written before it."""
+    points = fcurve.keyframe_points
+    points.clear()
+    points.add(len(saved))
+    for kp, values in zip(points, saved):
+        for name in ("handle_left_type", "handle_right_type", "interpolation"):
+            if name in values:
+                setattr(kp, name, values[name])
+        for name, value in values.items():
+            setattr(kp, name, value)
+
+
+def _refuse_wind_key_change(scene, state, prop_name: str, frame, new=None) -> None:
+    """Refuse a wind key write or removal that leaves a zero-length wind
+    direction carrying a strength at a frame Transfer samples.
+
+    The curves the call leaves are measured before the key is written: the
+    key goes into the F-curves already there and is taken out again, and a
+    component with no curve yet holds the new value alone. *new* is the value
+    keyed at *frame*, or None to remove the keys there. Nothing stays written.
+    """
+    if prop_name not in _WIND_PROPS:
+        return
+    from ...core.encoder.scene_anim import ConstantCurve, wind_sample_refusal
+    from ._helpers import refuse_zero_directions
+
+    length = state.bl_rna.properties[prop_name].array_length
+    curves = {c.array_index: c for c in keyed_scene_settings(scene).get(prop_name, [])}
+    saved = {i: [_point_values(kp) for kp in c.keyframe_points] for i, c in curves.items()}
+    probes = {}
+    try:
+        for i in range(max(length, 1)):
+            fc = curves.get(i)
+            if new is None:
+                if fc is not None:
+                    for kp in [kp for kp in fc.keyframe_points
+                               if int(round(kp.co[0])) == int(frame)]:
+                        fc.keyframe_points.remove(kp)
+                continue
+            value = float(new[i]) if length else float(new)
+            if fc is None:
+                probes[(prop_name, i)] = ConstantCurve(value)
+            else:
+                fc.keyframe_points.insert(frame, value)
+        # A keyed field is driven by its curve, which the probe carries, so
+        # the value written beside the key is not what Transfer reads.
+        refusal = wind_sample_refusal(
+            scene, state, probes, () if new is None else (frame,))
+    finally:
+        for i, fc in curves.items():
+            _restore_points(fc, saved[i])
+    refuse_zero_directions([refusal])
+
+
 def _scene_property(name: str) -> str:
     if name not in KEYABLE_SCENE_SETTINGS:
         raise MCPError(
@@ -264,6 +352,10 @@ def set_scene_keyframe(
     is refused. So is gravity under Take Gravity from Scene, where the field
     is not shown, and a setting the older keyframe list of add_dynamic_param
     still schedules; remove_dynamic_param drops that entry.
+    A wind key that would leave a zero-length wind_direction with a nonzero
+    wind_strength at a frame Transfer samples, or at a key, is refused and
+    nothing is written: the curves are judged as the key would leave them,
+    Blender's interpolation between keys included.
 
     Args:
         setting: gravity, wind_direction, wind_strength, air_density,
@@ -272,6 +364,7 @@ def set_scene_keyframe(
         value: The value, for every setting but gravity and wind_direction
         vector: [x, y, z], for gravity and wind_direction
     """
+    _check_frame(frame)
     prop_name = _scene_property(setting)
     scene = bpy.context.scene
     state = get_addon_data(scene).state
@@ -307,6 +400,7 @@ def set_scene_keyframe(
                 f"a keyframe on '{setting}' would silently replace; remove it "
                 "with remove_dynamic_param first"
             )
+    _refuse_wind_key_change(scene, state, prop_name, frame, new)
     setattr(state, prop_name, new)
     state.keyframe_insert(data_path=prop_name, frame=frame)
     return {
@@ -321,7 +415,9 @@ def remove_scene_keyframe(setting: str, frame: int):
     """Remove one keyframe from a scene setting.
 
     With its last key gone the setting holds its value again for the whole
-    solve. Refused when the setting has no key at that frame.
+    solve. Refused when the setting has no key at that frame, and when
+    removing a wind key would leave a zero-length wind_direction with a
+    nonzero wind_strength at a frame Transfer samples.
 
     Args:
         setting: A keyed setting, as list_scene_keyframes names it
@@ -336,6 +432,7 @@ def remove_scene_keyframe(setting: str, frame: int):
             f"'{setting}' has no keyframe at frame {frame}"
             + (f"; its keys are at {frames}" if frames else "")
         )
+    _refuse_wind_key_change(scene, get_addon_data(scene).state, prop_name, frame)
     # At each key's own time: one between whole frames is listed under the
     # nearest, and deleting at the whole frame would leave it.
     for key in keys:

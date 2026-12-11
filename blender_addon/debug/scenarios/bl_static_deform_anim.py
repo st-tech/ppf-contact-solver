@@ -233,7 +233,7 @@ try:
         bpy.context.scene.frame_start,
         bpy.context.scene.frame_end,
     )
-    pc2.write_static_deform_pc2(sphere, captured)
+    pc2.write_static_deform_pc2(sphere, captured, pc2.written_capture_record(sphere))
     dh.log(
         f"captured cache shape={captured.shape} "
         f"key={pc2.static_deform_pc2_key(sphere)}"
@@ -323,7 +323,7 @@ try:
         {"encode_error": encode_error},
     )
     # Restore the cache for the build/run leg below.
-    pc2.write_static_deform_pc2(sphere, captured)
+    pc2.write_static_deform_pc2(sphere, captured, pc2.written_capture_record(sphere))
 
     # ----- D: full transfer/build/run round-trip ------------------
     data_bytes, param_bytes = dh.encode_payload()

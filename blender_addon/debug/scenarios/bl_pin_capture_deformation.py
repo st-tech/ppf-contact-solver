@@ -236,7 +236,7 @@ try:
         plane, pin_indices,
         bpy.context.scene.frame_start, bpy.context.scene.frame_end,
     )
-    pc2.write_pin_anim_pc2(plane, "UpperPin", captured)
+    pc2.write_pin_anim_pc2(plane, "UpperPin", captured, pc2.written_capture_record(plane))
     # Operator's finalize would do these two; mirror them by hand for
     # the headless path.
     pin_item.has_captured_anim = True
@@ -445,7 +445,7 @@ try:
 
     # ----- F: full transfer/build/run ----------------------------
     # Restore the cache for the live run.
-    pc2.write_pin_anim_pc2(plane, "UpperPin", captured)
+    pc2.write_pin_anim_pc2(plane, "UpperPin", captured, pc2.written_capture_record(plane))
     pin_item.has_captured_anim = True
     pin_ops._ensure_embedded_move_op(pin_item)
     data_bytes, param_bytes = dh.encode_payload()

@@ -9,7 +9,6 @@ import bpy  # pyright: ignore
 
 from ...models.collection_utils import (
     safe_update_index,
-    sort_keyframes_by_frame,
     validate_no_duplicate_frame,
 )
 from ...models.defaults import SCENE_PARAM_ALIASES
@@ -193,21 +192,27 @@ class _DynParamBuilder:
         validate_no_duplicate_frame(item.keyframes, self._frame)
         if strength is not None and self._param_type != "WIND":
             raise ValueError(f"A {self._param_type} keyframe takes no strength")
-        if self._param_type == "WIND" and not use_hold and strength is None:
-            strength = get_addon_data(bpy.context.scene).state.wind_strength
-        kf = item.keyframes.add()
-        kf.frame = self._frame
-        kf.use_hold = use_hold
-        if not use_hold and value is not None:
+        # The MCP tool's own body, add_dynamic_param_keyframe, so a value it
+        # refuses (a gravity of two numbers, a missing value, a strength on
+        # a scalar key) is refused here BEFORE a keyframe exists, and a hold
+        # stores the scene's value as Add Keyframe does.
+        from ...mcp.handlers import dyn_params
+        from .solver import _handler_result
+
+        fields = {}
+        if not use_hold:
             if self._param_type == "GRAVITY":
-                kf.gravity_value = tuple(value)
+                fields["gravity"] = None if value is None else list(value)
             elif self._param_type == "WIND":
-                kf.wind_direction_value = tuple(value)
-                if strength is not None:
-                    kf.wind_strength_value = float(strength)
+                fields["wind_direction"] = None if value is None else list(value)
+                fields["wind_strength"] = strength
             else:
-                kf.scalar_value = float(value)
-        sort_keyframes_by_frame(item.keyframes)
+                fields["value"] = value
+        _handler_result(
+            dyn_params.add_dynamic_param_keyframe,
+            param_type=self._param_type, frame=self._frame,
+            use_hold=bool(use_hold), **fields,
+        )
 
 # ---------------------------------------------------------------------------
 # Scene proxy
@@ -242,6 +247,12 @@ class _SceneProxy:
     scene's addon state or SSH state.
 
     ``gravity`` is an alias for ``gravity_3d``.
+
+    A setting that carries keyframes on the timeline (see
+    ``get_scene_parameters`` and ``list_scene_keyframes`` over MCP) cannot
+    be written here: the keyframes drive it, so the assignment raises
+    ``ValueError`` and writes nothing.  A number past a setting's own limits
+    is still stored as the nearest limit.
 
     A datablock setting, the force field's ``force_field_collection`` and
     ``force_field_script``, takes the Collection or Text itself or its
@@ -294,6 +305,14 @@ class _SceneProxy:
             value = value.name
         elif value is None:
             value = ""
+        # A setting the timeline keys is driven by its keyframes, so a write
+        # is refused as set_scene_parameters refuses it.
+        from ...core.encoder.scene_anim import keyed_write_refusal
+
+        refusal = keyed_write_refusal(
+            bpy.context.scene, {SCENE_PARAM_ALIASES.get(key, key)})
+        if refusal is not None:
+            raise ValueError(refusal)
         bpy.ops.zozo_contact_solver.set(key=str(key), value=str(value))
 
     def __getattr__(self, key):

@@ -18,6 +18,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from ..core.limits import MAX_TIMELINE_FRAME
 from .protocol import INVALID_PARAMS, ProtocolError
 
 # Each entry: the advertised descriptor, plus a body builder taking the
@@ -35,13 +36,17 @@ _PROMPTS: dict[str, dict[str, Any]] = {
                 "name": "backend",
                 "description": (
                     "Where the solver runs: ssh, docker, linux_native, "
-                    "win_native or mac_native."
+                    "win_native or mac_native. Case and spaces around the "
+                    "text are ignored."
                 ),
                 "required": False,
             },
             {
                 "name": "frames",
-                "description": "How many frames to solve.",
+                "description": (
+                    "How many frames to solve, from 10 to 1048574 (the "
+                    "Frame Count field's least and the timeline's last frame)."
+                ),
                 "required": False,
             },
         ],
@@ -61,7 +66,8 @@ _PROMPTS: dict[str, dict[str, Any]] = {
             {
                 "name": "intent",
                 "description": (
-                    "What the constraint is for: hold, drive, stitch, or collide."
+                    "What the constraint is for: hold, drive, stitch, or "
+                    "collide. Case and spaces around the text are ignored."
                 ),
                 "required": False,
             },
@@ -153,8 +159,10 @@ def _pin_and_constrain(args: dict[str, str]) -> list[dict[str, Any]]:
             f"{intent}.\n\n"
             "The add-on has exactly two pin kinds. A pull pin is a soft "
             "spring and is the only compliant hold; a fix pin is an exact "
-            "boundary condition whose degree of freedom is eliminated. There "
-            "is no stiffness scalar to tune between them.\n\n"
+            "boundary condition whose degree of freedom is eliminated. No "
+            "stiffness scalar turns one into the other: set_pin_settings "
+            "switches a pin to a pull pin (use_pull) and sets how hard it "
+            "pulls (pull_strength).\n\n"
             "A pin is driven by its operations (move, spin, scale, torque), "
             "by keyframes, or by a captured or written deformation, and not "
             "every pair of these combines on one pin.\n\n"
@@ -217,35 +225,53 @@ _CHOICES = {
 }
 
 
-# The last frame a Blender timeline can hold.
-_MAX_FRAMES = 1_048_574
+# The last frame a Blender timeline can hold, and the fewest frames the Frame
+# Count field takes (set_scene_parameters refuses fewer). bl_mcp_prompts holds
+# both to the properties they mirror.
+_MAX_FRAMES = MAX_TIMELINE_FRAME
+_MIN_FRAMES = 10
 
 
-def _is_frame_count(value: str) -> bool:
-    # The length is checked first: int() raises on thousands of digits.
-    return (
-        value.isascii()
-        and value.isdigit()
-        and len(value.lstrip("0")) <= len(str(_MAX_FRAMES))
-        and 0 < int(value.lstrip("0") or "0") <= _MAX_FRAMES
-    )
+def _frame_count(value: str) -> int | None:
+    """The frame count *value* names, read by the rule of every tool's
+    integer argument, or None when it names none in range."""
+    from .decorators import whole_number_text
+
+    number = whole_number_text(value)
+    if number is None or not _MIN_FRAMES <= number <= _MAX_FRAMES:
+        return None
+    return number
 
 
-def _check_value(name: str, value: str) -> None:
-    """Refuse an argument value the prompt's own description does not offer."""
+def _check_value(name: str, value: str) -> str:
+    """The argument value as the prompt offers it, or a refusal.
+
+    A value that names a choice is read by the rule of every tool enum
+    (decorators.canonical_choice): the choice, or its letters in another case
+    or with spaces around them. Any other text is refused.
+    """
+    from .decorators import canonical_choice
+
     choices = _CHOICES.get(name)
-    if choices is not None and value not in choices:
+    if choices is not None:
+        member = canonical_choice(value, choices)
+        if member is None:
+            raise ProtocolError(
+                INVALID_PARAMS,
+                f"Prompt argument {name!r} must be one of "
+                f"{', '.join(choices)}, got {value!r}",
+            )
+        return member
+    if name != "frames":
+        return value
+    frames = _frame_count(value)
+    if frames is None:
         raise ProtocolError(
             INVALID_PARAMS,
-            f"Prompt argument {name!r} must be one of {', '.join(choices)}, "
-            f"got {value!r}",
+            "Prompt argument 'frames' must be a whole number of frames from "
+            f"{_MIN_FRAMES} to {_MAX_FRAMES}, got {value[:40]!r}",
         )
-    if name == "frames" and not _is_frame_count(value):
-        raise ProtocolError(
-            INVALID_PARAMS,
-            "Prompt argument 'frames' must be a whole number of frames from 1 "
-            f"to {_MAX_FRAMES}, got {value[:40]!r}",
-        )
+    return str(frames)
 
 
 def list_prompts() -> list[dict[str, Any]]:
@@ -270,10 +296,12 @@ def get_prompt(name: Any, arguments: Any) -> dict[str, Any]:
     producing a message with a hole in it or without what the caller asked
     for. An empty string is an argument left unfilled.
     """
-    if not isinstance(name, str) or name not in _PROMPTS:
+    if not isinstance(name, str) or not name:
+        raise ProtocolError(
+            INVALID_PARAMS, "Invalid params: 'name' must be a non-empty string"
+        )
+    if name not in _PROMPTS:
         raise ProtocolError(INVALID_PARAMS, f"Unknown prompt: {name!r}")
-    if arguments is None:
-        arguments = {}
     if not isinstance(arguments, dict):
         raise ProtocolError(INVALID_PARAMS, "'arguments' must be an object")
 
@@ -291,9 +319,9 @@ def get_prompt(name: Any, arguments: Any) -> dict[str, Any]:
             raise ProtocolError(
                 INVALID_PARAMS, f"Prompt argument {key!r} must be a string"
             )
-    supplied = {k: v for k, v in arguments.items() if v}
-    for key, value in supplied.items():
-        _check_value(key, value)
+    supplied = {
+        k: _check_value(k, v) for k, v in arguments.items() if v
+    }
     missing = [
         arg["name"]
         for arg in spec["arguments"]

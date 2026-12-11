@@ -35,7 +35,7 @@ import math
 import bmesh  # pyright: ignore
 import bpy  # pyright: ignore
 import numpy as np
-from bpy.app.translations import pgettext_iface as iface_
+from ..i18n.text import iface_, join
 from bpy.types import Operator  # pyright: ignore
 from mathutils import Vector  # pyright: ignore
 from mathutils.kdtree import KDTree  # pyright: ignore
@@ -49,6 +49,14 @@ from ..core.linked_data import linked_data_refusal
 #: own Merge by Distance default, so the tool agrees with what the artist
 #: would get from Mesh > Merge > By Distance in Edit Mode.
 DEFAULT_MERGE_THRESHOLD = 1e-4
+
+# The most neighbors per vertex, on average, a near-duplicate scan meets
+# within its threshold before it is refused (`find_near_duplicate_vertices`).
+# A near-duplicate is a copy of a vertex, and a vertex of a mesh imported
+# with every face unwelded has one copy per face around it: a dozen or so,
+# a few dozen at a pole. Past this the threshold is measuring the mesh's
+# spacing, and the pairs grow with the square of the vertex count.
+NEAR_DUPLICATE_NEIGHBORS = 64
 
 
 # ---------------------------------------------------------------------------
@@ -143,6 +151,15 @@ def find_near_duplicate_vertices(mesh, threshold: float) -> dict:
 
     Returns ``count`` (pairs), ``min_dist`` (local units), ``preview`` (up to
     8 index pairs), and ``verts`` (every vertex index involved).
+
+    The work is bounded by the mesh, not by the threshold. A threshold wider
+    than the mesh's own spacing finds every vertex near every other: 14,641
+    vertices at a fifth of their grid's width listed eleven million pairs in
+    six seconds, and a whole grid's worth is quadratic in time and memory.
+    Those are not near-duplicates, so a scan that meets more than
+    ``NEAR_DUPLICATE_NEIGHBORS`` neighbors per vertex on average is refused
+    with ``ValueError`` as soon as it does, having done at most that many
+    per vertex (plus one query's worth) of work.
     """
     n = len(mesh.vertices)
     if n < 2 or threshold <= 0.0:
@@ -153,25 +170,40 @@ def find_near_duplicate_vertices(mesh, threshold: float) -> dict:
         kd.insert(v.co, i)
     kd.balance()
 
-    pairs: list[tuple[int, int]] = []
+    budget = NEAR_DUPLICATE_NEIGHBORS * n
+    met = 0
+    count = 0
+    preview: list[tuple[int, int]] = []
     involved: set[int] = set()
     min_dist = math.inf
     for i, v in enumerate(mesh.vertices):
-        for _co, j, dist in kd.find_range(v.co, threshold):
+        found = kd.find_range(v.co, threshold)
+        # The query vertex itself is in every answer and is not a neighbor.
+        met += len(found) - 1
+        if met > budget:
+            raise ValueError(
+                f"Merge Distance {threshold:g} is wider than the spacing of "
+                f"the mesh's vertices: they have more than "
+                f"{NEAR_DUPLICATE_NEIGHBORS} neighbors each within it, so "
+                "they are not near-duplicates. Lower the merge distance"
+            )
+        for _co, j, dist in found:
             # find_range returns the query vertex itself and both orderings
             # of every pair; keep one direction only.
             if j <= i:
                 continue
-            pairs.append((i, j))
+            count += 1
+            if len(preview) < 8:
+                preview.append((i, j))
             involved.update((i, j))
             if dist < min_dist:
                 min_dist = dist
-    if not pairs:
+    if not count:
         return {"count": 0}
     return {
-        "count": len(pairs),
+        "count": count,
         "min_dist": min_dist,
-        "preview": pairs[:8],
+        "preview": preview,
         "verts": sorted(involved),
     }
 
@@ -577,19 +609,44 @@ def vertex_count_dependents(obj) -> list[str]:
 # ---------------------------------------------------------------------------
 
 
+def mesh_edit_refusal() -> str:
+    """Why an edit that rewrites a mesh cannot run now, or "".
+
+    A bake, a capture, an encode, Render Animation and a Resolve run read or
+    move the scene's meshes across timer ticks; rewriting vertices under one
+    leaves frames of another topology. Every button that rewrites a mesh (the
+    repairs, Symmetric Triangulate, the two Transfer repairs, Convert to
+    Particle Mesh, Populate) polls on this, and so do their MCP tools; so do
+    the snap buttons and tools, which read both objects' pose at the current
+    frame and move one (``snap_ops.snap_refusal``). A Run the server has not
+    yet taken up puts every shape back once it does
+    (``solver.run_start_refusal``), over what an edit wrote meanwhile.
+    """
+    from ..ui.dynamics.static_deform_ops import capture_refusal
+    from ..ui.solver import run_start_refusal
+
+    return capture_refusal("OTHER") or run_start_refusal()
+
+
+def poll_mesh_edit(cls) -> bool:
+    """The poll of an operator that rewrites a mesh: false, with the reason as
+    its poll message, while :func:`mesh_edit_refusal` refuses."""
+    refusal = mesh_edit_refusal()
+    if refusal:
+        cls.poll_message_set(refusal)
+        return False
+    return True
+
+
 def can_clean(context) -> bool:
     """Precondition shared by the panel's grayed-out state and every poll().
 
     Factored into one predicate so the disabled column and the operator poll
     can never disagree (the pattern used by sand_ops._is_convertible_solid_mesh).
     """
-    from ..ui.dynamics.static_deform_ops import capture_refusal
-
-    # A bake or a capture reads the mesh across timer ticks; rewriting its
-    # vertices under it leaves frames of another topology.
     return (
         context.mode == "OBJECT"
-        and not capture_refusal("BAKE")
+        and not mesh_edit_refusal()
         and any(o.type == "MESH" and o.data for o in context.selected_objects)
     )
 
@@ -772,6 +829,9 @@ class _RepairBase(Operator):
         total = 0
         parts = []
         cleared: list[str] = []
+        # A cache the system refuses to delete stays, and still plays or
+        # ships points that no longer exist; the report names it.
+        kept: list[str] = []
         for obj in targets:
             before_verts = len(obj.data.vertices)
             affected = self.repair(obj)
@@ -790,7 +850,9 @@ class _RepairBase(Operator):
                     # user data, so there is nothing to opt out of.
                     refresh_pin_vg_hashes(user)
                     if getattr(self, "clear_stale_caches", False):
-                        for name in clear_stale_vertex_caches(user):
+                        names, refused = clear_stale_vertex_caches(user)
+                        kept.extend(f"{user.name}: {why}" for why in refused)
+                        for name in names:
                             entry = f"{user.name}: {name}"
                             if entry not in cleared:
                                 cleared.append(entry)
@@ -824,6 +886,14 @@ class _RepairBase(Operator):
                 iface_("Cleared invalidated: {items}. Re-run Transfer.").format(
                     items=", ".join(cleared)
                 ),
+            )
+        if kept:
+            self.report(
+                {"ERROR"},
+                iface_(
+                    "These caches no longer match the mesh and could not be "
+                    "deleted: {items}. Clear them before the next Transfer."
+                ).format(items="; ".join(kept)),
             )
         return {"FINISHED"}
 
@@ -881,7 +951,8 @@ def clear_stale_vertex_caches(obj) -> list[str]:
     scene state changes (see ``_rebuild_cached`` in ``ui/dynamics/overlay.py``),
     so a mismatch that persists in the saved file keeps costing frame time.
 
-    Returns the human-readable names of what was cleared.
+    Returns ``(cleared, kept)``: the human-readable names of what was
+    cleared, and of each cache the system refused to delete with the reason.
     """
     from ..core.pc2 import (
         cleanup_mesh_cache,
@@ -891,16 +962,23 @@ def clear_stale_vertex_caches(obj) -> list[str]:
     )
 
     cleared: list[str] = []
+    kept: list[str] = []
 
     if has_mesh_cache(obj):
-        cleanup_mesh_cache(obj)
-        cleared.append(iface_("Display cache (PC2)"))
+        try:
+            cleanup_mesh_cache(obj)
+            cleared.append(iface_("Display cache (PC2)"))
+        except OSError as exc:
+            kept.append(join(": ", [iface_("Display cache (PC2)"), str(exc)]))
 
     if get_static_deform_cache(obj) is not None:
-        remove_static_deform_pc2(obj)
-        cleared.append(iface_("Capture Deformation cache"))
+        try:
+            remove_static_deform_pc2(obj)
+            cleared.append(iface_("Capture Deformation cache"))
+        except OSError as exc:
+            kept.append(join(": ", [iface_("Capture Deformation cache"), str(exc)]))
 
-    return cleared
+    return cleared, kept
 
 
 class _CountChangingRepair(_RepairBase):
@@ -983,13 +1061,21 @@ class MESH_OT_PPFScanMeshes(Operator):
             self.report({"WARNING"}, iface_("Select one or more mesh objects"))
             return {"CANCELLED"}
 
-        n_dirty = 0
+        # Every object is scanned before any report is kept, so a refused
+        # scan leaves the panel's reports as they were.
+        reports = []
         for obj in objects:
-            report = scan_object(
-                obj,
-                merge_threshold=self.merge_threshold,
-                area_eps=self.area_eps,
-            )
+            try:
+                reports.append((obj, scan_object(
+                    obj,
+                    merge_threshold=self.merge_threshold,
+                    area_eps=self.area_eps,
+                )))
+            except ValueError as e:
+                self.report({"ERROR"}, f"{obj.name}: {e}")
+                return {"CANCELLED"}
+        n_dirty = 0
+        for obj, report in reports:
             _scan_cache[obj.name] = (obj.session_uid, report)
             # Only error-class findings count as needing attention; an open
             # quad surface is normal for cloth and must not read as a problem.

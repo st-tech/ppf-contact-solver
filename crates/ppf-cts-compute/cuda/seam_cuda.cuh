@@ -63,6 +63,14 @@
 #define SM_NUMERIC_MAX(T) std::numeric_limits<T>::max()
 #define SM_INFINITY (std::numeric_limits<float>::infinity())
 
+// Whether the four ACCD queries test a pair for being far before they run the
+// advance (`accd::far_pair`, contact/accd.hpp). Both answers are the same
+// bits; the switch is about cost, and on a GPU the test pays, where on the host
+// it does not (see seam_host.h).
+// Measured on CUDA when the test was added: line search per call -55% on
+// twist, -22% on drape, -17% on woven.
+#define SM_CCD_FAR_PAIR 1
+
 // Trigonometry, exponential and logarithm go through float_math.hpp rather than
 // through the library. The library `sinf`, `cosf`, `expf` and `logf` reduce or
 // scale their argument in 64-bit integer and double arithmetic, so a kernel that

@@ -25,7 +25,7 @@ import time
 from typing import TYPE_CHECKING
 
 import numpy
-from bpy.app.translations import pgettext_iface as iface_
+from ..i18n.text import iface_
 
 from ..models.console import console
 from . import remote_shell
@@ -324,7 +324,9 @@ class EffectRunner:
         # or empty when the session writes no display pins.
         self._anim_display_pin_map: dict = {}
         self._anim_statistics_manifest: bytes | None = None
-        self._anim_statistics_zero_fetched = False
+        # The statistics cache generation statistics_0 was fetched for
+        # (statistics_cache.generation); None before any.
+        self._anim_statistics_zero_generation: int | None = None
         # The upload the three session artifacts above were downloaded
         # for. They are fetched only while unset, so without an identity
         # they outlive the dataset they describe; see
@@ -343,6 +345,12 @@ class EffectRunner:
         # frame over several ticks) can tell that its frame is no longer
         # wanted. Guarded by ``_anim_lock``.
         self._anim_epoch: int = 0
+        # Epoch -> the epoch a frame job queued under it moved the animation
+        # on to when it dropped the artifacts of an earlier upload itself
+        # (``_drop_stale_session_artifacts``). The request that queued the
+        # job bound its frames to a scene under the old epoch, and they are
+        # still that request's frames. Guarded by ``_anim_lock``.
+        self._epoch_carried: dict[int, int] = {}
         # True while the frame pump holds a frame it has taken from the
         # queue and not finished writing (set from the main thread).
         self._applying: bool = False
@@ -506,10 +514,10 @@ class EffectRunner:
                 self._submit_cmd(self._do_stop_server)
 
             # -- Queries --
-            case DoQuery(request=req):
+            case DoQuery(request=req, command_id=cid):
                 if req:
                     # Command query (build, start, etc.) — never drop
-                    self._submit_cmd(self._do_query, req)
+                    self._submit_cmd(self._do_query, req, cid)
                 else:
                     # Status poll — latest wins
                     self._submit_poll(self._do_query, req)
@@ -527,7 +535,9 @@ class EffectRunner:
 
             # -- Fetch (commands) --
             case DoFetchMap(root=r, fetch_id=f):
-                self._submit_cmd(self._do_fetch_map, r, f)
+                # The epoch the Fetch All's request bound its scene under,
+                # carried if the map job drops an earlier upload's artifacts.
+                self._submit_cmd(self._do_fetch_map, r, f, self.animation_epoch)
 
             case DoFetchFrames(root=r, frame_count=fc, already_fetched=_af,
                                only_latest=ol, fetch_id=f):
@@ -601,7 +611,7 @@ class EffectRunner:
                     self._anim_surface_map = {}
                     self._anim_display_pin_map = {}
                     self._anim_statistics_manifest = None
-                    self._anim_statistics_zero_fetched = False
+                    self._anim_statistics_zero_generation = None
                     self._anim_upload_id = None
 
             # -- Terminate / Save-and-quit (commands) --
@@ -626,6 +636,17 @@ class EffectRunner:
         replaced (see ``_anim_epoch``)."""
         with self._anim_lock:
             return self._anim_epoch
+
+    def carried_epoch(self, epoch: int) -> int:
+        """The epoch the animation of *epoch* has now, followed through the
+        drops its own frame jobs made (``_epoch_carried``); *epoch* itself
+        when none did."""
+        with self._anim_lock:
+            for _ in range(len(self._epoch_carried)):
+                if epoch not in self._epoch_carried:
+                    break
+                epoch = self._epoch_carried[epoch]
+            return epoch
 
     @property
     def applying(self) -> bool:
@@ -678,6 +699,19 @@ class EffectRunner:
                 self._anim_applied,
                 self._anim_total,
             )
+
+    def drop_pending_animation(self) -> int:
+        """Drop the queued frames (main thread), for frames that belong to a
+        scene that no longer exists. The epoch moves on, so a frame the pump
+        is part way through is abandoned as a clear abandons it."""
+        with self._anim_lock:
+            dropped = len(self._anim_frames)
+            self._anim_epoch += 1
+            self._live_fetch_waiting = None
+            self._anim_frames.clear()
+            self._anim_total = 0
+            self._anim_applied = 0
+            return dropped
 
     def return_animation_frame(self, frame: tuple) -> None:
         """Put a frame taken and not recorded back to be applied next."""
@@ -946,6 +980,8 @@ class EffectRunner:
                 else:
                     self._report(ErrorOccurred(
                         error=str(e), source=fn.__name__,
+                        ends_launch=fn == self._do_launch_server,
+                        ends_stop=fn == self._do_stop_server,
                     ))
             finally:
                 with self._io_lock:
@@ -1254,10 +1290,10 @@ class EffectRunner:
             return
         root = remote_builds.normalize_root(backend.current_directory)
         if not root:
-            self._install_probe(generation, remote_builds.record_probe_failure,
+            self._install_probe(generation, remote_builds.record_probe_failure, iface_(
                 "The connection names no directory on the solver host, so its "
                 "solver builds could not be listed."
-            )
+            ))
             return
         try:
             result = backend.exec_command(
@@ -1266,15 +1302,17 @@ class EffectRunner:
                 timeout=remote_builds.PROBE_TIMEOUT_SECONDS,
             )
         except Exception as e:  # noqa: BLE001 - recorded, not swallowed
-            self._install_probe(generation, remote_builds.record_probe_failure,
-                f"Could not list the solver builds on the solver host: {e}"
-            )
+            self._install_probe(generation, remote_builds.record_probe_failure, iface_(
+                "Could not list the solver builds on the solver host: {error}"
+            ).format(error=e))
             return
         if result.get("exit_code") != 0:
-            detail = " ".join(result.get("stderr") or []).strip() or "no output"
-            self._install_probe(generation, remote_builds.record_probe_failure,
-                f"Listing the solver builds on the solver host failed: {detail}"
-            )
+            detail = " ".join(result.get("stderr") or []).strip()
+            self._install_probe(generation, remote_builds.record_probe_failure, iface_(
+                "Listing the solver builds on the solver host failed: {detail}"
+            ).format(detail=detail) if detail else iface_(
+                "Listing the solver builds on the solver host failed with no output"
+            ))
             return
         # The root goes in WITH the listing: its keys are absolute paths under
         # this root, and a reader that derived its own could resolve against a
@@ -1324,9 +1362,10 @@ class EffectRunner:
             )
             return
         if result.get("exit_code") != 0:
-            detail = " ".join(result.get("stderr") or []).strip() or "no output"
+            detail = " ".join(result.get("stderr") or []).strip()
             self._install_probe(generation, gpu_devices.record_probe_failure,
                 iface_("nvidia-smi failed on the solver host: {detail}").format(detail=detail)
+                if detail else iface_("nvidia-smi failed on the solver host with no output")
             )
             return
         self._install_probe(generation, gpu_devices.load_devices, "\n".join(result.get("stdout") or []))
@@ -1381,12 +1420,20 @@ class EffectRunner:
         Returns False, and switches nothing, while a report is still queued in
         the engine: the caller processes it and decides again.
         """
+        #
+        # THE NAME MOVES WITH THE GENERATION, under the lock every job is
+        # queued under: set after it, a poll queued in between carried the new
+        # generation and ran under the old name, so its answer passed the
+        # generation check and put the old project's folder back. The data
+        # held is dropped after (its lock is taken before this one when a
+        # fetch reports), so an answer of the new project that lands first is
+        # dropped with it and only asked again.
         with self._io_lock:
             if self._engine.has_pending():
                 return False
+            self._project_name = name
             self._conn_gen += 1
         self._forget_project_data()
-        self._project_name = name
         return True
 
     def _forget_project_data(self) -> None:
@@ -1396,7 +1443,7 @@ class EffectRunner:
             self._anim_surface_map = {}
             self._anim_display_pin_map = {}
             self._anim_statistics_manifest = None
-            self._anim_statistics_zero_fetched = False
+            self._anim_statistics_zero_generation = None
             self._anim_upload_id = None
             self._anim_frames.clear()
             self._anim_total = 0
@@ -1488,7 +1535,7 @@ class EffectRunner:
                 source="validate_path",
             ))
 
-    def _do_query(self, request: dict | None = None) -> None:
+    def _do_query(self, request: dict | None = None, command_id: int = 0) -> None:
         if not self._backend or not self._project_name:
             return
         response, alive = self._backend.query(
@@ -1508,6 +1555,7 @@ class EffectRunner:
                 response=response,
                 answers_start=(request or {}).get("request") in ("start", "resume"),
                 answers_build=(request or {}).get("request") == "build",
+                command_id=command_id,
             ), response=response)
         elif request and transport_alive and not (last_query_unreachable() or last_query_closed()):
             # A user-initiated query (a non-empty request payload) reached a
@@ -1524,6 +1572,7 @@ class EffectRunner:
                 error=_NO_ANSWER, source="query",
                 answers_start=request.get("request") in ("start", "resume"),
                 answers_build=request.get("request") == "build",
+                query_failed=True, command_id=command_id,
             ))
         elif (request or not transport_alive
               or (self._engine.state.server == Server.RUNNING
@@ -1546,11 +1595,17 @@ class EffectRunner:
             # waited on, for as long as nobody pressed a button that sends a
             # request. Reporting it returns the server to UNKNOWN, whose
             # heartbeat poll picks the server up again once it answers.
+            if not transport_alive:
+                # The connection is lost, as the worker's own loss loses it:
+                # a script check still running is abandoned with it.
+                from . import force_field
+                force_field.abandon_check("the connection was lost")
             self._report(ServerLost(
                 answers_start=(request or {}).get("request") in ("start", "resume"),
                 answers_build=(request or {}).get("request") == "build",
                 unsent=bool(request) and last_query_unreachable(),
                 transport_dead=not transport_alive,
+                command_id=command_id,
             ))
 
     def _launch_device(self, device: str = "") -> str:
@@ -1890,7 +1945,7 @@ class EffectRunner:
                 detail += f" Cleanup also failed: {cleanup_error}"
             self._report(ErrorOccurred(
                 error=f"Failed to start server: {detail}",
-                source="launch_server",
+                source="launch_server", ends_launch=True,
             ))
             return
         if kind == "mac_native":
@@ -1963,7 +2018,8 @@ class EffectRunner:
                               and not report.error):
             return False
         self._report(ErrorOccurred(
-            error=f"Stop Server: {report.describe()}", source="stop_server"))
+            error=f"Stop Server: {report.describe()}", source="stop_server",
+            ends_stop=True))
         return True
 
     def _do_stop_server(self) -> None:
@@ -1982,6 +2038,9 @@ class EffectRunner:
         # to stop, and a transport that has since closed reports a transport
         # failure, which is a true statement, instead of an AttributeError.
         backend = self._backend
+        # What an earlier stop found is no report of this one: the Force
+        # Terminate operator reads the report once this stop settles.
+        self._keep_kill_report(None)
         if not backend:
             return
         # The cache is keyed off "what the server last said." Once
@@ -2046,7 +2105,7 @@ class EffectRunner:
                     f"reachable from the container or host the add-on is "
                     f"driving."
                 ),
-                source="stop_server",
+                source="stop_server", ends_stop=True,
             ))
         self._report(ServerStopped())
 
@@ -2209,16 +2268,25 @@ class EffectRunner:
         """
         upload_id = str(self._response_cache.get("upload_id", "") or "")
         with self._anim_lock:
-            if self._anim_upload_id == upload_id:
+            # An answer naming no upload (an error-only answer: a busy server's
+            # refusal, a scene error) says nothing of which upload the frames
+            # come from: read as a new upload, it dropped the artifacts and the
+            # frame being applied mid-fetch, and the next answer naming the
+            # upload dropped them again.
+            if not upload_id or self._anim_upload_id == upload_id:
                 return epoch
             current = epoch is not None and epoch == self._anim_epoch
             self._anim_epoch += 1
+            if current:
+                if len(self._epoch_carried) >= 16:
+                    self._epoch_carried.pop(next(iter(self._epoch_carried)))
+                self._epoch_carried[epoch] = self._anim_epoch
             self._anim_upload_id = upload_id
             self._anim_map = {}
             self._anim_surface_map = {}
             self._anim_display_pin_map = {}
             self._anim_statistics_manifest = None
-            self._anim_statistics_zero_fetched = False
+            self._anim_statistics_zero_generation = None
             self._anim_frames.clear()
             self._anim_total = 0
             self._anim_applied = 0
@@ -2298,7 +2366,8 @@ class EffectRunner:
             self._anim_surface_map = surface_map
             self._anim_display_pin_map = display_pin_map
 
-    def _do_fetch_map(self, root: str, fetch_id: int = 0) -> None:
+    def _do_fetch_map(self, root: str, fetch_id: int = 0,
+                      epoch: int | None = None) -> None:
         """Download map and dispatch FetchMapComplete. Guarantees a
         terminal event (FetchMapComplete on success, FetchFailed on
         precondition miss or exception) so state never hangs in
@@ -2312,7 +2381,7 @@ class EffectRunner:
                 self._report(FetchFailed(
                     reason="fetch map: no project", fetch_id=fetch_id))
                 return
-            self._drop_stale_session_artifacts()
+            self._drop_stale_session_artifacts(epoch)
             self._ensure_anim_map(root)
             with self._anim_lock:
                 anim_map = self._anim_map
@@ -2408,6 +2477,15 @@ class EffectRunner:
                 except Exception as exc:
                     # Sessions produced before timeline statistics remain
                     # fetchable. Their panel reports that a rerun is required.
+                    # "File not found" is the one answer that means there is
+                    # none (as for surface_map.pickle). Any other failure (a
+                    # timeout, a dropped channel) is an error: read as none, it
+                    # turned statistics off for the rest of the upload.
+                    if str(exc) not in ("Server error: File not found",
+                                        f"File not found: {manifest_path}"):
+                        raise RuntimeError(
+                            "statistics_manifest.cbor could not be read from "
+                            f"the session: {exc}") from exc
                     console.write(
                         "statistics manifest unavailable; this session must be "
                         f"rerun for timeline statistics ({exc})"
@@ -2520,8 +2598,10 @@ class EffectRunner:
                     display_pin_frame = (active, positions)
                 statistics_data = []
                 includes_statistics_zero = False
+                from . import statistics_cache
+                zero_generation = statistics_cache.generation()
                 if self._anim_statistics_manifest:
-                    if not self._anim_statistics_zero_fetched:
+                    if self._anim_statistics_zero_generation != zero_generation:
                         zero_path = _server_join(
                             self._backend,
                             root,
@@ -2566,7 +2646,7 @@ class EffectRunner:
                         (i, vert, statistics_data, display_pin_frame)
                     )
                     if includes_statistics_zero:
-                        self._anim_statistics_zero_fetched = True
+                        self._anim_statistics_zero_generation = zero_generation
                     self._fetched.append(i)
                 fetched_count += 1
                 if not only_latest:

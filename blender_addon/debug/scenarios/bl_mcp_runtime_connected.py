@@ -52,6 +52,8 @@ from . import _runner as r
 from . import REPO_ROOT_POSIX
 
 NEEDS_BLENDER = True
+
+# headless-ok: animation_cancel is guarded and needs no window (run with PPF_BLENDER_HEADLESS=1 and passes).
 BACKENDS = ("real",)
 
 

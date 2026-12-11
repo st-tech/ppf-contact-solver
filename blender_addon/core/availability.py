@@ -18,7 +18,7 @@ an error report and ``CANCELLED`` with nothing changed.
 
 import functools
 
-from bpy.app.translations import pgettext_iface as iface_  # pyright: ignore
+from ..i18n.text import iface_
 
 
 def refuse_when_unavailable(cls):

@@ -41,6 +41,12 @@
 #      object is 400 with -32602, checked before any rendering.
 #   H. ``a_value_not_offered_is_refused`` -- a backend, intent or frame count
 #      outside what the argument's description names is refused.
+#   I. ``prompts_name_existing_tools_and_arguments`` -- every identifier a
+#      prompt writes as code (its text, description and argument descriptions)
+#      is a tool from tools/list or an argument of a tool the same prompt
+#      names, and every backend it offers has its connect tool.
+#   J. ``tool_text_spells_its_arguments_in_full`` -- no tool's description
+#      names one of its own arguments by a shortened name.
 
 from __future__ import annotations
 
@@ -312,22 +318,129 @@ try:
         ("backend", "run_simulation", {"backend": "cloud"}),
         ("frames_word", "run_simulation", {"frames": "many"}),
         ("frames_zero", "run_simulation", {"frames": "0"}),
+        ("frames_nine", "run_simulation", {"frames": "9"}),
+        ("frames_past", "run_simulation", {"frames": "1048575"}),
         ("intent", "pin_and_constrain", {"object_name": "Cube", "intent": "glue"}),
         ("empty_is_unfilled", "run_simulation", {"backend": "", "frames": ""}),
-        ("accepted", "run_simulation", {"backend": "docker", "frames": "1"}),
+        ("accepted", "run_simulation", {"backend": "docker", "frames": "10"}),
+        ("spelled", "run_simulation", {"backend": " SSH ", "frames": "0010"}),
+        ("intent_spelled", "pin_and_constrain", {"object_name": "Cube", "intent": "Hold"}),
     ):
         request_id += 1
         env, resp = mcp_call(pkg, url, "prompts/get",
                              {"name": name, "arguments": arguments},
                              request_id=request_id)
         answers[label] = (resp["status"], (env.get("error") or {}).get("code"))
-    refused = ("backend", "frames_word", "frames_zero", "intent")
+    refused = ("backend", "frames_word", "frames_zero", "frames_nine", "frames_past",
+               "intent")
     mcp_check(
         result, "H_a_value_not_offered_is_refused",
         all(answers[k] == (400, -32602) for k in refused)
         and answers["empty_is_unfilled"] == (200, None)
-        and answers["accepted"] == (200, None),
+        and answers["accepted"] == (200, None)
+        and answers["spelled"] == (200, None)
+        and answers["intent_spelled"] == (200, None),
         answers,
+    )
+
+    # The frame range the prompt offers is the Frame Count field's own.
+    import bpy
+    from_prompts = __import__(pkg + ".mcp.prompts", fromlist=["_MIN_FRAMES"])
+    state_cls = __import__(pkg + ".ui.state", fromlist=["State"]).State
+    mcp_check(
+        result, "H2_prompt_frames_follow_the_property",
+        from_prompts._MIN_FRAMES == state_cls.bl_rna.properties["frame_count"].hard_min
+        and from_prompts._MAX_FRAMES == bpy.types.Scene.bl_rna.properties["frame_end"].hard_max,
+        {"min": from_prompts._MIN_FRAMES, "max": from_prompts._MAX_FRAMES},
+    )
+
+    request_id += 1
+    env, resp = mcp_call(pkg, url, "prompts/get",
+                         {"name": "run_simulation",
+                          "arguments": {"backend": " SSH ", "frames": "0010"}},
+                         request_id=request_id)
+    text = env["result"]["messages"][0]["content"]["text"]
+    mcp_check(
+        result, "H3_a_spelled_argument_is_rendered_as_offered",
+        "on the ssh backend, solving 10 frames" in text,
+        {"text": text[:160]},
+    )
+
+    # ----- I. the prompts name only tools and arguments that exist ---
+    import re as _re
+    env, resp = mcp_call(pkg, url, "tools/list", request_id=900)
+    tools = {t["name"]: t for t in (env.get("result") or {}).get("tools", [])}
+    def _args_of(tool):
+        return set(((tool.get("inputSchema") or {}).get("properties") or {}))
+    every_arg = set()
+    for tool in tools.values():
+        every_arg |= _args_of(tool)
+    # An identifier written as code: snake_case with at least one underscore,
+    # not part of a path, a URL or a quoted value.
+    ident = _re.compile(r"(?<![\w./'\"-])([a-z][a-z0-9]*(?:_[a-z0-9]+)+)(?![\w(])")
+    prompt_faults = []
+    offered = __import__(pkg + ".mcp.prompts", fromlist=["_CHOICES"])._CHOICES
+    request_id = 910
+    for entry in listed:
+        if not isinstance(entry, dict) or not isinstance(entry.get("name"), str):
+            continue
+        supplied = {}
+        for argument in entry.get("arguments") or []:
+            if isinstance(argument, dict) and isinstance(argument.get("name"), str):
+                supplied[argument["name"]] = CHOICES.get(argument["name"], "x")
+        request_id += 1
+        env, resp = mcp_call(pkg, url, "prompts/get",
+                             {"name": entry["name"], "arguments": supplied},
+                             request_id=request_id)
+        texts = [m.get("content", {}).get("text", "")
+                 for m in (env.get("result") or {}).get("messages", [])]
+        texts += [entry.get("description", "")]
+        texts += [a.get("description", "") for a in entry.get("arguments") or []
+                  if isinstance(a, dict)]
+        body = " ".join(t for t in texts if isinstance(t, str))
+        named_tools = [w for w in ident.findall(body) if w in tools]
+        named_args = set()
+        for name in named_tools:
+            named_args |= _args_of(tools[name])
+        for word in ident.findall(body):
+            if word in tools or word in named_args:
+                continue
+            if word in supplied or any(
+                    word in values for values in offered.values()):
+                # An argument's own name, or a value it offers (checked below
+                # against the tools it stands for).
+                continue
+            prompt_faults.append([entry["name"], word,
+                                  "an argument of another tool" if word in every_arg
+                                  else "no tool or argument"])
+    # Every backend the run_simulation prompt offers has its connect tool.
+    for backend in offered["backend"]:
+        if "connect_" + backend not in tools:
+            prompt_faults.append(["run_simulation", backend, "no connect_" + backend])
+    mcp_check(
+        result, "I_prompts_name_existing_tools_and_arguments",
+        not prompt_faults and len(tools) > 0,
+        {"tools": len(tools), "faults": prompt_faults[:20]},
+    )
+
+    # ----- J. a tool's text spells its own arguments in full -------
+    # A shortened argument name in a description ("prohibit_axis" for
+    # lock_rotation_prohibit_axis) names nothing a client can pass.
+    short_faults = []
+    for name, tool in sorted(tools.items()):
+        props = (tool.get("inputSchema") or {}).get("properties") or {}
+        texts = [tool.get("description", "")]
+        texts += [p.get("description", "") for p in props.values() if isinstance(p, dict)]
+        for word in set(ident.findall(" ".join(t for t in texts if isinstance(t, str)))):
+            if word in props or word in tools:
+                continue
+            longer = sorted(p for p in props if p.endswith("_" + word))
+            if longer:
+                short_faults.append([name, word, longer])
+    mcp_check(
+        result, "J_tool_text_spells_its_arguments_in_full",
+        not short_faults and len(tools) > 0,
+        {"faults": short_faults[:20]},
     )
 
     mcp_mod.stop_mcp_server()

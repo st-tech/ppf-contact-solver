@@ -15,7 +15,7 @@
 
 import bmesh  # pyright: ignore
 import bpy  # pyright: ignore
-from bpy.app.translations import pgettext_iface as iface_, pgettext_tip as tip_
+from ..i18n.text import iface_, tip_
 from bpy.types import Operator  # pyright: ignore
 from ..core.availability import refuse_when_unavailable
 
@@ -34,9 +34,13 @@ class OBJECT_OT_SymmetricTriangulate(Operator):
 
     @classmethod
     def poll(cls, context):
+        from .cleaning_ops import poll_mesh_edit
+
+        # Poking adds a vertex per face, which a bake or a capture reading the
+        # mesh across timer ticks would record as another topology.
         return context.mode == "OBJECT" and any(
             o.type == "MESH" for o in context.selected_objects
-        )
+        ) and poll_mesh_edit(cls)
 
     def execute(self, context):
         from .cleaning_ops import edit_mode_refusal

@@ -736,6 +736,124 @@ def test_discover_answers_without_a_session_in_either_era(server):
     assert MODERN in reply.result["supportedVersions"]
 
 
+def _ping(port: int, session_id: str) -> Reply:
+    return post_raw(port, {"jsonrpc": "2.0", "id": 9, "method": "ping"},
+                    headers={"Mcp-Session-Id": session_id})
+
+
+def _legacy_call(port: int, session_id: str, request_id, tool: str, arguments: dict,
+                 into: list) -> threading.Thread:
+    def call():
+        into.append(post_raw(
+            port,
+            {"jsonrpc": "2.0", "id": request_id, "method": "tools/call",
+             "params": {"name": tool, "arguments": arguments}},
+            headers={"Mcp-Session-Id": session_id}))
+
+    thread = threading.Thread(target=call, daemon=True)
+    thread.start()
+    return thread
+
+
+def _wait_for(condition, what: str, seconds: float = 5.0) -> None:
+    deadline = time.monotonic() + seconds
+    while not condition():
+        assert time.monotonic() < deadline, f"timed out waiting for {what}"
+        time.sleep(0.01)
+
+
+def test_session_table_is_bounded_and_spares_busy_sessions(server, slow_tool, monkeypatch):
+    """Sessions a client never DELETEs do not pile up for good.
+
+    Past the cap a new session ends the least recently used IDLE one, whose
+    next request is then answered 404 like any ended session. One with a call
+    in flight or an event stream open is never ended that way: when every
+    session is busy the new one is refused instead.
+    """
+    import collections  # noqa: PLC0415
+
+    from blender_addon.mcp import sessions  # noqa: PLC0415
+
+    monkeypatch.setattr(sessions, "_sessions", collections.OrderedDict())
+    monkeypatch.setattr(sessions, "_MAX_SESSIONS", 3, raising=False)
+    a, b, c = (_initialize(server)[1] for _ in range(3))
+    assert _ping(server, a).status == 200          # b is now the least recent
+    calls: list = []
+    call_b = _legacy_call(server, b, 1, slow_tool, {"seconds": 3.0}, calls)
+    _wait_for(lambda: sessions._sessions[b]._in_flight, "b's call in flight")
+
+    d_reply, d = _initialize(server)
+    assert d_reply.status == 200
+    assert len(sessions._sessions) == 3, "the table grew past its cap"
+    assert _ping(server, c).status == 404, "the idle least-recent session was kept"
+    for live in (b, a, d):
+        assert _ping(server, live).status == 200, "a busy or recent session was ended"
+
+    # An event stream on a: a is busy too, so the next session ends d.
+    stream = socket.create_connection(("127.0.0.1", server), timeout=10)
+    stream.sendall((f"GET /mcp HTTP/1.1\r\nHost: 127.0.0.1:{server}\r\n"
+                    f"Accept: text/event-stream\r\nMcp-Session-Id: {a}\r\n\r\n").encode())
+    assert b" 200 " in stream.recv(64).split(b"\r\n", 1)[0]
+    _wait_for(lambda: sessions._sessions[a]._streams, "a's stream counted")
+    e_reply, e = _initialize(server)
+    assert e_reply.status == 200
+    assert _ping(server, d).status == 404
+    assert _ping(server, a).status == 200, "a session with a stream open was ended"
+
+    # Every session busy: the new one is refused, nothing is ended.
+    call_e = _legacy_call(server, e, 1, slow_tool, {"seconds": 0.2}, calls)
+    _wait_for(lambda: sessions._sessions[e]._in_flight, "e's call in flight")
+    refused, _ = _initialize(server)
+    assert refused.status == 503 and "Too many open sessions" in refused.raw.decode()
+    assert set(sessions._sessions) == {a, b, e}
+
+    call_b.join(10)
+    call_e.join(10)
+    assert sorted(r.status for r in calls) == [200, 200]
+    assert _request(server, "DELETE", "/mcp", None, {"Mcp-Session-Id": a}).status == 204
+    stream.close()
+
+
+def test_a_request_on_a_session_evicted_after_its_lookup_is_404(mcp_module):
+    """The lookup and the registration are two steps; an eviction between
+    them must not leave a call in flight on a session nobody can reach."""
+    from blender_addon.mcp import sessions  # noqa: PLC0415
+    from blender_addon.mcp.listener import Listener  # noqa: PLC0415
+
+    session = sessions.create_session(LEGACY, Listener([]))
+    try:
+        assert session._evict_if_idle()
+        with pytest.raises(Exception) as refused:
+            session.begin_request(1)
+        assert refused.value.http_status == 404
+        assert not session.open_stream()
+        assert not session._in_flight
+    finally:
+        sessions.delete_session(session.id)
+
+
+def test_a_call_past_its_time_bound_is_cancelled_and_frees_its_id(
+    server, slow_tool, mcp_module, monkeypatch
+):
+    """The 900 s ceiling answers an error result, drops the call's result, and
+    releases its request id, so the client can reuse it at once."""
+    from blender_addon.mcp import task_system  # noqa: PLC0415
+
+    monkeypatch.setattr(mcp_module, "_TOOL_CALL_MAX_SECONDS", 0.3)
+    _, session_id = _initialize(server)
+    replies: list = []
+    _legacy_call(server, session_id, 5, slow_tool, {"seconds": 1.0}, replies).join(10)
+    content = replies[0].result["structuredContent"]
+    assert "did not finish within" in content["message"], content
+    assert replies[0].result.get("isError") is True
+    # The handler is still running; its result is to be dropped, not kept.
+    _wait_for(lambda: not task_system._mcp_running, "the abandoned call to end")
+    assert not task_system._mcp_results and not task_system._cancelled_tasks
+    monkeypatch.setattr(mcp_module, "_TOOL_CALL_MAX_SECONDS", 900.0)
+    _legacy_call(server, session_id, 5, slow_tool, {"seconds": 0.0}, replies).join(10)
+    assert replies[1].result["structuredContent"]["slept"] == 0.0, "the id stayed in flight"
+
+
 # ------------------------------------------------- slow tool calls
 
 
@@ -1943,6 +2061,7 @@ def _lines(port: int, fields: list, *, verb: str = "POST") -> tuple:
 
 
 _STANDARD = [("Host", "127.0.0.1"), ("Accept", "application/json"),
+             ("Content-Type", "application/json"),
              ("MCP-Protocol-Version", MODERN), ("Mcp-Method", "prompts/list")]
 
 
@@ -2010,6 +2129,7 @@ def test_bytes_after_a_request_do_not_hide_that_its_client_left(
         client = socket.create_connection(("127.0.0.1", server), timeout=10)
         client.sendall((
             "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nAccept: application/json\r\n"
+            "Content-Type: application/json\r\n"
             f"MCP-Protocol-Version: {MODERN}\r\nMcp-Method: tools/call\r\n"
             f"Mcp-Name: {name}\r\nContent-Length: {len(body)}\r\n\r\n"
         ).encode() + body)
@@ -2044,8 +2164,8 @@ def test_bytes_after_a_request_do_not_hide_that_its_client_left(
 
 
 @pytest.mark.parametrize("frames, status", [
-    ("1", 200), ("0001", 200), ("1048574", 200),
-    ("0", 400), ("000", 400), ("1048575", 400), ("9" * 5000, 400),
+    ("10", 200), ("0010", 200), ("1048574", 200),
+    ("0", 400), ("000", 400), ("1", 400), ("9", 400), ("1048575", 400), ("9" * 5000, 400),
 ])
 def test_prompt_frame_count_is_bounded(server, frames, status):
     reply = post_modern(server, {"jsonrpc": "2.0", "id": 1, "method": "prompts/get",
@@ -2054,3 +2174,703 @@ def test_prompt_frame_count_is_bounded(server, frames, status):
     assert reply.status == status, reply.raw[:300]
     if status == 400:
         assert reply.error["code"] == INVALID_PARAMS
+
+
+def test_a_burst_of_connections_waits_in_the_listener(mcp_module):
+    """The listener holds a burst of clients while its accept loop is busy.
+
+    Nothing accepts here: each connection that the kernel completes is one
+    the listener keeps. With the socket server's default queue of 5 the rest
+    sit in SYN retries, a second or more each, whatever the server does.
+    """
+    from blender_addon.mcp.listener import Listener  # noqa: PLC0415
+    from blender_addon.mcp.tool_schemas import get_tools_list  # noqa: PLC0415
+
+    httpd = mcp_module.MCPHTTPServer(("127.0.0.1", 0), Listener(get_tools_list()))
+    port = httpd.server_address[1]
+    socks = []
+    try:
+        for _ in range(60):
+            s = socket.socket()
+            s.setblocking(False)
+            s.connect_ex(("127.0.0.1", port))
+            socks.append(s)
+        time.sleep(0.3)
+        import select  # noqa: PLC0415
+
+        _, writable, _ = select.select([], socks, [], 0)
+        assert len(writable) == 60, f"only {len(writable)} of 60 connections were completed"
+    finally:
+        for s in socks:
+            s.close()
+        httpd.server_close()
+
+
+# ------------------------------------------------- transport hardening (pass 19)
+
+
+def _raw_exchange(port: int, head: bytes, body: bytes = b"") -> tuple:
+    with socket.create_connection(("127.0.0.1", port), timeout=10) as sock:
+        sock.sendall(head + b"\r\n\r\n" + body)
+        chunks = []
+        while True:
+            data = sock.recv(65536)
+            if not data:
+                break
+            chunks.append(data)
+    raw = b"".join(chunks)
+    status = int(raw.split(b" ", 2)[1])
+    return status, raw.split(b"\r\n\r\n", 1)[1] if b"\r\n\r\n" in raw else b""
+
+
+_DISCOVER = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "server/discover",
+                        "params": {"_meta": _meta()}}).encode()
+
+
+def _post_head(extra: list, length: int | None = None) -> bytes:
+    lines = ["POST /mcp HTTP/1.1", "Host: 127.0.0.1", "Content-Type: application/json",
+             "Accept: application/json", f"MCP-Protocol-Version: {MODERN}",
+             "Mcp-Method: server/discover"]
+    if length is not None:
+        lines.append(f"Content-Length: {length}")
+    return "\r\n".join(lines + extra).encode()
+
+
+@pytest.mark.parametrize("verb", ["HEAD", "PUT", "PATCH", "TRACE"])
+def test_a_verb_the_transport_does_not_define_is_405_with_allow(server, verb):
+    reply = _request(server, verb, "/mcp", None, {})
+    assert reply.status == 405
+    assert "POST" in reply.headers.get("Allow", "")
+
+
+@pytest.mark.parametrize("length", ["-1", "+5", "1_0", " ", "0x10", "1 2"])
+def test_a_content_length_that_is_not_digits_is_refused(server, length):
+    status, body = _raw_exchange(server, _post_head([f"Content-Length: {length}"]), b"hello")
+    assert status == 400
+    assert "Content-Length" in json.loads(body)["error"]["message"]
+
+
+def test_a_content_length_of_digits_is_read(server):
+    status, body = _raw_exchange(server, _post_head([], len(_DISCOVER)), _DISCOVER)
+    assert status == 200
+
+
+def test_both_framings_are_refused(server):
+    chunked = f"{len(_DISCOVER):x}".encode() + b"\r\n" + _DISCOVER + b"\r\n0\r\n\r\n"
+    status, body = _raw_exchange(
+        server, _post_head(["Transfer-Encoding: chunked", "Content-Length: 5"]), chunked)
+    assert status == 400
+    assert "not both" in json.loads(body)["error"]["message"]
+
+
+def test_a_transfer_coding_other_than_chunked_is_501(server):
+    status, body = _raw_exchange(
+        server, _post_head(["Transfer-Encoding: gzip, chunked"]), b"0\r\n\r\n")
+    assert status == 501
+
+
+def test_a_content_coding_is_415_and_identity_is_read(server):
+    status, _ = _raw_exchange(
+        server, _post_head(["Content-Encoding: gzip"], len(_DISCOVER)), _DISCOVER)
+    assert status == 415
+    status, _ = _raw_exchange(
+        server, _post_head(["Content-Encoding: identity"], len(_DISCOVER)), _DISCOVER)
+    assert status == 200
+
+
+def test_expect_100_continue_is_answered_before_the_body(server):
+    """A client that waits for the interim answer must not have to time out."""
+    head = _post_head(["Expect: 100-continue"], len(_DISCOVER))
+    with socket.create_connection(("127.0.0.1", server), timeout=5) as sock:
+        sock.sendall(head + b"\r\n\r\n")
+        interim = sock.recv(64)
+        assert b" 100 " in interim.split(b"\r\n", 1)[0]
+        sock.sendall(_DISCOVER)
+        rest = b""
+        while True:
+            data = sock.recv(65536)
+            if not data:
+                break
+            rest += data
+    assert b" 200 " in rest.split(b"\r\n", 1)[0]
+
+
+def test_an_unknown_expectation_is_417(server):
+    status, _ = _raw_exchange(server, _post_head(["Expect: 200-ok"], len(_DISCOVER)))
+    assert status == 417
+
+
+@pytest.mark.parametrize("host", ["a@127.0.0.1", "127.0.0.1:abc", "127.0.0.1:99999"])
+def test_a_malformed_host_is_refused(server, host):
+    reply = _request(server, "POST", "/mcp",
+                     {"jsonrpc": "2.0", "id": 1, "method": "server/discover"},
+                     {"Host": host, "Content-Type": "application/json"})
+    assert reply.status == 403
+
+
+def test_an_origin_with_userinfo_is_refused(server):
+    reply = _request(server, "POST", "/mcp",
+                     {"jsonrpc": "2.0", "id": 1, "method": "server/discover"},
+                     {"Origin": "http://evil.example@localhost",
+                      "Content-Type": "application/json"})
+    assert reply.status == 403
+
+
+def test_a_member_given_twice_is_a_parse_error(server):
+    body = (b'{"jsonrpc":"2.0","id":1,"method":"server/discover","method":"tools/list",'
+            b'"params":{"_meta":' + json.dumps(_meta()).encode() + b"}}")
+    reply = post_raw(server, body, headers={
+        "MCP-Protocol-Version": MODERN, "Mcp-Method": "server/discover"})
+    assert reply.error["code"] == PARSE_ERROR
+
+
+def test_prompts_get_without_a_name_says_so(load_addon_module_fn):
+    prompts = load_addon_module_fn("mcp.prompts")
+    for name in (None, "", 5):
+        with pytest.raises(prompts.ProtocolError) as caught:
+            prompts.get_prompt(name, {})
+        assert caught.value.code == INVALID_PARAMS
+        assert "'name'" in caught.value.message
+
+
+# ------------------------------------------------ tool text is English (pass 19)
+
+
+def test_a_tool_runs_with_translation_off_and_puts_it_back(load_addon_module_fn):
+    """A refusal a tool shares with the panel must not arrive in the artist's language."""
+    import bpy  # the conftest stub outside Blender
+
+    decorators = load_addon_module_fn("mcp.decorators")
+    view = bpy.context.preferences.view
+    seen = {}
+
+    @decorators.mcp_handler
+    def _gate_text_probe() -> dict:
+        """Report the translation switches while it runs."""
+        seen["during"] = (view.use_translate_interface, view.use_translate_tooltips,
+                          view.use_translate_reports, view.use_translate_new_dataname)
+        return {"status": "success"}
+
+    @decorators.mcp_handler
+    def _gate_text_raises() -> dict:
+        """Raise while the switches are off."""
+        raise decorators.MCPError("refused")
+
+    assert view.use_translate_interface is True
+    reply = decorators.get_handler_registry()["_gate_text_probe"]["func"]({})
+    assert reply["status"] == "success"
+    assert seen["during"] == (False, False, False, False)
+    assert (view.use_translate_interface, view.use_translate_tooltips,
+            view.use_translate_reports, view.use_translate_new_dataname) == (True,) * 4
+    reply = decorators.get_handler_registry()["_gate_text_raises"]["func"]({})
+    assert reply["status"] == "error"
+    assert view.use_translate_interface is True and view.use_translate_new_dataname is True
+
+
+def test_a_switch_the_artist_left_off_stays_off(load_addon_module_fn):
+    import bpy
+
+    decorators = load_addon_module_fn("mcp.decorators")
+    view = bpy.context.preferences.view
+    view.use_translate_tooltips = False
+    try:
+        with decorators.english_text():
+            assert view.use_translate_interface is False
+        assert view.use_translate_interface is True
+        assert view.use_translate_tooltips is False
+    finally:
+        view.use_translate_tooltips = True
+
+
+# ------------------------------------------------- open streams and connections
+
+
+def _open_streams(subscriptions) -> int:
+    # Read through getattr so the test runs, and fails on what it checks,
+    # against code from before the cap.
+    return getattr(subscriptions, "_open_streams", 0)
+
+
+def _open_get_stream(port: int, session_id: str) -> tuple:
+    sock = socket.create_connection(("127.0.0.1", port), timeout=10)
+    sock.sendall((f"GET /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n"
+                  f"Accept: text/event-stream\r\nMcp-Session-Id: {session_id}\r\n\r\n").encode())
+    head = sock.recv(4096)
+    status = int(head.split(b" ", 2)[1])
+    while status != 200 and (more := sock.recv(4096)):
+        head += more
+    return sock, status, head
+
+
+@pytest.mark.parametrize("cap", [0, 2])
+def test_open_event_streams_are_capped_across_both_kinds(server, monkeypatch, cap):
+    """Listen streams and session GET streams share one cap; past it a new
+    one is refused 503 and nothing else changes. Under it, each opens."""
+    from blender_addon.mcp import subscriptions  # noqa: PLC0415
+
+    _wait_for(lambda: _open_streams(subscriptions) == 0, "earlier tests' streams to end")
+    monkeypatch.setattr(subscriptions, "_MAX_STREAMS", cap, raising=False)
+    _, session_id = _initialize(server)
+    held = []
+    try:
+        if cap:
+            conn, response = _open_listen(server, "cap-1", {"notifications": {}})
+            held += [response, conn]
+            assert response.status == 200
+            assert _next_event(response)["method"] == "notifications/subscriptions/acknowledged"
+            sock, status, _ = _open_get_stream(server, session_id)
+            held.append(sock)
+            assert status == 200
+            assert _open_streams(subscriptions) == 2
+        conn, refused = _open_listen(server, "cap-x", {"notifications": {}})
+        held += [refused, conn]
+        assert refused.status == 503
+        error = json.loads(refused.read())["error"]
+        assert error["code"] == -32603 and "Too many open event streams" in error["message"]
+        sock, status, head = _open_get_stream(server, session_id)
+        held.append(sock)
+        assert status == 503 and b"Too many open event streams" in head
+        assert _open_streams(subscriptions) == cap
+    finally:
+        for item in held:
+            item.close()
+    _wait_for(lambda: _open_streams(subscriptions) == 0, "the streams to give their places back")
+    assert _request(server, "DELETE", "/mcp", None, {"Mcp-Session-Id": session_id}).status == 204
+
+
+@pytest.mark.parametrize("kind", ["listen", "get"])
+def test_a_stream_its_client_closed_ends_at_once(server, kind):
+    """A closed stream gives its thread and its place back within a turn of
+    the wait, not after the keep-alives (15 s each) that found it before."""
+    from blender_addon.mcp import subscriptions  # noqa: PLC0415
+
+    _wait_for(lambda: _open_streams(subscriptions) == 0, "earlier tests' streams to end")
+    _, session_id = _initialize(server)
+    before = set(threading.enumerate())
+    if kind == "listen":
+        conn, response = _open_listen(server, "gone-1", {"notifications": {}})
+        assert response.status == 200
+        _next_event(response)
+        response.close()
+        closer = conn
+    else:
+        closer, status, _ = _open_get_stream(server, session_id)
+        assert status == 200
+    stream_threads = {t for t in threading.enumerate() if t not in before
+                      and "process_request_thread" in t.name}
+    assert stream_threads, "no thread serves the stream"
+    closer.close()
+    _wait_for(lambda: not any(t.is_alive() for t in stream_threads),
+              "the stream's thread to end", seconds=3.0)
+    assert _open_streams(subscriptions) == 0
+    _request(server, "DELETE", "/mcp", None, {"Mcp-Session-Id": session_id})
+
+
+def test_connections_past_the_cap_wait_for_a_free_one(mcp_module, monkeypatch):
+    """Past _MAX_CONNECTIONS no thread is started: the next client waits in
+    the listen queue until a connection ends, and is then served. Stop lets
+    an accept loop waiting for a slot go."""
+    from blender_addon.mcp.listener import Listener  # noqa: PLC0415
+
+    monkeypatch.setattr(mcp_module, "_MAX_CONNECTIONS", 2, raising=False)
+    httpd = mcp_module.MCPHTTPServer(("127.0.0.1", 0), Listener([]))
+    port = httpd.server_address[1]
+    loop = threading.Thread(target=httpd.serve_forever, kwargs={"poll_interval": 0.05},
+                            daemon=True)
+    loop.start()
+    before = set(threading.enumerate())
+
+    def serving() -> int:
+        return sum(1 for t in threading.enumerate() if t not in before and t.is_alive()
+                   and "process_request_thread" in t.name)
+
+    idle = [socket.create_connection(("127.0.0.1", port), timeout=10) for _ in range(2)]
+    waiting = None
+    try:
+        _wait_for(lambda: serving() == 2, "two connections served")
+        waiting = socket.create_connection(("127.0.0.1", port), timeout=10)
+        waiting.sendall(_post_head([f"Content-Length: {len(_DISCOVER)}"]) + b"\r\n\r\n"
+                        + _DISCOVER)
+        waiting.settimeout(0.6)
+        with pytest.raises(socket.timeout):
+            waiting.recv(64)
+        assert serving() == 2, "a thread past the cap was started"
+        idle.pop().close()
+        waiting.settimeout(5.0)
+        assert waiting.recv(64).startswith(b"HTTP/1.0 200"), "the waiting client was not served"
+        # Full again, with one more waiting for a slot: Stop must not hang on it.
+        _wait_for(lambda: serving() == 1, "the served client to end")
+        idle.append(socket.create_connection(("127.0.0.1", port), timeout=10))
+        idle.append(socket.create_connection(("127.0.0.1", port), timeout=10))
+        _wait_for(lambda: serving() == 2, "two connections served again")
+        third = socket.create_connection(("127.0.0.1", port), timeout=10)
+        idle.append(third)
+        time.sleep(0.2)
+        stopper = threading.Thread(target=httpd.shutdown, daemon=True)
+        stopper.start()
+        stopper.join(3.0)
+        assert not stopper.is_alive(), "shutdown waited on the full accept loop"
+    finally:
+        for sock in idle:
+            sock.close()
+        if waiting is not None:
+            waiting.close()
+        httpd.server_close()
+
+
+def test_a_stopped_runs_connection_is_answered_503(mcp_module):
+    """A connection a run accepted before its Stop, whose request arrives after
+    it, is refused with 503: never answered by the stopped run, nor allowed to
+    open a stream on or end a session of the run started after it."""
+    from blender_addon.mcp import sessions  # noqa: PLC0415
+    from blender_addon.mcp.listener import STOPPED_MESSAGE, Listener  # noqa: PLC0415
+
+    old = Listener([{"name": "stale_tool"}])
+    httpd = mcp_module.MCPHTTPServer(("127.0.0.1", 0), old)
+    port = httpd.server_address[1]
+    threading.Thread(target=httpd.serve_forever, kwargs={"poll_interval": 0.05},
+                     daemon=True).start()
+    early = [socket.create_connection(("127.0.0.1", port), timeout=10) for _ in range(4)]
+    later = sessions.create_session(LEGACY, Listener([]))
+    try:
+        time.sleep(0.3)
+        old.closed = True
+        httpd.shutdown()
+        httpd.server_close()
+        answers = []
+        listing = json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list",
+                              "params": {"_meta": _meta()}}).encode()
+        session = f"Mcp-Session-Id: {later.id}\r\nMCP-Protocol-Version: {LEGACY}"
+        requests = [
+            _post_head([f"Content-Length: {len(_DISCOVER)}"]) + b"\r\n\r\n" + _DISCOVER,
+            f"GET /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nAccept: text/event-stream\r\n"
+            f"{session}\r\n\r\n".encode(),
+            f"DELETE /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\n{session}\r\n\r\n".encode(),
+            _post_head([f"Content-Length: {len(listing)}"]).replace(
+                b"server/discover", b"tools/list") + b"\r\n\r\n" + listing,
+        ]
+        for sock, request in zip(early, requests):
+            sock.sendall(request)
+            chunks = []
+            while chunk := sock.recv(65536):
+                chunks.append(chunk)
+            answers.append(b"".join(chunks))
+        for answer in answers:
+            assert answer.split(b" ", 2)[1] == b"503", answer[:300]
+            assert STOPPED_MESSAGE.encode() in answer, answer[:600]
+        assert b'"id": 1' in answers[0], answers[0][-300:]
+        assert b"stale_tool" not in answers[3], answers[3][-300:]
+        assert sessions.get_session(later.id) is later, "an old connection ended a later session"
+        assert not later._streams, "an old connection opened a stream on a later session"
+    finally:
+        for sock in early:
+            sock.close()
+        sessions.delete_session(later.id)
+
+
+@pytest.mark.parametrize("accept, served", [
+    ("application/json;q=0", False),
+    ("application/json;q=0, */*", False),
+    ("*/*;q=0", False),
+    ("application/*;q=0, text/event-stream", False),
+    ("application/json;q=nope", False),
+    ("application/json;q=2", False),
+    ("application/json;q=0.5", True),
+    ("APPLICATION/JSON", True),
+    ("text/html, application/*", True),
+    ("*/*", True),
+    ("text/event-stream, application/json ; q=0.1", True),
+])
+def test_a_weight_of_zero_refuses_a_media_type(server, accept, served):
+    """An Accept range weighted 0 says the type is not acceptable, and the most
+    specific range that matches decides (RFC 9110 12.4.2, 12.5.1)."""
+    reply = post_modern(server, {"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+                        extra={"Accept": accept})
+    assert reply.status == (200 if served else 406), (accept, reply.status, reply.raw[:200])
+
+
+@pytest.mark.parametrize("accept", ["application/json, text/event-stream;q=0",
+                                    "application/json, */*", "application/json, text/*"])
+def test_listen_needs_event_streams_named_as_acceptable(server, accept):
+    conn, response = _open_listen(server, 9, {"notifications": {}}, accept=accept)
+    try:
+        assert response.status == 406, (accept, response.status)
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("params", [None, [], [1], "x", 0, True])
+def test_params_that_are_not_an_object_are_an_invalid_request(server, params):
+    """JSON-RPC's params is a structured value when present, null included:
+    refused as the envelope (-32600, 400) with the id, not read as absent."""
+    message = {"jsonrpc": "2.0", "id": 4, "method": "tools/list", "params": params}
+    reply = post_raw(server, message, headers={"MCP-Protocol-Version": MODERN,
+                                               "Mcp-Method": "tools/list"})
+    assert reply.status == 400, reply.raw[:300]
+    assert reply.error["code"] == -32600 and reply.json.get("id") == 4, reply.json
+
+
+@pytest.mark.parametrize("method, name", [("tools/call", "_gate_echo"),
+                                          ("prompts/get", "run_simulation")])
+def test_null_arguments_are_refused_and_absent_ones_are_none(server, echo_tool, method,
+                                                             name):
+    """`arguments` is an object when present: null is refused (-32602), not
+    read as empty; left out, the call runs with no arguments."""
+    refused = post_modern(server, {"jsonrpc": "2.0", "id": 5, "method": method,
+                                   "params": {"name": name, "arguments": None}})
+    assert refused.status == 400 and refused.error["code"] == INVALID_PARAMS, refused.raw[:300]
+    assert "'arguments' must be an object" in refused.error["message"]
+    served = post_modern(server, {"jsonrpc": "2.0", "id": 6, "method": method,
+                                  "params": {"name": name}})
+    assert served.status == 200, served.raw[:300]
+    served.result
+
+
+@pytest.mark.parametrize("verb", ["POST", "GET", "DELETE", "OPTIONS"])
+@pytest.mark.parametrize("target, refused", [
+    ("http://rebind.example/mcp", True), ("http://rebind.example:{port}/mcp", True),
+    ("http://127.0.0.1:{port}/mcp", False), ("http://localhost/mcp", False)])
+def test_an_absolute_form_target_is_held_to_the_host_rule(server, verb, target, refused):
+    """`POST http://name/mcp` names its authority in place of Host (RFC 9112
+    3.2.2): a foreign one is refused like a foreign Host, a loopback one served."""
+    body = _DISCOVER if verb == "POST" else b""
+    head = [f"{verb} {target.format(port=server)} HTTP/1.1", "Host: 127.0.0.1",
+            "Content-Type: application/json", "Accept: application/json",
+            f"MCP-Protocol-Version: {MODERN}", "Mcp-Method: server/discover",
+            f"Content-Length: {len(body)}"]
+    status, text = _raw_exchange(server, "\r\n".join(head).encode(), body)
+    if refused:
+        assert status == 403 and b"Request target not allowed" in text, (status, text[:200])
+    else:
+        assert status in (200, 204, 405), (status, text[:200])
+
+
+# ------------------------------------------------- pass 24: wire settlements
+
+
+def _refusal(status: int, body: bytes, expected: int) -> dict:
+    """The JSON-RPC error of a refusal with no id, at *expected* status."""
+    assert status == expected, (status, body[:300])
+    payload = json.loads(body)
+    assert "id" not in payload and payload["jsonrpc"] == "2.0", payload
+    return payload["error"]
+
+
+@pytest.mark.parametrize("content_type", [
+    None, "", "text/plain", "application/x-www-form-urlencoded",
+    "application/json-seq", "application/jsonx", "text/json",
+    "application/json; charset=latin-1", 'application/json; charset="utf-16"'])
+def test_a_body_not_declared_json_is_415(server, content_type):
+    """RFC 9110 15.5.16: a body in a format the endpoint does not take is
+    refused 415, here with the transport's JSON-RPC error and no id."""
+    extra = {"Content-Type": content_type}
+    reply = post_modern(server, {"jsonrpc": "2.0", "id": 7, "method": "server/discover"},
+                        extra=extra)
+    error = _refusal(reply.status, reply.raw, 415)
+    assert error["code"] == INVALID_REQUEST, error
+
+
+@pytest.mark.parametrize("content_type", [
+    "application/json", "Application/JSON", "application/json; charset=utf-8",
+    'application/json;charset="UTF-8"', "application/json; charset=utf8",
+    "application/json; profile=x"])
+def test_a_body_declared_json_is_served(server, content_type):
+    reply = post_modern(server, {"jsonrpc": "2.0", "id": 7, "method": "server/discover"},
+                        extra={"Content-Type": content_type})
+    assert reply.status == 200, reply.raw[:300]
+    reply.result
+
+
+@pytest.mark.parametrize("where", ["id", "argument", "member name", "progress token"])
+def test_an_unpaired_surrogate_is_an_invalid_request_without_its_id(server, where):
+    """`"\\ud800"` is valid JSON syntax but no character: it cannot be echoed
+    as UTF-8, so the message is refused (-32600) and nothing of it echoed."""
+    request_id = '"\\ud800x"' if where == "id" else "9"
+    arguments = '{"value": "\\udfff"}' if where == "argument" else "{}"
+    if where == "member name":
+        arguments = '{"\\ud800": 1}'
+    meta = json.dumps(_meta())[:-1]
+    if where == "progress token":
+        meta += ', "progressToken": "\\ud800"'
+    body = (f'{{"jsonrpc": "2.0", "id": {request_id}, "method": "tools/call", '
+            f'"params": {{"name": "_gate_echo", "arguments": {arguments}, '
+            f'"_meta": {meta}}}}}}}').encode()
+    reply = post_raw(server, body, headers={
+        "MCP-Protocol-Version": MODERN, "Mcp-Method": "tools/call",
+        "Mcp-Name": "_gate_echo"})
+    error = _refusal(reply.status, reply.raw, 400)
+    assert error["code"] == INVALID_REQUEST and "surrogate" in error["message"], error
+    assert b"\\ud800" not in reply.raw and b"\\udfff" not in reply.raw
+
+
+def test_a_surrogate_pair_is_text_and_is_echoed(server):
+    """A pair spelled as two escapes is one character, and the id comes back."""
+    body = (b'{"jsonrpc": "2.0", "id": "\\ud83d\\ude00", "method": "server/discover", '
+            b'"params": {"_meta": ' + json.dumps(_meta()).encode() + b'}}')
+    reply = post_raw(server, body, headers={
+        "MCP-Protocol-Version": MODERN, "Mcp-Method": "server/discover"})
+    assert reply.status == 200 and reply.json["id"] == "\U0001F600", reply.raw[:300]
+
+
+def test_a_method_header_outside_visible_ascii_is_a_header_error(server):
+    """Mcp-Method has no Base64 form (the sentinel is defined for Mcp-Name and
+    Mcp-Param-* only), and a value of other characters is refused -32020 even
+    when the parser's Latin-1 reading of it equals the body's method."""
+    body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "é",
+                       "params": {"_meta": _meta()}}).encode()
+    head = ("POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\n"
+            f"Accept: application/json\r\nMCP-Protocol-Version: {MODERN}\r\n"
+            f"Content-Length: {len(body)}\r\n").encode() + b"Mcp-Method: \xe9"
+    status, text = _raw_exchange(server, head, body)
+    error = json.loads(text)["error"]
+    assert status == 400 and error["code"] == HEADER_MISMATCH, (status, text[:300])
+
+
+def test_a_method_header_in_the_base64_form_is_not_decoded(server):
+    encoded = "=?base64?" + base64.b64encode(b"tools/list").decode() + "?="
+    reply = post_modern(server, {"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+                        extra={"Mcp-Method": encoded})
+    assert reply.status == 400 and reply.error["code"] == HEADER_MISMATCH, reply.raw[:300]
+
+
+@pytest.mark.parametrize("lines", [
+    ["X-Note: one", " two"],          # obs-fold
+    ["X-Note: one", "\ttwo"],         # obs-fold with a tab
+    ["Host : 127.0.0.1"],             # space before the colon
+    ["not a field"],                  # no colon: the parser stops reading fields
+    ["X(Note): one"],                 # a name that is not a token
+], ids=["obs-fold", "obs-fold-tab", "space-before-colon", "no-colon", "bad-name"])
+def test_a_malformed_header_section_is_400(server, lines):
+    """RFC 9112 5.1/5.2: reject, never fold in or skip, a line the parser
+    would read differently from a proxy in front of it."""
+    head = _post_head(lines, len(_DISCOVER))
+    status, text = _raw_exchange(server, head, _DISCOVER)
+    error = _refusal(status, text, 400)
+    assert error["code"] == INVALID_REQUEST, error
+
+
+def test_a_first_header_line_that_is_folded_is_400(server):
+    head = (b"POST /mcp HTTP/1.1\r\n leading: x\r\n"
+            + _post_head([], len(_DISCOVER)).split(b"\r\n", 1)[1])
+    status, text = _raw_exchange(server, head, _DISCOVER)
+    _refusal(status, text, 400)
+
+
+def test_a_nul_in_a_header_value_is_400(server):
+    status, text = _raw_exchange(server, _post_head(["X-Note: a\0b"], len(_DISCOVER)),
+                                 _DISCOVER)
+    _refusal(status, text, 400)
+
+
+@pytest.mark.parametrize("head, expected", [
+    (b"GET /mcp HTTP/x.y", 400),                     # a version that is not one
+    (b"GET /mcp HTTP/1.1 extra", 400),               # four words
+    (b"BREW /mcp HTTP/1.1\r\nHost: 127.0.0.1", 501),  # a verb nobody defines
+    (b"GET /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+     + b"\r\n".join(b"X-%d: v" % i for i in range(101)), 431),  # too many fields
+    (b"GET /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Long: " + b"v" * 70_000, 431),
+    (b"GET /mcp", 505),                              # HTTP/0.9
+], ids=["bad-version", "four-words", "unknown-verb", "too-many-fields",
+        "long-line", "http-0.9"])
+def test_the_base_classes_refusals_carry_json_not_html(server, head, expected):
+    """Every refusal, the request-line and header-section ones the standard
+    library sends included, is a status line and a JSON-RPC error body."""
+    with socket.create_connection(("127.0.0.1", server), timeout=10) as sock:
+        sock.sendall(head + b"\r\n\r\n")
+        raw = b""
+        while chunk := sock.recv(65536):
+            raw += chunk
+    assert raw.startswith(b"HTTP/1."), raw[:200]
+    status = int(raw.split(b" ", 2)[1])
+    headers, _, body = raw.partition(b"\r\n\r\n")
+    assert b"content-type: application/json" in headers.lower(), headers
+    _refusal(status, body, expected)
+
+
+@pytest.mark.parametrize("verb, path, expected", [
+    ("GET", "/mcp", 405), ("DELETE", "/mcp", 405), ("PUT", "/mcp", 405),
+    ("POST", "/elsewhere", 404)])
+def test_the_transports_own_refusals_carry_json(server, verb, path, expected):
+    reply = _request(server, verb, path, b"{}" if verb in ("POST", "PUT") else None,
+                     {"Content-Type": "application/json"})
+    assert reply.headers.get("Content-Type") == "application/json", reply.headers
+    _refusal(reply.status, reply.raw, expected)
+
+
+def test_a_head_refusal_has_no_body(server):
+    """RFC 9110 9.3.2: HEAD is answered with the headers only."""
+    status, text = _raw_exchange(server, b"HEAD /mcp HTTP/1.1\r\nHost: 127.0.0.1")
+    assert status == 405 and text == b"", (status, text)
+
+
+def _open_session_get(port: int, session_id: str, accept: str | None) -> tuple:
+    """(status, content type, body) of a session GET, its stream left at once."""
+    headers = {"Mcp-Session-Id": session_id}
+    if accept is not None:
+        headers["Accept"] = accept
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    try:
+        conn.request("GET", "/mcp", headers=headers)
+        response = conn.getresponse()
+        kind = response.getheader("Content-Type")
+        body = b"" if kind == "text/event-stream" else response.read()
+        return response.status, kind, body
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("accept, served", [
+    ("text/event-stream", True), (None, True), ("*/*", True), ("text/*", True),
+    ("application/json", False), ("text/event-stream;q=0", False)])
+def test_a_session_get_refuses_only_a_client_that_cannot_read_the_stream(
+        server, accept, served):
+    """The stream exists, so a GET whose Accept excludes it is 406 (RFC 9110
+    15.5.7), not the 405 that the revisions give to mean "no stream here"; an
+    absent Accept or a range covering it admits the stream."""
+    _, session_id = _initialize(server)
+    try:
+        status, kind, body = _open_session_get(server, session_id, accept)
+        if served:
+            assert status == 200 and kind == "text/event-stream", (status, kind, body)
+        else:
+            error = _refusal(status, body, 406)
+            assert "text/event-stream" in error["message"], error
+    finally:
+        _request(server, "DELETE", "/mcp", None, {"Mcp-Session-Id": session_id})
+
+
+# The methods of capabilities this server does not declare: resources is
+# declared with subscribe false, and completions and logging not at all.
+_UNOFFERED = [("resources/subscribe", {"uri": "blender://scene/current"}),
+              ("resources/unsubscribe", {"uri": "blender://scene/current"}),
+              ("completion/complete", {"ref": {"type": "ref/prompt", "name": "run_simulation"},
+                                       "argument": {"name": "backend", "value": "s"}}),
+              ("logging/setLevel", {"level": "info"})]
+
+
+@pytest.mark.parametrize("method, params", _UNOFFERED)
+def test_a_method_of_an_undeclared_capability_is_method_not_found(server, method, params):
+    """Neither a success nor an empty answer: a client that called one anyway
+    learns it is not there, in each era's way (modern 404, legacy 200)."""
+    modern = post_modern(server, {"jsonrpc": "2.0", "id": 3, "method": method,
+                                  "params": dict(params)})
+    assert modern.status == 404 and modern.error["code"] == METHOD_NOT_FOUND, modern.raw[:300]
+    _, session_id = _initialize(server)
+    legacy = post_legacy(server, {"jsonrpc": "2.0", "id": 4, "method": method,
+                                  "params": dict(params)}, session_id)
+    assert legacy.status == 200 and legacy.error["code"] == METHOD_NOT_FOUND, legacy.raw[:300]
+    assert legacy.json["id"] == 4
+
+
+def test_listen_acknowledges_no_resource_subscription(server, mcp_module):
+    """subscribe is false, so a listen naming a resource is acknowledged with
+    an empty filter: nothing it asked for will be sent."""
+    conn, response = _open_listen(server, 5, {"notifications": {
+        "resourceSubscriptions": ["blender://scene/current"], "toolsListChanged": True}})
+    try:
+        assert response.status == 200
+        ack = _next_event(response)
+        assert ack["method"] == "notifications/subscriptions/acknowledged", ack
+        assert ack["params"]["notifications"] == {}, ack
+    finally:
+        conn.close()

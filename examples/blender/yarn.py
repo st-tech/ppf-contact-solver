@@ -110,6 +110,11 @@ def _strand_material(name: str, rgb: tuple):
     return mat
 
 
+# The most a panel field or an MCP call may ask of a size-driving parameter:
+# {name: (lowest, highest)}. A value outside is refused before anything is built.
+LIMITS = {"offset": (1e-3, 0.1), "res": (0.1, 8.0), "width": (0.01, 4.0)}
+
+
 def build(offset: float = 4e-3, width: float = 0.5, res: float = 1.0,
           bevel_depth: float = 2.3e-3, object_name: str = "Yarn",
           group_name: str = "YarnStrands", colorize: bool = True,

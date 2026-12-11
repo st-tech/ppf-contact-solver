@@ -7,9 +7,9 @@ or ObjectGroup properties based on the key (and optional group_uuid).
 
 import bpy  # pyright: ignore
 from bpy.props import StringProperty  # pyright: ignore
-from bpy.app.translations import pgettext_iface as iface_, pgettext_tip as tip_
+from ..i18n.text import iface_, tip_
 
-from ..mcp.decorators import parse_bool_text
+from ..mcp.decorators import integer_argument, parse_bool_text, whole_number_text
 from ..models.defaults import SCENE_PARAM_ALIASES
 from ..models.groups import get_addon_data
 
@@ -34,9 +34,16 @@ def _coerce_value(prop_group, key, value_str):
     elif prop_type == "INT" and is_array:
         import ast
         parsed = ast.literal_eval(value_str)
-        return tuple(int(x) for x in parsed)
+        # Each element by the rule of an MCP integer argument: int() would
+        # truncate 1.5 to 1 and take True for 1.
+        return tuple(integer_argument(key, x) for x in parsed)
     elif prop_type == "INT":
-        return int(value_str)
+        # Read by the rule of an MCP integer argument (whole_number_text), so
+        # the same text sets the same value through solver.param and MCP.
+        number = whole_number_text(value_str)
+        if number is None:
+            raise ValueError(f"{value_str[:40]!r} is not a whole number")
+        return number
     elif prop_type == "POINTER":
         # A datablock pointer (the force field's Collection or script Text;
         # the Object entry serves any Object pointer) is named; an empty name
@@ -68,6 +75,22 @@ def _coerce_value(prop_group, key, value_str):
         return value_str
     else:
         return value_str
+
+
+def _set_refused(owner, key: str, converted) -> str | None:
+    """Assign *converted* to *owner*.*key*, and answer why a profile dropdown
+    refused it (ui/profile_selection.py), else None. A refused profile entry
+    writes nothing, as in the panel and over MCP."""
+    from ..ui.profile_selection import SELECTIONS, reported_by_caller, row_refusal
+
+    if key not in SELECTIONS:
+        setattr(owner, key, converted)
+        return None
+    with reported_by_caller():
+        setattr(owner, key, converted)
+    if getattr(owner, key) == converted:
+        return None
+    return row_refusal(owner, key)
 
 
 class ZOZO_CTS_OT_Set(bpy.types.Operator):
@@ -109,7 +132,10 @@ class ZOZO_CTS_OT_Set(bpy.types.Operator):
                 return {"CANCELLED"}
             try:
                 converted = _coerce_value(group, key, value_str)
-                setattr(group, key, converted)
+                refusal = _set_refused(group, key, converted)
+                if refusal is not None:
+                    self.report({"ERROR"}, refusal)
+                    return {"CANCELLED"}
                 self._refresh_ui(context)
                 return {"FINISHED"}
             except KeyError:
@@ -132,7 +158,10 @@ class ZOZO_CTS_OT_Set(bpy.types.Operator):
             if key in bl_props:
                 try:
                     converted = _coerce_value(state, key, value_str)
-                    setattr(state, key, converted)
+                    refusal = _set_refused(state, key, converted)
+                    if refusal is not None:
+                        self.report({"ERROR"}, refusal)
+                        return {"CANCELLED"}
                     self._refresh_ui(context)
                     return {"FINISHED"}
                 except Exception as e:
@@ -164,7 +193,10 @@ class ZOZO_CTS_OT_Set(bpy.types.Operator):
                         return {"CANCELLED"}
                 try:
                     converted = _coerce_value(ssh_state, key, value_str)
-                    setattr(ssh_state, key, converted)
+                    refusal = _set_refused(ssh_state, key, converted)
+                    if refusal is not None:
+                        self.report({"ERROR"}, refusal)
+                        return {"CANCELLED"}
                     self._refresh_ui(context)
                     return {"FINISHED"}
                 except Exception as e:

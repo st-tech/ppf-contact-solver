@@ -99,7 +99,7 @@ async fn data_send_then_receive_roundtrips_payload() {
     let dir = tempfile::tempdir().unwrap();
     let (addr, cancel) =
         spawn_server_with_data_root(Some(dir.path().to_path_buf())).await;
-    let target_path = dir.path().join("blob").join("blob.bin");
+    let target_path = dir.path().join("blob").join("transfer").join("blob.bin");
     let payload = b"ROUND-TRIP-PAYLOAD".to_vec();
 
     // 1. data_send writes the file.

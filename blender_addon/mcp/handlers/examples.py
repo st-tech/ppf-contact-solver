@@ -9,7 +9,7 @@
 # populate runs ``ui/examples.populate_example``, the function behind the
 # panel's Populate button.
 
-from typing import Optional
+from typing import Literal, Optional
 
 import bpy  # pyright: ignore
 
@@ -99,7 +99,7 @@ def list_examples():
 @mcp_handler
 def populate_example(
     example: str,
-    target: str = "NEW",
+    target: Literal["NEW", "CURRENT"] = "NEW",
     parameters: Optional[dict] = None,
 ):
     """Populate a scene with one of the example scenes, as Populate does.
@@ -112,6 +112,10 @@ def populate_example(
     (groups, pins and parameters) is reset first. Either way, objects and
     meshes carrying the example's names are replaced in every scene, as the
     panel's confirmation warns. A failed build removes the new scene it made.
+    Refused, as the button is, while a bake, a capture, an encode, Render
+    Animation or Resolve Intersections runs, while a fetch or a running
+    simulation's frames are being applied, or while a Run waits for the
+    server to take it up (it then puts every shape back).
 
     Args:
         example: The example's key, from list_examples
@@ -141,6 +145,15 @@ def populate_example(
                 f"{entry.title} has no parameter {name!r}; its parameters are: {known}"
             )
         kwargs[name] = _check_value(param, value)
+    refusal = catalog.limit_refusal(
+        entry, {p.name: p.default for p in entry.params} | kwargs)
+    if refusal:
+        raise MCPError(f"{entry.title} was not populated: {refusal}")
+    from ...mesh_ops.cleaning_ops import mesh_edit_refusal
+
+    refusal = mesh_edit_refusal()
+    if refusal:
+        raise MCPError(f"{entry.title} was not populated: {refusal}")
     # A build that fails part way keeps what it replaced and, in this scene,
     # the cleared setup.
     mark_written()

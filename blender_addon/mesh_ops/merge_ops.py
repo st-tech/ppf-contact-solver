@@ -9,6 +9,7 @@ from bpy.types import Operator  # pyright: ignore
 from ..models.collection_utils import safe_update_index
 from ..models.groups import get_addon_data
 from ..models.groups import iterate_active_object_groups, unstitchable_pair_refusal
+from ..i18n.text import iface_
 
 
 def _member_types(scene) -> dict:
@@ -66,7 +67,9 @@ def merge_pair_problem(scene, pair, member_types=None):
     if member_types is None:
         member_types = _member_types(scene)
     if not pair.object_a_uuid or not pair.object_b_uuid:
-        return "one of its objects has no UUID; remove the pair and snap again"
+        return iface_(
+            "one of its objects has no UUID; remove the pair and snap again"
+        )
     for uuid, stored in ((pair.object_a_uuid, pair.object_a),
                          (pair.object_b_uuid, pair.object_b)):
         if uuid not in member_types:
@@ -74,12 +77,16 @@ def merge_pair_problem(scene, pair, member_types=None):
             name = obj.name if obj is not None else stored
             if _excluded_from_active_group(scene, uuid):
                 return (
-                    f"'{name}' is excluded from its group; include it or "
-                    "remove the pair"
+                    iface_(
+                        "'{name}' is excluded from its group; include it or remove "
+                        "the pair"
+                    ).format(name=name)
                 )
             return (
-                f"'{name}' is in no active dynamics group; add it back or "
-                "remove the pair"
+                iface_(
+                    "'{name}' is in no active dynamics group; add it back or "
+                    "remove the pair"
+                ).format(name=name)
             )
     # A group's Type can change after its object was snapped, and the stored
     # rows then name a pair no snap would build.
@@ -87,15 +94,15 @@ def merge_pair_problem(scene, pair, member_types=None):
         member_types[pair.object_a_uuid], member_types[pair.object_b_uuid]
     )
     if refusal is not None:
-        return f"{refusal}; remove the pair"
+        return iface_("{refusal}; remove the pair").format(refusal=refusal)
     if not pair.cross_stitch_json:
-        return "it has no stitch points; click Re-snap or remove the pair"
+        return iface_("it has no stitch points; click Re-snap or remove the pair")
     try:
         data = json.loads(pair.cross_stitch_json)
     except (ValueError, json.JSONDecodeError):
-        return "its stored stitch cannot be read; click Re-snap"
+        return iface_("its stored stitch cannot be read; click Re-snap")
     if not isinstance(data, dict) or not data:
-        return "it has no stitch points; click Re-snap or remove the pair"
+        return iface_("it has no stitch points; click Re-snap or remove the pair")
     for uuid, key in ((pair.object_a_uuid, "a_vert_count"),
                       (pair.object_b_uuid, "b_vert_count")):
         expected = data.get(key)
@@ -103,25 +110,34 @@ def merge_pair_problem(scene, pair, member_types=None):
         if (expected is not None and obj is not None
                 and obj.type == "MESH" and len(obj.data.vertices) != expected):
             return (
-                f"the mesh of '{obj.name}' changed since the pair was snapped "
-                f"({expected} vertices then, {len(obj.data.vertices)} now); "
-                "click Re-snap"
+                iface_(
+                    "the mesh of '{object}' changed since the pair was snapped "
+                    "({expected} vertices then, {now} now); click Re-snap"
+                ).format(
+                    object=obj.name,
+                    expected=expected,
+                    now=len(obj.data.vertices),
+                )
             )
     source, target = data.get("source_uuid"), data.get("target_uuid")
     if not source or not target:
-        return "its stored stitch names no source or target; click Re-snap"
+        return iface_("its stored stitch names no source or target; click Re-snap")
     if source not in member_types or target not in member_types:
-        return "its stored stitch names an object outside the pair; click Re-snap"
+        return iface_(
+            "its stored stitch names an object outside the pair; click Re-snap"
+        )
     ind, w = data.get("ind") or [], data.get("w") or []
     if not ind or not w:
-        return "it has no stitch points; click Re-snap or remove the pair"
+        return iface_("it has no stitch points; click Re-snap or remove the pair")
     if len(ind) != len(w):
-        return "its stored stitch has unequal index and weight rows; click Re-snap"
+        return iface_(
+            "its stored stitch has unequal index and weight rows; click Re-snap"
+        )
     width = len(ind[0])
     if width not in (4, 6) or any(
         len(r) != width for r in ind
     ) or any(len(r) != width for r in w):
-        return "its stored stitch rows are malformed; click Re-snap"
+        return iface_("its stored stitch rows are malformed; click Re-snap")
     for uuid, key in ((source, "source_points"), (target, "target_points")):
         if member_types.get(uuid) != "SOLID":
             continue
@@ -130,9 +146,11 @@ def merge_pair_problem(scene, pair, member_types=None):
         points = data.get(key) or []
         if width == 4 or len(points) != len(ind):
             return (
-                "it was snapped before a SOLID side recorded its stitch points, "
-                "so that side cannot be placed on the tetrahedral surface; "
-                "click Re-snap"
+                iface_(
+                    "it was snapped before a SOLID side recorded its stitch "
+                    "points, so that side cannot be placed on the tetrahedral "
+                    "surface; click Re-snap"
+                )
             )
     return None
 

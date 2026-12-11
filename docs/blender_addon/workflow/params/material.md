@@ -410,7 +410,8 @@ visible and removable.
 **Inflation Pressure cannot be mapped.** The dropdown lists it, but
 **Transfer** refuses a map on it, because the effect of a pressure that
 varies over the surface would depend on where the object sits in the scene.
-Use the uniform **Pressure (Pa)** field.
+Use the uniform **Pressure (Pa)** field. The MCP tools that add or change a
+map refuse it at once, and leave it out of the parameters they offer.
 :::
 
 ### Adding a Map

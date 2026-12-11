@@ -34,8 +34,11 @@
 #     as well, so an unclassified encode failure cannot leave the panel looking
 #     healthy after nothing was uploaded.
 #   * the manifest carries a wheel for the interpreter actually running, and
-#     every wheel it names is on disk. A Blender release that moves to a Python
-#     ABI no manifest cell covers is the way this whole condition gets created,
+#     every wheel it names is one the release fetches (wheels/fetch.py, by
+#     hash), and no other: the wheels are fetched, never committed, so
+#     whether they sit on disk says only whether this checkout ran the fetch.
+#     A Blender release that moves to a Python ABI no manifest cell covers is
+#     the way this whole condition gets created,
 #     and it is invisible in the source, so it is measured against the running
 #     Blender on whatever host the rig runs on.
 #
@@ -285,12 +288,28 @@ try:
     record("manifest_has_a_wheel_for_this_blender",
            bool(matching),
            {"abi": abi, "platform_key": plat_key, "wheels": wheels})
+    # The wheels are fetched, never committed (wheels/fetch.py, run by the
+    # release workflow before it builds the extension zip), so a checkout
+    # holds them or not depending on whether someone ran the fetch. What
+    # ships is what fetch.py fetches: every wheel the manifest names must be
+    # one it fetches, pinned by its hash, and it must fetch none the manifest
+    # does not name. That is read from the tracked files, so it says the same
+    # in every checkout.
+    import importlib.util as _ilu
+    fetch_path = os.path.join(os.path.dirname(manifest_path), "wheels", "fetch.py")
+    _spec = _ilu.spec_from_file_location("_ppf_wheel_fetch", fetch_path)
+    fetch_mod = _ilu.module_from_spec(_spec)
+    _spec.loader.exec_module(fetch_mod)
+    fetched = {name: sha for name, _prefix, sha in fetch_mod.WHEELS}
     record("manifest_declares_every_wheel_it_ships",
-           all(os.path.exists(os.path.join(os.path.dirname(manifest_path),
-                                           "wheels", w)) for w in wheels),
-           {"missing": [w for w in wheels
-                        if not os.path.exists(os.path.join(
-                            os.path.dirname(manifest_path), "wheels", w))]})
+           bool(wheels) and set(wheels) == set(fetched)
+           and len(wheels) == len(set(wheels))
+           and all(re.fullmatch(r"[0-9a-f]{64}", sha) for sha in fetched.values())
+           and all(w.startswith("cbor2-%s-" % fetch_mod.CBOR2_VERSION)
+                   for w in wheels),
+           {"named_not_fetched": sorted(set(wheels) - set(fetched)),
+            "fetched_not_named": sorted(set(fetched) - set(wheels)),
+            "version": fetch_mod.CBOR2_VERSION})
 
     # ---- the panel the buttons live on says so before they are pressed ----
     class _PanelSelf:

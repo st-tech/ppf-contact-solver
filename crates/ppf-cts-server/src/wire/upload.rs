@@ -12,7 +12,7 @@ use ppf_cts_disk::PathExt as _;
 use std::collections::HashMap;
 
 use ppf_cts_core::events::Event;
-use ppf_cts_formats::files::{DATA_PICKLE, PARAM_PICKLE};
+use ppf_cts_formats::files::{staged_upload_filename, DATA_PICKLE, PARAM_PICKLE, UPLOAD_STAGING_DIR};
 use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -187,8 +187,9 @@ where
 }
 
 /// Handle the `upload_notify_staged` JSON request: the co-located addon
-/// (`local` / `win_native`) has already written the pickles to the canonical
-/// project root, each as `<name>.staged.<upload_id>`, so there is no payload
+/// (`local` / `win_native`) has already written the pickles to the staging
+/// folder beside the projects (`UPLOAD_STAGING_DIR`, each named by
+/// `staged_upload_filename`), so there is no payload
 /// to stream. This handler does what the tail of
 /// `handle_upload_atomic` does: stamp the addon-supplied `upload_id`
 /// and hash files, then dispatch the same `UploadLanded` event so the
@@ -252,18 +253,30 @@ where
         return write_response(writer, &resp).await;
     }
 
-    // The addon staged the pickles beside their places, under the upload's id;
-    // they are moved in as the upload lands, so a refused one changes nothing.
-    // The id names files here, so it is held to letters and digits.
+    // The addon staged the pickles in the staging folder beside the projects,
+    // under the upload's id; they are moved in as the upload lands, so a
+    // refused one changes nothing (and `Staged` removes them). The id names
+    // files here, so it is held to letters and digits.
     if !upload_id.chars().all(|c| c.is_ascii_alphanumeric()) {
         let resp = ServerError::BadRequest(format!("invalid upload_id '{upload_id}'"))
+            .into_response();
+        return write_response(writer, &resp).await;
+    }
+    let Some(staging) = project_root.parent().map(|p| p.join(UPLOAD_STAGING_DIR)) else {
+        let resp = ServerError::BadRequest(format!("{} has no parent folder", project_root.display()))
+            .into_response();
+        return write_response(writer, &resp).await;
+    };
+    // The project's folder is the server's to make, as for a streamed upload.
+    if let Err(e) = ppf_cts_disk::tokio::create_dir_all(&project_root).await {
+        let resp = ServerError::Internal(format!("create_dir_all({}): {e}", project_root.display()))
             .into_response();
         return write_response(writer, &resp).await;
     }
     let data_final = project_root.join(DATA_PICKLE);
     let param_final = project_root.join(PARAM_PICKLE);
     let mut staged = upload::Staged::default();
-    for (key, final_path) in [("has_data", &data_final), ("has_param", &param_final)] {
+    for (key, pickle, final_path) in [("has_data", DATA_PICKLE, &data_final), ("has_param", PARAM_PICKLE, &param_final)] {
         let sent = match req.get(key).and_then(Value::as_bool) {
             Some(sent) => sent,
             None => {
@@ -275,9 +288,7 @@ where
         if !sent {
             continue;
         }
-        let mut name = final_path.as_os_str().to_owned();
-        name.push(format!(".staged.{upload_id}"));
-        let tmp = std::path::PathBuf::from(name);
+        let tmp = staging.join(staged_upload_filename(name, pickle, &upload_id));
         if !tmp.disk_exists() {
             let resp = ServerError::BadRequest(format!(
                 "upload_notify_staged: {} is not there",
@@ -402,7 +413,7 @@ fn busy_with_another(engine: &ServerEngine, name: &str) -> Option<Value> {
 /// None. Checked before the folder is made or a payload streams in, as the
 /// landing checks again ([`ServerEngine::land_upload`]): else the upload makes
 /// files beside the removal and sends the whole payload for a refusal.
-fn deleting_response(engine: &ServerEngine, name: &str, root: &std::path::Path) -> Option<Value> {
+pub(super) fn deleting_response(engine: &ServerEngine, name: &str, root: &std::path::Path) -> Option<Value> {
     root.to_str().filter(|r| engine.is_deleting(r)).map(|_| {
         ServerError::BadRequest(format!(
             "The project {name} is still being deleted; send it again."

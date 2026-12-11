@@ -27,7 +27,7 @@ import importlib.util
 import textwrap
 
 import bpy  # pyright: ignore
-from bpy.app.translations import pgettext_iface as iface_  # pyright: ignore
+from ..i18n.text import iface_
 from bpy.props import (  # pyright: ignore
     BoolProperty,
     CollectionProperty,
@@ -40,7 +40,26 @@ from bpy.props import (  # pyright: ignore
 from bpy.types import Operator, Panel, PropertyGroup  # pyright: ignore
 
 from ..core import example_catalog as catalog
+from ..core.availability import refuse_when_unavailable
 from ..core.utils import get_category_name
+
+# Each ERROR_ template of the example catalog, as the catalog text it is shown
+# with: the catalog reads scripts where nothing translates and keeps English.
+# _untangle_outcomes_are_catalog_text_ holds this table to the module.
+_EXAMPLE_ERROR_TEXT = {
+    catalog.ERROR_NO_BUILD: lambda: iface_("the script defines no build()"),
+    catalog.ERROR_NO_DEFAULT: lambda: iface_("build() parameter '{name}' has no default"),
+}
+
+
+def example_error(example):
+    """Why *example* cannot be populated, in the user's language where the
+    catalog said it with one of its templates; its English otherwise."""
+    said = example.error_said
+    shown = _EXAMPLE_ERROR_TEXT.get(said.template) if said is not None else None
+    if shown is None or example.error != said.template.format(**dict(said.values)):
+        return example.error
+    return shown().format(**dict(said.values))
 from ..models.enum_props import EnumProperty, dynamic_enum_items
 
 
@@ -213,9 +232,23 @@ def populate_example(context, example: catalog.Example, kwargs: dict,
     from .state import carry_backend_settings
 
     if example.error:
-        raise RuntimeError(f"{example.title}: {example.error}")
+        raise RuntimeError(iface_("{title}: {error}").format(
+            title=example.title, error=example_error(example)))
     if target not in ("NEW", "CURRENT"):
         raise ValueError(f"target must be NEW or CURRENT, got {target!r}")
+    values = {p.name: p.default for p in example.params}
+    values.update(kwargs)
+    refusal = catalog.limit_refusal(example, values)
+    if refusal:
+        raise ValueError(refusal)
+    # The build replaces objects and meshes by name and clears the solver
+    # setup, which a bake, a capture, an encode, Render Animation or a
+    # Resolve run is reading across timer ticks.
+    from ..mesh_ops.cleaning_ops import mesh_edit_refusal
+
+    refusal = mesh_edit_refusal()
+    if refusal:
+        raise RuntimeError(refusal)
 
     window = context.window or (
         context.window_manager.windows[0] if context.window_manager.windows else None)
@@ -241,12 +274,19 @@ def populate_example(context, example: catalog.Example, kwargs: dict,
     return scene
 
 
+@refuse_when_unavailable
 class EXAMPLES_OT_Populate(Operator):
     """Populate a scene with the selected example and the parameters shown"""
 
     bl_idname = "examples.populate"
     bl_label = "Populate"
     bl_options = {"REGISTER", "UNDO"}
+
+    @classmethod
+    def poll(cls, context):
+        from ..mesh_ops.cleaning_ops import poll_mesh_edit
+
+        return poll_mesh_edit(cls)
 
     # A press asks first. The script writes into this .blend (it replaces any
     # data that carries its own names, in any scene), and Current Scene also
@@ -410,7 +450,7 @@ class EXAMPLES_PT_Examples(Panel):
             for line in textwrap.wrap(example.description, width, break_on_hyphens=False):
                 col.label(text=line, translate=False)
         if example.error:
-            layout.label(text=example.error, icon="ERROR", translate=False)
+            layout.label(text=example_error(example), icon="ERROR", translate=False)
             return
 
         box = layout.box()

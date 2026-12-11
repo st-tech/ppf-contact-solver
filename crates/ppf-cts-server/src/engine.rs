@@ -642,7 +642,29 @@ impl ServerEngine {
     }
 
     /// The lock a launch holds while it makes the project's session, and a
-    /// kill or a delete of the project's files while it is carried out.
+    /// kill, a delete, a save request or an app load of the project's files
+    /// while it is carried out. It is not re-entrant: a holder that reaches
+    /// another of these through a call waits on itself for ever, so a holder
+    /// calls the inner step that assumes it (`session::write_save_request`).
+    /// In the tests a take that waits past a bound fails, naming this, where
+    /// the wait hung the suite.
+    pub(crate) async fn lock_project_files(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        if cfg!(test) {
+            let bound = std::time::Duration::from_secs(30);
+            match tokio::time::timeout(bound, self.inner.project_files.lock()).await {
+                Ok(guard) => guard,
+                Err(_) => panic!(
+                    "the project files lock was not free in {bound:?}: a holder took it again \
+                     (it is not re-entrant)"
+                ),
+            }
+        } else {
+            self.inner.project_files.lock().await
+        }
+    }
+
+    /// The lock itself, for a test that holds it as a launch would.
+    #[cfg(test)]
     pub(crate) fn project_files(&self) -> &tokio::sync::Mutex<()> {
         &self.inner.project_files
     }

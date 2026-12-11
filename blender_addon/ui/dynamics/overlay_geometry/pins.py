@@ -95,13 +95,18 @@ def _pc2_frame_positions(obj, scene):
 
     from ....core.pc2 import (
         get_pc2_path,
-        object_pc2_key,
+        object_pc2_key_readonly,
         read_pc2_frame,
         read_pc2_frame_count,
         read_pc2_n_verts,
     )
 
-    pc2 = get_pc2_path(object_pc2_key(obj))
+    # Read-only: this runs while the viewport draws, where nothing is
+    # written (no UUID assigned, no legacy cache renamed).
+    key = object_pc2_key_readonly(obj)
+    if not key:
+        return None
+    pc2 = get_pc2_path(key)
     if not os.path.exists(pc2):
         return None
     from ....core.encoder import resolve_start_frame_or_default

@@ -77,8 +77,13 @@ impl EffectExecutor for DefaultExecutor {
                     return;
                 }
                 // After a launch on its way has made what it makes.
-                let _files = engine.project_files().lock().await;
-                let removed = ppf_cts_disk::remove_dir_all(std::path::Path::new(&root));
+                let _files = engine.lock_project_files().await;
+                // The kill before this one only told the run to stop: the
+                // folder is removed once its solver has let it go.
+                let removed = match solver::project_solvers_gone(&root).await {
+                    Ok(()) => ppf_cts_disk::remove_dir_all(std::path::Path::new(&root)),
+                    Err(why) => Err(std::io::Error::other(why)),
+                };
                 match &removed {
                     Ok(()) => log::info!(target: "ppf::executor", "Deleted project data at {root}"),
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -111,7 +116,7 @@ impl EffectExecutor for DefaultExecutor {
             }
             Effect::DoKillSolver { root } => {
                 // After a launch on its way has spawned what it spawns.
-                let _files = engine.project_files().lock().await;
+                let _files = engine.lock_project_files().await;
                 // Stamp a durable record of intent before the kill: a
                 // reconnecting server has no in-memory Idle, so it reads
                 // terminate_request to report a clean Terminated instead of
@@ -320,6 +325,31 @@ mod tests {
         assert!(!ppf_cts_disk::exists(&project), "the launch's session outlived the delete");
     }
 
+    // A Delete over a run removes the folder once the solver told to stop
+    // has let go of its session, and not while it still writes there.
+    #[tokio::test]
+    async fn a_delete_waits_for_the_stopping_solver() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("p");
+        let out = ppf_cts_formats::files::session_output_dir(&project);
+        ppf_cts_disk::create_dir_all(&out).unwrap();
+        let ending = ppf_cts_formats::status::lock::acquire(&out).unwrap();
+        let released = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let r = released.clone();
+        let exits = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            r.store(true, std::sync::atomic::Ordering::SeqCst);
+            drop(ending);
+        });
+        let engine = ServerEngine::new(Default::default());
+        DefaultExecutor::new()
+            .execute(Effect::DoDeleteProjectData { root: project.to_str().unwrap().into() }, &engine)
+            .await;
+        assert!(released.load(std::sync::atomic::Ordering::SeqCst), "the folder was removed under the solver");
+        assert!(!ppf_cts_disk::exists(&project));
+        exits.join().unwrap();
+    }
+
     /// A delete that leaves files behind says so.
     #[cfg(unix)]
     #[tokio::test]
@@ -485,18 +515,39 @@ mod tests {
 
         let engine = ServerEngine::new(EngineConfig::default());
         let exec = DefaultExecutor::new();
-        exec.execute(
-            Effect::DoLoadApp {
-                name: "demo".into(),
-                root: project.to_string_lossy().to_string(),
-            },
-            &engine,
-        )
-        .await;
-
+        let root = project.to_string_lossy().to_string();
+        let selected = engine.dispatch(crate::engine::select_project("demo", &root));
+        let before = engine.state();
+        for fx in selected {
+            exec.execute(fx, &engine).await;
+        }
         assert!(project.disk_exists(), "project dir should be created");
         // The selection that asked for the load set the context, not the load.
-        assert_eq!(engine.state(), ppf_cts_core::state::ServerState::default());
+        assert_eq!(engine.state(), before);
+    }
+
+    // A Delete carried out between a selection and its app load: the load
+    // makes no folder, which came back after the Delete said done; a save
+    // asked for before the Delete writes nothing into it either, and says so.
+    #[tokio::test]
+    async fn effects_behind_a_delete_do_not_remake_the_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("p");
+        let root = project.to_string_lossy().to_string();
+        let engine = ServerEngine::new(EngineConfig::default());
+        let exec = DefaultExecutor::new();
+        let load = engine.dispatch(crate::engine::select_project("p", &root));
+        ppf_cts_disk::create_dir_all(ppf_cts_formats::files::session_dir(&project)).unwrap();
+        for fx in engine.dispatch(Event::DeleteRequested) {
+            exec.execute(fx, &engine).await;
+        }
+        assert!(!project.disk_exists());
+        for fx in load {
+            exec.execute(fx, &engine).await;
+        }
+        assert!(!project.disk_exists(), "the app load remade the deleted project");
+        exec.execute(Effect::DoRequestSaveAndQuit { root: root.clone() }, &engine).await;
+        assert!(!project.disk_exists(), "the save request remade the deleted project");
     }
 
     #[tokio::test]
@@ -598,6 +649,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let project = dir.path();
 
+        ppf_cts_disk::create_dir_all(project.join("session")).unwrap();
         let engine = ServerEngine::new(EngineConfig::default());
         let exec = DefaultExecutor::new();
         let root = project.to_string_lossy().to_string();
@@ -614,6 +666,9 @@ mod tests {
     async fn a_save_request_goes_to_its_projects_session() {
         let dir = tempfile::tempdir().unwrap();
         let root = |n: &str| dir.path().join(n);
+        for n in ["p", "q"] {
+            ppf_cts_disk::create_dir_all(root(n).join("session")).unwrap();
+        }
         let engine = ServerEngine::new(EngineConfig::default());
         engine.dispatch(crate::engine::select_project("p", &root("p").to_string_lossy()));
         let save = engine.dispatch(Event::SaveAndQuitRequested);
@@ -658,7 +713,7 @@ mod tests {
         engine.dispatch(Event::upload_landed("uid"));
         engine.dispatch(Event::BuildCompleted { exemptions: vec![] });
         engine.dispatch(Event::SolverFinished { resumable: true });
-        engine.dispatch(Event::ResumeRequested { from_frame: None, latest_saved: 1 })
+        engine.dispatch(Event::ResumeRequested { from_frame: None, latest_saved: 1, frame_saved: true })
     }
 
     // A Delete handled while a launch was on its way removed the project's
@@ -944,7 +999,7 @@ mod tests {
             let _ = ppf_cts_disk::remove_file(&told);
             engine.dispatch(Event::SolverFinished { resumable: true });
             let event = if resume {
-                Event::ResumeRequested { from_frame: Some(2), latest_saved: 2 }
+                Event::ResumeRequested { from_frame: Some(2), latest_saved: 2, frame_saved: true }
             } else {
                 Event::StartRequested
             };
@@ -1007,7 +1062,7 @@ mod tests {
             let _ = ppf_cts_disk::remove_file(&told);
             engine.dispatch(Event::SolverFinished { resumable: true });
             let event = if resume {
-                Event::ResumeRequested { from_frame: Some(2), latest_saved: 2 }
+                Event::ResumeRequested { from_frame: Some(2), latest_saved: 2, frame_saved: true }
             } else {
                 Event::StartRequested
             };
@@ -1174,7 +1229,7 @@ mod tests {
         let start = engine.dispatch(Event::StartRequested);
         dispatch_with_executor(&engine, &exec, Event::TerminateRequested).await;
         engine.dispatch(Event::SolverFinished { resumable: true });
-        let resume = engine.dispatch(Event::ResumeRequested { from_frame: Some(2), latest_saved: 2 });
+        let resume = engine.dispatch(Event::ResumeRequested { from_frame: Some(2), latest_saved: 2, frame_saved: true });
         for fx in start.into_iter().chain(resume) {
             exec.execute(fx, &engine).await;
         }

@@ -268,7 +268,7 @@ try:
     sd_rows = np.zeros((N_CACHE_FRAMES, nv2, 3), dtype=np.float32)
     for k in range(N_CACHE_FRAMES):
         sd_rows[k, :, 2] = LEADIN_Z + k
-    pc2m.write_static_deform_pc2(coll, sd_rows)
+    pc2m.write_static_deform_pc2(coll, sd_rows, pc2m.written_capture_record(coll))
 
     pc2m.setup_mesh_cache_modifier(coll, coll_pc2,
                                    frame_start=float(START_FRAME),

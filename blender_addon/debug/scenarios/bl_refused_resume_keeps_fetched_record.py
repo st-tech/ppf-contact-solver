@@ -147,7 +147,9 @@ try:
             "details": {"after_answer": state, "recorded": recorded},
         }
 
-        # C. A Fetch All behind the queued answer of an accepted Resume.
+        # C. A Fetch All behind the queued answer of an accepted Resume: the
+        # answer is handled first (the tail goes), and a Fetch All while the
+        # run goes is refused, so what is handed is the record the Resume kept.
         resumable()
         stub.refuse = False
         com.resume(bpy.context)
@@ -156,7 +158,7 @@ try:
         handed = sorted(runner._fetched)
         state = (engine.state.solver.name, engine.state.activity.name)
         result["checks"]["C_fetch_behind_answer_skips_tail"] = {
-            "ok": state == ("RUNNING", "FETCHING") and handed == [1, 2],
+            "ok": state == ("RUNNING", "IDLE") and handed == [1, 2],
             "details": {"after_fetch": state, "handed": handed},
         }
     finally:
