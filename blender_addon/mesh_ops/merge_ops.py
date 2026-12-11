@@ -35,18 +35,26 @@ def _excluded_from_active_group(scene, uuid) -> bool:
     )
 
 
-def pair_label(pair) -> str:
-    """``A <-> B`` for a merge pair, by its objects' current names."""
+def pair_object_names(pair) -> tuple[str, str, bool]:
+    """``(name_a, name_b, missing)`` of a merge pair, as the panel's list
+    draws it: each object's current name, else the name stored on the pair,
+    else ``(missing)``. ``missing`` is true, and the row carries the error
+    icon, when either object no longer resolves by its UUID."""
     from ..core.uuid_registry import get_object_by_uuid
 
     def _name(uuid, stored):
         obj = get_object_by_uuid(uuid) if uuid else None
-        return obj.name if obj is not None else (stored or "(missing)")
+        return obj, (obj.name if obj is not None else (stored or "(missing)"))
 
-    return (
-        f"{_name(pair.object_a_uuid, pair.object_a)} <-> "
-        f"{_name(pair.object_b_uuid, pair.object_b)}"
-    )
+    obj_a, name_a = _name(pair.object_a_uuid, pair.object_a)
+    obj_b, name_b = _name(pair.object_b_uuid, pair.object_b)
+    return name_a, name_b, obj_a is None or obj_b is None
+
+
+def pair_label(pair) -> str:
+    """``A <-> B`` for a merge pair, by its objects' current names."""
+    name_a, name_b, _missing = pair_object_names(pair)
+    return f"{name_a} <-> {name_b}"
 
 
 def merge_pair_problem(scene, pair, member_types=None):
@@ -72,6 +80,10 @@ def merge_pair_problem(scene, pair, member_types=None):
         )
     for uuid, stored in ((pair.object_a_uuid, pair.object_a),
                          (pair.object_b_uuid, pair.object_b)):
+        if get_object_by_uuid(uuid) is None:
+            return iface_(
+                "'{name}' no longer exists; remove the pair"
+            ).format(name=stored or iface_("(missing)"))
         if uuid not in member_types:
             obj = get_object_by_uuid(uuid)
             name = obj.name if obj is not None else stored

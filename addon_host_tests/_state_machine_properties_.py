@@ -127,6 +127,15 @@ def random_event(m, rng):
         (3, lambda: ev.UploadPipelineComplete()),
         (1, lambda: ev.ErrorOccurred(error="x", source="w",
                                      answers_start=rng.randrange(3) == 0)),
+        # A worker job's error, naming its job as its own report would.
+        (1, lambda: ev.ErrorOccurred(error="x", source="w",
+                                     **rng.choice([
+                                         {"upload_id": rng.randint(1, 2)},
+                                         {"fetch_id": rng.randint(1, 2)},
+                                         {"command_id": rng.randint(1, 2)},
+                                         {"query_failed": True,
+                                          "command_id": rng.randint(0, 2)},
+                                     ]))),
         (1, lambda: ev.SendDataRequested(remote_path="/r/f", data=b"d",
                                          command_id=rng.randint(1, 2))),
         (1, lambda: ev.SendDataComplete(command_id=rng.randint(1, 2))),
@@ -309,10 +318,21 @@ def inv_give_up_drops_owed_build(m, s, e, t, fx):
         if t.activity != st.Activity.ABORTING:
             return "abort or terminate did not enter ABORTING"
     if isinstance(e, ev.ErrorOccurred):
-        if t.activity != st.Activity.IDLE:
-            return "a worker error did not return the client to idle"
-    if isinstance(e, (ev.AbortRequested, ev.TerminateRequested,
-                      ev.ErrorOccurred)):
+        # An error ends the job it names, and an error naming none ends
+        # nothing shown: it is another job's.
+        of_shown = (
+            (e.upload_id and e.upload_id == s.upload_req
+             and s.activity == st.Activity.SENDING and not s.command_id)
+            or (e.fetch_id and e.fetch_id == s.fetch_id
+                and s.activity in (st.Activity.FETCHING, st.Activity.APPLYING))
+            or (e.command_id and e.command_id == s.command_id))
+        if of_shown and t.activity != st.Activity.IDLE:
+            return "the error of the job shown did not end it"
+        if not (e.upload_id or e.fetch_id or e.command_id or e.query_failed) \
+                and t.activity != s.activity:
+            return "an error naming no job ended what was shown"
+    if isinstance(e, (ev.AbortRequested, ev.TerminateRequested)) or (
+            isinstance(e, ev.ErrorOccurred) and t.activity == st.Activity.IDLE):
         if t.pending_build or t.pending_build_preserve_output:
             return "giving up kept an owed build"
     return None

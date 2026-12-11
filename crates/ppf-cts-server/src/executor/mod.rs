@@ -170,6 +170,25 @@ impl EffectExecutor for DefaultExecutor {
                         log::debug!(target: "ppf::solver", "DoKillSolver: no solver of this project runs")
                     }
                 }
+                // A save request the run did not get to read is not the next
+                // run's: a run started outside the server (a notebook) scrubs
+                // nothing of the sort and would save and quit at its first
+                // frame. A launch of the server's own scrubs it, so only the
+                // run just ended is meant here.
+                if !root.is_empty() {
+                    let sentinel = ppf_cts_formats::files::session_output_dir(project)
+                        .join(ppf_cts_formats::files::SAVE_AND_QUIT);
+                    match ppf_cts_disk::remove_file(&sentinel) {
+                        Ok(()) => {}
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                        Err(e) => log::error!(
+                            target: "ppf::solver",
+                            "the save request {} of the run just ended could not be removed: {e}; \
+                             a run started outside the server will obey it",
+                            sentinel.display()
+                        ),
+                    }
+                }
             }
             Effect::DoKillOtherSolvers { root } => {
                 let others: Vec<u32> =
@@ -232,14 +251,6 @@ pub(crate) async fn dispatch_with_executor(
     }
 }
 
-/// [`dispatch_re_entrant`] of an event about the run the state tracked in
-/// `epoch` ([`ServerEngine::dispatch_in_epoch`]): nothing once the state has
-/// moved on from it.
-pub(crate) async fn dispatch_re_entrant_in_epoch(engine: &ServerEngine, event: Event, epoch: u64) {
-    let effects = engine.dispatch_in_epoch(event, epoch).unwrap_or_default();
-    execute_re_entrant(engine, effects).await;
-}
-
 /// [`dispatch_re_entrant`] of an event about the project at `root`
 /// ([`ServerEngine::dispatch_on_root`]): nothing once the state is on
 /// another project.
@@ -248,7 +259,7 @@ pub(crate) async fn dispatch_re_entrant_on_root(engine: &ServerEngine, event: Ev
     execute_re_entrant(engine, effects).await;
 }
 
-async fn execute_re_entrant(engine: &ServerEngine, effects: Vec<Effect>) {
+pub(crate) async fn execute_re_entrant(engine: &ServerEngine, effects: Vec<Effect>) {
     let attached = engine.executor();
     let exec: &dyn EffectExecutor = attached.as_deref().unwrap_or(&DefaultExecutor);
     for fx in effects {
@@ -294,6 +305,24 @@ mod tests {
         DefaultExecutor::new().execute(kill, &engine).await;
         assert!(ppf_cts_disk::exists(session_output_dir(dir.path()).join(TERMINATE_REQUEST)));
         assert_eq!(engine.state().error, "");
+    }
+
+    /// A save request the run did not read before it was ended is not the next
+    /// run's: a run started outside the server scrubs no such sentinel and
+    /// would save and quit at its first frame.
+    #[tokio::test]
+    async fn a_kill_removes_the_save_request_of_the_run_it_ended() {
+        use ppf_cts_formats::files::{session_output_dir, SAVE_AND_QUIT};
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_str().unwrap().to_string();
+        let engine = ServerEngine::new(Default::default());
+        engine.land_upload("p", &root, Event::upload_landed("uid"), || Ok(())).unwrap();
+        let out = session_output_dir(dir.path());
+        ppf_cts_disk::create_dir_all(&out).unwrap();
+        let sentinel = out.join(SAVE_AND_QUIT);
+        ppf_cts_disk::write(&sentinel, b"").unwrap();
+        DefaultExecutor::new().execute(Effect::DoKillSolver { root }, &engine).await;
+        assert!(!ppf_cts_disk::exists(&sentinel), "the save request outlived the run it was for");
     }
 
     /// A delete waits for a launch making the project's session, then removes
@@ -650,6 +679,10 @@ mod tests {
         let project = dir.path();
 
         ppf_cts_disk::create_dir_all(project.join("session")).unwrap();
+        // A solver of the project holds its session (a run started outside).
+        let out = ppf_cts_formats::files::session_output_dir(project);
+        ppf_cts_disk::create_dir_all(&out).unwrap();
+        let _held = ppf_cts_formats::status::lock::acquire(&out).unwrap();
         let engine = ServerEngine::new(EngineConfig::default());
         let exec = DefaultExecutor::new();
         let root = project.to_string_lossy().to_string();
@@ -657,6 +690,25 @@ mod tests {
 
         let sentinel = project.join("session").join("output").join("save_and_quit");
         assert!(sentinel.disk_exists(), "save_and_quit sentinel should be written");
+    }
+
+    // A save asked for with no run of the project alive is refused and
+    // writes nothing: left there, the sentinel made a run started outside
+    // later (a notebook's, which no launch of this server scrubs for) save and
+    // quit at its first frame.
+    #[tokio::test]
+    async fn a_save_request_with_no_run_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path();
+        ppf_cts_disk::create_dir_all(project.join("session")).unwrap();
+        let engine = ServerEngine::new(EngineConfig::default());
+        let root = project.to_string_lossy().to_string();
+        engine.dispatch(crate::engine::select_project("p", &root));
+        let exec = DefaultExecutor::new();
+        exec.execute(Effect::DoRequestSaveAndQuit { root }, &engine).await;
+        let sentinel = project.join("session").join("output").join("save_and_quit");
+        assert!(!sentinel.disk_exists(), "a save with no run left its sentinel");
+        assert!(engine.state().error.contains("no run"), "{:?}", engine.state().error);
     }
 
     // A save of project p is requested, and before it is carried out another
@@ -669,6 +721,12 @@ mod tests {
         for n in ["p", "q"] {
             ppf_cts_disk::create_dir_all(root(n).join("session")).unwrap();
         }
+        // Each project has a run going, started outside.
+        let held: Vec<_> = ["p", "q"].iter().map(|n| {
+            let out = ppf_cts_formats::files::session_output_dir(&root(n));
+            ppf_cts_disk::create_dir_all(&out).unwrap();
+            ppf_cts_formats::status::lock::acquire(&out).unwrap()
+        }).collect();
         let engine = ServerEngine::new(EngineConfig::default());
         engine.dispatch(crate::engine::select_project("p", &root("p").to_string_lossy()));
         let save = engine.dispatch(Event::SaveAndQuitRequested);
@@ -680,6 +738,7 @@ mod tests {
         let sentinel = |n: &str| root(n).join("session").join("output").join("save_and_quit");
         assert!(!sentinel("q").disk_exists(), "p's save request reached q's session");
         assert!(sentinel("p").disk_exists(), "p's save request did not reach p's session");
+        drop(held);
     }
 
     #[tokio::test]

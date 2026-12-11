@@ -23,7 +23,9 @@
 #      on after the writes before it. Over MCP the transport refuses the
 #      lone surrogate before any handler (it is not Unicode text).
 #   G. an_integer_past_32_bits_writes_nothing: a checkpoint list holding one
-#      keeps the list it was to replace; the 32-bit extremes are read.
+#      keeps the list it was to replace; the 32-bit maximum is read, and
+#      refused by the handler by that number as past the timeline's last
+#      frame, which is taken.
 #   H. a_name_blender_would_cut_is_refused: a vertex group, a curve and a
 #      curve material longer than their fields; one byte shorter is taken.
 #
@@ -219,14 +221,23 @@ try:
     call("set_save_checkpoint_frames", {"frames": [4, 9]})
     huge = call("set_save_checkpoint_frames", {"frames": [5, 2**31]})
     kept = [i.frame for i in root.state.save_checkpoint_frames]
-    edge = call("set_save_checkpoint_frames", {"frames": [2**31 - 1]})
+    # The 32-bit maximum passes the integer check and reaches the handler,
+    # which refuses it as past the timeline's last frame by that number; the
+    # last frame the timeline holds is taken.
+    extreme = call("set_save_checkpoint_frames", {"frames": [2**31 - 1]})
+    kept_extreme = [i.frame for i in root.state.save_checkpoint_frames]
+    edge = call("set_save_checkpoint_frames", {"frames": [1048574]})
     mcp_check(result, "G_an_integer_past_32_bits_writes_nothing",
               huge.get("status") == "error"
               and "2147483647" in huge.get("message", "") and kept == [4, 9]
+              and extreme.get("status") == "error"
+              and "Checkpoint frame 2147483647" in extreme.get("message", "")
+              and kept_extreme == [4, 9]
               and edge.get("status") == "success"
               and [i.frame for i in root.state.save_checkpoint_frames]
-              == [2**31 - 1],
-              {"huge": huge, "kept": kept, "edge": edge})
+              == [1048574],
+              {"huge": huge, "kept": kept, "extreme": extreme,
+               "kept_extreme": kept_extreme, "edge": edge})
     call("clear_save_checkpoint_frames", {})
 
     # ----- H --------------------------------------------------------

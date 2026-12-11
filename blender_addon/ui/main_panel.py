@@ -564,23 +564,17 @@ def _draw_gpu_section(layout, props) -> None:
     Disabled while the server is up, because the choice is applied at Start
     Server: Stop Server, pick, Start Server is how a running solver is moved.
     """
-    from ..core.connection import DEVICE_CPU
-
     # The macOS native solver runs on the system default Metal device, so there
     # is nothing to pick and the dropdown has nothing to offer. The confirmation
     # line below gates itself on the backend the SERVER reports, which is the
     # answer that also holds for a Metal or CPU server reached some other way;
     # this return is about the PICKER.
-    if props.server_type == "MAC_NATIVE":
-        return
     # A CPU RUN HAS NO GPU TO PICK. The dropdown would offer the solver host's
     # cards for a server that opens none of them, and the launch would write a
     # CUDA_VISIBLE_DEVICES in front of a binary with no CUDA in it. The
     # confirmation line below says nothing for a non-CUDA server already, so
     # what is left without this is a control that means nothing.
-    if props.native_device == DEVICE_CPU:
-        return
-    if not com.is_connected():
+    if not gpu_section_drawn(props):
         return
     col = layout.column()
     col.enabled = not com.is_server_running() and not com.is_server_launching()
@@ -608,21 +602,33 @@ def _draw_gpu_picker(layout, props) -> None:
         layout.label(text=shown(probe_error), icon="ERROR")
 
 
-def _draw_gpu_confirmation(layout, props) -> None:
-    """Say so when the server is not on the GPU that was picked, and nothing
-    otherwise.
+def gpu_section_drawn(props) -> bool:
+    """Whether the Connection box draws the GPU picker and its outcome line
+    (``_draw_gpu_section``); list_solver_gpus reports the same."""
+    from ..core.connection import DEVICE_CPU
 
-    The GPU the server is actually on is named by the Remote Hardware block, so
-    this row exists only for the cases that block cannot express: the two
+    return (props.server_type != "MAC_NATIVE"
+            and props.native_device != DEVICE_CPU
+            and com.is_connected())
+
+
+def gpu_confirmation_lines(props) -> list[tuple[str, str, dict]]:
+    """The outcome line under the GPU picker, untranslated, as a list of
+    ``(icon, message, values)``: empty when the server is on the GPU that was
+    picked, or when there is nothing to confirm.
+
+    Something to say only where the Remote Hardware block cannot: the two
     disagreeing, which happens when Start Server attached to a server it did
     not launch, and a server too old to report its device at all, where the
-    comparison cannot run and silence would read as agreement.
+    comparison cannot run and silence would read as agreement. The panel
+    draws these translated (``_draw_gpu_confirmation``) and list_solver_gpus
+    reports them in English.
     """
     from ..core.gpu_devices import AUTOMATIC
 
     hardware = com.response.get("hardware") or {}
     if not hardware:
-        return
+        return []
     # EVERY LINE BELOW IS A CUDA QUESTION, so a server that is not on CUDA is
     # not asked it. Metal opens the system default device and offers no way to
     # name another, and a CPU build has no device at all, so neither reports a
@@ -632,18 +638,17 @@ def _draw_gpu_confirmation(layout, props) -> None:
     # connection to a Mac is exactly where they do not.
     backend = str(hardware.get("Backend", "cuda"))
     if backend != "cuda":
-        return
+        return []
     reported = hardware.get("GPU Index")
     if reported is None:
-        layout.label(text="Server does not report which GPU it is on", icon="QUESTION")
-        return
+        return [("QUESTION", "Server does not report which GPU it is on", {})]
     reported = int(reported)
     name = str(hardware.get("GPU", ""))
     if reported < 0:
-        alert = layout.column(align=True)
-        alert.alert = True
-        alert.label(text=name or "Server resolved no CUDA device", icon="ERROR")
-        return
+        # The server's own words when it names the cause, drawn as they are.
+        if name:
+            return [("ERROR", "{name}", {"name": name})]
+        return [("ERROR", "Server resolved no CUDA device", {})]
     selected = props.solver_gpu_index
     selected_uuid = props.solver_gpu_uuid
     from ..core.gpu_devices import find_device_by_uuid
@@ -654,25 +659,40 @@ def _draw_gpu_confirmation(layout, props) -> None:
         # Agreement needs no line of its own: the Remote Hardware GPU row names
         # the device the server is on, index included, and repeating it here
         # would say the same thing twice.
-        return
+        return []
     # Reached when the add-on attached to a server it did not launch. Stop
     # Server then Start Server relaunches it on the selection, which the
     # backend still holds.
-    alert = layout.column(align=True)
-    alert.alert = True
-    alert.label(
-        text=iface_("Solver is on GPU {actual}, not the selected GPU {wanted}").format(
-            actual=reported, wanted=selected
-        ),
-        icon="ERROR",
-    )
-    alert.label(text="Press Stop Server, then Start Server, to move it")
+    return [
+        ("ERROR", "Solver is on GPU {actual}, not the selected GPU {wanted}",
+         {"actual": reported, "wanted": selected}),
+        ("NONE", "Press Stop Server, then Start Server, to move it", {}),
+    ]
+
+
+def _draw_gpu_confirmation(layout, props) -> None:
+    """Say so when the server is not on the GPU that was picked, and nothing
+    otherwise: ``gpu_confirmation_lines`` drawn in the interface language,
+    as an alert when it reports an error."""
+    lines = gpu_confirmation_lines(props)
+    if not lines:
+        return
+    if any(icon == "ERROR" for icon, _message, _values in lines):
+        layout = layout.column(align=True)
+        layout.alert = True
+    for icon, message, values in lines:
+        if message == "{name}":
+            layout.label(text=values["name"], icon=icon)
+        else:
+            text = iface_(message).format(**values) if values else message
+            layout.label(text=text, icon=icon)
 
 
 def _draw_force_terminate(layout, props, context) -> None:
     """Draw the Force Terminate Process button and its status line.
 
-    Drawn only in the states ``_force_terminate_offered`` names, where a
+    Drawn only where ``force_terminate_row_drawn`` says: in the states
+    ``_force_terminate_offered`` names, where a
     server process has to be ended and Stop Server cannot reach it. It is
     enabled when no job is running, and carries a three-branch line under
     it: a server of ours is listening on the port, nothing is, or the port
@@ -688,8 +708,6 @@ def _draw_force_terminate(layout, props, context) -> None:
     kill runs through the live backend and leaves the server stopped, so
     Start Server is the next step.
     """
-    if not is_local_server_type(props.server_type) and not com.is_connected():
-        return
     row = layout.row()
     row.enabled = SOLVER_OT_ForceTerminatePort.poll(context)
     row.operator(SOLVER_OT_ForceTerminatePort.bl_idname, icon="X")
@@ -707,6 +725,29 @@ def _names_port_in_use(err_lower: str) -> bool:
     our own server answering IS the report.
     """
     return "in use" in err_lower and "port" in err_lower
+
+
+def _stale_port_error(error: str) -> bool:
+    """True when *error* is a port-in-use refusal and our own ppf-cts-server
+    now answers on the port it names, so the panel shows neither the error
+    nor the Force Terminate Process row."""
+    return bool(error) and _names_port_in_use(english(error).lower()) and (
+        _our_server_responding_in_error(english(error)))
+
+
+def force_terminate_row_drawn(props, error: str | None = None,
+                              stale_port_error: bool | None = None) -> bool:
+    """Whether the Connection box draws the Force Terminate Process row and
+    its port status line now: in the states ``_force_terminate_offered``
+    names, and for a remote server type only while connected (see
+    ``_draw_force_terminate``). get_connection_info reports the same."""
+    if error is None:
+        error = com.error
+    if stale_port_error is None:
+        stale_port_error = _stale_port_error(error)
+    if not _force_terminate_offered(error, stale_port_error=stale_port_error):
+        return False
+    return is_local_server_type(props.server_type) or com.is_connected()
 
 
 def _force_terminate_offered(error: str, *, stale_port_error: bool) -> bool:
@@ -793,14 +834,25 @@ def _project_name_editable() -> bool:
     )
 
 
+def name_warning(name) -> str | None:
+    """The line the Connection box draws under the Project Name field when
+    *name* holds a space or a character that isn't filename-safe, in English,
+    else ``None`` (a valid or blank name). get_connection_settings reports the
+    same line."""
+    if find_invalid_name_char(name) is None:
+        return None
+    return "Project name should not contain spaces or special characters"
+
+
 def _draw_name_warning(layout, name) -> bool:
     """Draw a one-line warning when the project *name* holds a space or a
     character that isn't filename-safe, and return ``True``. Draws nothing and
     returns ``False`` for a valid (or blank) name.
     """
-    if find_invalid_name_char(name) is None:
+    text = name_warning(name)
+    if text is None:
         return False
-    layout.label(text="Project name should not contain spaces or special characters", icon="ERROR")
+    layout.label(text=text, icon="ERROR")
     return True
 
 
@@ -1081,8 +1133,7 @@ class MAIN_PT_RemotePanel(Panel):
         # do not tempt the user into killing our own running server. The
         # "already running" refusal is different: there our server IS
         # answering, and that is the problem being reported.
-        is_port_error = bool(error) and _names_port_in_use(err_lower)
-        stale_port_error = is_port_error and _our_server_responding_in_error(english(error))
+        stale_port_error = _stale_port_error(error)
         if error and not stale_port_error:
             _draw_error_lines(layout, shown(error))
             # A repair the artist can press sits next to the refusal that asks
@@ -1114,7 +1165,7 @@ class MAIN_PT_RemotePanel(Panel):
         # Connection box is collapsible, so the row goes here rather than
         # beside Stop Server: a refused Connect must never leave the artist
         # with a server process and nothing to end it with.
-        if _force_terminate_offered(error, stale_port_error=stale_port_error):
+        if force_terminate_row_drawn(props, error, stale_port_error):
             _draw_force_terminate(layout, props, context)
 
         busy_project = com.busy_project

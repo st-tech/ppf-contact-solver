@@ -8,11 +8,16 @@
 # bpy.data: a refused or cancelled call must have changed nothing.
 #
 #   A. stop_refuses_a_queued_call: Stop with a call still queued. The client
-#      is told at once and the call never runs.
+#      is told at once and the call never runs. It is told with the JSON-RPC
+#      error a call arriving after Stop gets (-32603, HTTP 503, its own id),
+#      never a CallToolResult with isError, which says the tool ran.
+#      Also A_a_queued_session_call_gets_the_stopped_error (the 2025 era) and
+#      A_a_streamed_queued_call_gets_the_stopped_error (a call already moved
+#      to a response stream, which carries the same error as its event).
 #   B. unregister_refuses_a_queued_call: the same through the cleanup that
 #      disabling the add-on runs.
 #   C. stop_inside_a_call_refuses_the_one_behind: a running call stops the
-#      server; the call queued behind it never runs.
+#      server; the call queued behind it never runs, and gets the same error.
 #   D. script_exit_and_interrupt_are_errors: sys.exit() and
 #      KeyboardInterrupt from run_python_script are error results naming the
 #      exception, Blender stays up, and the next call runs.
@@ -34,6 +39,9 @@
 #   H. the_live_port_is_the_one_reported: with the scene's Port field
 #      changed under a running server, the panel label, the state saved for a
 #      reload and the debug start_mcp reply all name the port listened on.
+#      Also H_a_taken_port_is_refused: the debug start_mcp on a port another
+#      socket holds answers an error naming that port and starts nothing,
+#      where it once listened on a neighbouring port.
 #
 # Pure UI scenario: no server, no solver, no transfer.
 
@@ -99,15 +107,27 @@ def wait_for(condition, seconds=10.0):
     return False
 
 
-def refusal(thread, box, seconds=5.0):
+def refusal(thread, box, request_id, seconds=5.0, status=503):
+    # The stopped protocol error under the call's own id, and nothing else:
+    # no result, so no isError either.
     thread.join(timeout=seconds)
     response = box.get("resp") or {}
-    return not thread.is_alive() and "server was stopped" in response.get("body", "")
+    if thread.is_alive() or response.get("status") != status:
+        return False
+    try:
+        reply = json.loads(response.get("body") or "")
+    except ValueError:
+        return False
+    error = reply.get("error") or {}
+    return ("result" not in reply and reply.get("id") == request_id
+            and error.get("code") == -32603 and error.get("message") == STOPPED)
 
 
 try:
     ts = __import__(pkg + ".mcp.task_system", fromlist=["process_mcp_tasks"])
     mcp_mod = __import__(pkg + ".mcp.mcp_server", fromlist=["start_mcp_server"])
+    http_mod = __import__(pkg + ".mcp.http_handler", fromlist=["_"])
+    STOPPED = __import__(pkg + ".mcp.listener", fromlist=["_"]).STOPPED_MESSAGE
 
     def queued(count):
         return wait_for(lambda: len(ts._mcp_task_queue) == count)
@@ -123,10 +143,49 @@ try:
         thread, box = script(url, make(name))
         arrived = queued(1)
         getattr(mcp_mod, stopper)()
-        told = refusal(thread, box)
+        told = refusal(thread, box, 1)
         ts.process_mcp_tasks()
         mcp_check(result, name, arrived and told and not present(name),
                   {"queued": arrived, "ran": present(name), "response": box.get("resp")})
+
+    port, url = start()
+    opened = mcp_post(url, {"jsonrpc": "2.0", "id": 5, "method": "initialize",
+                            "params": {"protocolVersion": MCP_LEGACY_VERSION,
+                                       "capabilities": {},
+                                       "clientInfo": {"name": "rig", "version": "0"}}},
+                      {"Content-Type": "application/json", "Accept": "application/json"})
+    session = {k.lower(): v for k, v in opened["headers"].items()}.get("mcp-session-id", "")
+    thread, box = post_in_background(
+        url, "tools/call",
+        {"name": "run_python_script", "arguments": {"code": make("A_session")}}, 6,
+        era=MCP_LEGACY_VERSION, headers={"Mcp-Session-Id": session})
+    arrived = queued(1)
+    mcp_mod.stop_mcp_server()
+    told = refusal(thread, box, 6)
+    ts.process_mcp_tasks()
+    mcp_check(result, "A_a_queued_session_call_gets_the_stopped_error",
+              bool(session) and arrived and told and not present("A_session"),
+              {"session": session, "queued": arrived, "ran": present("A_session"),
+               "response": box.get("resp")})
+
+    port, url = start()
+    inline = http_mod._TOOL_CALL_INLINE_SECONDS
+    http_mod._TOOL_CALL_INLINE_SECONDS = 0.05
+    try:
+        thread, box = script(url, make("A_streamed"), 7)
+        arrived = queued(1)
+        # Long past the inline window: the response stream is open.
+        time.sleep(0.5)
+        mcp_mod.stop_mcp_server()
+        told = refusal(thread, box, 7, status=200)
+    finally:
+        http_mod._TOOL_CALL_INLINE_SECONDS = inline
+    ts.process_mcp_tasks()
+    streamed = "text/event-stream" in str((box.get("resp") or {}).get("headers", {}))
+    mcp_check(result, "A_a_streamed_queued_call_gets_the_stopped_error",
+              arrived and streamed and told and not present("A_streamed"),
+              {"queued": arrived, "streamed": streamed, "ran": present("A_streamed"),
+               "response": box.get("resp")})
 
     # ----- C ---------------------------------------------------------
     port, url = start()
@@ -136,7 +195,7 @@ try:
     second, second_box = script(url, make("C_behind"), 2)
     arrived = queued(2)
     ts.process_mcp_tasks()
-    told = refusal(second, second_box)
+    told = refusal(second, second_box, 2)
     ts.process_mcp_tasks()
     first.join(timeout=5.0)
     mcp_check(result, "C_stop_inside_a_call_refuses_the_one_behind",
@@ -215,7 +274,6 @@ try:
                "ran": [present("F_cancelled"), present("F_twin")],
                "twin": twin_box.get("resp")})
 
-    http_mod = __import__(pkg + ".mcp.http_handler", fromlist=["_"])
     paced = http_mod._TOOL_CALL_PROGRESS_SECONDS
     http_mod._TOOL_CALL_PROGRESS_SECONDS = 0.1
     connection = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
@@ -332,23 +390,26 @@ try:
     reload_mod._save_server_state_before_reload()
     saved = reload_mod.get_restart_server_state()
 
-    # A taken port moves the server on; the reply names where it landed.
+    mcp_check(result, "H_the_live_port_is_the_one_reported",
+              len(mcp_labels) == 1 and str(port) in mcp_labels[0]
+              and str(other) not in mcp_labels[0]
+              and saved.get("mcp_port") == port,
+              {"labels": mcp_labels, "listening": port, "field": other, "saved": saved})
+
+    # A taken port is refused, never traded for a neighbouring one.
     mcp_mod.stop_mcp_server()
     holder = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     holder.bind(("127.0.0.1", 0))
     holder.listen(1)
     taken = holder.getsockname()[1]
     reply = reload_mod.ReloadServer(0)._start_mcp_server(taken)
-    landed = mcp_mod.get_mcp_server().port
+    running = bool(mcp_mod.is_mcp_running())
+    landed = mcp_mod.get_mcp_server().port if running else None
     holder.close()
-    mcp_check(result, "H_the_live_port_is_the_one_reported",
-              len(mcp_labels) == 1 and str(port) in mcp_labels[0]
-              and str(other) not in mcp_labels[0]
-              and saved.get("mcp_port") == port
-              and landed != taken and reply.get("port") == landed
-              and str(landed) in reply.get("message", ""),
-              {"labels": mcp_labels, "listening": port, "field": other, "saved": saved,
-               "reply": reply, "landed": landed, "taken": taken})
+    mcp_check(result, "H_a_taken_port_is_refused",
+              reply.get("status") == "error" and str(taken) in reply.get("error", "")
+              and not running,
+              {"reply": reply, "running": running, "landed": landed, "taken": taken})
     mcp_mod.stop_mcp_server()
 except BaseException as exc:
     result["errors"].append(type(exc).__name__ + ": " + str(exc))

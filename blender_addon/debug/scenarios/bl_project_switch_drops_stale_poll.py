@@ -106,7 +106,7 @@ try:
                 solver=stm.Solver.READY, remote_root=roots["rig-switch-old"])
         runner.project_name = "rig-switch-old"
         runner._backend = _Held()
-        runner._submit_poll(runner._do_query, {})
+        runner._submit_poll(runner._do_query, {}, 0)
         sent = first_query.wait(3.0)
         refused = com.switch_project("rig-switch-new")
         gates["rig-switch-old"].set()
@@ -143,7 +143,7 @@ try:
         def forget_with_a_poll():
             window["name"] = runner._project_name
             before = len(asked)
-            runner._submit_poll(runner._do_query, {})
+            runner._submit_poll(runner._do_query, {}, 0)
             end = time.monotonic() + 3.0
             while len(asked) == before and time.monotonic() < end:
                 time.sleep(0.01)

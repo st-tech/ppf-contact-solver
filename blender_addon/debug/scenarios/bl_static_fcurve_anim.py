@@ -128,15 +128,15 @@ try:
     # bezier vs simulator-side single-curve mismatch is handled
     # automatically, but linear here keeps the test focused on the
     # soft-pin residual. fcurves live behind the Blender 5.x layered
-    # action API; the addon's _get_fcurves helper walks layers/strips/
-    # channelbags to surface them.
+    # action API; the addon's get_id_fcurves helper reads the cube's own
+    # action slot to surface them.
     cube.location = (0.0, 0.0, 2.0)
     cube.keyframe_insert(data_path="location", frame=KEY_FRAME_START)
     cube.location = (0.0, 0.0, 2.0 + MOVE_DELTA_Z)
     cube.keyframe_insert(data_path="location", frame=KEY_FRAME_END)
-    utils_mod = __import__(pkg + ".core.utils", fromlist=["_get_fcurves"])
+    utils_mod = __import__(pkg + ".core.utils", fromlist=["get_id_fcurves"])
     if cube.animation_data and cube.animation_data.action:
-        for fc in utils_mod._get_fcurves(cube.animation_data.action):
+        for fc in utils_mod.get_id_fcurves(cube):
             for kp in fc.keyframe_points:
                 kp.interpolation = "LINEAR"
 

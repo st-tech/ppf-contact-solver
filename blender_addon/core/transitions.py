@@ -529,12 +529,20 @@ def _transition(state: AppState, event: Event) -> tuple[AppState, list[Effect]]:
                 [DoStopServer()],
             )
 
-        case ServerStopped():
+        # Only the stop's own report: a stop that found the server still
+        # answering reports its error first, which ends STOPPING, and a Start
+        # Server accepted then was overwritten by this report (its launch
+        # report then dropped, the server shown not running).
+        case ServerStopped() if state.server == Server.STOPPING:
             # Deliberate stop: same per-operation status reset as the
             # transient-loss paths, plus a clear of the last server error
-            # since this was an intentional shutdown.
+            # since this was an intentional shutdown. A job of the worker's
+            # queued behind the stop (an upload, a Fetch All, a command) ends
+            # with its own report, as over a loss (``_server_lost``): ended
+            # here, a command not yet run was shown done with the output of the
+            # one before it.
             return (
-                replace(_server_gone(state), server_error="", crash_kind="",
+                replace(_server_lost(state, False, False), server_error="", crash_kind="",
                         start_refusal=""),
                 [DoClearInterrupt(), DoLog("Server stopped.")],
             )
@@ -567,7 +575,7 @@ def _transition(state: AppState, event: Event) -> tuple[AppState, list[Effect]]:
             # an Abort then waited on with no transport to answer it.
             own_build, build_requests = _build_answer(state, answers_build)
             new_state, effects = _interpret_response(
-                state, r, answers_start, own_build)
+                state, r, answers_start, own_build, answer_id)
             new_state = replace(new_state, build_requests=build_requests)
             if state.server == Server.STOPPING and new_state.server == Server.RUNNING:
                 # A stop is settled by its own report (ServerStopped, or the
@@ -1074,7 +1082,8 @@ def _transition(state: AppState, event: Event) -> tuple[AppState, list[Effect]]:
         # download stopped by the interrupt it raised. The panel's Fetch is
         # greyed out then; the engine refuses it itself, for any caller.
         case FetchRequested(fetch_id=f, fetched=fetched) \
-                if not state.busy and not _run_active(state):
+                if state.remote_root \
+                and not state.busy and not _run_active(state):
             return (
                 replace(
                     state,
@@ -1258,7 +1267,8 @@ def _transition(state: AppState, event: Event) -> tuple[AppState, list[Effect]]:
         case ErrorOccurred(error=e, source=src, answers_start=start_failed,
                            answers_build=build_failed, ends_launch=launch_job,
                            ends_stop=stop_job, query_failed=query_failed,
-                           command_id=failed_id):
+                           command_id=failed_id, answers_cancel=cancel_failed,
+                           upload_id=failed_upload, fetch_id=failed_fetch):
             msg = f"[{src}] {e}" if src else e
             # A launch that errors out (e.g. the server bound its port on the
             # remote but the client can't reach it because the port isn't
@@ -1302,10 +1312,45 @@ def _transition(state: AppState, event: Event) -> tuple[AppState, list[Effect]]:
             # request shown since (a Fetch All accepted while an Abort's
             # cancel was still queued, a Transfer) went on running unseen,
             # its reports dropped against an idle add-on.
-            ends = not query_failed or (
-                state.activity in (Activity.IDLE, Activity.ABORTING)
-                or (build_failed and state.activity == Activity.BUILDING)
-                or (failed_id != 0 and failed_id == state.command_id))
+            #
+            # A build ends on its own request only: the request of a build an
+            # Abort ended, still queued and failing late, ended the wait on a
+            # Build clicked since, and Run was offered over a build request
+            # still to go out. An Abort's wait ends on that build's request or
+            # its own cancel, never on another query's (a named query an Abort
+            # had left behind), nor on another job's error: the panel offered
+            # Build again over the build the server still ran.
+            # A worker job's error ends what that job is shown for, named as
+            # its own report names it (an upload, a Fetch All, a command); an
+            # error naming none (a launch's, a stop's, a Terminate's) ends
+            # nothing shown: a Run, a command or a Transfer accepted while it
+            # was queued was shown done before its own job ran, a Transfer
+            # losing the build it owed.
+            # An error the add-on reads from an answer (a refusal of the start
+            # or build it answers, an answer that breaks the protocol) is that
+            # query's: it ended a Transfer's upload, and the build owed it.
+            own_build, build_left = _build_answer(state, build_failed)
+            ends = (
+                state.activity == Activity.IDLE
+                or (failed_upload != 0 and failed_upload == state.upload_req
+                    and state.activity == Activity.SENDING and not state.command_id)
+                or (failed_fetch != 0 and failed_fetch == state.fetch_id
+                    and state.activity in (Activity.FETCHING, Activity.APPLYING))
+                or (own_build and state.activity in (Activity.BUILDING, Activity.ABORTING))
+                or (cancel_failed and state.activity == Activity.ABORTING)
+                or (failed_id != 0 and failed_id == state.command_id)
+                # A status update ends on any answer (its request is the poll),
+                # so on any query's failure too.
+                or (query_failed and state.activity == Activity.EXECUTING
+                    and not state.command_id)
+                # A stop that failed leaves a server no longer known to run,
+                # which nothing polls: a build the server took up, waited on
+                # for its polls, ended with none (one under way when a
+                # protocol mismatch asked for the stop stayed shown with
+                # nothing to end it). What still has a request or a job to
+                # report keeps its wait.
+                or (stop_job and state.server == Server.STOPPING
+                    and state.activity == Activity.BUILDING and state.server_building))
             return (
                 replace(
                     state,
@@ -1338,7 +1383,11 @@ def _transition(state: AppState, event: Event) -> tuple[AppState, list[Effect]]:
                     # the last look). A run named from here on is not taken
                     # for this start's.
                     own_start=state.own_start and not start_failed,
-                    build_requests=_build_answer(state, build_failed)[1],
+                    build_requests=build_left,
+                    # As ``_server_gone``: a mismatch whose stop failed left
+                    # the panel naming a protocol mismatch over a server not
+                    # known to run.
+                    version_ok=True if unknown else state.version_ok,
                 ),
                 # An abort that failed leaves the run at work: the flag goes
                 # down as ABORTING ends (``transition``), or none of its
@@ -1387,11 +1436,70 @@ def _remote_log_lines(error_msg: str, prefix: str = "Remote: ") -> list[Effect]:
     return [DoLog(f"{prefix}{line}") for line in error_msg.split("\n")]
 
 
+def _malformed_answer(
+    state: AppState,
+    why: str,
+    answers_start: bool,
+    answers_build: bool,
+    command_id: int,
+) -> tuple[AppState, list[Effect]]:
+    """An answer that breaks the protocol (no version, no upload id, no status
+    and no error): the server is not one this add-on can read, so version_ok
+    goes down, and an answer that was to settle a start, a build or a named
+    query is the exchange failing, as a request that errors out is. Left
+    unsettled, the start's guard (or the build's wait) stayed up: every poll
+    after it was read as answered before the request, Run and Build stayed
+    refused, and only Disconnect cleared it.
+
+    (``_transition``, not ``transition``: the settling that follows an event is
+    done once, by ``transition``, around the arm.)
+    """
+    gone = replace(state, version_ok=False)
+    if not (answers_start or answers_build or command_id):
+        return gone, [DoLog(why)]
+    settled, effects = _transition(gone, ErrorOccurred(
+        error=why,
+        source="server",
+        answers_start=answers_start,
+        answers_build=answers_build,
+        query_failed=True,
+        command_id=command_id,
+    ))
+    return replace(settled, version_ok=False), [DoLog(why), *effects]
+
+
+_ANSWER_STRINGS = ("status", "error", "root", "info", "run_id", "run_parent_id", "upload_id")
+_ANSWER_LISTS = ("violations", "exemptions", "other_solver_projects")
+
+
+def _answer_shape_error(r: dict) -> str:
+    """What is wrong with the types of the fields of an answer the reducer
+    reads, or "" when they are the types the server sends (response/shape.rs:
+    strings, a number for the frame and the progress, lists). A field of
+    another type raised inside the reducer, which left the request it
+    answered waiting, or was stored as it came and broke a later reader."""
+    for key in _ANSWER_STRINGS:
+        if key in r and not isinstance(r[key], str):
+            return f"Server response has a malformed {key} ({type(r[key]).__name__}): protocol error."
+    for key in _ANSWER_LISTS:
+        if key in r and not isinstance(r[key], (list, tuple)):
+            return f"Server response has a malformed {key} ({type(r[key]).__name__}): protocol error."
+    for key in ("frame", "progress"):
+        if key not in r or (key == "progress" and r[key] is None):
+            continue
+        v = r[key]
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or v != v or v in (
+                float("inf"), float("-inf")):
+            return f"Server response has a malformed {key} ({v!r}): protocol error."
+    return ""
+
+
 def _interpret_response(
     state: AppState,
     r: dict,
     answers_start: bool = False,
     answers_build: bool = False,
+    command_id: int = 0,
 ) -> tuple[AppState, list[Effect]]:
     """Interpret a server query response and derive new state + effects.
 
@@ -1421,10 +1529,9 @@ def _interpret_response(
     # a protocol-compliant server and we bail loudly rather than guessing.
     version = r.get("protocol_version")
     if version is None:
-        return (
-            replace(state, version_ok=False),
-            [DoLog("Server response missing protocol_version field.")],
-        )
+        return _malformed_answer(
+            state, "Server response missing protocol_version field.",
+            answers_start, answers_build, command_id)
     if str(version) != PROTOCOL_VERSION:
         # Take the mismatched server down on detection. Reason: a stale
         # server orphaned from a previous binary version can keep its
@@ -1468,10 +1575,12 @@ def _interpret_response(
     # indicates a malformed response, treat as version mismatch
     # rather than silently coping.
     if "upload_id" not in r:
-        return (
-            replace(state, version_ok=False),
-            [DoLog("Server response missing upload_id field.")],
-        )
+        return _malformed_answer(
+            state, "Server response missing upload_id field.",
+            answers_start, answers_build, command_id)
+    shape = _answer_shape_error(r)
+    if shape:
+        return _malformed_answer(state, shape, answers_start, answers_build, command_id)
     server_upload_id = r["upload_id"]
     # data_hash / param_hash are best-effort: a server that predates
     # the fields (or an error-only response) returns "" and the UI
@@ -1548,6 +1657,8 @@ def _interpret_response(
             source="server",
             answers_start=answers_start,
             answers_build=answers_build,
+            query_failed=True,
+            command_id=command_id,
         ))
     # The server names a scene description it could not read, instead of
     # leaving the answer without one. The error shows over the status the
@@ -1558,7 +1669,7 @@ def _interpret_response(
     if scene_info_error is not None:
         status = {k: v for k, v in r.items() if k != "scene_info_error"}
         new_state, effects = _interpret_response(
-            state, status, answers_start, answers_build)
+            state, status, answers_start, answers_build, command_id)
         return replace(
             new_state,
             error=f"Server could not read the scene description: {scene_info_error}",
@@ -1640,6 +1751,8 @@ def _interpret_response(
                     source="server",
                     answers_start=answers_start,
                     answers_build=answers_build,
+                    query_failed=True,
+                    command_id=command_id,
                 ),
             )
             if answers_start and settled.solver == Solver.STARTING:
@@ -1690,13 +1803,11 @@ def _interpret_response(
         # (the error-only path above handled the error+empty-status case).
         # That combination shouldn't happen against a conforming server;
         # treat it as a malformed response.
-        return (
-            replace(state, version_ok=False),
-            [DoLog(
-                "Server response has empty status and no error: malformed "
-                "protocol reply."
-            )],
-        )
+        return _malformed_answer(
+            state,
+            "Server response has empty status and no error: malformed "
+            "protocol reply.",
+            answers_start, answers_build, command_id)
 
     # Stale-answer guard during STARTING. After RunRequested or
     # ResumeRequested puts us in Solver.STARTING, answers that the server

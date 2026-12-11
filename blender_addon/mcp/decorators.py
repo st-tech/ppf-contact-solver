@@ -313,6 +313,69 @@ _READ_ONLY_PREFIXES = ("get_", "list_")
 _DESTRUCTIVE_PREFIXES = ("remove_", "delete_", "clear_")
 
 
+# Hints for tools outside those families, each one PROVEN by the rig and
+# listed here only then (bl_mcp_accepted_effects reads them back from the
+# served list and fails on one it cannot show):
+#
+# * readOnlyHint: the call, made with valid arguments on the fuzzer's fixture,
+#   leaves the snapshot of the add-on state, the object data, the datablocks,
+#   the files, the selection and the mode exactly as it was.
+# * destructiveHint false (an additive tool): the call only ADDS to that
+#   snapshot. Nothing it held is removed or rewritten, and the handler
+#   refuses where it would otherwise replace an entry.
+# * idempotentHint: the same call made a second time leaves the snapshot as
+#   the first left it.
+#
+# A tool that overwrites a value (every set_*) says nothing about
+# destructiveHint, so a client keeps the protocol's default for it.
+_READ_ONLY_PROVEN = {"readOnlyHint": True, "idempotentHint": True}
+_ADDITIVE_PROVEN = {"readOnlyHint": False, "destructiveHint": False}
+_ADDITIVE_IDEMPOTENT_PROVEN = {
+    "readOnlyHint": False, "destructiveHint": False, "idempotentHint": True,
+}
+_IDEMPOTENT_PROVEN = {"readOnlyHint": False, "idempotentHint": True}
+
+PROVEN_ANNOTATIONS: dict[str, dict[str, bool]] = {
+    "detect_isolated_static_vertices": _READ_ONLY_PROVEN,
+    "scan_meshes": _READ_ONLY_PROVEN,
+    "add_invisible_wall": _ADDITIVE_PROVEN,
+    "add_invisible_sphere": _ADDITIVE_PROVEN,
+    "add_collision_window": _ADDITIVE_PROVEN,
+    "add_static_op": _ADDITIVE_PROVEN,
+    "add_pin_operation": _ADDITIVE_PROVEN,
+    "create_group": _ADDITIVE_PROVEN,
+    "duplicate_group": _ADDITIVE_PROVEN,
+    "add_merge_pair": _ADDITIVE_IDEMPOTENT_PROVEN,
+    "add_dynamic_param": _ADDITIVE_IDEMPOTENT_PROVEN,
+    "set_collider_properties": _IDEMPOTENT_PROVEN,
+    "set_console_max_lines": _IDEMPOTENT_PROVEN,
+    "set_console_log_path": _IDEMPOTENT_PROVEN,
+    "set_force_field_settings": _IDEMPOTENT_PROVEN,
+    "set_object_included": _IDEMPOTENT_PROVEN,
+    "set_group_overlay_color": _IDEMPOTENT_PROVEN,
+    "set_group_material_properties": _IDEMPOTENT_PROVEN,
+    "set_group_material_locks": _IDEMPOTENT_PROVEN,
+    "set_material_map": _IDEMPOTENT_PROVEN,
+    "set_pin_settings": _IDEMPOTENT_PROVEN,
+    "set_pin_operation": _IDEMPOTENT_PROVEN,
+    "set_static_op": _IDEMPOTENT_PROVEN,
+    "set_object_locks": _IDEMPOTENT_PROVEN,
+    "set_velocity_keyframe": _IDEMPOTENT_PROVEN,
+    "set_merge_pair_properties": _IDEMPOTENT_PROVEN,
+    "set_visualization_settings": _IDEMPOTENT_PROVEN,
+    "set_group_type": _IDEMPOTENT_PROVEN,
+    "set_viewport_preview": _IDEMPOTENT_PROVEN,
+    "set_scene_parameters": _IDEMPOTENT_PROVEN,
+    "set_save_checkpoint_frames": _IDEMPOTENT_PROVEN,
+    "set_collision_window": _IDEMPOTENT_PROVEN,
+    "set_use_collision_windows": _IDEMPOTENT_PROVEN,
+    "set_object_tet_settings": _IDEMPOTENT_PROVEN,
+    "set_pdrd_hinge": _IDEMPOTENT_PROVEN,
+    "set_group_material_keyframe": _IDEMPOTENT_PROVEN,
+    "set_scene_keyframe": _IDEMPOTENT_PROVEN,
+}
+
+
 def derive_annotations(name: str) -> dict[str, bool]:
     """Tool annotations implied by the handler naming convention.
 
@@ -332,6 +395,8 @@ def derive_annotations(name: str) -> dict[str, bool]:
         if name.startswith("clear_"):
             annotations["idempotentHint"] = True
         return annotations
+    if name in PROVEN_ANNOTATIONS:
+        return dict(PROVEN_ANNOTATIONS[name])
     return {}
 
 
@@ -399,9 +464,14 @@ def generate_tool_schema(
         if param_name in param_descriptions:
             schema_type["description"] = param_descriptions[param_name]
 
-        # Add default value if present
+        # Add default value if present. An argument whose default is None is
+        # simply optional: "default": null would fail the property's own
+        # type, so the schema leaves the default out and the argument out of
+        # `required`, and a call that omits it (or sends null, which is read
+        # as omitted) gets the handler's none case.
         if param.default != inspect.Parameter.empty:
-            schema_type["default"] = param.default
+            if param.default is not None:
+                schema_type["default"] = param.default
         else:
             # Parameter is required if no default
             required.append(param_name)

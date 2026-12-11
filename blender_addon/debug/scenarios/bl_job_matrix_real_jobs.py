@@ -550,11 +550,21 @@ try:
         observe(force_idle=True)
         # ---- static and pin captures ----------------------------------
         mark("captures")
-        cap = yield from call("capture_static_deformation",
-                              {"group_uuid": static_g, "object_name": "Paddle"})
+        # Pressed in this step and looked at in it, as Run, the bake and the
+        # render below are: a capture this small records every frame in its
+        # first timer tick, so it can start and end between two steps of
+        # this driver, and a capture started over HTTP from a thread was
+        # seen only when a loaded machine slowed that tick (pass 29 found it
+        # never seen in 3 of 3 runs alone). A client misses nothing by that:
+        # get_modal_job_status keeps the outcome once the job has ended, which
+        # bl_mcp_capture_outcome_reaches_client holds.
+        cap = local_tool("capture_static_deformation",
+                         {"group_uuid": static_g, "object_name": "Paddle"})
+        observe()
         yield from wait_job_end(60.0)
-        pin = yield from call("capture_pin_deformation",
-                              {"group_uuid": pin_g, "vertex_group_identifier": "PinSheet::PinVG"})
+        pin = local_tool("capture_pin_deformation",
+                         {"group_uuid": pin_g, "vertex_group_identifier": "PinSheet::PinVG"})
+        observe()
         yield from wait_job_end(60.0)
         yield from call("remove_object_from_group",
                         {"group_uuid": pin_g, "object_name": "PinSheet"})

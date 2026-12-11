@@ -59,7 +59,36 @@ def _get_point_co(obj, idx):
                     if i == idx:
                         return Vector((p.co[0], p.co[1], p.co[2]))
                     i += 1
-    return Vector((0, 0, 0))
+    # Every caller reads an index it has checked against the object.
+    raise IndexError(idx)
+
+
+def _center_vertex_co(obj, idx, prefix, vg_name, obj_name):
+    """The position of the VERTEX center *idx* of a pin operation's *prefix*
+    ("spin" or "scale") center, refused by name when it names no point of
+    *obj*.
+
+    The index is stored as typed, copied or loaded, and the mesh may have
+    lost vertices since, so it is checked here, where it is read."""
+    from ..center_vertex import control_point_count
+
+    count = control_point_count(obj)
+    if 0 <= idx < count:
+        return _get_point_co(obj, idx)
+    if prefix == "spin":
+        template = iface_(
+            "Pin '{vg_name}' on '{object}': Spin center vertex {index} names "
+            "no vertex of the object, which has {count}: pick a vertex in "
+            "Edit Mode"
+        )
+    else:
+        template = iface_(
+            "Pin '{vg_name}' on '{object}': Scale center vertex {index} names "
+            "no vertex of the object, which has {count}: pick a vertex in "
+            "Edit Mode"
+        )
+    raise ValueError(template.format(
+        vg_name=vg_name, object=obj_name, index=idx, count=count))
 
 
 def _get_pin_indices(obj, vg_name):
@@ -461,7 +490,8 @@ def _encode_pin_config(context, groups, state, fps=None, start_frame=None):
                                 )
                             op_dict["center_mode"] = "absolute"
                             mat_nt = _solver_rot_matrix(obj)
-                            op_dict["center"] = list(mat_nt @ _get_point_co(obj, op.spin_center_vertex))
+                            op_dict["center"] = list(mat_nt @ _center_vertex_co(
+                                obj, op.spin_center_vertex, "spin", vg_name, obj_name))
                         else:
                             op_dict["center_mode"] = "absolute"
                             c = Vector(_to_solver(op.spin_center)) - disp
@@ -525,7 +555,8 @@ def _encode_pin_config(context, groups, state, fps=None, start_frame=None):
                                 )
                             op_dict["center_mode"] = "absolute"
                             mat_nt = _solver_rot_matrix(obj)
-                            op_dict["center"] = list(mat_nt @ _get_point_co(obj, op.scale_center_vertex))
+                            op_dict["center"] = list(mat_nt @ _center_vertex_co(
+                                obj, op.scale_center_vertex, "scale", vg_name, obj_name))
                         else:
                             op_dict["center_mode"] = "absolute"
                             c = Vector(_to_solver(op.scale_center)) - disp

@@ -50,8 +50,11 @@ def _status_detail() -> str:
     return ", ".join(detail)
 
 
-def _require_operator_poll(op_cls, action: str) -> None:
-    """Validate the exact Blender operator poll used by the UI operator."""
+def _require_operator_poll(op_cls, action: str, also=()) -> None:
+    """Validate the exact Blender operator poll used by the UI operator.
+
+    *also* names further reasons the panel gives for the button being greyed,
+    added to the refusal when the poll says no."""
     try:
         allowed = bool(op_cls.poll(bpy.context))
     except Exception as exc:
@@ -59,8 +62,9 @@ def _require_operator_poll(op_cls, action: str) -> None:
             f"Cannot {action}: operator poll failed ({type(exc).__name__}: {exc})"
         ) from exc
     if not allowed:
+        detail = ", ".join([_status_detail(), *also])
         raise MCPError(
-            f"Cannot {action}: operator conditions not met ({_status_detail()})"
+            f"Cannot {action}: operator conditions not met ({detail})"
         )
 
 
@@ -100,6 +104,16 @@ def _refuse_frame_delivery(action: str) -> None:
         raise MCPError(f"Cannot {action}: {reason}")
 
 
+def _topology_warnings() -> list[str]:
+    """What Run, Resume and Fetch All report as a WARNING in the status bar:
+    the mesh topology changed since the last transfer. It does not stop the
+    operation, so the tool says it in its reply too."""
+    from ...ui.solver import mesh_topology_stale_message
+
+    message = mesh_topology_stale_message(bpy.context)
+    return [message] if message else []
+
+
 def _press_staged(op, action: str) -> None:
     """Press Transfer or Run, its stages run inside this call.
 
@@ -128,14 +142,20 @@ def transfer_data():
     when the scene does not encode or the upload cannot start, and while a
     bake, a deformation capture or a Resolve Intersections run is going
     (get_modal_job_status) or Render Animation steps the frame
-    (get_render_animation_status). The upload and
+    (get_render_animation_status), and while the scene has no dynamics to
+    simulate, which the Solver panel says. The upload and
     the build go on after it returns; poll get_remote_status, and read
     `error` and `violations` there for a refusal by the server.
     """
-    from ...ui.solver import SOLVER_OT_Transfer
+    from ...ui.solver import SOLVER_OT_Transfer, has_simulatable_dynamics
 
     _refuse_scene_job("transfer data")
-    _require_operator_poll(SOLVER_OT_Transfer, "transfer data")
+    # The line the Solver panel draws, which greys Transfer out.
+    also = () if has_simulatable_dynamics(bpy.context.scene) else (
+        "No dynamics to simulate, as the Solver panel says: no active SOLID, "
+        "SHELL, ROD, PDRD or SAND group holds an object",
+    )
+    _require_operator_poll(SOLVER_OT_Transfer, "transfer data", also)
     _press_staged(bpy.ops.solver.transfer, "transfer data")
     return {
         "message": "Data transfer initiated",
@@ -154,7 +174,9 @@ def run_simulation():
     a start the server turned down. Refused while Render Animation
     (get_render_animation_status), a deformation capture, a bake or a
     Resolve Intersections run (get_modal_job_status) is going, whose caches
-    or meshes the run's frames and its start rewrite.
+    or meshes the run's frames and its start rewrite. `warnings` holds the line the button reports in the
+    status bar when the mesh topology changed since the last transfer
+    (empty otherwise); it does not stop the call.
     """
     from ...ui.solver import SOLVER_OT_Run, local_animation_blocks_run
 
@@ -167,10 +189,12 @@ def run_simulation():
             f"({_status_detail()})"
         )
     _require_operator_poll(SOLVER_OT_Run, "start simulation")
+    warnings = _topology_warnings()
     _press_staged(bpy.ops.solver.run, "start simulation")
     return {
         "message": "Simulation started",
         "current_status": com.info.status.value,
+        "warnings": warnings,
     }
 
 
@@ -184,17 +208,21 @@ def resume_simulation():
     an earlier checkpoint, list_checkpoint_frames lists them), and while
     Render Animation, a deformation capture, a bake or a Resolve
     Intersections run is going, whose caches or meshes the resumed frames
-    rewrite.
+    rewrite. `warnings` holds the line the button reports in the
+    status bar when the mesh topology changed since the last transfer
+    (empty otherwise); it does not stop the call.
     """
     from ...ui.solver import SOLVER_OT_Resume
 
     _refuse_frame_delivery("resume simulation")
     _require_operator_poll(SOLVER_OT_Resume, "resume simulation")
+    warnings = _topology_warnings()
     # Use bpy.ops for the modal timer loop
     bpy.ops.solver.resume()
     return {
         "message": "Simulation resumed",
         "current_status": com.info.status.value,
+        "warnings": warnings,
     }
 
 
@@ -334,7 +362,9 @@ def fetch_animation():
     (get_render_animation_status), a deformation capture, a bake or a Resolve
     Intersections run (get_modal_job_status) is going, whose caches or meshes
     the fetched frames rewrite, and while frames of an earlier fetch or of a
-    run are still being applied.
+    run are still being applied. `warnings` holds the line the button reports in the
+    status bar when the mesh topology changed since the last transfer
+    (empty otherwise); it does not stop the call.
     """
     from ...ui.solver import SOLVER_OT_FetchData
 
@@ -346,11 +376,13 @@ def fetch_animation():
     if reason:
         raise MCPError(f"Cannot fetch animation: {reason}")
     _require_operator_poll(SOLVER_OT_FetchData, "fetch animation")
+    warnings = _topology_warnings()
     # Use bpy.ops for the modal timer loop
     bpy.ops.solver.fetch_remote_data()
     return {
         "message": "Animation fetch initiated",
         "current_status": com.info.status.value,
+        "warnings": warnings,
     }
 
 
@@ -412,10 +444,13 @@ def resume_simulation_from(frame: int):
     have changed (update_params first), and while Render Animation, a
     deformation capture, a bake or a Resolve Intersections run is going. Use
     list_checkpoint_frames to see the
-    available frames; resume_simulation continues from the latest one.
+    available frames; resume_simulation continues from the latest one. `warnings` holds the line the button reports in the
+    status bar when the mesh topology changed since the last transfer
+    (empty otherwise); it does not stop the call.
 
     Args:
-        frame: Blender frame of the saved checkpoint to resume from.
+        frame: Blender frame of the saved checkpoint to resume from, at most
+            1048574.
     """
     from ...models.groups import get_addon_data
     from ...core.facade import engine
@@ -427,6 +462,11 @@ def resume_simulation_from(frame: int):
         saved_checkpoint_frames,
     )
 
+    from ...core.limits import frame_past_timeline_refusal
+
+    refusal = frame_past_timeline_refusal("frame", frame)
+    if refusal is not None:
+        raise MCPError(refusal)
     _refuse_frame_delivery("resume from a checkpoint")
     _require_operator_poll(SOLVER_OT_ResumeFrom, "resume from a checkpoint")
     context = bpy.context
@@ -466,6 +506,7 @@ def resume_simulation_from(frame: int):
     # Populate the checkpoint-picker state the operator's execute() reads,
     # selecting the requested frame, then drive execute() (com.resume +
     # modal) directly, bypassing the interactive dialog.
+    warnings = _topology_warnings()
     state = get_addon_data(context.scene).state
     state.checkpoint_frames.clear()
     target_index = -1
@@ -479,6 +520,7 @@ def resume_simulation_from(frame: int):
     return {
         "message": f"Resuming simulation from checkpoint frame {target}",
         "current_status": com.info.status.value,
+        "warnings": warnings,
     }
 
 
@@ -493,6 +535,7 @@ def _export_sim_cache(op, filepath: str, kind: str, suffixes: tuple) -> dict:
     """
     import os
 
+    from ...ui.dynamics import export_ops
     from ...ui.dynamics.export_ops import _excluded_sim_curves, preflight_error
 
     context = bpy.context
@@ -514,6 +557,7 @@ def _export_sim_cache(op, filepath: str, kind: str, suffixes: tuple) -> dict:
         raise MCPError(f"Destination directory does not exist: {parent}")
 
     excluded_curves = _excluded_sim_curves(context)
+    export_ops.last_export = None
     try:
         status = op("EXEC_DEFAULT", filepath=resolved)
     except RuntimeError as exc:
@@ -534,6 +578,21 @@ def _export_sim_cache(op, filepath: str, kind: str, suffixes: tuple) -> dict:
         "filepath": resolved,
         "format": kind,
     }
+    done = export_ops.last_export
+    if done is None:
+        raise MCPError(
+            f"{kind} export finished but recorded nothing of what it wrote"
+        )
+    result["exported"] = done["exported"]
+    result["frame_start"] = done["frame_start"]
+    result["frame_end"] = done["frame_end"]
+    result["hidden_not_exported"] = done["hidden_not_exported"]
+    if done["hidden_not_exported"]:
+        result["message"] += (
+            f". {len(done['hidden_not_exported'])} object(s) hidden in the "
+            "viewport (by their collection) were not exported: "
+            + ", ".join(done["hidden_not_exported"])
+        )
     if excluded_curves:
         result["excluded_curves"] = excluded_curves
         result["message"] += (
@@ -552,6 +611,13 @@ def export_usd(filepath: str):
     Requires every frame to be fetched first; call fetch_animation and wait for
     it to finish. Rod and curve objects are not carried by this format. A mesh
     whose cache does not fit it or cannot be read refuses the export.
+
+    The reply says what the export wrote, as the button's status-bar lines do:
+    `exported` names the objects, `frame_start` and `frame_end` the frames
+    written, `hidden_not_exported` the objects left out because their
+    collection is disabled in the viewport (an object's own hide flags are
+    lifted for the export, a collection's cannot be), and `excluded_curves`
+    the rod and curve objects the format does not carry.
 
     Args:
         filepath: Destination path, used as given once a leading "//"
@@ -579,6 +645,13 @@ def export_alembic(filepath: str):
     it to finish. Rod and curve objects are not carried by this format. A mesh
     whose cache does not fit it or cannot be read refuses the export.
 
+    The reply says what the export wrote, as the button's status-bar lines do:
+    `exported` names the objects, `frame_start` and `frame_end` the frames
+    written, `hidden_not_exported` the objects left out because their
+    collection is disabled in the viewport (an object's own hide flags are
+    lifted for the export, a collection's cannot be), and `excluded_curves`
+    the rod and curve objects the format does not carry.
+
     Args:
         filepath: Destination .abc path, used as given once a leading "//"
             blend-relative prefix or a "~" is resolved; any other relative
@@ -599,7 +672,9 @@ def get_fetch_status():
     started, so a caller needs a separate way to see how far it got. The export
     tools refuse while any frame is still unfetched, and `bpy.ops` hands back
     only a canceled status without the reason, so this reports the export
-    preflight verdict alongside the frame list.
+    preflight verdict alongside the frame list: `export_ready` is true when
+    the export tools would run, and `export_blocked_reason` is the line that
+    stops them otherwise (null when ready).
 
     `fetched_frames` is what landed locally, as Blender frames, which is a
     different question from `list_checkpoint_frames` (frames saved on the
@@ -615,6 +690,11 @@ def get_fetch_status():
     showed: an ERROR when it failed, was aborted or lost its connection,
     which leaves fewer frames than it asked for. Null while one is running,
     before any has run on this file, and after a new connection.
+    `frames_arriving` is true while frames from the server are on their way
+    onto the objects, a Fetch All's or a run's (whose last frames are fetched
+    as it ends, after get_remote_status has left Simulation Running), so
+    `fetched_frames` can still grow; the tools that write the caches are
+    refused until it is false.
 
     `unfetched_count` is the count in the panel's "frames unfetched" warning
     (0 while a run is going). `modifiers_bake_removes` maps each object to
@@ -651,6 +731,7 @@ def get_fetch_status():
         "fetched_frames": fetched,
         "fetched_count": len(fetched),
         "last_fetch": outcomes_on(com.session_id).get(FETCH),
+        "frames_arriving": com.frames_arriving(),
         "expected_frame_count": state.frame_count,
         "unfetched_count": unfetched_frame_count(scene),
         "modifiers_bake_removes": bake_removed_modifiers(bpy.context),

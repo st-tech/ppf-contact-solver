@@ -232,16 +232,25 @@ def list_merge_pairs():
     encoded, so a nonzero count reports what is stored rather than a fresh
     check against the current topology. ``problem`` is the line the panel
     draws under a pair whose stitch cannot reach the solver, which is also
-    what the transfer refuses it with, or null.
+    what the transfer refuses it with, or null. ``object_a`` and
+    ``object_b`` are the names the panel's list draws: each object's current
+    name, else the name stored on the pair, else "(missing)". ``missing`` is
+    true when either object no longer exists, which is when the panel draws
+    the row with its error icon; ``problem`` then says so.
     """
-    from ...mesh_ops.merge_ops import merge_pair_problem, pair_stitch_row_count
+    from ...mesh_ops.merge_ops import (
+        merge_pair_problem,
+        pair_object_names,
+        pair_stitch_row_count,
+    )
     from ...models.groups import get_addon_data
 
     state = get_addon_data(bpy.context.scene).state
     pairs = [
         {
-            "object_a": p.object_a,
-            "object_b": p.object_b,
+            "object_a": names[0],
+            "object_b": names[1],
+            "missing": names[2],
             "object_a_uuid": p.object_a_uuid,
             "object_b_uuid": p.object_b_uuid,
             "stitch_stiffness": float(p.stitch_stiffness),
@@ -249,7 +258,7 @@ def list_merge_pairs():
             "stitch_row_count": pair_stitch_row_count(p),
             "problem": merge_pair_problem(bpy.context.scene, p),
         }
-        for p in state.merge_pairs
+        for p, names in ((p, pair_object_names(p)) for p in state.merge_pairs)
     ]
     return {"pairs": pairs}
 

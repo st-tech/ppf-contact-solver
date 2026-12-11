@@ -142,7 +142,7 @@ try:
         if act is None:
             return {}
         out = {}
-        for fc in utils._get_fcurves(act):
+        for fc in utils.get_id_fcurves(obj):
             if pc2m.MODIFIER_NAME in fc.data_path:
                 out[fc.data_path.rsplit(".", 1)[1]] = [
                     (kp.co[0], kp.co[1], kp.interpolation)
@@ -336,9 +336,8 @@ try:
     coexist.keyframe_insert("location", index=2, frame=10)
 
     def coexist_vis_keys():
-        act2 = coexist.animation_data.action if coexist.animation_data else None
         out = {}
-        for _, fc in pc2m._iter_cache_visibility_fcurves(act2):
+        for _, fc in pc2m._iter_cache_visibility_fcurves(coexist):
             out[fc.data_path.rsplit(".", 1)[1]] = [
                 (kp.co[0], kp.co[1], kp.interpolation) for kp in fc.keyframe_points
             ]

@@ -89,7 +89,8 @@ def get_force_field_settings():
     and why, as last drawn.
 
     `check` is the last server answer for the current script text, or null
-    when the text changed since, or was never checked. `script_builtins`
+    when the text changed since, or was never checked. `check_running` is
+    true while a check_force_field_script request waits for its answer. `script_builtins`
     lists every function and constant a script may use, each with its
     section, name, signature and description. `script_reference` is the
     whole list as the panel's Built-in Functions popup shows it, as text:
@@ -284,7 +285,9 @@ def set_force_field_settings(
     if preview_resolution is not None and (
         len(preview_resolution) != 3 or any(int(v) < 2 for v in preview_resolution)
     ):
-        raise MCPError("preview_resolution takes three counts, each at least 2")
+        raise MCPError(
+            "preview_resolution takes three counts, each at least 2, got "
+            f"{preview_resolution!r}")
     shown = state.force_field_visualize if visualize is None else visualize
     # get_force_field_settings reports the resolution while it is not drawn, so
     # writing the report back names it; the value it holds is not a change.

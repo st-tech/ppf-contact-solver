@@ -484,6 +484,15 @@ class ErrorOccurred(Event):
     # request shown since.
     query_failed: bool = False
     command_id: int = 0
+    # The failed request is the cancel of a build (``cancel_build``): the one
+    # an Abort or a Terminate waits on, with no id of its own.
+    answers_cancel: bool = False
+    # The job a worker job's error is of, as its own report names it: the
+    # upload (``upload_id``), the Fetch All (``fetch_id``), the data send,
+    # receive or shell command (``command_id``). An error naming no job (a
+    # Terminate's, a path check's) ends nothing shown: it is another job's.
+    upload_id: int = 0
+    fetch_id: int = 0
 
 
 @dataclass(frozen=True)

@@ -20,6 +20,9 @@
 #      build that the second one has to repeat.
 #   C. ``statistics_match_the_series`` -- get_object_statistics at each
 #      fetched frame equals the sample the series reports for it.
+#   D. ``fetch_reports_the_topology_warning`` -- fetch_animation carries, as
+#      ``warnings``, the line Fetch All reports when the mesh topology
+#      changed since the last transfer, and an empty list when it did not.
 
 from __future__ import annotations
 
@@ -159,6 +162,27 @@ try:
               ok(series) and ok(single) and series.get("sample_count", 0) > 0,
               {"series_keys": sorted(series), "single": single,
                "sample_count": series.get("sample_count"), "samples": samples[:3]})
+
+    # ----- D --------------------------------------------------------
+    # Fetch All reports "Mesh topology changed since last transfer" as a
+    # WARNING and goes on; the tool says the same line in its reply.
+    clean = tool("fetch_animation")
+    wait(lambda: not dh.com.busy(), 60.0)
+    dh.settle_idle(timeout=20.0)
+    stale_text = solver_ui.mesh_topology_stale_message(bpy.context)
+    bpy.context.view_layer.objects.active = plane
+    bpy.ops.object.mode_set(mode="EDIT")
+    bpy.ops.mesh.subdivide()
+    bpy.ops.object.mode_set(mode="OBJECT")
+    expected = solver_ui.mesh_topology_stale_message(bpy.context)
+    stale = tool("fetch_animation")
+    wait(lambda: not dh.com.busy(), 60.0)
+    dh.settle_idle(timeout=20.0)
+    dh.record("D_fetch_reports_the_topology_warning",
+              ok(clean) and clean.get("warnings") == [] and stale_text == ""
+              and ok(stale) and expected.startswith("Mesh topology changed")
+              and stale.get("warnings") == [expected],
+              {"clean": clean, "stale": stale, "expected": expected})
 
     # ----- B --------------------------------------------------------
     def status_facts():

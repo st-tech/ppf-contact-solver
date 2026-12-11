@@ -1027,8 +1027,9 @@ list.
 - **Capture Deformation.** `capture_pin_deformation`, `clear_pin_deformation`
   (**Clear Deformation Cache**) and `get_pin_deformation_status` mirror the
   buttons. A capture runs in the background: poll `get_modal_job_status` until
-  its `pin_deformation_capture` job reports `running` false, then read
-  `frame_count` from `get_pin_deformation_status`.
+  its `pin_deformation_capture` job reports `running` false, read how it
+  ended in its `last_outcomes` entry, then read `frame_count` from
+  `get_pin_deformation_status`.
   `abort_pin_deformation_capture` stops a running capture.
   `capture_pin_deformation` is refused for a pin whose object has no enabled
   deforming modifier, as the grayed button is. `add_pin_keyframe` records only

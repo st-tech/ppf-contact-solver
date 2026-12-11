@@ -23,6 +23,12 @@ It checks two things per file, because they fail in opposite directions:
   2. If a STRING LITERAL contains one, that is the template-injection case above,
      flagged even when a correct module-level assignment also exists, since the
      string copy is dead text that will mislead the next reader.
+
+It also refuses a scenario file that ``REGISTRY`` in ``scenarios/__init__.py``
+does not name. The runner knows a scenario only through that dict, so a file
+left out of it is listed nowhere and run by no gate and no CI leg, while its
+checks pass wherever it is run by hand: a scenario added with a fix went unrun
+that way, and so did the fix's only rig test.
 """
 
 from __future__ import annotations
@@ -57,6 +63,18 @@ def string_literals_mentioning(src: str) -> bool:
     return any(t.type == tokenize.STRING and f"{NAME} = " in t.string for t in tokens)
 
 
+def registered_names(init: pathlib.Path) -> set[str]:
+    """The keys of the module-level ``REGISTRY = {...}`` in *init*."""
+    for node in ast.parse(init.read_text()).body:
+        target = node.targets[0] if isinstance(node, ast.Assign) and len(node.targets) == 1 \
+            else node.target if isinstance(node, ast.AnnAssign) else None
+        if isinstance(target, ast.Name) and target.id == "REGISTRY" \
+                and isinstance(node.value, ast.Dict):
+            return {k.value for k in node.value.keys
+                    if isinstance(k, ast.Constant) and isinstance(k.value, str)}
+    raise SystemExit(f"check-scenario-declarations: no REGISTRY dict in {init}")
+
+
 def main() -> int:
     if not SCENARIOS.is_dir():
         print(f"check-scenario-declarations: {SCENARIOS} not found", file=sys.stderr)
@@ -69,6 +87,9 @@ def main() -> int:
               file=sys.stderr)
         return 1
 
+    registered = registered_names(SCENARIOS / "__init__.py")
+    unregistered = [p.name for p in files
+                    if not p.name.startswith("_") and p.stem not in registered]
     stray, in_string, declared = [], [], 0
     for path in files:
         src = path.read_text()
@@ -101,7 +122,13 @@ def main() -> int:
         for name in in_string:
             print(f"  {name}", file=sys.stderr)
 
-    if stray or in_string:
+    if unregistered:
+        print(f"\n{len(unregistered)} scenario file(s) REGISTRY does not name, so no "
+              f"run lists or runs them:", file=sys.stderr)
+        for name in unregistered:
+            print(f"  {name}", file=sys.stderr)
+
+    if stray or in_string or unregistered:
         print("\ncheck-scenario-declarations: FAILED", file=sys.stderr)
         return 1
     print("check-scenario-declarations: OK")

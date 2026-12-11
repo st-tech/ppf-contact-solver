@@ -86,7 +86,7 @@ try:
     def has_query(effects):
         return any(type(e).__name__ == "DoQuery" for e in effects)
 
-    online = dict(server=stm.Server.RUNNING, phase=stm.Phase.ONLINE)
+    online = dict(server=stm.Server.RUNNING, phase=stm.Phase.ONLINE, remote_root="/r")
 
     # A. ABORTING + terminal solver must re-poll (the regression).
     s_abort_ready = replace(base, activity=stm.Activity.ABORTING,

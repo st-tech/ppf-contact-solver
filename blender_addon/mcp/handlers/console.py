@@ -27,7 +27,14 @@ def get_console_lines():
 
 @mcp_handler
 def get_latest_error():
-    """Get latest error from both local and remote."""
+    """Get latest error from both local and remote.
+
+    `local_error` is the add-on's own error text, such as a failed connection
+    attempt, and `remote_error` the server's error text, such as a refused
+    Transfer or a solver crash; each is null when there is none, and
+    `has_errors` is true when either is set. get_remote_status carries the
+    server's side with its `violations` and crash kind.
+    """
     local_error = com.error
     remote_error = com.server_error
 

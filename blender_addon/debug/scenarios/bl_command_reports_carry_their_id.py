@@ -171,6 +171,10 @@ try:
         held = running(stub, "first")
         engine.dispatch(events.ErrorOccurred(error="rig: another job failed", source="rig"))
         facade.tick()
+        # Another job's error ends nothing shown: an Abort ends it.
+        kept_b = engine.state.activity.name == "EXECUTING"
+        engine.dispatch(events.AbortRequested())
+        facade.tick()
         com.exec("second", shell=True)
         asked = engine.state.activity.name
         # The first command ends and reports; the second is held running.
@@ -190,9 +194,9 @@ try:
             time.sleep(0.01)
         settle(lambda: not runner.commands_pending() and not engine.has_pending())
         check("B_late_report_keeps_next_command",
-              held and asked == "EXECUTING" and first_reported[0]
+              held and kept_b and asked == "EXECUTING" and first_reported[0]
               and seen == ["second"],
-              {"second_asked": asked, "busy_and_output_after_first_report": first_reported,
+              {"kept_over_other_error": kept_b, "second_asked": asked, "busy_and_output_after_first_report": first_reported,
                "output_when_idle": seen, "ran": stub.ran})
 
         # C. A data send ended shown by an error, then Transfer.
@@ -203,14 +207,17 @@ try:
         held = running(stub, "send")
         engine.dispatch(events.ErrorOccurred(error="rig: another job failed", source="rig"))
         facade.tick()
+        kept_c = engine.state.activity.name == "SENDING"
+        engine.dispatch(events.AbortRequested())
+        facade.tick()
         com.build_pipeline(data=b"d", param=b"p", data_hash="dh", param_hash="ph")
         transfer = engine.state.activity.name
         release(stub)
         settle(lambda: "build" in stub.asked, limit=2.0)
         check("C_send_report_keeps_upload",
-              held and transfer == "SENDING" and "upload" in stub.ran
+              held and kept_c and transfer == "SENDING" and "upload" in stub.ran
               and "build" in stub.asked,
-              {"transfer": transfer, "ran": stub.ran, "asked": stub.asked,
+              {"kept_over_other_error": kept_c, "transfer": transfer, "ran": stub.ran, "asked": stub.asked,
                "end": engine.state.activity.name})
 
         # D. A poll finds the server gone while a data receive runs.

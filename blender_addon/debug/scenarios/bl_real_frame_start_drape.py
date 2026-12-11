@@ -99,7 +99,7 @@ try:
     dh = DriverHelpers(pkg, result)
     dh.log("setup_start")
     pc2mod = __import__(pkg + ".core.pc2", fromlist=["MODIFIER_NAME"])
-    utils_mod = __import__(pkg + ".core.utils", fromlist=["_get_fcurves"])
+    utils_mod = __import__(pkg + ".core.utils", fromlist=["get_id_fcurves"])
 
     bpy.ops.object.select_all(action="SELECT")
     bpy.ops.object.delete(use_global=False)
@@ -130,7 +130,7 @@ try:
     # Linear ramp so the partial-lift pose at the probe frame is predictable.
     ad = sheet.data.shape_keys.animation_data
     if ad and ad.action:
-        for fc in utils_mod._get_fcurves(ad.action):
+        for fc in utils_mod.get_id_fcurves(sheet.data.shape_keys):
             for kp in fc.keyframe_points:
                 kp.interpolation = "LINEAR"
     dh.log(f"grid verts={len(sheet.data.vertices)} pinned={len(pinned_idx)}")
@@ -263,11 +263,10 @@ try:
     # Visibility keys written by the REAL fetch path (apply_animation ->
     # setup_mesh_cache_modifier -> sync_cache_visibility_keys). Read through the
     # SLOT-ROBUST iterator: the sheet owns a shape-key action, so the keys land
-    # in its own slot, which the first-channelbag utils._get_fcurves would miss
+    # in its own slot, which a first-channelbag read would miss
     # (that mismatch is exactly what this real run first surfaced).
     vis = {}
-    act = sheet.animation_data.action if sheet.animation_data else None
-    for _, fc in pc2mod._iter_cache_visibility_fcurves(act):
+    for _, fc in pc2mod._iter_cache_visibility_fcurves(sheet):
         vis[fc.data_path.rsplit(".", 1)[1]] = [
             (kp.co[0], kp.co[1], kp.interpolation) for kp in fc.keyframe_points
         ]

@@ -789,16 +789,6 @@ def parse_vertex_index(data_path: str) -> int | None:
     return None
 
 
-def _get_fcurves(action):
-    """Get fcurves from an action (Blender 5.0+ layered API)."""
-    for layer in action.layers:
-        for strip in layer.strips:
-            for bag in strip.channelbags:
-                if bag.fcurves:
-                    return bag.fcurves
-    return []
-
-
 _TRANSFORM_PATHS = (
     "location",
     "rotation_euler",
@@ -1724,13 +1714,14 @@ def pin_covers_all_vertices(obj, vg_name) -> bool:
     return n_total > 0 and len(get_vertices_in_group(obj, vg)) == n_total
 
 
-def set_linear_interpolation(action):
-    """Set LINEAR interpolation on all keyframe points in *action*.
+def set_linear_interpolation(id_block):
+    """Set LINEAR interpolation on every keyframe point animating *id_block*.
 
-    Args:
-        action: Blender action containing fcurves.
+    Only the slot *id_block* is assigned is touched (``get_id_fcurves``): an
+    action shared with another ID holds that ID's curves under its own slot,
+    and their interpolation is that ID's own.
     """
-    for fc in _get_fcurves(action):
+    for fc in get_id_fcurves(id_block):
         for kp in fc.keyframe_points:
             kp.interpolation = "LINEAR"
 
@@ -1794,28 +1785,52 @@ def get_pin_vertex_indices(obj, context, frame: int | None = None) -> list[int]:
     return list(indices)
 
 
-def get_id_fcurves(id_block) -> list:
-    """The F-curves animating *id_block*, read from the slot it is assigned.
+def slot_fcurve_bags(action, slot) -> list:
+    """The ``fcurves`` collections *slot* holds in *action*, one per strip.
 
     Blender 5.x keeps curves under ``action.layers[].strips[].channelbag(slot)``,
-    and one action can hold a bag per slot, each animating a different ID. The
-    bag that animates *id_block* is the one for ``animation_data.action_slot``;
-    taking the first non-empty bag instead reads another ID's curves off a
-    shared action. A legacy (unslotted) action keeps them on the action.
+    and one action can hold a bag per slot, each animating a different ID.
+    This and :func:`id_fcurve_bags` are the only places the add-on walks an
+    action's layers: taking the first non-empty bag, or every bag, reads or
+    removes another ID's curves off a shared action. A host check refuses any
+    other walk.
     """
-    ad = getattr(id_block, "animation_data", None)
-    action = getattr(ad, "action", None) if ad is not None else None
-    if action is None:
+    if action is None or slot is None:
         return []
-    out = []
-    slot = getattr(ad, "action_slot", None)
+    bags = []
     for layer in action.layers:
         for strip in layer.strips:
-            bag = strip.channelbag(slot) if slot is not None else None
+            bag = strip.channelbag(slot)
             if bag is not None:
-                out.extend(bag.fcurves)
-    out.extend(getattr(action, "fcurves", []) or [])
-    return out
+                bags.append(bag.fcurves)
+    return bags
+
+
+def id_fcurve_bags(id_block) -> list:
+    """The ``fcurves`` collections that animate *id_block*: those of the slot
+    of its action it is assigned. An ID with no action, or with an action but
+    no slot, is animated by none."""
+    ad = getattr(id_block, "animation_data", None)
+    if ad is None:
+        return []
+    return slot_fcurve_bags(ad.action, ad.action_slot)
+
+
+def get_id_fcurves(id_block) -> list:
+    """The F-curves animating *id_block*, read from the slot it is assigned."""
+    return [fc for curves in id_fcurve_bags(id_block) for fc in curves]
+
+
+def remove_id_fcurves(id_block, doomed) -> int:
+    """Remove every F-curve animating *id_block* for which ``doomed(fcurve)``
+    is true, from the slot it is assigned, and return how many went. Another
+    ID's curves on a shared action are never looked at."""
+    removed = 0
+    for curves in id_fcurve_bags(id_block):
+        for fcurve in [f for f in curves if doomed(f)]:
+            curves.remove(fcurve)
+            removed += 1
+    return removed
 
 
 def remove_id_curves(id_block, path_prefix: str) -> None:
@@ -1826,19 +1841,7 @@ def remove_id_curves(id_block, path_prefix: str) -> None:
         return
     for driver in [d for d in ad.drivers if d.data_path.startswith(path_prefix)]:
         ad.drivers.remove(driver)
-    action = ad.action
-    slot = ad.action_slot
-    if action is None or slot is None:
-        return
-    for layer in action.layers:
-        for strip in layer.strips:
-            bag = strip.channelbag(slot)
-            if bag is None:
-                continue
-            for fcurve in [
-                f for f in bag.fcurves if f.data_path.startswith(path_prefix)
-            ]:
-                bag.fcurves.remove(fcurve)
+    remove_id_fcurves(id_block, lambda f: f.data_path.startswith(path_prefix))
 
 
 def _may_move(obj) -> bool:

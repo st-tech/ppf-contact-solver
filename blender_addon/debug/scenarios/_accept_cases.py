@@ -88,7 +88,7 @@ case("duplicate_group", lambda: {"group_uuid": CTX["shell2"]}, lambda m: len(act
 case("set_group_material_keyframe", lambda: {"group_uuid": CTX["shell"], "property_name": "friction", "frame": 7, "value": 0.6},
      lambda m: any(("friction" in d) and (7.0, 0.6) in [(a, b) for a, b in kf] for d, _i, kf in fcs("friction")), ["/data/actions", "/anim", "/object_group_0"])
 case("set_scene_keyframe", lambda: {"setting": "air_density", "frame": 9, "value": 0.003},
-     lambda m: any((9.0, 0.003) in kf for _d, _i, kf in fcs("air_density")), ["/data/actions", "/air_density", "/keys"])
+     lambda m: any((9.0, 0.003) in kf for _d, _i, kf in fcs("air_density")), ["/data/actions", "/anim", "/air_density", "/keys"])
 case("add_material_map", lambda: {"group_uuid": CTX["shell"], "parameter": "bend", "source_type": "VERTEX_GROUP", "source_name": "pinB", "target_value": 0.8},
      lambda m: [(x.parameter, x.source_name, round(x.target_value, 4)) for x in GRP("shell").material_maps] == [("friction", "pinA", 0.5), ("bend", "pinB", 0.8)], ["/material_maps"])
 case("set_material_map", lambda: {"group_uuid": CTX["shell"], "index": 0, "target_value": 0.7},
@@ -205,7 +205,7 @@ case("create_vertex_group", lambda: {"object_name": "Rod", "name": "newrp", "ind
      lambda m: vg_weights(bpy.data.objects["Rod"], "newrp") == {1: 0.5, 2: 0.5}, ["/objects/Rod"], label="rod_create_vg")
 
 def prof_load(path): return json.load(open(path))
-case("delete_all_groups", lambda: {}, lambda m: active_names() == [] and all(o.name in bpy.data.objects for o in bpy.data.objects), ["/object_group_", "/color", "/merge_pairs", "/current_group_uuid"], label="delete_all_groups")
+case("delete_all_groups", lambda: {}, lambda m: active_names() == [] and all(o.name in bpy.data.objects for o in bpy.data.objects), ["/object_group_", "/color", "/merge_pairs", "/current_group_uuid", "/anim"], label="delete_all_groups")
 case("remove_all_objects_from_group", lambda: {"group_uuid": CTX["shell"]}, lambda m: len(GRP("shell").assigned_objects) == 0 and len(GRP("shell2").assigned_objects) == 1, ["/object_group_0", "/color", "/merge_pairs"], label="remove_all_objects")
 case("rename_group_object", lambda: {"group_uuid": CTX["shell"], "object_name": "Cloth", "new_name": "ClothR"},
      lambda m: "ClothR" in bpy.data.objects and "Cloth" not in bpy.data.objects and [o.name for o in GRP("shell").assigned_objects] == ["ClothR"] and bpy.data.objects["ClothR"].data.name != "x", ["/objects", "/data/objects", "/scenes/Scene/objs", "/object_group_0", "/merge_pairs", "/sel", "/active"], label="rename_group_object")
@@ -243,6 +243,8 @@ case("set_pin_animation", lambda: {"group_uuid": CTX["shell"], "vertex_group_ide
      prep=lambda: T("add_pin_vertex_group", group_uuid=CTX["shell"], vertex_group_identifier="Cloth::pinD"), label="set_pin_animation")
 case("remove_stale_caches", lambda: {}, lambda m: True, ["/"], label="remove_stale_caches")
 
+case("detect_isolated_static_vertices", lambda: {}, lambda m: True)
+case("scan_meshes", lambda: {"object_names": ["Cloth", "Solid"]}, lambda m: True)
 ACCEPT_CASES = C
 
 '''

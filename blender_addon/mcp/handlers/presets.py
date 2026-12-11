@@ -724,6 +724,10 @@ def list_profiles(
 
     'unrecognized_keys' names keys of an entry that this kind's apply drops,
     which is what an entry saved under a different kind looks like from here.
+    'path' is the file as given or stored, 'absolute_path' where it resolves
+    and 'bound_path' the file the scene binds for the kind; 'selected_entry'
+    is the entry the panel has selected (null for none) and
+    'non_entry_keys' the top-level keys of the file that are not entries.
 
     Args:
         kind: SCENE, MATERIAL, PIN or CONNECTION.
@@ -924,7 +928,8 @@ def load_profile(
     An entry that would store a zero-length direction or axis with a nonzero
     magnitude (the scene's wind or a wind keyframe, a pin SPIN's axis) or a
     zero Max Towards direction or wall normal is refused before anything is
-    applied.
+    applied, as is a pin operation whose VERTEX center names a vertex the
+    object of the pin it would be written to does not have.
 
     The file and the entry become the selection the panel shows.
 
@@ -1238,7 +1243,9 @@ def paste_pin_operations(group_uuid: str, vertex_group_identifier: str):
     refused, as is pasting operations copied from one. So is a clipboard
     holding a SPIN with a zero-length axis and a nonzero angular velocity, or
     a MAX_TOWARDS center with a zero-length direction, which the panel can
-    store while one field is typed after the other.
+    store while one field is typed after the other, and one whose VERTEX
+    center names a vertex the target pin's object does not have, as
+    add_pin_operation refuses it.
 
     The pin named here also becomes the one selected in the panel, which is
     how the pin clipboard addresses a pin.
@@ -1271,6 +1278,21 @@ def paste_pin_operations(group_uuid: str, vertex_group_identifier: str):
         for i, op in enumerate(wm.pin_ops_clipboard.operations)
         for refusal in pin_op_refusals(op, f"The clipboard's operation {i}")
     ])
+    from ...core.center_vertex import center_vertex_refusals, pin_object
+
+    # A VERTEX center is a vertex of the pin it was copied from. The panel's
+    # Paste stores it, as its Vertex Index field stores any number typed, and
+    # Transfer refuses one this pin's object lacks; MCP refuses it here, as
+    # add_pin_operation and set_pin_operation do.
+    target_object = pin_object(pin_item)
+    far = [] if target_object is None else [
+        refusal
+        for i, op in enumerate(wm.pin_ops_clipboard.operations)
+        for refusal in center_vertex_refusals(
+            op, target_object, f"The clipboard's operation {i}")
+    ]
+    if far:
+        raise MCPError(" ".join(far) + " Nothing was pasted.")
     replaced = len(pin_item.operations)
     slot = get_group_index_by_uuid(group_uuid)
     with selected_row(group, "pin_vertex_groups_index", pin_index):

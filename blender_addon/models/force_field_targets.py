@@ -72,14 +72,34 @@ def source_view(state, source):
     return entry.apply_all, entry.groups, entry, "groups_index"
 
 
-def resolve_source(state, source):
-    """The source by name: :data:`SCRIPT`, or a field object's name."""
+def resolve_source(state, source, *, script: bool | None = None):
+    """The source by name: :data:`SCRIPT`, or a field object's name.
+
+    *script* says which one the caller means when it knows: the panel's
+    buttons do, since they are drawn for one source. A caller that names the
+    source only (MCP, the Python API) passes None, and ``"SCRIPT"`` is then
+    refused while a force field object carries that name, rather than taken
+    for the script when the object was meant, or the other way round.
+    """
     import bpy  # pyright: ignore
 
-    if source == SCRIPT:
+    def field_object(name):
+        obj = bpy.data.objects.get(name)
+        if obj is None or getattr(obj, "field", None) is None or obj.field.type == "NONE":
+            return None
+        return obj
+
+    if script:
         return SCRIPT
-    obj = bpy.data.objects.get(source)
-    if obj is None or getattr(obj, "field", None) is None or obj.field.type == "NONE":
+    if script is None and source == SCRIPT:
+        if field_object(SCRIPT) is not None:
+            raise ValueError(
+                f"{SCRIPT!r} names both the force field script and a force field "
+                "object; rename the object to tell them apart"
+            )
+        return SCRIPT
+    obj = field_object(source)
+    if obj is None:
         raise ValueError(f"{source!r} is neither SCRIPT nor a force field object")
     return obj
 

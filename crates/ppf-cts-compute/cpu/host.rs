@@ -42,7 +42,7 @@ use rayon::prelude::*;
 use crate::sched;
 use crate::{
     AllocLabel, Counters, Device, DeviceInfo, Diag, DiagFailure, Encoder, Extent, Fault, Handle,
-    HostRef, KernelDecl, KernelId, Scatter,
+    HostRef, KernelArgs, KernelDecl, KernelId, Scatter,
 };
 use crate::mem::Pool;
 
@@ -1398,6 +1398,24 @@ impl Device for HostDevice {
 
     fn info(&self) -> &DeviceInfo {
         &self.info
+    }
+
+    /// THE STAGED FORM, always. This target orders every deposit through a
+    /// shared slot: an `Atomic` or `Claim` row runs serially, or speculatively
+    /// with the depositing elements serial (`execute_speculative`), so whatever
+    /// an element computes before its first deposit sits inside that serial
+    /// part. The staged form exists to move that work out of it.
+    unsafe fn launch_or_staged<A: KernelArgs, F>(
+        &mut self,
+        _region: &'static str,
+        _args: &A,
+        _count: u32,
+        staged: F,
+    ) -> Result<(), Fault>
+    where
+        F: FnOnce(&mut Self) -> Result<(), Fault>,
+    {
+        staged(self)
     }
 
     fn kernels(&self) -> &'static [KernelDecl] {

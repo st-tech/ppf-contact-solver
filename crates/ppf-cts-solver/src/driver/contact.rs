@@ -76,6 +76,7 @@ use super::kernels::{
     CollisionEdgeEdgeTraverseArgs,
     CollisionPointFaceC2mTraverseArgs,
     CollisionPointFaceM2cTraverseArgs,
+    ContactEdgeEdgeCollectArgs, ContactEdgeEdgeReplayArgs,
     ContactEdgeEdgeTraverseArgs, ContactPointEdgeTraverseArgs, ContactPointFaceTraverseArgs, ContactPointPointTraverseArgs,
     EdgeCentroidArgs, FaceCentroidArgs, VecFillArgs, VecFillU32Args,
     VertexCentroidArgs};
@@ -166,6 +167,18 @@ pub struct MeshRefs {
     pub start_link: StartLinkRefs,
 }
 
+// Credit: keqingsdog proposed reusing the edge-edge contact geometry so the
+// CPU's ordered pass only deposits (GitHub issue #175).
+/// The pairs one query's edge-edge cache holds. A query that finds more walks
+/// the tree again in the replay, which is correct and only slower, so this is
+/// a cost knob and not a limit.
+const EDGE_EDGE_CACHE_PAIRS: usize = 16;
+
+/// Queries per chunk of the edge-edge cache, which bounds its memory at
+/// `EDGE_EDGE_CACHE_CHUNK * EDGE_EDGE_CACHE_PAIRS * 9` words (36 MiB) whatever
+/// the scene.
+const EDGE_EDGE_CACHE_CHUNK: usize = 65_536;
+
 pub struct Contact {
     /// The device fold's levels; see [`super::reduce::DeviceFold`]. The line
     /// search's two time-of-impact arrays are reduced through it rather than
@@ -247,6 +260,14 @@ pub struct Contact {
     /// `u32::MAX` as its arena. The `has_active` flag beside it is what the
     /// body reads; this only has to be resolvable.
     empty_mask: ppf_cts_compute::Buffer<u32>,
+    /// THE EDGE-EDGE PAIR CACHE, for a device that takes the staged form of
+    /// the edge-edge pass (`Device::launch_or_staged`): per query of one
+    /// chunk, how many pairs the collect pass found, and the first
+    /// `EDGE_EDGE_CACHE_PAIRS` of them as the found edge and eight weights.
+    /// Sized on first use, so a device that never stages holds none.
+    edge_cache_count: ppf_cts_compute::Buffer<u32>,
+    edge_cache_other: ppf_cts_compute::Buffer<u32>,
+    edge_cache_weight: ppf_cts_compute::Buffer<f32>,
     /// The surface vertices that belong to no edge, which the line search's
     /// point-edge sweep queries (`ccd_point_edge`). Listed once at
     /// `initialize()` because the topology never changes; a scene with no
@@ -377,6 +398,9 @@ impl Contact {
             overlap_vertex: ReadbackBuffer::default(),
             overlap_edge: ReadbackBuffer::default(),
             empty_mask: ppf_cts_compute::Buffer::none(),
+            edge_cache_count: ppf_cts_compute::Buffer::none(),
+            edge_cache_other: ppf_cts_compute::Buffer::none(),
+            edge_cache_weight: ppf_cts_compute::Buffer::none(),
             edgeless_vertex: ppf_cts_compute::Buffer::none(),
             edgeless_vertices: 0,
             vertices,
@@ -1406,8 +1430,128 @@ impl Contact {
             count: queries as u32,
             seam_arena_count: 0,
         };
+        // THE STAGED FORM, which a device that orders its deposits takes
+        // instead of the one dispatch: per chunk of queries, a collect pass
+        // that walks the tree and keeps the geometry half's answers, then a
+        // replay that hands them to the same writer in ascending query order.
+        // Both read the same inputs and deposit the same pairs through the
+        // same writer in the same order, so the outputs are the fused pass's
+        // bit for bit; see `contact_edge_edge_collect`.
+        //
+        // CHUNKED so the cache is bounded by a constant rather than by the
+        // scene. A chunk's replay runs before the next chunk's collect, and
+        // chunks run in ascending order, so the deposit order is still the
+        // fused pass's.
+        let cache_count = &mut self.edge_cache_count;
+        let cache_other = &mut self.edge_cache_other;
+        let cache_weight = &mut self.edge_cache_weight;
+        let staged = |device: &mut D| -> Result<(), Fault> {
+            let chunk = queries.min(EDGE_EDGE_CACHE_CHUNK);
+            let slots = chunk * EDGE_EDGE_CACHE_PAIRS;
+            if cache_count.len() < chunk {
+                cache_count.size(device, chunk, AllocLabel("contact.edge_cache_count"))?;
+            }
+            if cache_other.len() < slots {
+                cache_other.size(device, slots, AllocLabel("contact.edge_cache_other"))?;
+            }
+            if cache_weight.len() < 8 * slots {
+                cache_weight.size(device, 8 * slots, AllocLabel("contact.edge_cache_weight"))?;
+            }
+            let mut base = 0usize;
+            while base < queries {
+                let n = (queries - base).min(chunk);
+                let collect = ContactEdgeEdgeCollectArgs {
+                    x0: record.x0,
+                    x: record.x,
+                    edge: record.edge,
+                    vertex_prop: record.vertex_prop,
+                    start_link_index: record.start_link_index,
+                    start_link_offset: record.start_link_offset,
+                    has_start_link: record.has_start_link,
+                    edge_prop: record.edge_prop,
+                    edge_param: record.edge_param,
+                    node: record.node,
+                    node_count: record.node_count,
+                    tree_aabb: record.tree_aabb,
+                    root: record.root,
+                    query: record.query,
+                    query_base: base as u32,
+                    cache_count: cache_count.handle(),
+                    cache_other: cache_other.handle(),
+                    cache_weight: cache_weight.handle(),
+                    cache_capacity: EDGE_EDGE_CACHE_PAIRS as u32,
+                    count: n as u32,
+                    seam_arena_count: 0,
+                };
+                // Safety: every buffer the record names is borrowed for the call.
+                unsafe { device.launch("contact.edge_edge.collect", &collect, n as u32) }?;
+                let replay = ContactEdgeEdgeReplayArgs {
+                    statistics_contact_count: record.statistics_contact_count,
+                    statistics_contact_count_size: record.statistics_contact_count_size,
+                    statistics_object_index: record.statistics_object_index,
+                    statistics_object_index_size: record.statistics_object_index_size,
+                    x0: record.x0,
+                    x: record.x,
+                    edge: record.edge,
+                    vertex_prop: record.vertex_prop,
+                    start_link_index: record.start_link_index,
+                    start_link_offset: record.start_link_offset,
+                    has_start_link: record.has_start_link,
+                    edge_prop: record.edge_prop,
+                    edge_param: record.edge_param,
+                    edge_slot: record.edge_slot,
+                    fixed_index: record.fixed_index,
+                    fixed_offset: record.fixed_offset,
+                    fixed_value: record.fixed_value,
+                    row_count: record.row_count,
+                    friction_mode: record.friction_mode,
+                    barrier_id: record.barrier_id,
+                    friction_eps: record.friction_eps,
+                    memory_word0: record.memory_word0,
+                    memory_word1: record.memory_word1,
+                    memory_slip: record.memory_slip,
+                    memory_count: record.memory_count,
+                    record_word0: record.record_word0,
+                    record_word1: record.record_word1,
+                    record_vertex: record.record_vertex,
+                    record_float: record.record_float,
+                    record_count: record.record_count,
+                    record_capacity: record.record_capacity,
+                    friction_load: record.friction_load,
+                    friction_cone: record.friction_cone,
+                    dt: record.dt,
+                    out_vertex_force: record.out_vertex_force,
+                    out_fixed_value: record.out_fixed_value,
+                    dyn_claim: record.dyn_claim,
+                    dyn_row: record.dyn_row,
+                    dyn_column: record.dyn_column,
+                    dyn_block: record.dyn_block,
+                    dyn_capacity: record.dyn_capacity,
+                    node: record.node,
+                    node_count: record.node_count,
+                    tree_aabb: record.tree_aabb,
+                    root: record.root,
+                    query: record.query,
+                    query_base: base as u32,
+                    cache_count: cache_count.handle(),
+                    cache_other: cache_other.handle(),
+                    cache_weight: cache_weight.handle(),
+                    cache_capacity: EDGE_EDGE_CACHE_PAIRS as u32,
+                    assembled: record.assembled,
+                    out_overlap: record.out_overlap,
+                    count: n as u32,
+                    seam_arena_count: 0,
+                };
+                // Safety: as above.
+                unsafe { device.launch("contact.edge_edge.replay", &replay, n as u32) }?;
+                base += n;
+            }
+            Ok(())
+        };
         // Safety: every buffer the record names is borrowed for the whole call.
-        unsafe { device.launch("contact.edge_edge.traverse", &record, queries as u32) }?;
+        unsafe {
+            device.launch_or_staged("contact.edge_edge.traverse", &record, queries as u32, staged)
+        }?;
         self.matrix.take_device_staged(device, capacity).map_err(|fault| {
             let _ = &fault;
             Fatal::invariant(format!(

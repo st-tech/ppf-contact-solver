@@ -57,21 +57,37 @@ def trim_root(path: str, separators: str = "/\\") -> str:
 
 
 def _port_is_in_use(port: int) -> bool:
-    """Return True iff the port is bound on the loopback interface.
+    """Return True iff a socket holds the port on the loopback interface,
+    directly or through the wildcard address.
 
-    Uses a non-blocking bind probe. Avoids netstat/wmic/PowerShell
-    introspection that's flaky on locked-down or modern Windows hosts.
+    Uses bind probes. Avoids netstat/wmic/PowerShell introspection that's
+    flaky on locked-down or modern Windows hosts.
+
+    Both 127.0.0.1 and 0.0.0.0 are probed. On Linux either bind fails on a
+    listener of the other address, but Windows lets a bind to 127.0.0.1
+    succeed beside a listener on 0.0.0.0 (measured on Windows Server 2022,
+    with and without SO_REUSEADDR), so a program listening on every
+    interface read as nothing listening.
+
+    SO_REUSEADDR is set on POSIX only, where it lets the probe past
+    connections left in TIME_WAIT and still fails on a listener. On Windows
+    it has another meaning (binding beside a socket already bound), and a
+    plain bind already passes TIME_WAIT there: the same split
+    ``socket.create_server`` makes.
     """
+    import os as _os
     import socket as _socket
 
-    s = _socket.socket(_socket.AF_INET, _socket.SOCK_STREAM)
-    try:
-        s.setsockopt(_socket.SOL_SOCKET, _socket.SO_REUSEADDR, 1)
-        s.bind(("127.0.0.1", port))
-    except OSError:
-        return True
-    finally:
-        s.close()
+    for address in ("127.0.0.1", "0.0.0.0"):
+        s = _socket.socket(_socket.AF_INET, _socket.SOCK_STREAM)
+        try:
+            if _os.name != "nt":
+                s.setsockopt(_socket.SOL_SOCKET, _socket.SO_REUSEADDR, 1)
+            s.bind((address, port))
+        except OSError:
+            return True
+        finally:
+            s.close()
     return False
 
 

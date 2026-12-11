@@ -12,6 +12,10 @@ from bpy.props import (  # pyright: ignore
 )
 from bpy.types import PropertyGroup  # pyright: ignore
 
+# Every Blender frame a key, a window or a checkpoint sits on stops at the
+# last frame a timeline holds: no solve reaches a later one, and the panel's
+# own Add buttons take the current frame, which never passes it.
+from ..core.limits import MAX_TIMELINE_FRAME
 from ..models.enum_props import EnumProperty
 from ..models.material_maps import SOURCE_TYPE_ITEMS
 
@@ -110,7 +114,7 @@ class SaveCheckpointFrameItem(PropertyGroup):
     frame index before it ships to the backend.
     """
 
-    frame: IntProperty(name="Frame", default=1, min=1, options=NOT_ANIMATABLE)  # pyright: ignore
+    frame: IntProperty(name="Frame", default=1, min=1, max=MAX_TIMELINE_FRAME, options=NOT_ANIMATABLE)  # pyright: ignore
 
 
 class MergePairItem(PropertyGroup):
@@ -152,6 +156,7 @@ class DynParamKeyframe(PropertyGroup):
         name="Frame",
         default=1,
         min=1,
+        max=MAX_TIMELINE_FRAME,
         description="Frame number for this keyframe",
         update=_invalidate_overlay,
         options=NOT_ANIMATABLE,
@@ -229,6 +234,7 @@ class InvisibleColliderKeyframe(PropertyGroup):
         name="Frame",
         default=1,
         min=1,
+        max=MAX_TIMELINE_FRAME,
         description="Frame number for this keyframe",
         update=lambda self, ctx: _invalidate_collider_overlay(),
         options=NOT_ANIMATABLE,
@@ -374,6 +380,7 @@ class InvisibleColliderItem(PropertyGroup):
         name="Active Until (frame)",
         default=60,
         min=1,
+        max=MAX_TIMELINE_FRAME,
         description="First Blender frame at which this collider is no longer active. The cutoff is exclusive: frame < END_FRAME is active, frame >= END_FRAME is not. Substeps of the transition TO END_FRAME already run without the collider, so the displayed state carries no residual effect",
         update=lambda self, ctx: _invalidate_collider_overlay(),
         options=NOT_ANIMATABLE,
@@ -391,7 +398,7 @@ class InvisibleColliderItem(PropertyGroup):
 
 class VelocityKeyframe(PropertyGroup):
     frame: IntProperty(
-        name="Frame", default=1, min=1,
+        name="Frame", default=1, min=1, max=MAX_TIMELINE_FRAME,
         description="Frame at which this velocity is applied",
         update=_invalidate_overlay,
         options=NOT_ANIMATABLE,
@@ -475,12 +482,12 @@ class VelocityKeyframe(PropertyGroup):
 
 class CollisionWindowEntry(PropertyGroup):
     frame_start: IntProperty(
-        name="Start Frame", default=1, min=1,
+        name="Start Frame", default=1, min=1, max=MAX_TIMELINE_FRAME,
         description="Frame when collision becomes active",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
     frame_end: IntProperty(
-        name="End Frame", default=60, min=1,
+        name="End Frame", default=60, min=1, max=MAX_TIMELINE_FRAME,
         description="Frame when collision becomes inactive",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
@@ -541,8 +548,8 @@ class StaticOpItem(PropertyGroup):
     # Scale, always around the object origin
     scale_factor: FloatProperty(name="Factor", default=1.0, min=0.01, update=_on_overlay_changed, options=NOT_ANIMATABLE)  # pyright: ignore
     # Common time range (in frames; converted to seconds at encode time)
-    frame_start: IntProperty(name="Start", default=1, min=1, options=NOT_ANIMATABLE)  # pyright: ignore
-    frame_end: IntProperty(name="End", default=60, min=1, options=NOT_ANIMATABLE)  # pyright: ignore
+    frame_start: IntProperty(name="Start", default=1, min=1, max=MAX_TIMELINE_FRAME, options=NOT_ANIMATABLE)  # pyright: ignore
+    frame_end: IntProperty(name="End", default=60, min=1, max=MAX_TIMELINE_FRAME, options=NOT_ANIMATABLE)  # pyright: ignore
     transition: EnumProperty(
         name="Transition",
         items=[
@@ -1114,8 +1121,8 @@ class PinOperation(PropertyGroup):
     torque_magnitude: FloatProperty(name="Magnitude (N\u00b7m)", default=1.0, description="Torque in Newton-metres", update=_on_overlay_changed, options=NOT_ANIMATABLE)  # pyright: ignore
     torque_flip: BoolProperty(name="Flip Direction", default=False, description="Reverse the torque rotation direction", update=_on_overlay_changed, options=NOT_ANIMATABLE)  # pyright: ignore
     # Common time range (in frames)
-    frame_start: IntProperty(name="Start", default=1, min=1, options=NOT_ANIMATABLE)  # pyright: ignore
-    frame_end: IntProperty(name="End", default=60, min=1, options=NOT_ANIMATABLE)  # pyright: ignore
+    frame_start: IntProperty(name="Start", default=1, min=1, max=MAX_TIMELINE_FRAME, options=NOT_ANIMATABLE)  # pyright: ignore
+    frame_end: IntProperty(name="End", default=60, min=1, max=MAX_TIMELINE_FRAME, options=NOT_ANIMATABLE)  # pyright: ignore
     transition: EnumProperty(
         name="Transition",
         items=[
@@ -1140,6 +1147,7 @@ class MaterialMapSample(PropertyGroup):
         name="Frame",
         default=1,
         min=1,
+        max=MAX_TIMELINE_FRAME,
         description="Frame at which the weights are exactly this source",
         options=set(),
     )  # pyright: ignore

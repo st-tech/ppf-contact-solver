@@ -237,13 +237,10 @@ class OBJECT_UL_MergePairsList(bpy.types.UIList):
         self, context, layout, data, item, icon, active_data, active_property, index
     ):
         if self.layout_type in {"DEFAULT", "COMPACT"}:
-            from ...core.uuid_registry import get_object_by_uuid
+            from ...mesh_ops.merge_ops import pair_object_names
             row = layout.row(align=True)
-            obj_a = get_object_by_uuid(item.object_a_uuid) if item.object_a_uuid else None
-            obj_b = get_object_by_uuid(item.object_b_uuid) if item.object_b_uuid else None
-            label_a = obj_a.name if obj_a else (item.object_a or iface_("(missing)"))
-            label_b = obj_b.name if obj_b else (item.object_b or iface_("(missing)"))
-            ico = "AUTOMERGE_ON" if (obj_a and obj_b) else "ERROR"
+            label_a, label_b, missing = pair_object_names(item)
+            ico = "ERROR" if missing else "AUTOMERGE_ON"
             row.label(text=f"{label_a} \u2194 {label_b}", icon=ico)
             eye_icon = "HIDE_OFF" if item.show_stitch else "HIDE_ON"
             row.prop(item, "show_stitch", text="", icon=eye_icon, emboss=False)

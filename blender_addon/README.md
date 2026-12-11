@@ -300,9 +300,9 @@ Re-exported by `core/utils.py` (matrix functions) and `core/encoder/__init__.py`
 - `get_timer_wait_time() -> 0.25`
 - `redraw_all_areas(context)` - tags all screen areas for redraw
 - `parse_vertex_index(data_path) -> int | None` - extracts vertex index from fcurve data path like `"vertices[42].co"`
-- `_get_fcurves(action) -> list` - compatible with Blender 4.x (`action.fcurves`) and 5.0+ (`action.layers[].strips[].channelbags[].fcurves`)
+- `get_id_fcurves(id_block) -> list` - the F-curves animating one ID, read from the action slot it is assigned (one action can hold a slot per ID; never the first or every channel bag). `id_fcurve_bags`, `slot_fcurve_bags` and `remove_id_fcurves(id_block, doomed)` are the other slot-scoped helpers
 - `get_vertices_in_group(obj, vg) -> list[int]`
-- `set_linear_interpolation(action)` - sets all keyframe points to LINEAR
+- `set_linear_interpolation(id_block)` - sets the keyframe points animating *id_block* (its own slot) to LINEAR
 - `get_moving_vertex_indices(obj, exclude=None) -> list[int]` - vertices with animation keyframes
 - `get_pin_vertex_indices(obj, context, frame=None) -> list[int]` - pinned vertices excluding pull pins and pins with movement operations; respects pin_duration
 - `get_animation(obj, context) -> (frames, verts)` - per-frame world-space vertex positions for STATIC objects
@@ -834,7 +834,7 @@ Each decorator:
 
 #### `mcp/task_system.py`
 
-Thread-safe bridge: HTTP thread posts tasks via `post_mcp_task(task_type, args) -> task_id`, Blender timer calls `process_mcp_tasks()` which executes via integrated handlers, HTTP thread polls `try_get_mcp_result(task_id)`. `cancel_mcp_task` removes a call that has not started and discards a running one's result; `orphan_mcp_task` lets a call whose reader left run and keeps nothing for it. `mcp/listener.py` is one run of the server: Stop (and disabling the add-on) closes it, so its threads open nothing more, and every call still queued is answered with a refusal instead of run.
+Thread-safe bridge: HTTP thread posts tasks via `post_mcp_task(task_type, args) -> task_id`, Blender timer calls `process_mcp_tasks()` which executes via integrated handlers, HTTP thread polls `try_get_mcp_result(task_id)`. `cancel_mcp_task` removes a call that has not started and discards a running one's result; `orphan_mcp_task` lets a call whose reader left run and keeps nothing for it. `mcp/listener.py` is one run of the server: Stop (and disabling the add-on) closes it, so its threads open nothing more, and every call still queued is refused instead of run, with the same JSON-RPC error (-32603, HTTP 503) a call arriving after Stop gets, never a tool result with `isError`.
 
 #### `mcp/blender_handlers.py`
 

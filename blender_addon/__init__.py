@@ -127,6 +127,108 @@ def _disconnect_at_exit():
     _safe_disconnect()
 
 
+def _migrate_scene_on_load(scene, console) -> list:
+    """Carry one scene's older saved state forward.
+
+    Returns what failed, one sentence each, after telling the console.
+    """
+    label = f"[auto-migrate] scene '{scene.name}'"
+    failures = []
+
+    def attempt(what, step):
+        try:
+            return step()
+        except Exception as exc:  # noqa: BLE001 - collected and raised by the caller
+            text = f"{label}: {what} failed: {type(exc).__name__}: {exc}"
+            console.write(text)
+            failures.append(text)
+            return None
+
+    # Renamed properties first: a stranded legacy key (e.g. the pre-rename fps
+    # flag) otherwise leaves the scene reading a default that silently changes
+    # its simulation time base. The retired Local connection is the same kind of
+    # stranding through an enum item number rather than a key.
+    def renames():
+        from .core.migrate_renames import (
+            migrate_bend_rest_reference,
+            migrate_renamed_state_props,
+            migrate_retired_connection,
+        )
+        return "; ".join(
+            part
+            for part in (
+                migrate_renamed_state_props(scene),
+                migrate_retired_connection(scene),
+                migrate_bend_rest_reference(scene),
+            )
+            if part
+        )
+
+    def identifiers():
+        from .core.migrate import migrate_scene_identifiers, needs_migration
+        if needs_migration(scene):
+            return migrate_scene_identifiers(scene)
+        return ""
+
+    def parameter_list():
+        # The addon's own scene-parameter keyframe list is superseded by real
+        # F-curves on the sliders. Convert on load so a saved scene keeps
+        # working and the artist sees the curves on the timeline where every
+        # other keyframe lives.
+        from .core.migrate_dyn_params import (
+            convert_legacy_dyn_params,
+            count_legacy_dyn_params,
+        )
+        if count_legacy_dyn_params(scene):
+            return convert_legacy_dyn_params(scene)
+        return ""
+
+    for what, step in (("renamed settings", renames),
+                       ("identifiers", identifiers),
+                       ("scene-parameter list", parameter_list)):
+        moved = attempt(what, step)
+        if moved:
+            console.write(f"{label}: {moved}")
+    return failures
+
+
+# The scenes this session has carried forward (``Scene.session_uid``): a scene
+# appended or linked from an older file arrives with its legacy keys and fires
+# no load_post, so a timer migrates every scene it has not seen.
+_migrated_scene_uids: set = set()
+
+
+def _migrate_new_scenes(console) -> list:
+    """Migrate each scene not migrated yet; returns what failed."""
+    import bpy  # pyright: ignore
+
+    failures = []
+    for scene in list(bpy.data.scenes):
+        if scene.session_uid in _migrated_scene_uids:
+            continue
+        _migrated_scene_uids.add(scene.session_uid)
+        failures += _migrate_scene_on_load(scene, console)
+    return failures
+
+
+@persistent
+def _forget_migrated_scenes_post_step(*_args):
+    """undo_post / redo_post hook: a step restores a scene as an earlier step
+    held it, legacy keys included, under the session_uid it had, so the next
+    tick looks at every scene again. A scene already carried forward has
+    nothing left to migrate."""
+    _migrated_scene_uids.clear()
+
+
+def _migrate_appended_scenes_tick():
+    """Timer: migrate a scene appended or linked since the last tick. The
+    failures are on the console already; a timer that raises is removed."""
+    from .models.console import console
+
+    _migrate_new_scenes(console)
+    return 1.0
+
+
 @persistent
 def _reconcile_manifest_on_load(*_args):
     """load_post hook: auto-migrate legacy data, then reconcile manifest.
@@ -137,56 +239,20 @@ def _reconcile_manifest_on_load(*_args):
     """
     import bpy  # pyright: ignore
 
-    # Renamed properties first: a stranded legacy key (e.g. the pre-rename fps
-    # flag) otherwise leaves the scene reading a default that silently changes
-    # its simulation time base. The retired Local connection is the same kind of
-    # stranding through an enum item number rather than a key.
-    try:
-        from .core.migrate_renames import (
-            migrate_bend_rest_reference,
-            migrate_renamed_state_props,
-            migrate_retired_connection,
-        )
-        moved = "; ".join(
-            part
-            for part in (
-                migrate_renamed_state_props(),
-                migrate_retired_connection(),
-                migrate_bend_rest_reference(),
-            )
-            if part
-        )
-        if moved:
-            from .models.console import console
-            console.write(f"[auto-migrate] {moved}")
-    except Exception:
-        pass
-    try:
-        from .core.migrate import needs_migration, migrate_legacy_data
-        if needs_migration():
-            result = migrate_legacy_data()
-            from .models.console import console
-            console.write(f"[auto-migrate] {result}")
-    except Exception:
-        pass
-    try:
-        # The addon's own scene-parameter keyframe list is superseded by real
-        # F-curves on the sliders. Convert on load so a saved scene keeps
-        # working and the artist sees the curves on the timeline where every
-        # other keyframe lives.
-        from .core.migrate_dyn_params import (
-            convert_legacy_dyn_params,
-            count_legacy_dyn_params,
-        )
-        if count_legacy_dyn_params(bpy.context.scene):
-            summary = convert_legacy_dyn_params(bpy.context.scene)
-            if summary:
-                from .models.console import console
-                console.write(f"[auto-migrate] {summary}")
-    except Exception:
-        pass
+    from .models.console import console
+
+    # Every scene of the file: a file keeps one add-on state per scene, and a
+    # scene other than the one shown on opening is read by the panel, MCP and
+    # Transfer the moment it is switched to, with whatever it still stored.
+    # A migration that fails leaves its scene as the file held it, so the next
+    # open tries again; the others still run, and the failures are raised at
+    # the end, naming each scene and step.
+    _migrated_scene_uids.clear()
+    failures = _migrate_new_scenes(console)
     from .core.manifest import reconcile_on_load
     reconcile_on_load()
+    if failures:
+        raise RuntimeError("; ".join(failures))
 
 
 @persistent
@@ -340,6 +406,7 @@ def _register_body():
         return None  # Remove timer
 
     _register_deferred_timer(cleanup_group_names, 1.0)
+    _register_deferred_timer(_migrate_appended_scenes_tick, 1.0)
 
     # Register UUID rename detection handler
     from .core.uuid_registry import register as uuid_register
@@ -407,6 +474,8 @@ def _register_body():
         (bpy.app.handlers.undo_post, _show_capture_caches_post_step),
         (bpy.app.handlers.redo_post, _show_capture_caches_post_step),
         (bpy.app.handlers.load_post, _show_capture_caches_post_step),
+        (bpy.app.handlers.undo_post, _forget_migrated_scenes_post_step),
+        (bpy.app.handlers.redo_post, _forget_migrated_scenes_post_step),
     ):
         if not any(
             getattr(h, "__name__", "") == handler.__name__ for h in handler_list
@@ -486,20 +555,11 @@ def _register_body():
     restart_state = get_restart_server_state()
 
     def _restart_servers_after_reload():
-        from .core.reload_server import ReloadServer, get_reload_server_status
+        from .core.reload_server import restart_servers_after_reload
         if restart_state is None:
             return None  # fresh launch, not a reload
         global reload_server
-        if restart_state.get("debug") and not get_reload_server_status():
-            reload_server = ReloadServer()
-            reload_server.start()
-        if restart_state.get("mcp"):
-            try:
-                from .mcp.mcp_server import start_mcp_server, is_mcp_running
-                if not is_mcp_running():
-                    start_mcp_server(restart_state["mcp_port"])
-            except Exception as e:
-                print(f"MCP restart after reload failed: {e}")
+        reload_server = restart_servers_after_reload(restart_state, reload_server)
         # Kick the 3D-view panels to redraw so the Start/Stop button
         # reflects the just-restarted server without a manual hover.
         try:
@@ -641,7 +701,10 @@ def unregister():
                              bpy.app.handlers.redo_post,
                              bpy.app.handlers.load_post):
             for h in list(handler_list):
-                if getattr(h, "__name__", "") == "_show_capture_caches_post_step":
+                if getattr(h, "__name__", "") in (
+                    "_show_capture_caches_post_step",
+                    "_forget_migrated_scenes_post_step",
+                ):
                     handler_list.remove(h)
         for h in list(bpy.app.handlers.load_post):
             if getattr(h, "__name__", "") in (

@@ -56,10 +56,11 @@ button reads **Stop MCP Server** and the **Port** field is grayed out.
 
 The server binds to `localhost` on the **Port** value. If that port is in
 use, the server waits for it to be released (five attempts with a growing
-delay) and then tries `port+1` through `port+9`. A substituted port is
-reported as a warning and written into the **Port** field, so the header
-always shows the live port. If all ten ports are taken, the start fails with
-an error; see [Troubleshooting](../troubleshooting.md#mcp-server).
+delay) and then refuses to start with an error that names the port; it never
+listens on a different port. Set another **Port**, or end the program that
+holds it; see [Troubleshooting](../troubleshooting.md#mcp-server).
+Pressing Start with the server running and another **Port** that a program holds
+is refused the same way and leaves the running server listening where it was.
 
 Click **Stop MCP Server** to shut the HTTP listener down and close every live
 MCP session. The server also stops when you disable the add-on or quit
@@ -82,8 +83,8 @@ http://localhost:9633/mcp
 using the **Streamable HTTP** transport. The server answers protocol
 revisions `2026-07-28`, `2025-11-25` and `2025-06-18` on that one URL, so a
 client of any of them connects without further setup (see
-[Protocol](#protocol)). If the add-on substituted another port, use the one
-in the **MCP Server (Running :port)** header.
+[Protocol](#protocol)). With a **Port** other than `9633`, use that port; the
+**MCP Server (Running :port)** header names the one the server listens on.
 
 For Claude Code, run:
 
@@ -250,6 +251,15 @@ step when the job finishes. `run_python_script` leaves a step whenever its code
 ran, as the Text editor's Run Script does, unless the code itself undid, redid
 or opened a file.
 
+An undo takes back what the file holds, and a file on disk is not part of it.
+A call that deletes a cache file (`clear_pin_deformation`,
+`clear_static_deformation`, `clear_all_deformations` and
+`remove_object_from_group`, which takes the object's playback cache with it)
+leaves the file deleted when it is undone, and the records that named it come
+back without the capture or the cache, as after the panel's own button. A
+cache file a call wrote stays when the call is undone, unreferenced, until
+`remove_stale_caches` or the next Clear removes it.
+
 While the user is in the middle of an interaction, such as a transform being
 dragged, a stroke or a knife cut, no panel button can be pressed, and a call
 that would edit or read the scene is refused: every editing tool, bakes and
@@ -405,7 +415,16 @@ capabilities in `params._meta`, and whose headers repeat what the body says:
 | Header         | `Mcp-Name`: the tool name for `tools/call`, the URI for `resources/read`, the prompt name for `prompts/get` |
 | Header         | `Accept`: when sent, it must allow `application/json`; add `text/event-stream` to let a slow tool call answer on a stream |
 
-A request missing either `_meta` field is refused with error `-32602`. A
+A request missing either `_meta` field is refused with error `-32602`. So is a request whose
+`_meta` is not an object, whose `progressToken` is neither a string nor an
+integer, whose `clientInfo` is not an object with a string `name` and
+`version` (`title`, `description` and `websiteUrl` are strings when sent),
+whose `clientCapabilities` holds an `elicitation`, `experimental`,
+`extensions`, `roots`, `sampling` or `tasks` that is not an object, or whose
+`logLevel` is not one of `debug`, `info`, `notice`, `warning`, `error`,
+`critical`, `alert`, `emergency`. A `2025-11-25` or `2025-06-18` request is
+held to the shapes that apply to it: `_meta`, `progressToken`, and the
+`capabilities` and `clientInfo` of `initialize`. A
 header that is missing or disagrees with the body is refused with `-32020`. A
 version this revision does not serve is refused with `-32022`, and the error's
 `data.supported` lists the versions to retry with. An `Mcp-Name` that is not

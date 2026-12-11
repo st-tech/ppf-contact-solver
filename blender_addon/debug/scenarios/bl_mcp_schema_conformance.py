@@ -32,6 +32,9 @@
 # Assertions added by run() on the host, when the schemas are available:
 #   S. ``responses_validate_against_their_revision`` -- every capture
 #      validates against its revision's schema.json definition.
+#   U. ``every_default_validates_against_its_property`` -- every ``default``
+#      in a tool's inputSchema passes the keywords beside it (a null default
+#      on an integer property does not).
 #   T. ``tool_schemas_are_valid_json_schema`` -- every tool's inputSchema (and
 #      outputSchema, where declared) is valid against its dialect's
 #      metaschema, 2020-12 by default.
@@ -260,7 +263,17 @@ def _schema_checks(result: dict) -> tuple[dict, list[str]]:
             violations = schema.schema_violations(tool[member])
             if violations:
                 bad_schemas[f"{tool.get('name')}.{member}"] = violations[:3]
+    bad_defaults = {}
+    for tool in tools:
+        violations = schema.default_violations(tool.get("inputSchema", {}))
+        if violations:
+            bad_defaults[tool.get("name")] = violations[:3]
     checks = {
+        "U_every_default_validates_against_its_property": {
+            "ok": bool(tools) and not bad_defaults,
+            "details": {"tools": len(tools), "invalid": dict(list(bad_defaults.items())[:12]),
+                        "count": len(bad_defaults)},
+        },
         "S_responses_validate_against_their_revision": {
             "ok": bool(captures) and not failures,
             "details": {"captures": len(captures), "failures": failures},

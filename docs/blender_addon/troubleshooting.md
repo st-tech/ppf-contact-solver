@@ -962,21 +962,15 @@ hair it left. See
 The **MCP Server** box in the Solver panel holds **Start MCP Server on Local**
 and the **Port** field.
 
-### Port already in use
+### "Port conflict: MCP Server: port N is held by another program ..."
 
-The add-on retries the base port a few times, then tries the nine ports after
-it (`9634` to `9642` with the default `9633`) and binds the first free one.
-**Start MCP Server on Local** reports the substitution as a warning and writes
-the new number into **Port**, so the **MCP Server (Running :port)** header
-names the live port. Check it there if an external client points at the base
-port.
-
-### "Port conflict: MCP Server: Could not find available port in range 9633-9642 ..."
-
-All ten ports in the range are taken. Find the holder (`lsof -i :9633-9642` on
-macOS and Linux, `netstat -ano | findstr ":963 :964"` on Windows) and end it,
-or change **Port** to a base port with free ports after it. Use the range the
-message names.
+The **Port** is taken. The add-on waits for it a few times (a server that
+Blender just stopped can hold it for a moment), then refuses: nothing starts
+and **Port** keeps its value. It never moves to a different port, because a
+client configured with **Port** would then reach nothing, or another Blender
+whose MCP server holds that port. Find the holder (`lsof -i :9633` on macOS
+and Linux, `netstat -ano | findstr :9633` on Windows) and end it, or set
+**Port** to a free port, press Start again and point the client at it.
 
 ### "Port conflict: ..." and "Failed to start MCP server: ..."
 

@@ -127,31 +127,18 @@ def _check_rigid_pin_op(group, op_type: str, spin_center_mode,
         _refuse_rigid_pin(group, "spin_center_direction")
 
 
-def _control_point_count(obj) -> int:
-    """How many points a pin's object numbers its vertex indices over."""
-    if obj.type == "MESH":
-        return len(obj.data.vertices)
-    if obj.type == "CURVES":
-        return len(obj.data.points)
-    return sum(
-        len(s.bezier_points) if s.type == "BEZIER" else len(s.points)
-        for s in obj.data.splines
-    )
-
-
 def _check_center_vertices(vertex_group_identifier: str, **indices) -> None:
     """Refuse a center vertex the pin's object does not have. -1 is the unset
     value the property starts at, which Transfer refuses by name."""
+    from ...core.center_vertex import index_refusal
+
     obj = bpy.data.objects.get(_parse_pin_identifier(vertex_group_identifier)[0])
     for field, value in indices.items():
-        if value is None or value == -1:
+        if value is None:
             continue
-        count = _control_point_count(obj)
-        if not 0 <= value < count:
-            raise ValidationError(
-                f"{field} {value} names no vertex of '{obj.name}', which has "
-                f"{count} (0..{count - 1})"
-            )
+        refusal = index_refusal(field, value, obj)
+        if refusal:
+            raise ValidationError(refusal)
 
 
 from ._helpers import check_vec3_validation as _check_vec3
@@ -625,8 +612,8 @@ def add_pin_operation(
         group_uuid: UUID of group
         vertex_group_identifier: Pin id in 'object::vertex_group' form, as list_pins reports it ('[object][vertex_group]' when a name holds '::')
         op_type: One of MOVE_BY, SPIN, SCALE, TORQUE
-        frame_start: First frame the op is active
-        frame_end: Last frame the op is active
+        frame_start: First frame the op is active, 1 to 1048574
+        frame_end: Last frame the op is active, 1 to 1048574
         transition: LINEAR or SMOOTH
         delta: [x, y, z] translation for MOVE_BY (meters)
         spin_axis: [x, y, z] rotation axis for SPIN
@@ -871,8 +858,8 @@ def set_pin_operation(
         vertex_group_identifier: Pin id in 'object::vertex_group' form, as list_pins reports it ('[object][vertex_group]' when a name holds '::')
         index: Zero-based index into the pin's operations list, in the order
             list_pin_operations reports
-        frame_start: First frame the op is active
-        frame_end: Last frame the op is active
+        frame_start: First frame the op is active, 1 to 1048574
+        frame_end: Last frame the op is active, 1 to 1048574
         transition: LINEAR or SMOOTH
         delta: [x, y, z] translation for MOVE_BY (meters)
         spin_axis: [x, y, z] rotation axis for SPIN
@@ -1255,8 +1242,12 @@ def delete_pin_keyframes(group_uuid: str, vertex_group_identifier: str):
     track goes, so retime or delete single keys in the Dope Sheet instead when
     that is what you want.
 
-    The curves are addressed by mesh, not by pin, so a second pin on the same
-    OBJECT loses its keys in the same call.
+    Only this pin's track goes: another pin keyframed on the same mesh keeps
+    its keys and its keyframed motion, except on a vertex the two pins share,
+    whose keys go with this pin's. A pin left with no key by that loses its
+    keyframed motion too. A key on a vertex no keyframed pin holds (one taken
+    out of the vertex group after it was keyed) is removed as well. Keys of
+    another mesh sharing the same action are never touched.
 
     A pin holding a captured deformation is refused. The marker op this drops
     is the same one a capture relies on to be encoded at all, so removing it
@@ -1399,8 +1390,8 @@ def add_static_op(
         group_uuid: UUID of STATIC group
         object_name: Name of the assigned object
         op_type: One of MOVE_BY, SPIN, SCALE
-        frame_start: First frame the op is active
-        frame_end: Last frame the op is active
+        frame_start: First frame the op is active, 1 to 1048574
+        frame_end: Last frame the op is active, 1 to 1048574
         transition: LINEAR or SMOOTH
         delta: [x, y, z] translation (MOVE_BY)
         spin_axis: [x, y, z] rotation axis (SPIN)
@@ -1528,8 +1519,8 @@ def set_static_op(
         object_name: Name of the assigned object
         index: Zero-based index into the object's static_ops list, in the
             order list_static_ops reports
-        frame_start: First frame the op is active
-        frame_end: Last frame the op is active
+        frame_start: First frame the op is active, 1 to 1048574
+        frame_end: Last frame the op is active, 1 to 1048574
         transition: LINEAR or SMOOTH
         delta: [x, y, z] translation (MOVE_BY)
         spin_axis: [x, y, z] rotation axis (SPIN)
@@ -1728,7 +1719,7 @@ def set_pdrd_hinge(
     ):
         raise ValidationError("set_pdrd_hinge requires a PDRD group")
     if pca_axis is not None and pca_axis not in (0, 1, 2):
-        raise ValidationError("pca_axis must be 0, 1 or 2")
+        raise ValidationError(f"pca_axis must be 0, 1 or 2, got {pca_axis!r}")
     # get_group_objects reports the axle of a released body too, so a client
     # that writes the report back names it; the axle it holds is not a change.
     if (
@@ -2439,7 +2430,7 @@ def add_velocity_keyframe(
     Args:
         group_uuid: UUID of group
         object_name: Name of the assigned object
-        frame: Blender frame number (>= 1)
+        frame: Blender frame number, 1 to 1048574
         direction: [x, y, z] direction vector (normalized at runtime)
         speed: Velocity magnitude (m/s)
         angular_axis: Axis to spin about (solid/shell/PDRD). One of
@@ -2459,7 +2450,7 @@ def add_velocity_keyframe(
     _require_motion_group(group, "velocity keyframe")
     _refuse_unsent_spin(group, enable_angular, angular_speed)
     if frame < 1:
-        raise ValidationError("frame must be >= 1")
+        raise ValidationError(f"frame must be >= 1, got {frame}")
     direction = _check_vec3("direction", direction)
     speed = _check_velocity_speed(speed)
     angular_axis = _resolve_angular_axis(angular_axis)
@@ -2587,7 +2578,8 @@ def set_velocity_keyframe(
         object_name: Name of the assigned object
         index: Zero-based index into the object's velocity keyframe list, in
             the frame order list_velocity_keyframes reports
-        frame: Blender frame number (>= 1) to retime this keyframe to
+        frame: Blender frame number, 1 to 1048574, to retime this keyframe
+            to
         direction: [x, y, z] direction vector (normalized at runtime)
         speed: Velocity magnitude in m/s, zero or greater
         angular_axis: Axis to spin about (solid/shell/PDRD). One of
@@ -2613,7 +2605,7 @@ def set_velocity_keyframe(
     updates: dict = {}
     if frame is not None:
         if frame < 1:
-            raise ValidationError("frame must be >= 1")
+            raise ValidationError(f"frame must be >= 1, got {frame}")
         for position, other in enumerate(keyframes):
             if position != index and other.frame == frame:
                 raise MCPError(
@@ -2799,11 +2791,14 @@ def add_collision_window(
     Args:
         group_uuid: UUID of group
         object_name: Name of the assigned object
-        frame_start: First frame of the window
-        frame_end: Last frame of the window, after frame_start
+        frame_start: First frame of the window, 1 to 1048574
+        frame_end: Last frame of the window, 1 to 1048574, after frame_start
     """
     if frame_start < 1 or frame_end < 1:
-        raise ValidationError("frame_start and frame_end must be >= 1")
+        raise ValidationError(
+            "frame_start and frame_end must be >= 1, got "
+            f"frame_start={frame_start}, frame_end={frame_end}"
+        )
     if frame_end <= frame_start:
         # A window that does not end after it starts is refused at Transfer
         # too, so it is refused here, before it reaches the list.
@@ -2883,8 +2878,9 @@ def set_collision_window(
         group_uuid: UUID of group
         object_name: Name of the assigned object
         index: Zero-based index into the object's collision_windows list
-        frame_start: First frame of the window (>= 1)
-        frame_end: Last frame of the window (after frame_start)
+        frame_start: First frame of the window, 1 to 1048574
+        frame_end: Last frame of the window, 1 to 1048574, after
+            frame_start
     """
     group, assigned, obj_uuid = _resolve_listed(group_uuid, object_name)
     _require_motion_group(group, "collision window")
@@ -2903,7 +2899,10 @@ def set_collision_window(
     start = int(window.frame_start if frame_start is None else frame_start)
     end = int(window.frame_end if frame_end is None else frame_end)
     if start < 1 or end < 1:
-        raise ValidationError("frame_start and frame_end must be >= 1")
+        raise ValidationError(
+            "frame_start and frame_end must be >= 1, got "
+            f"frame_start={start}, frame_end={end}"
+        )
     if end <= start:
         raise ValidationError(
             f"frame_end must be after frame_start; this call would leave the "
@@ -2973,7 +2972,10 @@ def clear_collision_windows(group_uuid: str, object_name: str):
 # Static-deformation capture (Armature / Lattice / Shape Key driven STATIC
 # colliders). Mirrors the UI's Capture Deformation / Clear Deformation Cache
 # buttons. The capture is modal and runs after this handler returns; poll
-# get_static_deformation_status to detect completion.
+# get_modal_job_status until it ends and read its outcome there. The frame
+# count get_static_deformation_status reads cannot tell: a capture over an
+# earlier one shows the earlier count while it runs, and one that fails keeps
+# the earlier cache.
 # ---------------------------------------------------------------------------
 
 
@@ -2985,7 +2987,11 @@ def capture_static_deformation(group_uuid: str, object_name: str):
     modifier, a Lattice or Mesh Deform cage, animated Shape Keys, or a
     driver that pokes vertex coordinates. The recording runs as a modal
     operator and continues after this call returns; poll
-    ``get_static_deformation_status`` to detect completion.
+    ``get_modal_job_status`` until ``static_deformation_capture`` reports
+    running false, and read how it ended in its ``last_outcomes`` entry. The
+    frame_count of ``get_static_deformation_status`` does not tell it: over
+    an earlier capture it shows that one's while the recording runs, and a
+    recording that fails keeps it.
 
     Press again any time the underlying animation changes (a new pose,
     edited action keyframes, a modifier swap). The recording does NOT
@@ -3031,8 +3037,9 @@ def capture_static_deformation(group_uuid: str, object_name: str):
     return {
         "message": (
             f"Started Capture Deformation for '{object_name}'. The recording "
-            "runs in the background; poll get_static_deformation_status until "
-            "it reports a non-zero frame_count."
+            "runs in the background; poll get_modal_job_status until "
+            "static_deformation_capture reports running false, then its "
+            "last_outcomes entry says how it ended."
         ),
         "group_uuid": group_uuid,
         "object_name": object_name,
@@ -3054,6 +3061,9 @@ def clear_static_deformation(group_uuid: str, object_name: str):
     object with no cache is refused, as the greyed button is, and so is a
     clear while a bake, a capture, a Transfer encode, Render Animation or a
     Resolve run is in progress.
+
+    The cache file is deleted for good: Ctrl+Z gives the object back its
+    record without the capture, since no undo step brings a file back.
 
     Args:
         group_uuid: UUID of STATIC group containing the object
@@ -3108,7 +3118,9 @@ def get_static_deformation_status(group_uuid: str, object_name: str):
       the mesh does move over the timeline is what
       ``capture_static_deformation`` evaluates.
     - ``has_cache``: True if a deformation cache exists for the object.
-    - ``frame_count``: Number of frames in the cache, or 0 when absent.
+    - ``frame_count``: Number of frames in the cache, or 0 when absent. A
+      capture running meanwhile leaves the earlier cache and its count
+      until it ends; get_modal_job_status says when, and how.
     - ``start_frame``: The starting frame the cache was captured from (its
       row 0), or null with no cache or with a cache that records none (one an
       earlier version wrote, which Transfer refuses). Transfer and
@@ -3164,8 +3176,8 @@ def _recorded_start(record):
 # Pin-deformation capture (Armature / Lattice / Mesh Deform / Shape Key
 # driven SHELL / SOLID / ROD pins). Mirrors the UI's Capture Deformation /
 # Clear Deformation Cache buttons on the pin details panel. The capture is
-# modal and runs after this handler returns; poll get_pin_deformation_status
-# to detect completion.
+# modal and runs after this handler returns; poll get_modal_job_status until
+# it ends and read its outcome there, as for the static capture above.
 # ---------------------------------------------------------------------------
 
 
@@ -3189,7 +3201,11 @@ def capture_pin_deformation(group_uuid: str, vertex_group_identifier: str):
     a Hook or a position-writing Geometry Nodes setup. A mesh moved by shape
     keys or drivers alone is refused, as the panel's button is greyed. The
     recording runs as a modal operator and continues after this call returns;
-    poll ``get_pin_deformation_status`` until ``frame_count`` is non-zero.
+    poll ``get_modal_job_status`` until ``pin_deformation_capture`` reports
+    running false, and read how it ended in its ``last_outcomes`` entry. The
+    frame_count of ``get_pin_deformation_status`` does not tell it: over an
+    earlier capture it shows that one's while the recording runs, and a
+    recording that fails keeps it.
 
     It applies to a Hair Curves pin as well, and there it also records
     motion of the whole object: hair is parented to the surface it is
@@ -3258,8 +3274,9 @@ def capture_pin_deformation(group_uuid: str, vertex_group_identifier: str):
         "message": (
             f"Started Capture Deformation for pin "
             f"'{vertex_group_identifier}'. The recording runs in the "
-            "background; poll get_pin_deformation_status until it reports "
-            "a non-zero frame_count."
+            "background; poll get_modal_job_status until "
+            "pin_deformation_capture reports running false, then its "
+            "last_outcomes entry says how it ended."
         ),
         "group_uuid": group_uuid,
         "vertex_group_identifier": vertex_group_identifier,
@@ -3278,6 +3295,9 @@ def clear_pin_deformation(group_uuid: str, vertex_group_identifier: str):
     appears animated. A pin with no cache is refused, as the greyed button is,
     and so is a clear while a bake, a capture, a Transfer encode, Render
     Animation or a Resolve run is in progress.
+
+    The cache file is deleted for good: Ctrl+Z gives the pin back its
+    record without the capture, since no undo step brings a file back.
 
     Args:
         group_uuid: UUID of the group containing the pin
@@ -3330,16 +3350,24 @@ def get_pin_deformation_status(
 ):
     """Report the captured-deformation state of one pin.
 
-    Returns six fields:
+    Returns seven fields:
 
     - ``notes``: the line the panel shows under the pin's Capture Deformation
       button while there is no cache (none for a PDRD group, which has no
       such button).
     - ``is_deforming``: True if the pin object's modifier stack will move
       vertices over the timeline (Armature, Lattice, ...).
+    - ``capture_available``: True when the panel's Capture Deformation button
+      is enabled for this pin, which capture_pin_deformation accepts: a mesh
+      with such a modifier stack, or a Hair Curves object that anything moves
+      (its parent, keyframes, a constraint or a driver), where
+      ``is_deforming`` stays false for a hair object only its parent moves.
+      Always false for a pin of a PDRD group, whose panel offers no capture.
     - ``has_cache``: True if a captured-deformation cache exists for the
       pin (in memory or on disk).
-    - ``frame_count``: Number of frames in the cache, or 0 when absent.
+    - ``frame_count``: Number of frames in the cache, or 0 when absent. A
+      capture running meanwhile leaves the earlier cache and its count
+      until it ends; get_modal_job_status says when, and how.
     - ``has_captured_anim_flag``: The pin item's ``has_captured_anim``
       bool. True with ``has_cache`` False means the pin was captured and its
       cache file is gone, which Transfer refuses.
@@ -3356,7 +3384,10 @@ def get_pin_deformation_status(
     from ...core.pc2 import get_pin_anim_record, has_pin_anim_pc2
     from ...core.utils import has_deforming_modifier_stack
     from ...ui.dynamics import status_notes
-    from ...ui.dynamics.pin_capture_ops import pin_captured_frame_count
+    from ...ui.dynamics.pin_capture_ops import (
+        pin_captured_frame_count,
+        pin_object_supports_capture,
+    )
 
     group = get_active_group_by_uuid_helper(group_uuid)
     if group.object_type == "STATIC":
@@ -3385,6 +3416,9 @@ def get_pin_deformation_status(
             if note is not None
         ],
         "is_deforming": is_deforming,
+        "capture_available": bool(
+            group.object_type != "PDRD" and pin_object_supports_capture(obj)
+        ),
         "has_cache": has_cache,
         "frame_count": int(pin_captured_frame_count(pin_item)) if has_cache else 0,
         "has_captured_anim_flag": bool(
@@ -3491,7 +3525,8 @@ def set_object_tet_settings(
     if tet_backend is not None:
         backend = tet_backend.upper()
         if backend not in {"FTETWILD", "TETGEN"}:
-            raise MCPError("tet_backend must be 'FTETWILD' or 'TETGEN'")
+            raise MCPError(
+                f"tet_backend must be 'FTETWILD' or 'TETGEN', got {tet_backend!r}")
 
     values = {
         "ftetwild_edge_length_fac": ftetwild_edge_length_fac,
@@ -3721,7 +3756,7 @@ def convert_to_particle_mesh(
     if obj.get("particle_mesh"):
         raise ValidationError(f"Object '{object_name}' is already a particle mesh")
     if grain_radius <= 0.0:
-        raise ValidationError("grain_radius must be positive")
+        raise ValidationError(f"grain_radius must be positive, got {grain_radius}")
     # The button's poll: no conversion under a bake, a capture, an encode,
     # Render Animation or a Resolve run.
     from .mesh_cleaning import _refuse_scene_job
@@ -3760,8 +3795,10 @@ def recapture_all_deformations():
     depsgraph and cannot run at once.
 
     The captures run in the background after this returns; poll
-    get_static_deformation_status and get_pin_deformation_status until they
-    report the frame counts you expect.
+    get_modal_job_status until running_jobs is empty (the static captures
+    and then the pin captures run as its static_deformation_capture and
+    pin_deformation_capture jobs), and read how the pass ended in
+    last_outcomes' recapture_all_deformations entry.
 
     Refused, with the reason, as the panel's button is greyed: while a
     capture (static or pin), a bake, a scene encode, Render Animation or a
@@ -3790,8 +3827,9 @@ def recapture_all_deformations():
     return {
         "message": (
             "Started Re-capture All Deformations. The captures run in the "
-            "background; poll get_static_deformation_status and "
-            "get_pin_deformation_status until they report a frame count."
+            "background; poll get_modal_job_status until running_jobs is "
+            "empty, then last_outcomes' recapture_all_deformations entry "
+            "says how the pass ended."
         ),
     }
 
@@ -3808,7 +3846,9 @@ def clear_all_deformations():
     recapture_all_deformations rebuilds what this removes. Refused while a
     bake, a capture, a Transfer encode, Render Animation or a Resolve run is
     in progress, and with no cache to clear. A cache file the system refuses
-    to delete is reported as an error, with the others cleared.
+    to delete is reported as an error, with the others cleared. The files are
+    deleted for good: Ctrl+Z gives the records back without their captures,
+    since no undo step brings a file back.
     """
     from ...ui.dynamics.static_deform_ops import capture_clear_refusal
     from ...ui.solver import SOLVER_OT_ClearAllDeformations
@@ -3844,7 +3884,10 @@ def set_pin_animation(
     Refused for a pin on anything but a mesh, in a STATIC or PDRD group,
     carrying a torque, or carrying manual vertex keyframes (delete_pin_keyframes), and
     for positions of the wrong shape, with fewer than two frames, or holding
-    a non-finite value.
+    a non-finite value. Refused too while a bake, a capture, an encode, Render
+    Animation or a Resolve Intersections run is going, as
+    clear_pin_deformation is: those read the captures across timer ticks, and
+    a running capture of this pin would write its own over this one.
 
     Args:
         group_uuid: UUID of the group containing the pin

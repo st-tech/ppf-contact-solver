@@ -582,16 +582,25 @@ class CommunicatorFacade:
         """
         from .events import BuildPipelineRequested
         upload_id = self._upload_id()
-        accepted = bool(self._dispatch_and_tick(BuildPipelineRequested(
+        return self._upload_with_hook(upload_id, on_landed, BuildPipelineRequested(
             data=data, param=param,
             data_hash=data_hash, param_hash=param_hash, message=message,
             preserve_output=preserve_output, upload_id=upload_id,
-        )))
-        if accepted and on_landed is not None:
-            # The upload runs on the worker and lands on a later tick: the
-            # hook is in place before anything can settle it, and it stays
-            # for its report whatever happens to the request meanwhile.
+        ))
+
+    def _upload_with_hook(self, upload_id: int, on_landed, request) -> bool:
+        """Dispatch an upload request with its ``on_landed`` hook in place
+        first. The upload runs on the worker, and the tick that takes the
+        request up goes on draining the queue: an upload landing within that
+        tick found no hook installed after it, so the scene was not recorded
+        as transferred and the hook stayed behind. The hook stays for its
+        report whatever happens to the request meanwhile; a request the
+        add-on refuses takes its hook back."""
+        if on_landed is not None:
             self._runner.upload_hooks[upload_id] = on_landed
+        accepted = bool(self._dispatch_and_tick(request))
+        if not accepted:
+            self._runner.upload_hooks.pop(upload_id, None)
         return accepted
 
     def upload_only(self, data=b"", param=b"",
@@ -605,14 +614,11 @@ class CommunicatorFacade:
         """
         from .events import UploadOnlyRequested
         upload_id = self._upload_id()
-        accepted = bool(self._dispatch_and_tick(UploadOnlyRequested(
+        return self._upload_with_hook(upload_id, on_landed, UploadOnlyRequested(
             data=data, param=param,
             data_hash=data_hash, param_hash=param_hash, message=message,
             upload_id=upload_id,
-        )))
-        if accepted and on_landed is not None:
-            self._runner.upload_hooks[upload_id] = on_landed
-        return accepted
+        ))
 
     def data_receive(self, remote_path, message="") -> bool:
         return bool(self._dispatch_and_tick(ReceiveDataRequested(
@@ -787,6 +793,19 @@ class CommunicatorFacade:
 
     def has_pending_animation_frames(self) -> bool:
         return self._runner.has_pending_animation_frames()
+
+    def frames_arriving(self) -> bool:
+        """Whether frames from the server are on their way onto the objects:
+        a Fetch All downloading or applying them, a live fetch of a run
+        downloading them (the run's last one goes on after the engine has
+        moved on from the run), frames waiting in the frame pump's queue, or
+        one the pump has part written (main thread)."""
+        return bool(
+            self._engine.state.activity in (Activity.FETCHING, Activity.APPLYING)
+            or self._runner.has_pending_animation_frames()
+            or self._runner.applying
+            or self._runner.live_fetch_pending()
+        )
 
     @property
     def animation_epoch(self) -> int:

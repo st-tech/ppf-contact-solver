@@ -168,8 +168,19 @@ class ReloadServer:
             self.socket = None
 
         try:
+            from .connection import _port_is_in_use
+
+            # Windows lets the loopback bind below succeed beside another
+            # program's listener on 0.0.0.0, so a taken port is asked of
+            # both addresses first, as the MCP server's Start does.
+            if _port_is_in_use(self.port):
+                raise OSError(f"port {self.port} is held by another program")
             self.socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            # POSIX only: on Windows SO_REUSEADDR means binding beside a
+            # socket already bound, not passing TIME_WAIT (the split
+            # socket.create_server makes).
+            if sys.platform != "win32":
+                self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             self.socket.bind(("localhost", self.port))
             self.socket.listen(4)
             self.socket.settimeout(1.0)
@@ -598,7 +609,7 @@ class ReloadServer:
             start_mcp_server(port)
 
             if is_mcp_running():
-                # Not always the port asked for: a taken one moves the server on.
+                # The port asked for: a taken one raises instead.
                 actual = get_mcp_server().port
                 return {
                     "status": "ok",
@@ -623,6 +634,16 @@ def start_reload_server(port: int = DEFAULT_RELOAD_PORT):
     """Start the reload server"""
     global _reload_server_instance
     if _reload_server_instance and _reload_server_instance.running:
+        # Restarted only where the restart can listen: another port that
+        # another program holds is refused with the server left as it was,
+        # not stopped first and then refused.
+        from .connection import _port_is_in_use
+        if port != _reload_server_instance.port and _port_is_in_use(port):
+            raise RuntimeError(
+                f"could not listen on localhost:{port} (port {port} is held by "
+                "another program); the server keeps listening on port "
+                f"{_reload_server_instance.port}"
+            )
         _reload_server_instance.stop()
     server = ReloadServer(port)
     server.start()
@@ -688,6 +709,11 @@ def _save_server_state_before_reload():
     Uses bpy.app.driver_namespace (a plain dict designed for cross-reload
     state) — Blender rejects arbitrary attribute writes on bpy.app itself."""
     state = {"debug": get_reload_server_status()}
+    if state["debug"]:
+        # Restarted where it listened, the panel's Port, not the default:
+        # a client keeps talking to it there, and the default can be held
+        # by another program, which is why the Port was changed.
+        state["debug_port"] = _reload_server_instance.port
     try:
         from ..mcp.mcp_server import get_mcp_server, is_mcp_running
         state["mcp"] = is_mcp_running()
@@ -698,6 +724,37 @@ def _save_server_state_before_reload():
     except Exception:
         state["mcp"] = False
     bpy.app.driver_namespace[_RESTART_STATE_KEY] = state
+
+
+def restart_servers_after_reload(restart_state, current=None):
+    """Start again the servers *restart_state* says were running, each on the
+    port it listened on. Returns the debug server now in charge (*current*
+    when none was started).
+
+    A port another program holds is refused, never swapped for another: a
+    client keeps talking to the port it knew. The refusal is printed and the
+    server stays stopped, and the MCP restart does not wait on the debug
+    server's.
+    """
+    server = current
+    if restart_state.get("debug") and not get_reload_server_status():
+        # A record saved by an earlier generation of this code names no
+        # port: the server is left stopped and says so, rather than
+        # guessing one or raising past the MCP restart below.
+        if "debug_port" in restart_state:
+            server = ReloadServer(restart_state["debug_port"])
+            server.start()
+        else:
+            print("Reload server not restarted after reload: the saved "
+                  "state names no port; press Start in its panel")
+    if restart_state.get("mcp"):
+        try:
+            from ..mcp.mcp_server import start_mcp_server, is_mcp_running
+            if not is_mcp_running():
+                start_mcp_server(restart_state["mcp_port"])
+        except Exception as e:
+            print(f"MCP restart after reload failed: {e}")
+    return server
 
 
 def get_restart_server_state():

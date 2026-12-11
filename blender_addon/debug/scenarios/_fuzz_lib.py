@@ -14,6 +14,9 @@
 #   REFUSED_WROTE      an error reply that changed the snapshot
 #   READ_CHANGED       a readOnlyHint tool that changed the snapshot
 #   RAISED             the handler wrapper itself raised
+#   REPLY_NOT_JSON     a reply the transport cannot write as JSON (NaN,
+#                      infinity, a type JSON has no form for): the client is
+#                      then told of an internal error for a call that ran
 #   ZERO_DIRECTION_STORED  an accepted call that left a zero-length direction
 #                      or axis with a magnitude (core.direction_pairs), which
 #                      Transfer refuses
@@ -153,6 +156,20 @@ def rna_dump(obj, depth=0, budget=None):
     return out
 
 
+def action_curves(act):
+    # Every curve of a layered action (Blender 5 has no Action.fcurves),
+    # with its keys: a material or scene setting's keys live on the scene's
+    # action, and a refused call that keyed one changed nothing else.
+    out = []
+    for layer in act.layers:
+        for strip in layer.strips:
+            for bag in strip.channelbags:
+                for f in bag.fcurves:
+                    out.append((f.data_path, f.array_index,
+                                [(_scalar(k.co[0]), _scalar(k.co[1])) for k in f.keyframe_points]))
+    return out
+
+
 def obj_dump(o):
     d = {"name": o.name, "type": o.type, "mode": o.mode, "hide": [o.hide_viewport, o.hide_render],
          "loc": [_scalar(x) for x in o.location], "rot": [_scalar(x) for x in o.rotation_euler],
@@ -166,8 +183,7 @@ def obj_dump(o):
     if o.animation_data:
         a = o.animation_data
         d["anim"] = [(a.action.name if a.action else None)] + (
-            [(f.data_path, f.array_index, [(_scalar(k.co[0]), _scalar(k.co[1])) for k in f.keyframe_points])
-             for f in a.action.fcurves] if a.action else [])
+            action_curves(a.action) if a.action else [])
     if o.type == "MESH":
         me = o.data
         if o.mode == "EDIT":
@@ -241,6 +257,7 @@ def snapshot():
     except Exception as e:
         s["sel"] = "ERR " + str(e)
     s["files"] = files_dump()
+    s["anim"] = {act.name: action_curves(act) for act in bpy.data.actions}
     text = json.dumps(s, default=str)
     snap = Snap(json.loads(text))
     snap.text = text
@@ -336,6 +353,49 @@ def diff(a, b, path="", out=None, lim=6):
     return out
 
 
+# Fields an addition moves without removing anything the user held: the
+# overlay's version counter and painted colors, and the pointers to the current
+# row (``..._index``, ``current_group_uuid``) a new row takes.
+_POINTERS = ("/overlay_version", "/color", "_index", "/current_group_uuid")
+
+
+def rewrites(a, b, path="", out=None, lim=8):
+    """What ``b`` removes or rewrites of ``a``: the paths where a value of
+    ``a`` is gone or differs. A key or an element only ``b`` holds is an
+    addition and is not listed, nor is the take-up of a free group slot (a
+    slot that was not active) or a move of one of the row pointers above. A
+    list is read as a sequence the call may insert into, at the top as an Add
+    button does: each element of ``a`` must be found, with at most additions,
+    in ``b`` in the same order."""
+    out = [] if out is None else out
+    if len(out) >= lim:
+        return out
+    if any(t in path for t in _POINTERS):
+        return out
+    if type(a) != type(b):
+        out.append(f"{path}: {str(a)[:60]} -> {str(b)[:60]}")
+    elif isinstance(a, dict):
+        if a.get("active") is False and "uuid" in a:
+            return out
+        for k in a:
+            if k not in b:
+                out.append(f"{path}/{k}: removed")
+            else:
+                rewrites(a[k], b[k], f"{path}/{k}", out, lim)
+    elif isinstance(a, list):
+        at = 0
+        for i, x in enumerate(a):
+            while at < len(b) and rewrites(x, b[at], path, [], 1):
+                at += 1
+            if at == len(b):
+                out.append(f"{path}[{i}]: removed or rewritten")
+                break
+            at += 1
+    elif a != b:
+        out.append(f"{path}: {str(a)[:60]} -> {str(b)[:60]}")
+    return out
+
+
 # ---------------------------------------------------------------- fixture
 CTX = {}
 _FRESH = False  # the open file is a pristine fixture no tool has touched
@@ -343,6 +403,38 @@ _FRESH = False  # the open file is a pristine fixture no tool has touched
 
 FIXFAIL = []
 _UNDO_STEPS = __import__(pkg + ".mcp.undo_steps", fromlist=["x"])
+
+
+def reply_shape_faults(reply):
+    """What a reply says about itself that is not so: a flag that is not a
+    bool, a ``warnings`` that is not a list of lines, an ``unavailable_reason``
+    beside a clickable operator or without text. These are the fields tools
+    gained to state what the panel states."""
+    faults = []
+
+    def walk(node, path):
+        if isinstance(node, dict):
+            for key in ("capture_available", "frames_arriving", "missing", "clickable"):
+                if key in node and not isinstance(node[key], bool):
+                    faults.append(f"{path}.{key} is {node[key]!r}, not a bool")
+            if "warnings" in node:
+                w = node["warnings"]
+                if not isinstance(w, list) or not all(isinstance(x, str) and x for x in w):
+                    faults.append(f"{path}.warnings is {str(w)[:60]!r}, not a list of lines")
+            if "unavailable_reason" in node:
+                r = node["unavailable_reason"]
+                if not isinstance(r, str) or not r:
+                    faults.append(f"{path}.unavailable_reason is {r!r}")
+                if node.get("clickable") is not False:
+                    faults.append(f"{path} gives a reason with clickable {node.get('clickable')!r}")
+            for k, v in node.items():
+                walk(v, f"{path}.{k}")
+        elif isinstance(node, list):
+            for i, v in enumerate(node[:400]):
+                walk(v, f"{path}[{i}]")
+
+    walk(reply, "reply")
+    return faults[:3]
 
 
 def _non_english(value, path=""):
@@ -759,6 +851,10 @@ def mutations(p, base):
                ("huge-int", 2 ** 63, None if t == "number" else False), ("huge-float", 1e308, None),
                ("float-for-int", 1.5, t == "number"), ("str-num", "1", False), ("bool", True, False),
                ("list", [1], False), ("dict", {"a": 1}, False), ("null", None, None)]
+        if t == "integer" and isinstance(base, int) and not isinstance(base, bool):
+            # The same number as a JSON float ("3.0"): a client that writes
+            # numbers that way sends every integer so (WHOLE_FLOAT_REFUSED).
+            ms.append(("whole-float", float(base), True))
     elif t == "string":
         ms += [("empty", "", None), ("long", "x" * 100000, None), ("unicode", "é日本語🙂‮", None),
                ("nul", "a\x00b", None), ("path", "../../etc/passwd", None), ("space", "  ", None),
@@ -786,6 +882,14 @@ def mutations(p, base):
         if it.get("type") == "string":
             ms += [("dupe-names", ["Cloth", "Cloth"], None), ("empty-name", [""], None),
                    ("num-elem", [1], False), ("unicode-name", ["日本語"], None)]
+        if it.get("type") in ("integer", "number"):
+            # A list's bound sits on its items; each element at it and past it.
+            if it.get("minimum") is not None:
+                ms += [("elem-min", [it["minimum"]], True), ("elem-below-min", [it["minimum"] - 1], False)]
+            if it.get("maximum") is not None:
+                ms += [("elem-max", [it["maximum"]], True), ("elem-above-max", [it["maximum"] + 1], False)]
+        if it.get("type") == "integer" and isinstance(ib, int) and not isinstance(ib, bool):
+            ms.append(("whole-float-elem", [float(ib)], True))
         if it.get("type") == "integer":
             ms += [("neg-elem", [-1], None), ("big-elem", [2 ** 40], None), ("dupe-idx", [0, 0, 1], None),
                    ("float-elem", [0.5], False), ("str-elem", ["0"], False)]
@@ -869,6 +973,40 @@ def record(sink, kind, tool, label, args, reply, extra=None):
 _PREFER = ("below-min", "above-max", "enum:junk", "short", "long+1", "not-list", "nan", "dict", "list", "str-num")
 
 
+def _is_frame_arg(label):
+    """True for a case that varies an argument naming a frame."""
+    return "frame" in label.split(":", 1)[0].split(".", 1)[0]
+
+
+def _whole(v):
+    """*v* with every whole float turned into the integer it names."""
+    if isinstance(v, float) and math.isfinite(v) and v == int(v):
+        return int(v)
+    if isinstance(v, list):
+        return [_whole(x) for x in v]
+    if isinstance(v, dict):
+        return {k: _whole(x) for k, x in v.items()}
+    return v
+
+
+def whole_twin(label, args):
+    """The call of a whole-float case with that one argument sent as an
+    integer, or None for a case that is not one."""
+    if "whole" not in label.rsplit(":", 1)[-1]:
+        return None
+    key = label.split(":", 1)[0]
+    twin = dict(args)
+    if key in twin:
+        twin[key] = _whole(twin[key])
+        return twin
+    outer, _, inner = key.partition(".")
+    if outer in twin and isinstance(twin[outer], dict) and inner in twin[outer]:
+        twin[outer] = dict(twin[outer])
+        twin[outer][inner] = _whole(twin[outer][inner])
+        return twin
+    return None
+
+
 def trim_cases(cases, ro):
     """A deterministic few: the base call, and up to two schema-excluded
     values per argument, preferring a bound, a non-member, a wrong length."""
@@ -884,6 +1022,12 @@ def trim_cases(cases, ro):
         elif lab.endswith(":negzero-elem") and len(args.get(lab.split(":", 1)[0]) or []) == 3:
             # A zero vector beside the call's magnitudes: accepted only where
             # nothing pairs it with one (ZERO_DIRECTION_STORED).
+            out.append((lab, args, ok))
+        elif lab.endswith((":whole-float", ":whole-float-elem")):
+            out.append((lab, args, ok))
+        elif _is_frame_arg(lab) and lab.endswith(
+                (":max", ":above-max", ":huge-int", ":elem-max", ":elem-above-max")):
+            # A frame argument just at, and just past, the timeline's last.
             out.append((lab, args, ok))
         elif lab.endswith((":unreadable", ":fresh")):
             # A name no panel field could hold: refused, or stored
@@ -1020,7 +1164,7 @@ def run_tool(tool, f, stats):  # a generator: yields after each fixture rebuild 
                 if isinstance(pv, bool):
                     vals = [("flip", not pv), ("str", "x"), ("num", 5)]
                 elif isinstance(pv, (int, float)):
-                    vals = [("neg", -1), ("big", 1e9), ("nan", NAN), ("negzero", -0.0), ("zero", 0), ("str", "x"), ("bool", True), ("list", [1]), ("same", pv)]
+                    vals = ([("whole-float", float(pv))] if isinstance(pv, int) else []) + [("neg", -1), ("big", 1e9), ("nan", NAN), ("negzero", -0.0), ("zero", 0), ("str", "x"), ("bool", True), ("list", [1]), ("same", pv)]
                 elif isinstance(pv, str):
                     vals = [("empty", ""), ("junk", "NOT_A_MEMBER"), ("num", 3), ("long", "x" * 70000)]
                 for lab, v in vals:
@@ -1069,6 +1213,13 @@ def run_tool(tool, f, stats):  # a generator: yields after each fixture rebuild 
             reply = {"status": "RAISED", "message": type(e).__name__ + ": " + str(e)}
             record(f, "RAISED", tool, label, args, reply)
         PROF["phase"]["calls"] = PROF["phase"].get("calls", 0.0) + time.time() - t0
+        try:
+            # What the transport writes (mcp.http_handler._encode_result): a
+            # reply holding NaN, infinity or a value JSON has no spelling for
+            # reaches the client as an internal error after the call ran.
+            json.dumps(reply, indent=2, allow_nan=False)
+        except (TypeError, ValueError) as e:
+            record(f, "REPLY_NOT_JSON", tool, label, args, {"message": str(e)[:200]})
         if CFG.get("english"):
             bad = _non_english(reply)
             if bad:
@@ -1087,9 +1238,41 @@ def run_tool(tool, f, stats):  # a generator: yields after each fixture rebuild 
                 record(f, "BASE_REFUSED", tool, label, args, reply)
         if st != "success" and expect_in is True and label != "base" and base_ok:
             record(f, "REFUSED_INSIDE", tool, label, args, reply)
+        if isinstance(reply, dict):
+            for bad in reply_shape_faults(reply):
+                record(f, "REPLY_SHAPE", tool, label, args, reply, [bad])
+        if _is_frame_arg(label) and tool not in ("capture_viewport_image",):
+            text = str(reply.get("message", "")) if isinstance(reply, dict) else ""
+            # A window or a run that STARTS at the last frame has no room
+            # to end after it, which is a refusal about the pair.
+            at_bound = (label.endswith((":max", ":elem-max"))
+                        and not label.startswith(("frame_start:", "start_frame:")))
+            past_bound = label.endswith((":above-max", ":huge-int", ":elem-above-max"))
+            if past_bound and st == "success" and not tool.startswith("remove_"):
+                # Removal tools name a key that already exists; every other
+                # frame stops at the timeline's last one.
+                record(f, "FRAME_PAST_LAST_STORED", tool, label, args, reply)
+            if at_bound and st != "success" and base_ok and ("1048574" in text or "timeline" in text):
+                record(f, "FRAME_LAST_REFUSED", tool, label + " :: " + text[:120], args, reply)
         if st != "success":
             if changed:
                 record(f, "REFUSED_WROTE", tool, label, args, reply, changed)
+            twin = whole_twin(label, args) if not changed else None
+            if twin is not None and twin != args:
+                try:
+                    twin_reply = REG[tool]["func"](dict(twin))
+                except Exception as e:
+                    twin_reply = {"status": "RAISED", "message": type(e).__name__ + ": " + str(e)}
+                if isinstance(twin_reply, dict) and twin_reply.get("status") == "success":
+                    # The whole number as an integer is taken, as a float it
+                    # is refused: the call wrote, so the fixture is rebuilt.
+                    record(f, "WHOLE_FLOAT_REFUSED", tool, label, args, reply, [str(reply.get("message", ""))[:120]])
+                    reset_file()
+                    yield
+                    build_fixture()
+                    PREP.get(tool, lambda: None)()
+                    _FRESH = tool not in PREP
+                    cur = None
         else:
             # does an accepted call sit inside the schema?
             outside = []
@@ -1129,6 +1312,249 @@ def run_tool(tool, f, stats):  # a generator: yields after each fixture rebuild 
                     record(f, "FIXTURE_FAIL", tool, label, args, {"message": str(e)})
                     return
     return
+
+
+def undo_main():
+    """Undo, redo and the saved file of every accepted write: each case of
+    ``ACCEPT_CASES`` is run through the executor's recorder
+    (``mcp.undo_steps.run_recorded``, which pushes the step a tool call leaves)
+    on a fixture whose state was pushed first, and then
+
+      undo_<case>     ONE undo brings back the snapshot taken before the call
+                      (a tool of a class that leaves no step is exempt: an
+                      undo goes to the step before it);
+      redo_<case>     one redo brings back the snapshot taken after it;
+      persist_<case>  saving the file and loading it again reads back the
+                      snapshot taken after the call, so nothing the call wrote
+                      lives only in Python.
+
+    The accepted-effects check says the write happened; these say Ctrl+Z takes
+    back exactly that write and the file holds all of it."""
+    steps = __import__(pkg + ".mcp.undo_steps", fromlist=["run_recorded"])
+
+    def in_window():
+        # Read each time: loading a file replaces the windows.
+        return bpy.context.temp_override(window=bpy.context.window_manager.windows[0])
+
+    def moved(a, b):
+        # The overlay version is bumped by the undo itself, so that the
+        # viewport redraws (bl_mcp_undo_restores_exactly A). A cache file a
+        # call wrote stays after the undo, which no step can delete; the
+        # records naming it are what the snapshot holds
+        # (bl_mcp_undo_cache_files), and remove_stale_caches sweeps it.
+        return [c for c in changes(a, b, lim=500)
+                if not c.startswith("/scenes/Scene/addon/state/overlay_version")
+                and not (c.startswith("/files/") and c.endswith(": added"))]
+
+    # What a save and load changes besides the write under test, none of it
+    # something an MCP call lost:
+    #   - a datablock nothing uses is not saved;
+    #   - the fixture's older scene-parameter list (add_dynamic_param writes
+    #     it, and opening a file turns it into keys, as the tool's text says),
+    #     with the keys and the setting values that follow from them;
+    #   - the manifest of the files folder, which counts bytes and times;
+    #   - a property written while it carries keys reads the key's value once
+    #     the file is loaded (apply_material_preset lists it under
+    #     'keyframed'), which these two cases name.
+    keyed = {"apply_material_preset": ("/bend",), "set_scene_keyframe": ("/air_density",)}
+
+    def persisted_by_design(change, unused):
+        path = change.split(":")[0]
+        if path.startswith(("/files/.manifest.json", "/scenes/Scene/addon/state/dyn_params",
+                            "/anim/SceneAction", "/data/curves", "/data/actions")):
+            return True
+        if path.startswith("/anim/") and path[len("/anim/"):] in unused:
+            return True
+        return any(path.endswith(tail) for tail in keyed.get(current_tool[0], ()))
+
+    current_tool = [None]
+    checks = result.setdefault("checks", {})
+    n_run = 0
+    for case in ACCEPT_CASES:  # noqa: F821
+        tool = case["tool"]
+        label = case.get("label", tool)
+        current_tool[0] = tool
+        reset_file()
+        yield
+        build_fixture()
+        yield
+        left = lost = None
+        try:
+            pre = case.get("prep")
+            if pre:
+                pre()
+                yield
+            # The first look drains the console queue, which creates its text
+            # block; the step is pushed after it so that block is part of it.
+            snapshot()
+            with in_window():
+                bpy.ops.ed.undo_push(message="fixture " + label)
+            before = snapshot()
+            case.get("before", lambda: None)()
+            args = case["args"]()
+            reply = steps.run_recorded(tool, REG[tool]["func"], args)
+            after = snapshot()
+            if not (isinstance(reply, dict) and reply.get("status") == "success"):
+                checks["undo_" + label] = {"ok": False, "details": "refused: " + str(reply)[:200]}
+                continue
+            if steps.operator_pushes_undo(tool):
+                with in_window():
+                    bpy.ops.ed.undo()
+                # What the case names as gone for good: a cache file the call
+                # deleted, and the records that named it, which the undo then
+                # takes away as the removal did (core.pc2.reconcile_caches_after_step).
+                left = [c for c in moved(before, snapshot())
+                        if not any(a in c for a in case.get("undo_allow", ()))]
+                with in_window():
+                    bpy.ops.ed.redo()
+                lost = moved(after, snapshot())
+            # Blender does not save a datablock nothing uses.
+            unused = {c.name for c in list(bpy.data.curves) + list(bpy.data.actions)
+                      if c.users == 0}
+            path = os.path.join(FUZZDIR + "_saved", label + ".blend")
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with in_window():
+                bpy.ops.wm.save_as_mainfile(filepath=path, copy=True)
+                bpy.ops.wm.open_mainfile(filepath=path)
+            yield
+            kept = [c for c in moved(after, snapshot()) if not persisted_by_design(c, unused)]
+        except Exception:
+            checks["undo_" + label] = {"ok": False, "details": traceback.format_exc()[-500:]}
+            continue
+        n_run += 1
+        if left is not None:
+            checks["undo_" + label] = {"ok": not left, "details": {"left_after_undo": left[:8]}}
+            checks["redo_" + label] = {"ok": not lost, "details": {"lost_after_redo": lost[:8]}}
+        checks["persist_" + label] = {"ok": not kept, "details": {"changed_by_save_and_load": kept[:8]}}
+    checks["undo_ran"] = {"ok": n_run > 0, "details": {"cases": n_run}}
+
+
+def reply_field_checks(f):
+    """The fields tools carry to state what the panel states, read against the
+    panel's own answer (REPLY_FIELD):
+
+    * ``capture_available`` of every pin of every group equals the predicate
+      the Capture Deformation button is enabled by, with a deforming modifier
+      added to one object and a parent to the Hair Curves object, and a pin
+      it is false for is refused by capture_pin_deformation for that reason.
+    * ``unavailable_reason`` is on no clickable operator and on no operator
+      whose poll names none, nothing a read leaves behind on an operator
+      class (a ``poll_message_set`` of the recorder), and under a running
+      capture it is the very line capture_refusal gives the button.
+    * ``frames_arriving`` of get_remote_status and get_fetch_status is what
+      the communicator says, with a frame being applied and without.
+    """
+    pco = __import__(pkg + ".ui.dynamics.pin_capture_ops", fromlist=["x"])
+    reg_uuid = __import__(pkg + ".core.uuid_registry", fromlist=["x"])
+
+    def fail(label, detail):
+        record(f, "REPLY_FIELD", "reply_fields", label + " :: " + str(detail)[:200], {}, {}, [str(detail)[:300]])
+
+    # capture_available: an Armature modifier on Cloth, a parent for the hair.
+    cloth = bpy.data.objects["Cloth"]
+    rig = bpy.data.objects.new("FuzzRig", bpy.data.armatures.new("FuzzRig"))
+    bpy.context.scene.collection.objects.link(rig)
+    mod = cloth.modifiers.new("FuzzArmature", "ARMATURE")
+    mod.object = rig
+    bpy.data.objects["Hair"].parent = bpy.data.objects["Cloth2"]
+    bpy.context.view_layer.update()
+    seen = {True: 0, False: 0}
+    for gkey in ("shell", "shell2", "solid", "rod", "sand", "pdrd", "rodc", "hair"):
+        guuid = CTX.get(gkey)
+        group = next((g for g in grp.iterate_object_groups(bpy.context.scene) if g.uuid == guuid), None)
+        if group is None:
+            continue
+        for pin in group.pin_vertex_groups:
+            obj_name, vg = grp.decode_vertex_group_identifier(pin.name)
+            ident = obj_name + "::" + vg
+            try:
+                pin_obj = reg_uuid.resolve_pin(pin)
+            except ValueError:
+                pin_obj = None
+            want = group.object_type != "PDRD" and pco.pin_object_supports_capture(pin_obj)
+            reply = T("get_pin_deformation_status", group_uuid=guuid, vertex_group_identifier=ident)
+            got = reply.get("capture_available")
+            if got is not want:
+                fail("capture_available " + ident, f"tool {got!r}, the button's predicate {want!r}")
+            seen[bool(want)] += 1
+            if not want and group.object_type != "STATIC":
+                before = snapshot()
+                refused = REG["capture_pin_deformation"]["func"](
+                    {"group_uuid": guuid, "vertex_group_identifier": ident})
+                text = str(refused.get("message", ""))
+                if refused.get("status") != "error" or pco._capture_job.get("active"):
+                    fail("capture refused " + ident, refused)
+                elif changes(before, snapshot()):
+                    fail("capture refusal wrote " + ident, changes(before, snapshot()))
+    if not seen[True] or not seen[False]:
+        fail("capture_available coverage", seen)
+
+    # unavailable_reason.
+    def operators():
+        return T("get_ui_element_status", element_type="operator").get("elements", {}).get("operators", [])
+
+    names = {o["bl_idname"]: o for o in operators()}
+    for idname, o in names.items():
+        if o.get("clickable") and "unavailable_reason" in o:
+            fail("reason on clickable " + idname, o)
+    stale = []
+    for sub in (bpy.types.Operator.__subclasses__()):
+        if "poll_message_set" in sub.__dict__:
+            stale.append(sub.__name__)
+    if stale:
+        fail("recorder left on operator classes", stale[:5])
+    sdo = __import__(pkg + ".ui.dynamics.static_deform_ops", fromlist=["x"])
+    _bko._bake_job.__setitem__("active", True)
+    try:
+        # A tool call speaks English whatever language Blender runs in.
+        with __import__(pkg + ".i18n.text", fromlist=["x"]).english_mode():
+            want = sdo.capture_refusal("PIN")
+        held = {o["bl_idname"]: o for o in operators()}.get("object.capture_pin_deformation", {})
+        if not want or held.get("clickable") or held.get("unavailable_reason") != want:
+            fail("reason under a bake", {"capture_refusal": want, "operator": held})
+    finally:
+        _bko._bake_job.__setitem__("active", False)
+    stale = [sub.__name__ for sub in bpy.types.Operator.__subclasses__() if "poll_message_set" in sub.__dict__]
+    if stale:
+        fail("recorder left under a bake", stale[:5])
+
+    # frames_arriving.
+    for on in (False, True, False):
+        _com.set_applying(on)
+        try:
+            for tool in ("get_remote_status", "get_fetch_status"):
+                # get_remote_status answers only on a connection.
+                rep = REG[tool]["func"]({})
+                if rep.get("status") != "success":
+                    continue
+                got = rep.get("frames_arriving")
+                if got is not (bool(_com.frames_arriving())) or got is not on:
+                    fail(f"frames_arriving {tool} applying={on}", str(got) + " " + str(rep)[:150])
+        finally:
+            _com.set_applying(False)
+
+    # Fields a read answers with that its description names, so a client
+    # that reads the description finds what the reply holds.
+    named_fields = {
+        "get_fetch_status": ("export_ready", "export_blocked_reason"),
+        "get_force_field_settings": ("check_running",),
+        "list_solver_gpus": ("probed", "probe_error", "selected_index", "selected_uuid", "selected_name"),
+        "get_latest_error": ("local_error", "remote_error", "has_errors"),
+        "get_connection_info": ("project_info", "connected_project_name"),
+        "list_profiles": ("absolute_path", "bound_path", "selected_entry", "non_entry_keys"),
+    }
+    for tool, keys in named_fields.items():
+        rep = REG[tool]["func"](base_args(tool))
+        text = TOOLS[tool]["description"]
+        for key in keys:
+            if rep.get("status") != "success":
+                fail("named field " + tool, rep)
+                break
+            held = key in rep or any(key in v for v in rep.values() if isinstance(v, dict))
+            if not held:
+                fail(f"named field {tool}.{key}", "the reply holds no such field")
+            if key not in text:
+                fail(f"named field {tool}.{key}", "the description does not name it")
 
 
 def accept_main():
@@ -1173,7 +1599,31 @@ def accept_main():
             record(None if OUT is None else _OUTF[0], "ACCEPT_EXTRA_CHANGE", tool, label, {}, reply, extra[:12])
         result.setdefault("checks", {})["accept_effect_" + label] = {"ok": eff_ok, "details": str(eff)[:300]}
         result["checks"]["accept_only_intended_" + label] = {"ok": not extra, "details": extra[:8]}
+        # The hints the tool is served with are shown here, never assumed.
+        hints = TOOLS[tool].get("annotations", {}) if tool in TOOLS else {}
+        if hints and ok_reply and before is not None:
+            if hints.get("readOnlyHint"):
+                result["checks"]["hint_read_only_" + label] = {"ok": not changed, "details": changed[:8]}
+            if hints.get("destructiveHint") is False:
+                # Only additions: no entry the call found is removed or rewritten.
+                rewrote = rewrites(before, after, lim=200)
+                result["checks"]["hint_additive_" + label] = {"ok": not rewrote, "details": rewrote[:8]}
+            if hints.get("idempotentHint") and not hints.get("readOnlyHint"):
+                try:
+                    REG[tool]["func"](case["args"]())
+                except Exception as e:
+                    pass
+                again = [c for c in changes(after, snapshot(), lim=500)
+                         if not any(a in c.split(":")[0] for a in ("/overlay_version", "/color["))]
+                result["checks"]["hint_idempotent_" + label] = {"ok": not again, "details": again[:8]}
         n_ok += 1
+    # Every proven hint has a case that shows it, and is served as listed.
+    covered = {c["tool"] for c in ACCEPT_CASES}  # noqa: F821
+    unshown = sorted(t for t in dec.PROVEN_ANNOTATIONS if t not in covered)
+    unserved = sorted(t for t, h in dec.PROVEN_ANNOTATIONS.items()
+                      if t in TOOLS and TOOLS[t].get("annotations") != h)
+    result["checks"]["hints_have_cases"] = {"ok": not unshown and not unserved and bool(dec.PROVEN_ANNOTATIONS),
+                                            "details": {"no_case": unshown, "not_served": unserved}}
     result["checks"]["accept_ran"] = {"ok": n_ok > 0, "details": {"cases": n_ok}}
 
 
@@ -1201,6 +1651,9 @@ for _name in ("reset_file", "build_fixture", "snapshot", "zero_directions", "job
 
 def main():
     global _FRESH
+    if "ACCEPT_CASES" in globals() and CFG.get("undo"):
+        yield from undo_main()
+        return
     if "ACCEPT_CASES" in globals():
         import contextlib as _cl
         if OUT:
@@ -1228,6 +1681,12 @@ def main():
         build_fixture()
         yield
         _FRESH = True
+        if CFG.get("reply_fields", TRIM):
+            reply_field_checks(f)
+            reset_file()
+            yield
+            build_fixture()
+            yield
         for x in FIXFAIL:
             record(f, "FIXTURE_CALL_FAILED", x[0], "", x[1], x[2])
         t_sweep = time.perf_counter()
@@ -1253,7 +1712,8 @@ def main():
     result.setdefault("checks", {})
     for kind in ("REFUSED_WROTE", "READ_CHANGED", "RAISED", "FUZZ_ERROR", "FIXTURE_FAIL", "SLOW",
                  "NOT_ENGLISH", "ZERO_DIRECTION_STORED", "JOB_REFUSAL_UNSTATED",
-                 "UNREADABLE_NAME_STORED"):
+                 "UNREADABLE_NAME_STORED", "REPLY_NOT_JSON", "WHOLE_FLOAT_REFUSED",
+                 "FRAME_PAST_LAST_STORED", "FRAME_LAST_REFUSED", "REPLY_SHAPE", "REPLY_FIELD"):
         hits = [f"{t}:{lab}" for k, t, lab in FINDINGS if k == kind]
         result["checks"]["fuzz_no_" + kind.lower()] = {"ok": not hits, "details": {"hits": hits[:20], "n": len(hits)}}
     result["checks"]["fuzz_ran"] = {"ok": stats["calls"] > 0, "details": result["fuzz_stats"]}

@@ -160,6 +160,11 @@ def _excluded_sim_curves(context):
 # ---------------------------------------------------------------------------
 
 
+# What the last export that finished did, for the MCP export tools: the
+# operator tells it in the status bar only. None until one finishes.
+last_export: dict | None = None
+
+
 def preflight_error(context):
     """Return a user-facing error string when export can't proceed, else None.
 
@@ -341,6 +346,14 @@ class _ExportSimCacheBase(ExportHelper):
             return {"CANCELLED"}
 
         n_exported = len(objs) - len(invisible)
+        global last_export
+        last_export = {
+            "exported": [o.name for o in objs if o.name not in invisible],
+            "hidden_not_exported": list(invisible),
+            "frame_start": export_start,
+            "frame_end": export_end,
+            "shorter_caches_hold_final_pose": len(set(counts)) > 1,
+        }
         msg = iface_("Exported {count} mesh(es), frames {start}-{end} to {path}").format(
             count=n_exported, start=export_start, end=export_end,
             path=destination,

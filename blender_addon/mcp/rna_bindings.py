@@ -33,6 +33,8 @@ import inspect
 import math
 import struct
 
+from ..core.limits import MAX_TIMELINE_FRAME
+
 # Tool name -> (RNA struct, {argument: property, or None}).
 #
 # An argument whose name is a property of the struct binds to that property.
@@ -594,8 +596,18 @@ ARGUMENT_BOUNDS: dict[str, dict[str, dict]] = {
     # One entry per tool: a key written twice in this literal keeps only its
     # last value, which dropped the axis's bounds from this tool's schema.
     "set_velocity_keyframe": {"angular_axis": _ANGULAR_AXIS, "index": _INDEX},
-    "set_group_material_keyframe": {"frame": {"minimum": 0}},
-    "set_scene_keyframe": {"frame": {"minimum": 0}},
+    # A frame no property carries stops at the timeline's last, as every
+    # frame property does (MAX_TIMELINE_FRAME).
+    "set_group_material_keyframe": {
+        "frame": {"minimum": 0, "maximum": MAX_TIMELINE_FRAME}},
+    "set_scene_keyframe": {
+        "frame": {"minimum": 0, "maximum": MAX_TIMELINE_FRAME}},
+    "get_object_statistics": {"frame": {"maximum": MAX_TIMELINE_FRAME}},
+    "get_object_statistics_series": {
+        "frame_start": {"maximum": MAX_TIMELINE_FRAME},
+        "frame_end": {"maximum": MAX_TIMELINE_FRAME},
+    },
+    "resume_simulation_from": {"frame": {"maximum": MAX_TIMELINE_FRAME}},
     "set_collision_window": {"index": _INDEX},
     "set_curve_material": {"spline_index": _INDEX},
     "set_material_map": {"index": _INDEX},
@@ -611,6 +623,9 @@ ARGUMENT_BOUNDS: dict[str, dict[str, dict]] = {
     "set_pdrd_hinge": {"pca_axis": {"minimum": 0, "maximum": 2}},
     "set_scene_parameters": {"schwarz_levels": {"minimum": 1, "maximum": 2}},
     "set_solver_gpu": {"index": {"minimum": -1}},
+    "set_save_checkpoint_frames": {
+        "frames": {"items": {"maximum": MAX_TIMELINE_FRAME}},
+    },
     "set_group_overlay_color": {
         channel: {"minimum": 0.0, "maximum": 1.0} for channel in "rgba"
     },
@@ -688,7 +703,13 @@ def enrich_tool_schema(schema: dict, func) -> dict:
     properties = dict(input_schema.get("properties", {}))
     for name, facts in stated.items():
         if name in properties and name not in bound:
-            properties[name] = {**properties[name], **facts}
+            merged = {**properties[name], **facts}
+            # A bound on the elements of a list keeps what the list's own
+            # schema says of them (their type).
+            if isinstance(facts.get("items"), dict) and isinstance(
+                    properties[name].get("items"), dict):
+                merged["items"] = {**properties[name]["items"], **facts["items"]}
+            properties[name] = merged
     for name, (offered, _spelled) in ARGUMENT_CHOICES.get(schema["name"], {}).items():
         if name in properties:
             properties[name] = {**properties[name], "enum": offered()}

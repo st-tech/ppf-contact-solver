@@ -42,7 +42,6 @@ NO_STEP = {
     "scene.select_statistics_object":
         "which object the statistics panel shows, a selection",
     "examples.refresh": "the example browser, on the window manager",
-    "mcp.start_server": "the port of a server outside the file",
     "solver.resume_from":
         "fills the dialog's list of the server's checkpoints before it opens",
 }

@@ -25,7 +25,10 @@
 #   * an upload refused or aborted leaves the pickles as they were and
 #     nothing staged, in the project or in the staging folder beside the
 #     projects; one refused for a project with no folder (a Delete removed
-#     it) makes no folder: the staging is outside every project;
+#     it) makes no folder: the staging is outside every project; one whose
+#     notice the server has whole leaves its staged files to the server (an
+#     answer timing out while it commits, or its refusal, which reaches the
+#     artist as written);
 #   * a full run + fetch round-trips frames back off disk through the
 #     direct receive_data read and applies them to the mesh.
 
@@ -198,6 +201,57 @@ try:
         dh.record(f"{label}_upload_changes_nothing",
                   bool(failed) and kept and not left,
                   {"error": failed, "kept": kept, "left": left})
+
+    # A notice the server has whole leaves the staged files to the server:
+    # its answer timing out while it still commits must not have them removed
+    # under the commit, and its refusal reaches the artist as it was written.
+    class _Taken:
+        def __init__(self, reply):
+            self.reply = reply
+
+        def settimeout(self, _t):
+            pass
+
+        def sendall(self, _b):
+            pass
+
+        def send(self, b):
+            return len(b)
+
+        def recv(self, _n):
+            if self.reply is None:
+                raise TimeoutError("timed out")
+            out, self.reply = self.reply, b""
+            return out
+
+        def close(self):
+            pass
+
+    staging = os.path.join(os.path.dirname(root), backends.UPLOAD_STAGING_DIR)
+
+    def staged_now():
+        return sorted(os.path.join(d, n) for d in (root, staging) if os.path.isdir(d)
+                      for n in os.listdir(d) if ".staged." in n)
+
+    for label, reply in (("unanswered", None),
+                         ("refused_by_server", b'{"error": "busy with project rig-other"}\n')):
+        try:
+            backends._upload_atomic_via_disk(
+                lambda reply=reply: _Taken(reply), root, b"OTHER-DATA", b"OTHER-PARAM",
+                PROJECT_NAME, None, None, "x", "y")
+            failed = ""
+        except Exception as exc:
+            failed = str(exc)
+        left = staged_now()
+        with open(data_pickle, "rb") as f:
+            kept = f.read() == data_bytes
+        dh.record(f"{label}_notice_leaves_staged_to_server",
+                  bool(failed) and kept and len(left) == 2
+                  and (reply is None or failed == "busy with project rig-other"),
+                  {"error": failed, "kept": kept, "left": left})
+        # No server took this notice: the rig removes what it would have.
+        for path in left:
+            os.remove(path)
 
     absent = os.path.join(os.path.dirname(root), "rig-deleted-project")
     try:

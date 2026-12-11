@@ -68,3 +68,17 @@ def test_a_scenario_that_needs_a_window_says_how_it_runs_headless():
         "NEEDS_EVENT_LOOP = True, branch on bpy.app.background nor carry a "
         f"'headless-ok: <reason>' comment: {undeclared}")
 
+
+
+def test_every_scenario_file_is_registered_and_declares_its_backends():
+    # check-scenario-declarations.py runs on the both-backends CI leg; run here
+    # too, so the gate sees a scenario file REGISTRY leaves out (listed by no
+    # run, its checks never made) before a push does.
+    import subprocess
+    import sys
+    from pathlib import Path
+    script = (Path(__file__).resolve().parents[1] / ".github" / "workflows" / "scripts"
+              / "check-scenario-declarations.py")
+    done = subprocess.run([sys.executable, str(script)], capture_output=True,
+                          text=True, encoding="utf-8")
+    assert done.returncode == 0, done.stdout + done.stderr

@@ -237,8 +237,9 @@ the scene (see below). It does not run until you press **Start
 MCP Server on Local** in the **MCP Server** box of the **Solver** panel
 (see [Starting the Server](integrations/mcp.md#starting-the-server)). The
 default port is `9633`, set in the **Port** field next to the button. A
-busy port is replaced by the next free one, which is written back to the
-field, and the **MCP Server (Running :<port>)** header shows the live port.
+busy port is refused rather than replaced, so a client never reaches a
+different listener than the one it was configured for, and the
+**MCP Server (Running :<port>)** header shows the live port.
 The protections are network scoping and a loopback `Origin` gate:
 
 - The MCP server binds to `localhost` only (see

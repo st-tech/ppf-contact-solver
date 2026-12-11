@@ -607,54 +607,36 @@ def _cache_visibility_paths():
     )
 
 
-def _iter_cache_visibility_fcurves(action):
-    """Yield ``(container, fcurve)`` for every cache-visibility fcurve in
-    *action*, across ALL slots of a Blender 5.x layered action (and the legacy
-    flat layout).
+def _iter_cache_visibility_fcurves(obj):
+    """Yield ``(container, fcurve)`` for every cache-visibility fcurve that
+    animates *obj*, from the slot of its action it is assigned.
 
     ``container`` is the ``fcurves`` collection the curve lives in, so a caller
-    can remove it. The all-slots walk is load-bearing: when the object already
-    owns an action (an armature-driven cloth, a shape-key-animated mesh), a
-    fresh ``keyframe_insert`` on the modifier lands in the object's OWN slot,
-    which is often not the first channelbag. ``utils._get_fcurves`` returns only
-    the first non-empty channelbag, so reading through it silently misses these
-    keys, and the reader concludes they are absent even though Blender is
-    evaluating them. That false "missing" is what drove the heal pass to rewrite
-    the keys on every tick.
+    can remove it. The object's own slot is load-bearing both ways. When the
+    object already owns an action (an armature-driven cloth, a
+    shape-key-animated mesh), a fresh ``keyframe_insert`` on the modifier
+    lands in that slot, which is often not the first channelbag, so reading
+    only the first one misses these keys and the heal pass rewrote them on
+    every tick. And an action shared with another object holds that object's
+    keys of the same data paths under its own slot: those are its switch, not
+    this object's, and are neither read nor removed here.
     """
+    from .utils import id_fcurve_bags
+
     paths = set(_cache_visibility_paths())
-    if action is None:
-        return
-    if hasattr(action, "layers") and len(action.layers) > 0:
-        for layer in action.layers:
-            for strip in layer.strips:
-                for slot in action.slots:
-                    cb = strip.channelbag(slot)
-                    if cb is None:
-                        continue
-                    for fc in list(cb.fcurves):
-                        if fc.data_path in paths:
-                            yield cb.fcurves, fc
-    elif hasattr(action, "fcurves"):
-        for fc in list(action.fcurves):
+    for curves in id_fcurve_bags(obj):
+        for fc in list(curves):
             if fc.data_path in paths:
-                yield action.fcurves, fc
+                yield curves, fc
 
 
 def remove_cache_visibility_keys(obj) -> int:
     """Drop the modifier-visibility fcurves this module writes. Returns the
     number removed."""
-    ad = getattr(obj, "animation_data", None)
-    action = getattr(ad, "action", None) if ad else None
-    if action is None:
-        return 0
     removed = 0
-    for container, fc in _iter_cache_visibility_fcurves(action):
-        try:
-            container.remove(fc)
-            removed += 1
-        except Exception:
-            pass
+    for container, fc in _iter_cache_visibility_fcurves(obj):
+        container.remove(fc)
+        removed += 1
     return removed
 
 
@@ -668,12 +650,8 @@ def needs_cache_visibility_keys(obj, frame_start) -> bool:
     """
     if frame_start <= 1:
         return False
-    ad = getattr(obj, "animation_data", None)
-    action = getattr(ad, "action", None) if ad else None
-    if action is None:
-        return True
     paths = set(_cache_visibility_paths())
-    found = {fc.data_path for _, fc in _iter_cache_visibility_fcurves(action)}
+    found = {fc.data_path for _, fc in _iter_cache_visibility_fcurves(obj)}
     return found != paths
 
 
@@ -717,11 +695,10 @@ def sync_cache_visibility_keys(obj, frame_start) -> None:
         setattr(mod, attr, value_on)
         obj.keyframe_insert(data_path=path, frame=frame_start)
 
-    # Walk every slot, not just the first channelbag: when the object already
-    # owns an action the freshly inserted keys land in its own slot, which
-    # utils._get_fcurves would skip, leaving them BEZIER.
-    action = obj.animation_data.action if obj.animation_data else None
-    for _, fc in _iter_cache_visibility_fcurves(action):
+    # Walk the object's own slot, not the first channelbag: when the object
+    # already owns an action the freshly inserted keys land in its own slot,
+    # which a first-channelbag read would skip, leaving them BEZIER.
+    for _, fc in _iter_cache_visibility_fcurves(obj):
         for kp in fc.keyframe_points:
             kp.interpolation = "CONSTANT"
 

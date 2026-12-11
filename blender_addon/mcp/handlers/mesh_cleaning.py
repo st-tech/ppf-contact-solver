@@ -50,12 +50,19 @@ def _resolve_meshes(object_names: list[str]) -> list:
 
     Resolved up front and as a whole, so a typo in the third name cannot leave
     the first two already repaired.
+
+    A name given more than once is one object, taken once, in the order of
+    its first mention. The operators underneath act on the selection, where
+    an object is selected or not, so a repeat changes nothing they do, and
+    keeping it would report that object twice: a scan would list its report
+    twice and add its errors and notes to the totals twice, and a repair
+    would count it twice among the objects it ran on.
     """
     if not object_names:
         raise ValidationError("object_names must name at least one mesh object")
 
     objects, missing, wrong_type = [], [], []
-    for name in object_names:
+    for name in dict.fromkeys(object_names):
         obj = bpy.data.objects.get(name)
         if obj is None:
             missing.append(name)
@@ -363,7 +370,8 @@ def scan_meshes(
     are greyed then.
 
     Args:
-        object_names: Mesh objects to scan
+        object_names: Mesh objects to scan; a name given twice is scanned
+            and reported once
         merge_threshold: Vertices closer than this (local units) count as
             near-coincident. Matches Blender's Merge by Distance default.
             Refused when it is wider than a mesh's vertex spacing (more than
@@ -768,9 +776,11 @@ def resolve_intersections(
     from ...mesh_ops.intersection_ops import get_last_report
 
     if not 1 <= max_iterations <= 1000:
-        raise ValidationError("max_iterations must be from 1 to 1000")
+        raise ValidationError(
+            f"max_iterations must be from 1 to 1000, got {max_iterations}")
     if clearance < 0.1:
-        raise ValidationError("clearance must be at least 0.1 contact gaps")
+        raise ValidationError(
+            f"clearance must be at least 0.1 contact gaps, got {clearance}")
     _refuse_while_running()
 
     arguments = {"max_iterations": max_iterations, "clearance": clearance}
@@ -972,9 +982,11 @@ def resolve_all_intersections(
     )
 
     if not 1 <= max_iterations <= 1000:
-        raise ValidationError("max_iterations must be from 1 to 1000")
+        raise ValidationError(
+            f"max_iterations must be from 1 to 1000, got {max_iterations}")
     if clearance < 0.1:
-        raise ValidationError("clearance must be at least 0.1 contact gaps")
+        raise ValidationError(
+            f"clearance must be at least 0.1 contact gaps, got {clearance}")
     _refuse_while_running()
 
     arguments = {"max_iterations": max_iterations, "clearance": clearance}

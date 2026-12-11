@@ -194,18 +194,19 @@ def test_a_stalled_request_keeps_the_server(mods):
     s = state.AppState(phase=state.Phase.ONLINE, server=state.Server.RUNNING,
                        remote_root="/r", solver=state.Solver.RUNNING,
                        activity=state.Activity.EXECUTING)
+    # As _do_query reports it: a request left unanswered, here a status update's.
     s, _ = transitions.transition(s, events.ErrorOccurred(
-        error=runner_mod._NO_ANSWER, source="query"))
+        error=runner_mod._NO_ANSWER, source="query", query_failed=True))
     assert s.server == state.Server.RUNNING
     assert s.solver == state.Solver.RUNNING
     assert s.activity == state.Activity.IDLE and s.error
 
 
 @pytest.mark.parametrize("activity, expected", [
-    # The Abort is done: the old job's error would end what came after it.
+    # The Abort is done: the old job's error is no news.
     ("IDLE", []),
-    # Still aborting: the error is what ends it.
-    ("ABORTING", ["ErrorOccurred"]),
+    # Aborting waits on a build, which a transfer's error does not end.
+    ("ABORTING", []),
 ])
 def test_an_aborted_transfers_late_error(mods, activity, expected):
     state, _, _, runner_mod, _ = mods
@@ -244,6 +245,129 @@ def test_an_aborted_transfers_late_error(mods, activity, expected):
         runner._backend = None
         runner.stop()
     assert reported == expected
+
+
+def test_a_loss_found_after_the_connection_moved_on_keeps_the_new_queue(mods):
+    # A job fails and the transport is found gone, but a Disconnect and a
+    # Connect landed between the job's check of its connection and the
+    # clearing of the queue: the new connection's queued job ran on, and no
+    # loss was reported into it. Before, its queue was cleared, so an upload
+    # or a build request queued there never ran nor reported.
+    state, _, _, runner_mod, _ = mods
+
+    class Engine:
+        def __init__(self):
+            self.state = state.AppState(phase=state.Phase.ONLINE)
+            self.sent = []
+
+        def dispatch(self, event):
+            self.sent.append(type(event).__name__)
+
+    engine = Engine()
+    runner = runner_mod.EffectRunner(engine)
+    ran = threading.Event()
+
+    class MovedOn:
+        moved = False
+
+        def is_alive(self):
+            if not self.moved:
+                self.moved = True
+                runner._next_connection()
+                runner._submit_cmd(ran.set)
+            return False
+
+    def failing():
+        raise RuntimeError("transport closed")
+
+    runner._backend = MovedOn()
+    try:
+        runner._submit_cmd(failing)
+        assert ran.wait(5), "the new connection's queued job was cleared"
+    finally:
+        runner._backend = None
+        runner.stop()
+    assert "ConnectionLost" not in engine.sent
+
+
+def test_a_backend_a_disable_cut_off_while_probing_is_closed_once(mods, monkeypatch):
+    # An attempt adopts its backend and probes the host; a disable (stop)
+    # takes its ticket, and the enable reports the attempt failed: it closes
+    # the backend with that report, once, and the attempt's own end closes
+    # nothing more. Before, it stayed published offline (the Refresh probes
+    # ran on it), and a connect made before the probes ended had the old
+    # attempt leave it open for good.
+    state, events, _, runner_mod, _ = mods
+
+    class Engine:
+        def __init__(self):
+            self.state = state.AppState(phase=state.Phase.CONNECTING)
+            self.sent = []
+
+        def dispatch(self, event):
+            self.sent.append(type(event).__name__)
+
+    class Backend:
+        closed = 0
+
+        def disconnect(self):
+            Backend.closed += 1
+
+    engine = Engine()
+    runner = runner_mod.EffectRunner(engine)
+    old = Backend()
+    probing, release = threading.Event(), threading.Event()
+    monkeypatch.setattr(runner_mod, "create_backend", lambda *_a: old)
+
+    def probe(_backend):
+        probing.set()
+        assert release.wait(5)
+
+    runner._probe_solver_host_gpus = probe
+    runner._probe_solver_host_builds = lambda _backend: None
+    runner._last_saved_session_id = lambda: ""
+    runner._saved_record_run = lambda: ""
+    try:
+        epoch = runner._take_connect_ticket()
+        attempt = threading.Thread(target=runner._do_connect,
+                                   args=("local", {}, "s", "", "", epoch))
+        attempt.start()
+        assert probing.wait(5)
+        runner.stop()
+        runner.restart()
+        closed_at_enable = Backend.closed
+        published_at_enable = runner._backend
+        release.set()
+        attempt.join(5)
+    finally:
+        release.set()
+        runner.stop()
+    assert closed_at_enable == 1
+    assert published_at_enable is None
+    assert Backend.closed == 1
+    assert "ConnectionFailed" in engine.sent
+    assert runner._backend is None
+    assert "Connected" not in engine.sent
+
+
+@pytest.mark.parametrize("activity, ends", [
+    ("BUILDING", True),      # waited on the stopped server's polls
+    ("ABORTING", False),     # its cancel and terminate are still to be answered
+    ("SENDING", False),      # the worker's own job: its report ends it
+])
+def test_a_failed_stop_ends_what_waited_on_the_server(mods, activity, ends):
+    # A protocol mismatch asks for the server to be stopped; when that stop
+    # fails the server is no longer known to run and nothing polls it. A build
+    # waited on stayed shown with nothing left to end it.
+    state, events, transitions, _, _ = mods
+    s = state.AppState(phase=state.Phase.ONLINE, server=state.Server.STOPPING,
+                       activity=getattr(state.Activity, activity),
+                       solver=state.Solver.BUILDING, server_building=True,
+                       version_ok=False, remote_root="/r", upload_req=7)
+    after, _ = transitions.transition(s, events.ErrorOccurred(
+        error="stop failed", ends_stop=True))
+    assert after.server == state.Server.UNKNOWN
+    assert (after.activity == state.Activity.IDLE) is ends
 
 
 @pytest.mark.parametrize("exit_code", [None, 0])

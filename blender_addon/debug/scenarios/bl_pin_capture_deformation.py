@@ -410,7 +410,10 @@ try:
 
     # ----- E: Clear drops cache + sentinel -----------------------
     # Clean the stale vertex-co fcurves first so Clear hits the no-
-    # fcurves branch (drops the EMBEDDED_MOVE sentinel).
+    # fcurves branch (drops the EMBEDDED_MOVE sentinel). Delete All
+    # Keyframes refuses a captured pin, whose capture rides on the same
+    # sentinel, so the flag is lowered for it and raised again below.
+    pin_item.has_captured_anim = False
     bpy.ops.object.delete_pin_keyframes(group_index=0)
     # bpy.ops.object.delete_pin_keyframes is the manual-path delete;
     # it strips fcurves AND drops EMBEDDED_MOVE. Reseed the sentinel

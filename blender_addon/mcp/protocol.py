@@ -71,6 +71,8 @@ SERVER_VERSION = "0.1.0"
 
 META_PROTOCOL_VERSION = "io.modelcontextprotocol/protocolVersion"
 META_CLIENT_CAPABILITIES = "io.modelcontextprotocol/clientCapabilities"
+META_CLIENT_INFO = "io.modelcontextprotocol/clientInfo"
+META_LOG_LEVEL = "io.modelcontextprotocol/logLevel"
 META_SERVER_INFO = "io.modelcontextprotocol/serverInfo"
 META_SUBSCRIPTION_ID = "io.modelcontextprotocol/subscriptionId"
 
@@ -604,6 +606,65 @@ def validate_progress_token(meta: dict[str, Any]) -> Any:
     return token
 
 
+# The members of ClientCapabilities that every served revision types as an
+# object. A member of another type is a malformed request, not a client that
+# supports less.
+_CAPABILITY_OBJECTS = (
+    "elicitation", "experimental", "extensions", "roots", "sampling", "tasks"
+)
+
+# LoggingLevel of 2026-07-28: the levels `_meta.io.modelcontextprotocol/logLevel`
+# may name.
+LOGGING_LEVELS = (
+    "debug", "info", "notice", "warning", "error", "critical", "alert",
+    "emergency",
+)
+
+
+def validate_client_capabilities(capabilities: dict[str, Any], where: str) -> None:
+    """Refuse client capabilities whose members are not the objects the schema
+    types them as. *where* names the member for the message."""
+    for member in _CAPABILITY_OBJECTS:
+        if member in capabilities and not isinstance(capabilities[member], dict):
+            raise ProtocolError(
+                INVALID_PARAMS, f"{where}.{member} must be an object"
+            )
+
+
+def validate_client_info(info: Any, where: str) -> None:
+    """Refuse a client identity that is not an Implementation: an object with
+    a string ``name`` and ``version``, whose optional text members are
+    strings."""
+    if not isinstance(info, dict):
+        raise ProtocolError(INVALID_PARAMS, f"{where} must be an object")
+    for member in ("name", "version"):
+        if not isinstance(info.get(member), str):
+            raise ProtocolError(
+                INVALID_PARAMS, f"{where}.{member} is required and must be a string"
+            )
+    for member in ("title", "description", "websiteUrl"):
+        if member in info and not isinstance(info[member], str):
+            raise ProtocolError(
+                INVALID_PARAMS, f"{where}.{member} must be a string"
+            )
+
+
+def validate_meta_object(message: dict[str, Any]) -> None:
+    """Refuse a request whose ``params._meta`` is present and not an object,
+    and one whose progress token is neither a string nor an integer.
+
+    ``request_meta`` reads such a member as absent, which would serve the
+    request as if the client had sent none. The token is checked for every
+    method, not only the one that reports progress: a request naming one the
+    schema refuses is malformed whatever it asks for.
+    """
+    params = message.get("params")
+    if isinstance(params, dict) and "_meta" in params:
+        if not isinstance(params["_meta"], dict):
+            raise ProtocolError(INVALID_PARAMS, "'_meta' must be an object")
+    validate_progress_token(request_meta(message))
+
+
 def validate_envelope(message: Any) -> None:
     """Check *message* is a single JSON-RPC request or notification.
 
@@ -724,6 +785,15 @@ def validate_modern_meta(meta: dict[str, Any]) -> None:
             INVALID_PARAMS,
             f"Missing required request metadata: params._meta[{META_CLIENT_CAPABILITIES!r}]",
         )
+    validate_client_capabilities(capabilities, f"params._meta[{META_CLIENT_CAPABILITIES!r}]")
+    if META_CLIENT_INFO in meta:
+        validate_client_info(meta[META_CLIENT_INFO], f"params._meta[{META_CLIENT_INFO!r}]")
+    if META_LOG_LEVEL in meta and meta[META_LOG_LEVEL] not in LOGGING_LEVELS:
+        raise ProtocolError(
+            INVALID_PARAMS,
+            f"params._meta[{META_LOG_LEVEL!r}] must be one of "
+            f"{', '.join(LOGGING_LEVELS)}",
+        )
 
 
 def reject_unknown_cursor(params: dict[str, Any]) -> None:
@@ -775,6 +845,8 @@ def validate_initialize_params(params: dict[str, Any]) -> None:
             raise ProtocolError(
                 INVALID_PARAMS, f"initialize requires params.{member}, an object"
             )
+    validate_client_capabilities(params["capabilities"], "params.capabilities")
+    validate_client_info(params["clientInfo"], "params.clientInfo")
 
 
 def validate_legacy_version_header(headers: dict[str, str]) -> None:

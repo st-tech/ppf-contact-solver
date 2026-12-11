@@ -227,9 +227,9 @@ try:
     hold = threading.Event()
     old, new = _Backend("old", hold), _Backend("new")
     own._backend, own._project_name = old, "rig-races"
-    own._submit_cmd(own._do_query, {"request": "status_of_old"})
+    own._submit_cmd(own._do_query, {"request": "status_of_old"}, 0)
     wait_for(lambda: old.got)
-    own._submit_cmd(own._do_query, {"request": "start"})
+    own._submit_cmd(own._do_query, {"request": "start"}, 0)
     own._do_disconnect()
     own._adopt_backend(new, own._take_connect_ticket())
     own._project_name = "rig-races"

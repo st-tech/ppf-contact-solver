@@ -183,6 +183,53 @@ def install_docker():
     return "Docker-Py installation initiated"
 
 
+def _parameter_report(state) -> dict:
+    """Every argument set_scene_parameters takes, under its own name and in
+    its own type, holding what the scene stores now.
+
+    get_scene_parameters reports it whole, and set_scene_parameters reports
+    the entries a call wrote, so both read what Blender stored (a float
+    property keeps single precision) in the form the call takes back.
+    """
+    return {
+        "step_size": state.step_size,
+        "min_newton_steps": state.min_newton_steps,
+        "frame_count": state.frame_count,
+        "frame_rate": state.frame_rate,
+        "gravity": list(state.gravity_3d),
+        "wind_direction": list(state.wind_direction),
+        "wind_strength": state.wind_strength,
+        "air_density": state.air_density,
+        "air_friction": state.air_friction,
+        "world_scaling": state.world_scaling,
+        "vertex_air_damp": state.vertex_air_damp,
+        "fix_xz": state.fix_xz,
+        "inactive_momentum_frames": state.inactive_momentum_frames,
+        "line_search_max_t": state.line_search_max_t,
+        "constraint_ghat": state.constraint_ghat,
+        "cg_max_iter": state.cg_max_iter,
+        "cg_tol": state.cg_tol,
+        "include_face_mass": state.include_face_mass,
+        "friction_mode": state.friction_mode,
+        "disable_contact": state.disable_contact,
+        "auto_save": state.auto_save,
+        "auto_save_interval": state.auto_save_interval,
+        "save_state_on_finish": state.save_state_on_finish,
+        "keep_states": state.keep_states,
+        "precond": state.precond,
+        "schwarz_levels": int(state.schwarz_levels.split("_")[1]),
+        "use_scene_fps": state.use_scene_fps,
+        "use_scene_gravity": state.use_scene_gravity,
+        "use_scene_unit_scale": state.use_scene_unit_scale,
+        "time_scale": state.time_scale,
+        "frame_start": state.frame_start,
+        "use_scene_frame_start": state.use_scene_frame_start,
+        "post_snap_exactly": state.post_snap_exactly,
+        "project_name": state.project_name,
+        "jupyter_port": state.jupyter_port,
+    }
+
+
 @mcp_handler
 def set_scene_parameters(
     step_size: Optional[float] = None,
@@ -224,6 +271,11 @@ def set_scene_parameters(
     """Set global scene parameters for physics simulation.
 
     Only the parameters passed are written; the rest keep their current value.
+    `updated_parameters` reports each one written as the scene holds it
+    afterward, under its argument name and in the form get_scene_parameters
+    reports it. `warnings` holds the line the Project Name field draws when a
+    project_name written holds a space or a special character: it is stored
+    as typed and Connect refuses it.
     A setting that carries keyframes (list_scene_keyframes) is refused: the
     keyframes drive it. So is a field the panel greys out or replaces, judged
     on the state the call results in, so its switch can go in the same call.
@@ -339,7 +391,7 @@ def set_scene_parameters(
                 + ", ".join(f"'{name}'" for name in PRECOND_SOLVER_NAMES)
             )
     if schwarz_levels is not None and schwarz_levels not in (1, 2):
-        raise MCPError("schwarz_levels must be 1 or 2")
+        raise MCPError(f"schwarz_levels must be 1 or 2, got {schwarz_levels!r}")
     if friction_mode is not None:
         friction_mode = friction_mode.upper()
         # The valid identifiers come from the property itself, so the message
@@ -427,11 +479,11 @@ def set_scene_parameters(
         scene, state, frame_count, frame_start, use_scene_frame_start
     )
 
-    updated_params = {}
+    written = []
     for param_name, value in param_map.items():
         if value is not None:
             setattr(state, param_name, value)
-            updated_params[param_name] = value
+            written.append("gravity" if param_name == "gravity_3d" else param_name)
 
     if (
         frame_count is not None
@@ -446,6 +498,11 @@ def set_scene_parameters(
     # is done, and returns why it cannot be done yet while the old project
     # has work in flight (the next transfer, run or resume then switches). An
     # invalid name is left for those to refuse by name.
+    # Read back once every write and its update callback has run, under the
+    # argument names and in the argument types, so the reply is what the
+    # scene holds and can be passed straight back.
+    report = _parameter_report(state)
+    updated_params = {name: report[name] for name in written}
     message = f"Updated {len(updated_params)} scene parameters"
     if project_name is not None and com.is_connected():
         name = project_name.strip()
@@ -456,9 +513,15 @@ def set_scene_parameters(
             if waiting:
                 message += f". {waiting}"
 
+    # What the Project Name field draws under itself, which the write does
+    # not refuse: the name is stored as typed and Connect refuses it.
+    from ...ui.main_panel import name_warning
+
+    named = name_warning(state.project_name) if project_name is not None else None
     return {
         "message": message,
         "updated_parameters": updated_params,
+        "warnings": [] if named is None else [named],
     }
 
 
@@ -496,43 +559,7 @@ def get_scene_parameters():
             status_notes.note_dict(note)
             for note in status_notes.scene_notes(scene, state)
         ],
-        "parameters": {
-            "step_size": state.step_size,
-            "min_newton_steps": state.min_newton_steps,
-            "frame_count": state.frame_count,
-            "frame_rate": state.frame_rate,
-            "gravity": list(state.gravity_3d),
-            "wind_direction": list(state.wind_direction),
-            "wind_strength": state.wind_strength,
-            "air_density": state.air_density,
-            "air_friction": state.air_friction,
-            "world_scaling": state.world_scaling,
-            "vertex_air_damp": state.vertex_air_damp,
-            "fix_xz": state.fix_xz,
-            "inactive_momentum_frames": state.inactive_momentum_frames,
-            "line_search_max_t": state.line_search_max_t,
-            "constraint_ghat": state.constraint_ghat,
-            "cg_max_iter": state.cg_max_iter,
-            "cg_tol": state.cg_tol,
-            "include_face_mass": state.include_face_mass,
-            "friction_mode": state.friction_mode,
-            "disable_contact": state.disable_contact,
-            "auto_save": state.auto_save,
-            "auto_save_interval": state.auto_save_interval,
-            "save_state_on_finish": state.save_state_on_finish,
-            "keep_states": state.keep_states,
-            "precond": state.precond,
-            "schwarz_levels": int(state.schwarz_levels.split("_")[1]),
-            "use_scene_fps": state.use_scene_fps,
-            "use_scene_gravity": state.use_scene_gravity,
-            "use_scene_unit_scale": state.use_scene_unit_scale,
-            "time_scale": state.time_scale,
-            "frame_start": state.frame_start,
-            "use_scene_frame_start": state.use_scene_frame_start,
-            "post_snap_exactly": state.post_snap_exactly,
-            "project_name": state.project_name,
-            "jupyter_port": state.jupyter_port,
-        },
+        "parameters": _parameter_report(state),
         # The scene-time rate in use. `frame_rate` above keeps its last
         # value while `use_scene_fps` is on, so reporting only that would
         # name a rate the simulation is not using. Time Scale is a separate
@@ -562,11 +589,17 @@ def set_save_checkpoint_frames(frames: list[int]):
     Replaces the current Save Checkpoints list. Frames are de-duplicated and
     sorted ascending. These are the frames the Resume dialog offers, in
     addition to Auto Save and Save State on Finish. A frame at or before the
-    starting frame is refused: nothing has been simulated there to save.
+    starting frame is refused: nothing has been simulated there to save. So
+    is one past 1048574, the last frame a Blender timeline holds, which no
+    solve reaches and the panel's Add, taking the current frame, cannot
+    store.
 
     Args:
-        frames: Blender frames after the starting frame to save checkpoints at.
+        frames: Blender frames after the starting frame, at most 1048574, to
+            save checkpoints at.
     """
+    from ...core.limits import MAX_TIMELINE_FRAME
+
     state = get_addon_data(bpy.context.scene).state
     start = resolve_start_frame(state)
     frames = [integer_argument("frames", f) for f in frames]
@@ -576,6 +609,13 @@ def set_save_checkpoint_frames(frames: list[int]):
             f"Checkpoint frame {early[0]} is at or before the starting frame "
             f"{start}, where nothing has been simulated yet; give frames after "
             f"{start}"
+        )
+    late = sorted(f for f in frames if f > MAX_TIMELINE_FRAME)
+    if late:
+        raise ValidationError(
+            f"Checkpoint frame {late[-1]} is past frame {MAX_TIMELINE_FRAME}, "
+            "the last frame a Blender timeline holds, so no solve reaches it; "
+            f"give frames up to {MAX_TIMELINE_FRAME}"
         )
     cleaned = sorted(set(frames))
     state.save_checkpoint_frames.clear()

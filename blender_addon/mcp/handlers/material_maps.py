@@ -461,7 +461,8 @@ def add_material_map_sample(
     Args:
         group_uuid: UUID of the group that owns the map.
         index: Zero-based index of the map, as reported by list_material_maps.
-        frame: Blender frame at which the weights are exactly this source.
+        frame: Blender frame at which the weights are exactly this source,
+            1 to 1048574.
         source_name: Vertex group or float attribute holding this sample's
             weights.
         source_type: VERTEX_GROUP or ATTRIBUTE. Omit to use the map's own

@@ -174,6 +174,11 @@ try:
         ("add_collision_window", "frame_end"), ("set_collision_window", "frame_end"),
         ("add_pin_operation", "frame_end"), ("set_pin_operation", "frame_end"),
         ("add_static_op", "frame_end"), ("set_static_op", "frame_end"),
+        # and a start at the timeline's last frame leaves no frame after it
+        # for the placeholder end.
+        ("add_collision_window", "frame_start"), ("set_collision_window", "frame_start"),
+        ("add_pin_operation", "frame_start"), ("set_pin_operation", "frame_start"),
+        ("add_static_op", "frame_start"), ("set_static_op", "frame_start"),
     }
     for name, tool in sorted(tools.items()):
         if name in NEVER_CALLED:

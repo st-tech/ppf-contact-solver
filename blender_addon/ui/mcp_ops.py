@@ -23,30 +23,17 @@ class MCP_OT_StartServer(Operator):
 
         try:
             state = get_addon_data(context.scene).state
-            original_port = state.mcp_port
-
-            start_mcp_server(original_port)
+            start_mcp_server(state.mcp_port)
 
             if is_mcp_running():
-                server = get_mcp_server()
-                actual_port = getattr(server, "port", original_port)
-
-                if actual_port != original_port:
-                    self.report(
-                        {"WARNING"},
-                        iface_(
-                            "MCP server started on alternative port {actual_port} "
-                            "(requested port {original_port} was unavailable)"
-                        ).format(actual_port=actual_port, original_port=original_port),
-                    )
-                    state.mcp_port = actual_port
-                else:
-                    self.report(
-                        {"INFO"},
-                        iface_("MCP server started successfully on port {actual_port}").format(
-                            actual_port=actual_port
-                        ),
-                    )
+                # start() listens on the Port asked for or raises: a taken
+                # port is refused, never swapped for another.
+                self.report(
+                    {"INFO"},
+                    iface_("MCP server started successfully on port {actual_port}").format(
+                        actual_port=get_mcp_server().port
+                    ),
+                )
             else:
                 self.report({"ERROR"}, iface_("Failed to start MCP server - unknown error"))
                 return {"CANCELLED"}

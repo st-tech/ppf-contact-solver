@@ -4,7 +4,7 @@
 # License: GPL-3.0-or-later
 from ..models.groups import get_addon_data, iterate_active_object_groups
 from .pc2 import cleanup_mesh_cache, has_mesh_cache
-from .utils import _get_fcurves
+from .utils import get_id_fcurves
 
 
 def sync_scene_timeline_to_sim(scene, state) -> None:
@@ -151,9 +151,6 @@ def _has_frame_one_geometry_keys(obj):
         return True
     if obj.type == "MESH" and obj.data.get(_FRAME_ONE_MARKER):
         return True
-    if not obj.data.animation_data or not obj.data.animation_data.action:
-        return False
-    action = obj.data.animation_data.action
     if obj.type == "MESH":
         path_prefixes = ("vertices[",)
     elif obj.type == "CURVE":
@@ -172,7 +169,9 @@ def _has_frame_one_geometry_keys(obj):
     # setting: this branch only ever reads files saved before the marker
     # existed, and back then every solve started at frame 1, so 1 is where
     # their anchor key actually sits.
-    for fc in _get_fcurves(action):
+    # Only the data-block's own slot counts: an action shared with another
+    # mesh or curve holds that one's anchor keys under its own slot.
+    for fc in get_id_fcurves(obj.data):
         if not fc.data_path.startswith(path_prefixes):
             continue
         for kp in fc.keyframe_points:

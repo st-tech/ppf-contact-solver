@@ -120,10 +120,21 @@ def _run_simulation(args: dict[str, str]) -> list[dict[str, Any]]:
         if "backend" in args
         else "this machine's native backend"
     )
+    connect = (
+        f"connect_{args['backend']}"
+        if "backend" in args
+        else "the connect tool of the backend (connect_ssh, connect_docker, "
+        "connect_linux_native, connect_win_native or connect_mac_native)"
+    )
     frames = (
         f"{args['frames']} frames"
         if "frames" in args
         else "the scene's configured frame range"
+    )
+    frame_step = (
+        f"Set frame_count to {args['frames']} with set_scene_parameters, "
+        if "frames" in args
+        else "Set the scene parameters with set_scene_parameters, "
     )
     return [
         _text(
@@ -132,20 +143,31 @@ def _run_simulation(args: dict[str, str]) -> list[dict[str, Any]]:
             f"{backend}, solving {frames}.\n\n"
             "Follow the add-on's required order and stop at the first step "
             "that reports an error rather than continuing:\n"
-            "1. Establish a connection for the chosen backend and confirm it "
-            "reports connected.\n"
-            "2. Create an object group for each kind of material, set the "
-            "group's type, and assign the participating objects to it.\n"
-            "3. Apply constraints: pins, invisible colliders, merge pairs.\n"
-            "4. Set scene parameters, then per-group material parameters.\n"
-            "5. Build the scene, start the solve, and poll its status.\n"
-            "6. Fetch the results back into Blender.\n\n"
+            f"1. Call {connect}, then start_remote_server, and poll "
+            "get_connection_info until it reports the connection made and the "
+            "server running. A transfer needs the server up.\n"
+            "2. Create an object group for each kind of material with "
+            "create_group (its type is an argument), and assign the "
+            "participating objects with add_objects_to_group.\n"
+            "3. Apply constraints: pins (add_pin_vertex_group), invisible "
+            "colliders (add_invisible_wall, add_invisible_sphere) and merge "
+            "pairs (snap_to_vertices).\n"
+            f"4. {frame_step}then the per-group material parameters with "
+            "set_group_material_properties.\n"
+            "5. Call transfer_data, which encodes and uploads the scene; the "
+            "upload and the build go on after it returns, so poll "
+            "get_remote_status until the build has ended, then call "
+            "run_simulation and poll get_remote_status until the run ends.\n"
+            "6. Call fetch_animation to bring the results back into "
+            "Blender, and read get_fetch_status for how the fetch ended.\n\n"
             "Read each tool's description and input schema before calling "
             "it: they state its preconditions, units and refusals. Before "
-            "building, check the mesh resolution with the edge-length and "
-            "bounding-box tools, scan the meshes for geometry the solver "
-            "rejects and repair it, and open surfaces that start out "
-            "intersecting: the build refuses both.",
+            "transferring, check the mesh resolution with "
+            "get_average_edge_length and get_object_bounding_box_diagonal, "
+            "scan the meshes for geometry the solver rejects with "
+            "scan_meshes and repair it, and push apart SOLID and PDRD objects "
+            "that start out overlapping with resolve_intersections: the "
+            "build refuses both.",
         )
     ]
 
@@ -168,9 +190,13 @@ def _pin_and_constrain(args: dict[str, str]) -> list[dict[str, Any]]:
             "every pair of these combines on one pin.\n\n"
             "Read the descriptions of the pin, invisible-collider and "
             "merge-pair tools before choosing one: they state which intent "
-            "each serves. A mesh pin names a vertex group of the mesh, so "
-            "list the mesh's vertex groups, or create one from vertex "
-            "indices, before adding the pin.",
+            "each serves. A pin belongs to a dynamics group, so read "
+            f"get_scene_info to see whether '{args['object_name']}' is in "
+            "one, and if it is not, make one with create_group and assign "
+            "the object with add_objects_to_group. A mesh pin names a "
+            "vertex group of the mesh, so read list_vertex_groups, or "
+            "create one from vertex indices with create_vertex_group, "
+            "before add_pin_vertex_group.",
         )
     ]
 
@@ -294,7 +320,7 @@ def get_prompt(name: Any, arguments: Any) -> dict[str, Any]:
     argument is not one the prompt takes or is not a string, or a required
     argument is absent, so an unusable prompt fails at the call rather than
     producing a message with a hole in it or without what the caller asked
-    for. An empty string is an argument left unfilled.
+    for. An empty or blank string is an argument left unfilled.
     """
     if not isinstance(name, str) or not name:
         raise ProtocolError(
@@ -319,8 +345,10 @@ def get_prompt(name: Any, arguments: Any) -> dict[str, Any]:
             raise ProtocolError(
                 INVALID_PARAMS, f"Prompt argument {key!r} must be a string"
             )
+    # Blank text fills nothing: a value of only spaces would leave the same
+    # hole in the message as an empty one.
     supplied = {
-        k: _check_value(k, v) for k, v in arguments.items() if v
+        k: _check_value(k, v) for k, v in arguments.items() if v.strip()
     }
     missing = [
         arg["name"]

@@ -37,6 +37,10 @@
 #      predates the four above, still round-trips through the same pair.
 #   F. ``set_schema_declares_encoder_fields`` -- tools/list advertises all
 #      four on set_scene_parameters, so a client can discover them.
+#   G. ``reply_reads_back_under_argument_names`` -- set_scene_parameters'
+#      updated_parameters holds what get_scene_parameters then reports, under
+#      the argument names and in the argument types (gravity, an integer
+#      schwarz_levels, a single-precision step_size).
 
 from __future__ import annotations
 
@@ -299,6 +303,33 @@ try:
             "fields": schema_report,
             "tool_count": len(tools),
         },
+    )
+
+    # ----- G. the reply is what the scene stores, as the call takes it
+    # gravity is stored as gravity_3d and schwarz_levels as LEVEL_<n>, and a
+    # float property keeps single precision, so a reply echoing the request
+    # names keys the tool does not take, values in types it refuses, and
+    # numbers the scene does not hold. 0.003 and 0.007 have no float32
+    # equivalent, and both lie within step_size's [0.001, 0.02].
+    sent = {
+        "step_size": 0.003 if not same_value(0.003, baseline.get("step_size")) else 0.007,
+        "gravity": [0.0, 0.0, -9.7],
+        "precond": "SCHWARZ",
+        "schwarz_levels": 1 if baseline.get("schwarz_levels") != 1 else 2,
+    }
+    g_payload, _ = mcp_tool(
+        pkg, url, "set_scene_parameters",
+        dict(sent, use_scene_gravity=False), request_id=70,
+    )
+    after_g = read_params(71)
+    replied = g_payload.get("updated_parameters") or {}
+    expected = {name: after_g.get(name) for name in list(sent) + ["use_scene_gravity"]}
+    mcp_check(
+        result, "G_reply_reads_back_under_argument_names",
+        g_payload.get("status") == "success"
+        and replied == expected
+        and after_g.get("schwarz_levels") == sent["schwarz_levels"],
+        {"sent": sent, "replied": replied, "read_back": expected},
     )
 
     mcp_mod.stop_mcp_server()

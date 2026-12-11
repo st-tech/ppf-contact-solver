@@ -103,3 +103,35 @@ def schema_violations(schema) -> list[str] | None:
         f"{'/'.join(map(str, error.absolute_path)) or '<root>'}: {error.message[:300]}"
         for error in cls(cls.META_SCHEMA).iter_errors(schema)
     ]
+
+
+def default_violations(schema) -> list[str] | None:
+    """Every ``default`` in *schema* that fails the property it sits in.
+
+    A ``default`` is a value the property would take, so it has to validate
+    against its own sibling keywords (``"type": "integer"`` with
+    ``"default": null`` does not). None means jsonschema is not available.
+    """
+    try:
+        import jsonschema  # noqa: PLC0415
+    except ImportError:
+        return None
+    cls = jsonschema.validators.validator_for(
+        schema, default=jsonschema.Draft202012Validator
+    )
+    found: list[str] = []
+
+    def walk(node, path):
+        if isinstance(node, dict):
+            if "default" in node:
+                own = {k: v for k, v in node.items() if k != "default"}
+                for error in cls(own).iter_errors(node["default"]):
+                    found.append(f"{path}: default {node['default']!r}: {error.message[:200]}")
+            for key, value in node.items():
+                walk(value, f"{path}/{key}")
+        elif isinstance(node, list):
+            for i, value in enumerate(node):
+                walk(value, f"{path}[{i}]")
+
+    walk(schema, "")
+    return found

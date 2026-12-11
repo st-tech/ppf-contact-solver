@@ -168,8 +168,14 @@ where
     // was the old file's and the body the new one's.
     let (file, size) = match ppf_cts_disk::tokio::File::open(path).await {
         Ok(f) => {
-            let size = f.metadata().await?.len();
-            (f, size)
+            let meta = f.metadata().await?;
+            // A directory opens on Unix and has a size, which a header would
+            // promise before the first read fails: it is no file to send.
+            if !meta.is_file() {
+                let resp = ServerError::NotFound("File not found".into()).into_response();
+                return write_response(writer, &resp).await;
+            }
+            (f, meta.len())
         }
         Err(_) => {
             let resp = ServerError::NotFound("File not found".into()).into_response();

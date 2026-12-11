@@ -28,7 +28,36 @@ pub(super) async fn request_save_and_quit(engine: &ServerEngine, root: &str) {
     }
     // Under the lock a Delete takes.
     let _files = engine.lock_project_files().await;
-    write_save_request(engine, root).await;
+    // Only into a run that is alive: the one this server tracks, or a solver
+    // of the project holding its session (one started outside, not yet taken
+    // up). Written with no run, the sentinel stayed: a launch of this server
+    // scrubs it, but a run started outside (a notebook) found it and saved
+    // and quit at its first frame.
+    match run_alive(engine, root) {
+        Ok(true) => write_save_request(engine, root).await,
+        Ok(false) => {
+            let msg = "no run of this project to save and quit".to_string();
+            log::error!(target: "ppf::session", "DoRequestSaveAndQuit: {msg}");
+            dispatch_re_entrant_on_root(engine, Event::ErrorOccurred { error: msg }, root).await;
+        }
+        Err(e) => {
+            let msg = format!("the save was not requested: whether a run holds the session is not known: {e}");
+            log::error!(target: "ppf::session", "DoRequestSaveAndQuit: {msg}");
+            dispatch_re_entrant_on_root(engine, Event::ErrorOccurred { error: msg }, root).await;
+        }
+    }
+}
+
+/// Whether a run of the project at `root` is alive: the run this server
+/// tracks for it, or a solver holding its session's lock.
+fn run_alive(engine: &ServerEngine, root: &str) -> std::io::Result<bool> {
+    let state = engine.state();
+    if state.root == root
+        && matches!(state.solver, ppf_cts_core::state::Solver::Running | ppf_cts_core::state::Solver::Saving)
+    {
+        return Ok(true);
+    }
+    ppf_cts_formats::status::lock::is_held_by_other(&session_output_dir(Path::new(root)))
 }
 
 /// [`request_save_and_quit`]'s write, by a caller that holds

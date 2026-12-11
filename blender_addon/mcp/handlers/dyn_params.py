@@ -191,7 +191,7 @@ def add_dynamic_param_keyframe(
 
     Args:
         param_type: GRAVITY, WIND, AIR_DENSITY, AIR_FRICTION, or VERTEX_AIR_DAMP
-        frame: Blender frame (>= 1)
+        frame: Blender frame, 1 to 1048574
         gravity: [x, y, z] for GRAVITY param
         wind_direction: [x, y, z] for WIND param; omit to take the scene's
             current wind direction
@@ -201,7 +201,7 @@ def add_dynamic_param_keyframe(
         use_hold: Hold previous keyframe value (step function)
     """
     if frame < 1:
-        raise ValidationError("frame must be >= 1")
+        raise ValidationError(f"frame must be >= 1, got {frame}")
     state = get_addon_data(bpy.context.scene).state
     idx, item = _find_dyn_param(state, param_type)
     if item is None:
@@ -367,7 +367,8 @@ def set_collider_properties(
         invert: Flip contact direction (SPHERE only)
         hemisphere: Restrict to upper half (SPHERE only)
         enable_active_duration: Enable per-collider active-until frame
-        active_duration: First frame the collider is no longer active
+        active_duration: First frame the collider is no longer active,
+            1 to 1048574
     """
     state, col = _get_collider(index)
 
@@ -444,7 +445,7 @@ def add_collider_keyframe(
 
     Args:
         index: Zero-based collider index
-        frame: Blender frame (>= 1), after the starting frame
+        frame: Blender frame, 1 to 1048574, after the starting frame
         position: [x, y, z] at this keyframe; omit to take the collider's own
             position, as Add Keyframe does (not the previous keyframe's)
         radius: Sphere radius at this keyframe (SPHERE only); omit to take the
@@ -452,7 +453,7 @@ def add_collider_keyframe(
         use_hold: Hold the previous keyframe value (step function)
     """
     if frame < 1:
-        raise ValidationError("frame must be >= 1")
+        raise ValidationError(f"frame must be >= 1, got {frame}")
     _, col = _get_collider(index)
     for kf in col.keyframes:
         if kf.frame == frame:

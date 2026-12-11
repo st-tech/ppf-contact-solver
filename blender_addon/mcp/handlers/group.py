@@ -261,7 +261,7 @@ def _add_pin_vertex_group_impl(
         # has to be told.
         from ...ui.dynamics.pin_ops import refresh_pin_hashes
 
-        refresh_pin_hashes(bpy.context.scene, obj, vg_name)
+        refresh_pin_hashes(obj, vg_name)
 
     return {
         "message": (
@@ -831,6 +831,8 @@ def remove_object_from_group(group_uuid: str, object_name: str):
     by the name that row reports. Refused, as the Remove button is, while
     Render Animation runs (get_render_animation_status), since it plays that
     cache; a bake or a capture of the object stops instead, writing nothing.
+    The cache file is deleted for good: Ctrl+Z brings the object back into the
+    group without it, since no undo step brings a file back.
 
     Args:
         group_uuid: UUID of group
@@ -1395,6 +1397,20 @@ def _create_mesh_vertex_group(
         # A new name; an existing group is named as it already is.
         refuse_unreadable_name("name", vg_name)
     refuse_long_name("name", vg_name, "VertexGroup")
+    # The panel's Create button starts from the object being edited in the
+    # shown view layer, and the mesh-repair tools refuse an object outside it.
+    # An object of another scene, or one its collection excludes, is the same
+    # case: the panel could not have made this group.
+    view_layer = bpy.context.view_layer
+    # An object linked earlier in this same tick has no base until the view
+    # layer resyncs, and would read as outside it.
+    view_layer.update()
+    if obj.name not in view_layer.objects:
+        raise MCPError(
+            f"Object '{obj.name}' is not in the active view layer, so the "
+            "panel's Create button cannot reach it. Show its scene, or "
+            "include its collection, then call again."
+        )
     if obj.library is not None or obj.data.library is not None:
         raise MCPError(
             f"Object '{obj.name}' is library-linked, so its vertex groups and "
@@ -1448,7 +1464,7 @@ def _create_mesh_vertex_group(
             # membership first.
             vertex_group.remove(list(range(vertex_count)))
         vertex_group.add(wanted, weight, "REPLACE")
-        refresh_pin_hashes(bpy.context.scene, obj, vertex_group.name)
+        refresh_pin_hashes(obj, vertex_group.name)
         # Report the name Blender kept and the membership it recorded, which
         # is what a pin then names and hashes.
         created = {
@@ -1596,7 +1612,8 @@ def get_object_vertices(
     if sum((vertex_group is not None, selected, indices is not None)) > 1:
         raise MCPError("Name at most one of vertex_group, selected and indices")
     if offset < 0 or limit < 0:
-        raise MCPError("offset and limit cannot be negative")
+        raise MCPError(
+            f"offset and limit cannot be negative, got offset={offset}, limit={limit}")
     positions = _point_positions(obj)
     weights = None
     if selected:
@@ -1712,7 +1729,8 @@ def create_vertex_group(
     address the geometry the caller can see.
 
     Fails before creating anything, leaving Blender as it was found, when the
-    object is not a MESH, when it is library-linked, when indices is empty,
+    object is not a MESH, when it is not in the active view layer (it belongs
+    to another scene, or its collection is excluded), when it is library-linked, when indices is empty,
     when any index is outside the mesh, or when the object already carries a
     group of that name. An existing group can be driven by an armature or a
     modifier, so it is overwritten only with replace=true, which gives it

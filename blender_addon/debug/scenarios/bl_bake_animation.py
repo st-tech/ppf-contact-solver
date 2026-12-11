@@ -199,8 +199,8 @@ try:
     constant_ok = True
     if sk_action is not None:
         utils_mod = __import__(pkg + ".core.utils",
-                               fromlist=["_get_fcurves"])
-        for fc in utils_mod._get_fcurves(sk_action):
+                               fromlist=["get_id_fcurves"])
+        for fc in utils_mod.get_id_fcurves(sk_block):
             fcurve_paths.append(fc.data_path)
             for kp in fc.keyframe_points:
                 if kp.interpolation != "CONSTANT":
@@ -370,15 +370,15 @@ try:
     # on ``obj.data.animation_data.action`` rather than
     # ``obj.animation_data.action`` (object-level transforms only).
     # ``_finalize_job`` confirms this: it explicitly calls
-    # ``set_linear_interpolation(obj.data.animation_data.action)``.
+    # ``set_linear_interpolation(obj.data)``.
     obj_action = None
     if curve_obj.data.animation_data is not None:
         obj_action = curve_obj.data.animation_data.action
     cv_fc_paths = set()
     if obj_action is not None:
         utils_mod = __import__(pkg + ".core.utils",
-                               fromlist=["_get_fcurves"])
-        for fc in utils_mod._get_fcurves(obj_action):
+                               fromlist=["get_id_fcurves"])
+        for fc in utils_mod.get_id_fcurves(curve_obj.data):
             cv_fc_paths.add(fc.data_path)
 
     # We expect one of each (co, handle_left, handle_right) per
@@ -398,8 +398,8 @@ try:
     sample_n_keys = 0
     if obj_action is not None:
         utils_mod = __import__(pkg + ".core.utils",
-                               fromlist=["_get_fcurves"])
-        for fc in utils_mod._get_fcurves(obj_action):
+                               fromlist=["get_id_fcurves"])
+        for fc in utils_mod.get_id_fcurves(curve_obj.data):
             if fc.data_path == sample_path:
                 sample_n_keys = max(sample_n_keys, len(fc.keyframe_points))
     keys_per_frame_ok = (

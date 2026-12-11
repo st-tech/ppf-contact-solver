@@ -186,6 +186,42 @@ where
     land(writer, engine, executor, name, &project_root, landed, staged).await
 }
 
+/// The pickles an `upload_notify_staged` names, removed when the handler
+/// ends: moved into the project by a landing they are already gone, left by a
+/// refusal they would stay for good. An id that is not letters and digits
+/// names no file (the handler refuses it).
+struct UnstagedOnDrop(Vec<std::path::PathBuf>);
+
+impl UnstagedOnDrop {
+    fn of(name: &str, upload_id: &str, project_root: &std::path::Path, req: &HashMap<String, Value>) -> Self {
+        let mut files = Vec::new();
+        if let Some(staging) = project_root.parent().map(|p| p.join(UPLOAD_STAGING_DIR)) {
+            if !upload_id.is_empty() && upload_id.chars().all(|c| c.is_ascii_alphanumeric()) {
+                for (key, pickle) in [("has_data", DATA_PICKLE), ("has_param", PARAM_PICKLE)] {
+                    if req.get(key).and_then(Value::as_bool) == Some(true) {
+                        files.push(staging.join(staged_upload_filename(name, pickle, upload_id)));
+                    }
+                }
+            }
+        }
+        Self(files)
+    }
+}
+
+impl Drop for UnstagedOnDrop {
+    fn drop(&mut self) {
+        for f in &self.0 {
+            // Gone already is the landing's doing (it moved the file in);
+            // any other failure leaves a pickle behind and is said.
+            match ppf_cts_disk::remove_file(f) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => log::error!("the staged upload {} could not be removed: {e}", f.display()),
+            }
+        }
+    }
+}
+
 /// Handle the `upload_notify_staged` JSON request: the co-located addon
 /// (`local` / `win_native`) has already written the pickles to the staging
 /// folder beside the projects (`UPLOAD_STAGING_DIR`, each named by
@@ -240,6 +276,10 @@ where
         Ok(root) => root,
         Err(e) => return write_response(writer, &ServerError::BadRequest(e).into_response()).await,
     };
+    // Whatever refuses this notice from here on, the pickles the add-on
+    // staged for it are the server's to remove: it does not send them again,
+    // and nothing else sweeps the staging folder.
+    let _unstaged = UnstagedOnDrop::of(name, &upload_id, &project_root, req);
     if engine.state().build == ppf_cts_core::state::Build::Building {
         return write_response(writer, &building_response()).await;
     }
@@ -304,6 +344,17 @@ where
     let has_data = sent_data || data_final.disk_exists();
     let has_param = sent_param || param_final.disk_exists();
 
+    // A notice names the payload it moves in. One naming none, over pickles
+    // an earlier upload left, would land as a new upload (a new id, the build
+    // retired, the verdict cleared) with nothing uploaded; the streamed path
+    // refuses the same request.
+    if !sent_data && !sent_param {
+        let resp = ServerError::BadRequest(format!(
+            "upload_notify_staged: neither {DATA_PICKLE} nor {PARAM_PICKLE} named by the notice"
+        ))
+        .into_response();
+        return write_response(writer, &resp).await;
+    }
     if !has_data && !has_param {
         let resp = ServerError::BadRequest(format!(
             "upload_notify_staged: neither {DATA_PICKLE} nor {PARAM_PICKLE} found under {}",
@@ -444,6 +495,33 @@ mod tests {
     use super::*;
     use ppf_cts_core::state::Build;
     use std::path::Path;
+
+    // A refused notice removes the pickles it named from the staging folder:
+    // the add-on does not send them again, and nothing else sweeps the folder.
+    // An id that is not letters and digits names no file.
+    #[test]
+    fn a_refused_notice_removes_the_pickles_it_staged() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("p");
+        let staging = dir.path().join(UPLOAD_STAGING_DIR);
+        ppf_cts_disk::create_dir_all(&staging).unwrap();
+        let data = staging.join(staged_upload_filename("p", DATA_PICKLE, "u1"));
+        let param = staging.join(staged_upload_filename("p", PARAM_PICKLE, "u1"));
+        let other = staging.join(staged_upload_filename("p", DATA_PICKLE, "u2"));
+        for f in [&data, &param, &other] {
+            ppf_cts_disk::write(f, b"x").unwrap();
+        }
+        let req: HashMap<String, Value> = serde_json::from_value(serde_json::json!({
+            "has_data": true, "has_param": false,
+        })).unwrap();
+        drop(UnstagedOnDrop::of("p", "u1", &root, &req));
+        assert!(!ppf_cts_disk::exists(&data), "the staged data pickle stayed");
+        assert!(ppf_cts_disk::exists(&param), "a pickle the notice did not name was removed");
+        assert!(ppf_cts_disk::exists(&other), "another upload's pickle was removed");
+        drop(UnstagedOnDrop::of("p", "../u1", &root, &req));
+        drop(UnstagedOnDrop::of("p", "", &root, &req));
+        assert!(ppf_cts_disk::exists(&param) && ppf_cts_disk::exists(&other));
+    }
 
     fn request(name: &str, data: &[u8], param: &[u8]) -> HashMap<String, Value> {
         serde_json::from_value(serde_json::json!({

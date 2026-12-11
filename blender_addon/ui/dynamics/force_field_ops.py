@@ -8,7 +8,7 @@
 # compiler a Transfer runs, without a Transfer.
 
 import bpy  # pyright: ignore
-from bpy.props import StringProperty  # pyright: ignore
+from bpy.props import BoolProperty, StringProperty  # pyright: ignore
 from bpy.types import Operator, UIList  # pyright: ignore
 from ...i18n.text import iface_
 
@@ -180,9 +180,12 @@ class SCENE_UL_ForceFieldGroups(UIList):
             row.label(text=problem)
 
 
-def _source(context, name):
+def _source(context, op):
+    """The source *op*'s button was drawn for: the script when its is_script
+    is on, else the field object its source names, so an object named
+    "SCRIPT" is never taken for the script."""
     state = get_addon_data(context.scene).state
-    return state, targets.resolve_source(state, name)
+    return state, targets.resolve_source(state, op.source, script=op.is_script)
 
 
 class SCENE_OT_ForceFieldChooseGroups(Operator):
@@ -193,10 +196,11 @@ class SCENE_OT_ForceFieldChooseGroups(Operator):
     bl_options = {"REGISTER", "UNDO"}
 
     source: StringProperty(name="Source", options={"HIDDEN"})  # pyright: ignore
+    is_script: BoolProperty(name="Script", options={"HIDDEN"})  # pyright: ignore
 
     def execute(self, context):
         try:
-            state, source = _source(context, self.source)
+            state, source = _source(context, self)
         except ValueError as e:
             self.report({"ERROR"}, str(e))
             return {"CANCELLED"}
@@ -233,11 +237,12 @@ class SCENE_OT_ForceFieldAddGroup(Operator):
     bl_options = {"REGISTER", "UNDO"}
 
     source: StringProperty(name="Source", options={"HIDDEN"})  # pyright: ignore
+    is_script: BoolProperty(name="Script", options={"HIDDEN"})  # pyright: ignore
     group: EnumProperty(name="Group", items=_target_group_items)  # pyright: ignore
 
     def execute(self, context):
         try:
-            state, source = _source(context, self.source)
+            state, source = _source(context, self)
         except ValueError as e:
             self.report({"ERROR"}, str(e))
             return {"CANCELLED"}
@@ -263,10 +268,11 @@ class SCENE_OT_ForceFieldRemoveGroup(Operator):
     bl_options = {"REGISTER", "UNDO"}
 
     source: StringProperty(name="Source", options={"HIDDEN"})  # pyright: ignore
+    is_script: BoolProperty(name="Script", options={"HIDDEN"})  # pyright: ignore
 
     def execute(self, context):
         try:
-            state, source = _source(context, self.source)
+            state, source = _source(context, self)
         except ValueError as e:
             self.report({"ERROR"}, str(e))
             return {"CANCELLED"}

@@ -15,10 +15,11 @@
 # (static_deform_ops, solver, bake_ops, cleaning_ops, snap_ops, group_ops,
 # debug_ops, intersection_ops) and of the solver buttons' polls: the job
 # registries, the encode and Resolve flags, the engine state's fields those
-# read, the runner's frame queue and the frame in the pump's hand, and the
-# last status the server sent. The engine's own bookkeeping of a start
-# (own_start, own_resume, start_drops_buffer, the poll guard) is read by
-# neither, so a start is told by its solver phase and run_clears_record.
+# read, the runner's frame queue (with the live fetches on their way to it)
+# and the frame in the pump's hand, and the last status the server sent. The
+# engine's own bookkeeping of a start (own_start, own_resume,
+# start_drops_buffer, the poll guard) is read by neither, so a start is told
+# by its solver phase and run_clears_record.
 
 JOB_LIB = r"""
 def job_signature(pkg):
@@ -31,6 +32,9 @@ def job_signature(pkg):
     response = com.info.response
     with runner._anim_lock:
         queued = bool(runner._anim_frames)
+    # A live fetch downloading a run's frames is the queue's too: the run's
+    # last one goes on after the engine has moved on from the run.
+    queued = queued or runner.live_fetch_pending()
     return {
         "bake": bool(imp(".ui.dynamics.bake_ops")._bake_job.get("active")),
         "static_capture": bool(imp(".ui.dynamics.static_deform_ops")._capture_job.get("active")),

@@ -389,6 +389,18 @@ impl ServerEngine {
         Some(guard.apply(event))
     }
 
+    /// [`Self::dispatch_in_epoch`] of several events as one step: all of them
+    /// in order under one lock, or none once the epoch has moved on. Two
+    /// dispatches apart let another request land between them (a Terminate
+    /// after the first, which the second then no longer met).
+    pub fn dispatch_all_in_epoch(&self, events: Vec<Event>, epoch: u64) -> Option<Vec<Effect>> {
+        let mut guard = self.inner.state.write();
+        if guard.epoch != epoch {
+            return None;
+        }
+        Some(events.into_iter().flat_map(|e| guard.apply(e)).collect())
+    }
+
     /// [`Self::dispatch`] of an event about the project at `root`, or nothing
     /// (`None`) when the state is on another project by now. An effect is
     /// carried out after its transition's lock is released, and requests of
@@ -819,6 +831,26 @@ mod tests {
     /// Ask for a cancel, as a TCMD cancel_build does; true when taken up.
     fn ask_cancel(engine: &ServerEngine) -> bool {
         engine.dispatch(Event::CancelBuildRequested).iter().any(|e| matches!(e, Effect::DoCancelBuild))
+    }
+
+    #[test]
+    fn events_dispatched_together_in_an_epoch_land_together_or_not_at_all() {
+        // An unlaunched run's error and its end: both, in order, while the
+        // epoch holds; neither once it has moved on (a Terminate between).
+        let engine = uploaded_engine();
+        let (_, epoch) = engine.state_and_epoch();
+        let both = vec![
+            Event::ErrorOccurred { error: "launch failed".into() },
+            Event::SolverFinished { resumable: false },
+        ];
+        assert!(engine.dispatch_all_in_epoch(both.clone(), epoch).is_some());
+        assert!(engine.state().error.contains("launch failed"));
+        assert!(ask_build(&engine));
+        let (_, moved) = engine.state_and_epoch();
+        assert_ne!(moved, epoch);
+        let before = engine.state();
+        assert!(engine.dispatch_all_in_epoch(both, epoch).is_none());
+        assert_eq!(engine.state(), before);
     }
 
     #[test]

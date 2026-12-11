@@ -40,6 +40,23 @@ def step_size_refusal(dt, where=None):
 MAX_TIMELINE_FRAME = 1_048_574
 
 
+def frame_past_timeline_refusal(name: str, frame: int):
+    """The sentence a frame past the timeline's last is refused with, or None.
+
+    Every Blender frame a tool takes (a key, a window end, a checkpoint, a
+    statistics frame) stops here, as the property it lands on does: no solve
+    reaches a later frame, and the panel, keying or adding at the current
+    frame, cannot produce one.
+    """
+    if int(frame) <= MAX_TIMELINE_FRAME:
+        return None
+    # MCP's own refusal, in English as every tool reply is.
+    return (
+        f"{name} {frame} is past frame {MAX_TIMELINE_FRAME}, the last frame "
+        f"Blender's timeline holds; give a frame up to {MAX_TIMELINE_FRAME}"
+    )
+
+
 def frame_range_refusal(start: int, count: int):
     """The sentence a solve whose last frame lies past the timeline's last is
     refused with, or None.

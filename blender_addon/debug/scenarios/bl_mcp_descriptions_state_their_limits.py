@@ -49,12 +49,14 @@ try:
             seen += 1
             if (t["name"], k) in CONDITIONAL:
                 continue
+            # A list's limit holds for each element, so its items carry it.
+            b = v.get("items", {}) if v.get("type") == "array" else v
             for m in re.finditer(r"at least " + NUM, d):
-                if v.get("minimum") is None or float(v["minimum"]) != float(m.group(1)):
-                    bad["A"].append([t["name"], k, m.group(0), v.get("minimum")])
+                if b.get("minimum") is None or float(b["minimum"]) != float(m.group(1)):
+                    bad["A"].append([t["name"], k, m.group(0), b.get("minimum")])
             for m in re.finditer(r"at most " + NUM, d):
-                if v.get("maximum") is None or float(v["maximum"]) != float(m.group(1)):
-                    bad["B"].append([t["name"], k, m.group(0), v.get("maximum")])
+                if b.get("maximum") is None or float(b["maximum"]) != float(m.group(1)):
+                    bad["B"].append([t["name"], k, m.group(0), b.get("maximum")])
             for m in re.finditer(r"\b(?:[Dd]efaults? (?:to|is|of)?|default:?) \(?`?" + NUM, d):
                 dv = v.get("default", None)
                 try:

@@ -56,6 +56,16 @@ def _channel_ids(supported: int) -> list[str]:
     ]
 
 
+def _refuse_past_timeline(name: str, frame: int) -> None:
+    """Refuse a frame past the timeline's last, which no run records, by
+    that reason rather than as a frame with nothing recorded."""
+    from ...core.limits import frame_past_timeline_refusal
+
+    refusal = frame_past_timeline_refusal(name, frame)
+    if refusal is not None:
+        raise MCPError(refusal)
+
+
 def _current_name(object_uuid: str) -> str | None:
     """The object's name in the scene now, or None if the UUID resolves to nothing."""
     from ...core.uuid_registry import get_object_by_uuid
@@ -161,8 +171,9 @@ def get_object_statistics(object_name: str, frame: int):
     Args:
         object_name: Blender object name, or the object_uuid from
             list_statistics_objects when the object is gone from the scene.
-        frame: Blender timeline frame to read.
+        frame: Blender timeline frame to read, at most 1048574.
     """
+    _refuse_past_timeline("frame", frame)
     manifest = _manifest()
     object_uuid, entry = _resolve_object(object_name, manifest)
     start_frame = resolve_start_frame(_scene_state())
@@ -230,11 +241,14 @@ def get_object_statistics_series(
         object_name: Blender object name, or the object_uuid from
             list_statistics_objects when the object is gone from the scene.
         channel: Channel id, for example SPEED or CONTACT_COUNT.
-        frame_start: First Blender frame to include; omit for the earliest
-            recorded frame.
-        frame_end: Last Blender frame to include; omit for the latest recorded
-            frame.
+        frame_start: First Blender frame to include, at most 1048574; omit
+            for the earliest recorded frame.
+        frame_end: Last Blender frame to include, at most 1048574; omit for
+            the latest recorded frame.
     """
+    for name, given in (("frame_start", frame_start), ("frame_end", frame_end)):
+        if given is not None:
+            _refuse_past_timeline(name, given)
     manifest = _manifest()
     object_uuid, entry = _resolve_object(object_name, manifest)
 

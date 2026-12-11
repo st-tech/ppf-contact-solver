@@ -76,45 +76,51 @@ pub mod id {
     pub const CONTACT_POINT_EDGE_TRAVERSE: KernelId = KernelId(26);
     pub const CONTACT_POINT_POINT_TRAVERSE: KernelId = KernelId(27);
     pub const CONTACT_EDGE_EDGE_TRAVERSE: KernelId = KernelId(28);
+    /// The edge-edge pair cache's two passes, DISPATCHED by
+    /// `super::contact` through `Device::launch_staged` on a backend that
+    /// orders its deposits. The values are renumbered from the canonical walk
+    /// by `renumber-kernel-ids.py`.
+    pub const CONTACT_EDGE_EDGE_COLLECT: KernelId = KernelId(29);
+    pub const CONTACT_EDGE_EDGE_REPLAY: KernelId = KernelId(30);
     /// The final penetration gate's five fused walks, one per (query kind,
     /// tree) pair. Each walks a BVH with the intersection tester as a per-hit
     /// device functor and claims a record slot out of one shared counter; the
     /// first four also set their query element's flag.
-    pub const INTERSECT_SCAN_FACE_EDGE: KernelId = KernelId(38);
-    pub const INTERSECT_SCAN_EDGE_EDGE: KernelId = KernelId(39);
-    pub const INTERSECT_SCAN_POINT_POINT: KernelId = KernelId(40);
-    pub const INTERSECT_SCAN_COLLISION_MESH: KernelId = KernelId(41);
+    pub const INTERSECT_SCAN_FACE_EDGE: KernelId = KernelId(40);
+    pub const INTERSECT_SCAN_EDGE_EDGE: KernelId = KernelId(41);
+    pub const INTERSECT_SCAN_POINT_POINT: KernelId = KernelId(42);
+    pub const INTERSECT_SCAN_COLLISION_MESH: KernelId = KernelId(43);
     /// A collider EDGE against the dynamic face tree, the crossing the walk
     /// above cannot see.
-    pub const INTERSECT_SCAN_COLLISION_EDGE: KernelId = KernelId(42);
-    pub const VERTEX_CONSTRAINT: KernelId = KernelId(43);
-    pub const VERTEX_CONSTRAINT_SWEEP: KernelId = KernelId(44);
-    pub const SPHERE_FEATURE_CONSTRAINT: KernelId = KernelId(45);
-    pub const SPHERE_FEATURE_SWEEP: KernelId = KernelId(46);
-    pub const SPHERE_FEATURE_GATE: KernelId = KernelId(47);
-    pub const DYN_COUNT_TRANSPOSE_PASS: KernelId = KernelId(48);
-    pub const DYN_SCATTER_TRANSPOSE_PASS: KernelId = KernelId(49);
+    pub const INTERSECT_SCAN_COLLISION_EDGE: KernelId = KernelId(44);
+    pub const VERTEX_CONSTRAINT: KernelId = KernelId(45);
+    pub const VERTEX_CONSTRAINT_SWEEP: KernelId = KernelId(46);
+    pub const SPHERE_FEATURE_CONSTRAINT: KernelId = KernelId(47);
+    pub const SPHERE_FEATURE_SWEEP: KernelId = KernelId(48);
+    pub const SPHERE_FEATURE_GATE: KernelId = KernelId(49);
+    pub const DYN_COUNT_TRANSPOSE_PASS: KernelId = KernelId(50);
+    pub const DYN_SCATTER_TRANSPOSE_PASS: KernelId = KernelId(51);
     /// The dynamic contact matrix, as six element-wise passes over flat device
     /// storage: order the carried pattern and open each row's reserve, count one
     /// slot per contribution the pattern does not already hold, lay the pattern
     /// into the slab, fill, compact, and hand on the merged pattern with the
     /// contiguous copy the sparse matvec reads. The two scans between those
     /// passes are `super::scan::ScanScratch::exclusive`.
-    pub const DYN_ROW_BEGIN_PASS: KernelId = KernelId(50);
-    pub const DYN_DRY_PUSH_PASS: KernelId = KernelId(51);
-    pub const DYN_ROW_SEED_PASS: KernelId = KernelId(52);
-    pub const DYN_PUSH_PASS: KernelId = KernelId(53);
-    pub const DYN_ROW_COMPACT_PASS: KernelId = KernelId(54);
-    pub const DYN_ROW_EMIT_PASS: KernelId = KernelId(55);
-    pub const FIXED_CSR_ATOMIC_PUSH: KernelId = KernelId(61);
-    pub const FIXED_PUSH_ELEMENT_BLOCKS: KernelId = KernelId(60);
-    pub const FIXED_PUSH_ELEMENT_BLOCKS_AT: KernelId = KernelId(56);
-    pub const FIXED_PUSH_ELEMENT_BLOCKS_GATED_AT: KernelId = KernelId(57);
-    pub const FIXED_PUSH_ELEMENT_BLOCKS_GATED: KernelId = KernelId(59);
-    pub const FIXED_PUSH_ELEMENT_BLOCKS_LIVE: KernelId = KernelId(58);
-    pub const PRECOND_DIAGONAL: KernelId = KernelId(62);
-    pub const PRECOND_DIAGONAL_DYNAMIC: KernelId = KernelId(63);
-    pub const TET_SPECTRAL_FORCE: KernelId = KernelId(64);
+    pub const DYN_ROW_BEGIN_PASS: KernelId = KernelId(52);
+    pub const DYN_DRY_PUSH_PASS: KernelId = KernelId(53);
+    pub const DYN_ROW_SEED_PASS: KernelId = KernelId(54);
+    pub const DYN_PUSH_PASS: KernelId = KernelId(55);
+    pub const DYN_ROW_COMPACT_PASS: KernelId = KernelId(56);
+    pub const DYN_ROW_EMIT_PASS: KernelId = KernelId(57);
+    pub const FIXED_CSR_ATOMIC_PUSH: KernelId = KernelId(63);
+    pub const FIXED_PUSH_ELEMENT_BLOCKS: KernelId = KernelId(62);
+    pub const FIXED_PUSH_ELEMENT_BLOCKS_AT: KernelId = KernelId(58);
+    pub const FIXED_PUSH_ELEMENT_BLOCKS_GATED_AT: KernelId = KernelId(59);
+    pub const FIXED_PUSH_ELEMENT_BLOCKS_GATED: KernelId = KernelId(61);
+    pub const FIXED_PUSH_ELEMENT_BLOCKS_LIVE: KernelId = KernelId(60);
+    pub const PRECOND_DIAGONAL: KernelId = KernelId(64);
+    pub const PRECOND_DIAGONAL_DYNAMIC: KernelId = KernelId(65);
+    pub const TET_SPECTRAL_FORCE: KernelId = KernelId(66);
     /// The shell membrane layer of ONE face: the deformation gradient, the
     /// SVD, the material table, the spectral force, the PSD-projected 6x6
     /// Hessian, the material-frame conversion, the Rayleigh damping block, the
@@ -122,132 +128,132 @@ pub mod id {
     /// crosses to the host zero times.
     /// The same embed reading its material off `FaceProp` and `FaceParam`
     /// rather than off six arrays the host flattened and uploaded every pass.
-    pub const FACE_ELASTIC_EMBED_FROM_RECORDS: KernelId = KernelId(67);
-    pub const TET_MATERIAL_DIFF_TABLE: KernelId = KernelId(86);
-    pub const TET_MATERIAL_FROM_RECORDS: KernelId = KernelId(123);
-    pub const FACE_MATERIAL_DIFF_TABLE: KernelId = KernelId(87);
+    pub const FACE_ELASTIC_EMBED_FROM_RECORDS: KernelId = KernelId(69);
+    pub const TET_MATERIAL_DIFF_TABLE: KernelId = KernelId(88);
+    pub const TET_MATERIAL_FROM_RECORDS: KernelId = KernelId(125);
+    pub const FACE_MATERIAL_DIFF_TABLE: KernelId = KernelId(89);
     /// `pdrd_project_body_dofs_row`: each body's forbidden degrees of freedom
     /// removed from a reduced vector, which every vector the reduced solve
     /// touches passes through.
-    pub const PDRD_PROJECT_BODY_DOFS_ROW: KernelId = KernelId(88);
+    pub const PDRD_PROJECT_BODY_DOFS_ROW: KernelId = KernelId(90);
     /// `cosserat_shear_row`, one row of the Cosserat rod's frames.
-    pub const COSSERAT_SHEAR_ROW: KernelId = KernelId(68);
+    pub const COSSERAT_SHEAR_ROW: KernelId = KernelId(70);
     /// `cosserat_inertia_row`, one row of the Cosserat rod's frames.
-    pub const COSSERAT_INERTIA_ROW: KernelId = KernelId(69);
+    pub const COSSERAT_INERTIA_ROW: KernelId = KernelId(71);
     /// `cosserat_bend_row`, one row of the Cosserat rod's frames.
-    pub const COSSERAT_BEND_ROW: KernelId = KernelId(70);
+    pub const COSSERAT_BEND_ROW: KernelId = KernelId(72);
     /// `cosserat_dirichlet_row`, one row of the Cosserat rod's frames.
-    pub const COSSERAT_DIRICHLET_ROW: KernelId = KernelId(71);
+    pub const COSSERAT_DIRICHLET_ROW: KernelId = KernelId(73);
     /// `cosserat_apply_slot_row`, one row of the Cosserat rod's frames.
-    pub const COSSERAT_APPLY_SLOT_ROW: KernelId = KernelId(73);
+    pub const COSSERAT_APPLY_SLOT_ROW: KernelId = KernelId(75);
     /// `cosserat_apply_site_row`, one row of the Cosserat rod's frames.
-    pub const COSSERAT_APPLY_SITE_ROW: KernelId = KernelId(74);
+    pub const COSSERAT_APPLY_SITE_ROW: KernelId = KernelId(76);
     /// `cosserat_site_self_row`, one bend site's own blocks onto its two frames.
-    pub const COSSERAT_SITE_SELF_ROW: KernelId = KernelId(75);
+    pub const COSSERAT_SITE_SELF_ROW: KernelId = KernelId(77);
     /// `friction_frozen_embed`, one entry of the step's frozen friction record.
-    pub const FRICTION_FROZEN_EMBED: KernelId = KernelId(29);
+    pub const FRICTION_FROZEN_EMBED: KernelId = KernelId(31);
     /// `friction_frame_apply`, one frozen record entry's frame coupling in the
     /// augmented solve's operator (`contact/friction_frame`, which sorts here).
-    pub const FRICTION_FRAME_APPLY: KernelId = KernelId(30);
+    pub const FRICTION_FRAME_APPLY: KernelId = KernelId(32);
     /// `friction_memory_gather_word`, one entry of the friction memory's sort.
-    pub const FRICTION_MEMORY_GATHER_WORD: KernelId = KernelId(31);
+    pub const FRICTION_MEMORY_GATHER_WORD: KernelId = KernelId(33);
     /// `friction_memory_settle`, one entry of the friction's committed memory.
-    pub const FRICTION_MEMORY_SETTLE: KernelId = KernelId(32);
+    pub const FRICTION_MEMORY_SETTLE: KernelId = KernelId(34);
     /// `friction_memory_head`, one sorted entry's run flag.
-    pub const FRICTION_MEMORY_HEAD: KernelId = KernelId(33);
+    pub const FRICTION_MEMORY_HEAD: KernelId = KernelId(35);
     /// `friction_memory_merge`, one run of equal keys kept as one entry.
-    pub const FRICTION_MEMORY_MERGE: KernelId = KernelId(34);
+    pub const FRICTION_MEMORY_MERGE: KernelId = KernelId(36);
     /// `friction_cone_gather`, one record entry into its vertices' cone sums.
-    pub const FRICTION_CONE_GATHER: KernelId = KernelId(36);
+    pub const FRICTION_CONE_GATHER: KernelId = KernelId(38);
     /// `friction_load_settle`, one vertex's non-friction contact load.
-    pub const FRICTION_LOAD_SETTLE: KernelId = KernelId(37);
+    pub const FRICTION_LOAD_SETTLE: KernelId = KernelId(39);
     /// `friction_load_prepare`, one vertex's friction load for the contact passes.
-    pub const FRICTION_LOAD_PREPARE: KernelId = KernelId(35);
+    pub const FRICTION_LOAD_PREPARE: KernelId = KernelId(37);
     /// `cosserat_prescribe_row`, one row of the Cosserat rod's frames.
-    pub const COSSERAT_PRESCRIBE_ROW: KernelId = KernelId(72);
+    pub const COSSERAT_PRESCRIBE_ROW: KernelId = KernelId(74);
     /// `cosserat_schwarz_factor_row`, one Cosserat edge's block.
-    pub const COSSERAT_SCHWARZ_FACTOR_ROW: KernelId = KernelId(76);
+    pub const COSSERAT_SCHWARZ_FACTOR_ROW: KernelId = KernelId(78);
     /// `cosserat_vertex_precond_row`, one vertex on no Cosserat edge.
-    pub const COSSERAT_VERTEX_PRECOND_ROW: KernelId = KernelId(77);
+    pub const COSSERAT_VERTEX_PRECOND_ROW: KernelId = KernelId(79);
     /// `cosserat_schwarz_apply_row`, one Cosserat edge's block.
-    pub const COSSERAT_SCHWARZ_APPLY_ROW: KernelId = KernelId(78);
+    pub const COSSERAT_SCHWARZ_APPLY_ROW: KernelId = KernelId(80);
     /// `cosserat_torque_scale_row`, one row of the Cosserat rod's frames.
-    pub const COSSERAT_TORQUE_SCALE_ROW: KernelId = KernelId(79);
+    pub const COSSERAT_TORQUE_SCALE_ROW: KernelId = KernelId(81);
     /// `cosserat_roll_row`, one row of the Cosserat rod's frames.
-    pub const COSSERAT_ROLL_ROW: KernelId = KernelId(80);
+    pub const COSSERAT_ROLL_ROW: KernelId = KernelId(82);
     /// `cosserat_chain_dot_row`, one chain of the Cosserat rod's frames.
-    pub const COSSERAT_CHAIN_DOT_ROW: KernelId = KernelId(81);
+    pub const COSSERAT_CHAIN_DOT_ROW: KernelId = KernelId(83);
     /// `cosserat_chain_add_row`, one chain of the Cosserat rod's frames.
-    pub const COSSERAT_CHAIN_ADD_ROW: KernelId = KernelId(82);
+    pub const COSSERAT_CHAIN_ADD_ROW: KernelId = KernelId(84);
     /// `cosserat_project_fixed_row`, one row of the Cosserat rod's frames.
-    pub const COSSERAT_PROJECT_FIXED_ROW: KernelId = KernelId(83);
+    pub const COSSERAT_PROJECT_FIXED_ROW: KernelId = KernelId(85);
     /// `cosserat_step_row`, one row of the Cosserat rod's frames.
-    pub const COSSERAT_STEP_ROW: KernelId = KernelId(84);
+    pub const COSSERAT_STEP_ROW: KernelId = KernelId(86);
     /// `cosserat_drive_row`, one row of the Cosserat rod's frames.
-    pub const COSSERAT_DRIVE_ROW: KernelId = KernelId(85);
+    pub const COSSERAT_DRIVE_ROW: KernelId = KernelId(87);
     /// `pdrd_copy_state_rotation_row`, one row of the PDRD reduced six-DOF solve.
-    pub const PDRD_COPY_STATE_ROTATION_ROW: KernelId = KernelId(89);
+    pub const PDRD_COPY_STATE_ROTATION_ROW: KernelId = KernelId(91);
     /// `pdrd_compose_running_rotation_row`, one row of the PDRD reduced six-DOF solve.
-    pub const PDRD_COMPOSE_RUNNING_ROTATION_ROW: KernelId = KernelId(90);
+    pub const PDRD_COMPOSE_RUNNING_ROTATION_ROW: KernelId = KernelId(92);
     /// `pdrd_prolong_row`, one row of the PDRD reduced six-DOF solve.
-    pub const PDRD_PROLONG_ROW: KernelId = KernelId(91);
+    pub const PDRD_PROLONG_ROW: KernelId = KernelId(93);
     /// `pdrd_restrict_row`, one row of the PDRD reduced six-DOF solve.
-    pub const PDRD_RESTRICT_ROW: KernelId = KernelId(92);
+    pub const PDRD_RESTRICT_ROW: KernelId = KernelId(94);
     /// `pdrd_seed_restrict_row`, one row of the PDRD reduced six-DOF solve.
-    pub const PDRD_SEED_RESTRICT_ROW: KernelId = KernelId(93);
+    pub const PDRD_SEED_RESTRICT_ROW: KernelId = KernelId(95);
     /// `pdrd_copy_projected_cloth_row`, one row of the PDRD reduced six-DOF solve.
-    pub const PDRD_COPY_PROJECTED_CLOTH_ROW: KernelId = KernelId(94);
+    pub const PDRD_COPY_PROJECTED_CLOTH_ROW: KernelId = KernelId(96);
     /// `pdrd_translation_lock_particular_row`, one row of the PDRD reduced six-DOF solve.
-    pub const PDRD_TRANSLATION_LOCK_PARTICULAR_ROW: KernelId = KernelId(95);
+    pub const PDRD_TRANSLATION_LOCK_PARTICULAR_ROW: KernelId = KernelId(97);
     /// `pdrd_extract_body_rotation_row`, one row of the PDRD reduced six-DOF solve.
-    pub const PDRD_EXTRACT_BODY_ROTATION_ROW: KernelId = KernelId(96);
+    pub const PDRD_EXTRACT_BODY_ROTATION_ROW: KernelId = KernelId(98);
     /// `pdrd_scatter_rotated_rest_row`, one row of the PDRD reduced six-DOF solve.
-    pub const PDRD_SCATTER_ROTATED_REST_ROW: KernelId = KernelId(97);
+    pub const PDRD_SCATTER_ROTATED_REST_ROW: KernelId = KernelId(99);
     /// `pdrd_precond_body_row`, one row of the PDRD reduced six-DOF solve.
-    pub const PDRD_PRECOND_BODY_ROW: KernelId = KernelId(98);
+    pub const PDRD_PRECOND_BODY_ROW: KernelId = KernelId(100);
     /// `pdrd_precond_cloth_row`, one row of the PDRD reduced six-DOF solve.
-    pub const PDRD_PRECOND_CLOTH_ROW: KernelId = KernelId(99);
+    pub const PDRD_PRECOND_CLOTH_ROW: KernelId = KernelId(101);
     /// `pdrd_rigidify_centroid_row`, one row of the PDRD reduced six-DOF solve.
-    pub const PDRD_RIGIDIFY_CENTROID_ROW: KernelId = KernelId(100);
+    pub const PDRD_RIGIDIFY_CENTROID_ROW: KernelId = KernelId(102);
     /// `pdrd_rigidify_write_row`, one row of the PDRD reduced six-DOF solve.
-    pub const PDRD_RIGIDIFY_WRITE_ROW: KernelId = KernelId(101);
+    pub const PDRD_RIGIDIFY_WRITE_ROW: KernelId = KernelId(103);
     /// `pdrd_fit_centroid_row`, one row of the PDRD reduced six-DOF solve.
-    pub const PDRD_FIT_CENTROID_ROW: KernelId = KernelId(102);
+    pub const PDRD_FIT_CENTROID_ROW: KernelId = KernelId(104);
     /// `pdrd_fit_covariance_row`, one row of the PDRD reduced six-DOF solve.
-    pub const PDRD_FIT_COVARIANCE_ROW: KernelId = KernelId(103);
+    pub const PDRD_FIT_COVARIANCE_ROW: KernelId = KernelId(105);
     /// `pdrd_fit_finish_row`, one row of the PDRD reduced six-DOF solve.
-    pub const PDRD_FIT_FINISH_ROW: KernelId = KernelId(104);
+    pub const PDRD_FIT_FINISH_ROW: KernelId = KernelId(106);
     /// `pdrd_assemble_inertia_row`, one row of the PDRD reduced six-DOF solve.
-    pub const PDRD_ASSEMBLE_INERTIA_ROW: KernelId = KernelId(105);
+    pub const PDRD_ASSEMBLE_INERTIA_ROW: KernelId = KernelId(107);
     /// `pdrd_assemble_sandwich_row`, one row of the PDRD reduced six-DOF solve.
-    pub const PDRD_ASSEMBLE_SANDWICH_ROW: KernelId = KernelId(106);
-    pub const ROD_BEND_ANGLE: KernelId = KernelId(107);
-    pub const ROD_BEND_EMBED: KernelId = KernelId(108);
-    pub const ROD_BEND_STIFFNESS: KernelId = KernelId(109);
+    pub const PDRD_ASSEMBLE_SANDWICH_ROW: KernelId = KernelId(108);
+    pub const ROD_BEND_ANGLE: KernelId = KernelId(109);
+    pub const ROD_BEND_EMBED: KernelId = KernelId(110);
+    pub const ROD_BEND_STIFFNESS: KernelId = KernelId(111);
     /// One grain's post-solve spin integrate, from the converged friction torque.
     ///
     /// DISPATCHED by `super::step`, at the three points `main.cu` dispatches
     /// them: the condense after the whole Newton system is assembled, the
     /// recover straight after the solve, and the integrate after the commit.
-    pub const SAND_GRAIN_INTEGRATE_ROW: KernelId = KernelId(110);
+    pub const SAND_GRAIN_INTEGRATE_ROW: KernelId = KernelId(112);
     /// One grain's spin condensed out of the Newton system, before the solve.
     ///
     /// DISPATCHED by `super::step`, at the three points `main.cu` dispatches
     /// them: the condense after the whole Newton system is assembled, the
     /// recover straight after the solve, and the integrate after the commit.
-    pub const SAND_GRAIN_CONDENSE_ROW: KernelId = KernelId(111);
+    pub const SAND_GRAIN_CONDENSE_ROW: KernelId = KernelId(113);
     /// One grain's angular velocity recovered from the solved translation increment.
     ///
     /// DISPATCHED by `super::step`, at the three points `main.cu` dispatches
     /// them: the condense after the whole Newton system is assembled, the
     /// recover straight after the solve, and the integrate after the commit.
-    pub const SAND_GRAIN_RECOVER_ROW: KernelId = KernelId(112);
-    pub const SHELL_BEND_EMBED: KernelId = KernelId(113);
-    pub const SHELL_BEND_ANGLE: KernelId = KernelId(114);
-    pub const SHELL_BEND_REMAP: KernelId = KernelId(115);
-    pub const SHELL_BEND_STIFFNESS_AND_DAMPING: KernelId = KernelId(116);
-    pub const SHELL_BEND_AREAL_DENSITY_FROM_RECORDS: KernelId = KernelId(117);
-    pub const STITCH_FORCE_HESSIAN_GATHERED: KernelId = KernelId(118);
+    pub const SAND_GRAIN_RECOVER_ROW: KernelId = KernelId(114);
+    pub const SHELL_BEND_EMBED: KernelId = KernelId(115);
+    pub const SHELL_BEND_ANGLE: KernelId = KernelId(116);
+    pub const SHELL_BEND_REMAP: KernelId = KernelId(117);
+    pub const SHELL_BEND_STIFFNESS_AND_DAMPING: KernelId = KernelId(118);
+    pub const SHELL_BEND_AREAL_DENSITY_FROM_RECORDS: KernelId = KernelId(119);
+    pub const STITCH_FORCE_HESSIAN_GATHERED: KernelId = KernelId(120);
     /// The number of ids [`super::TABLE`] and the backend's launch table cover.
     /// One torque group's centroid, principal axis and radius normalization.
     ///
@@ -256,21 +262,21 @@ pub mod id {
     /// member's row is assembled. It is one thread per group, and the three
     /// walks cannot be fused: the covariance is about the centroid and the
     /// perpendicular radius is about the axis the covariance produces.
-    pub const TORQUE_GROUP_FRAME: KernelId = KernelId(119);
-    pub const ROD_STRETCH_EMBED: KernelId = KernelId(120);
+    pub const TORQUE_GROUP_FRAME: KernelId = KernelId(121);
+    pub const ROD_STRETCH_EMBED: KernelId = KernelId(122);
     /// The tet elastic layer of ONE element: the deformation gradient, its
     /// factorization, the material table, the spectral force, the fused 12x12
     /// Hessian, the Rayleigh damping block and the two scatters, in one
     /// dispatch, and it crosses to the host zero times.
-    pub const TET_ELASTIC_EMBED: KernelId = KernelId(122);
-    pub const LBVH_MORTON_FROM_BOUNDS: KernelId = KernelId(124);
-    pub const LBVH_NODES: KernelId = KernelId(125);
-    pub const LBVH_NODE_DEPTH: KernelId = KernelId(126);
-    pub const FACE_CENTROID: KernelId = KernelId(127);
-    pub const EDGE_CENTROID: KernelId = KernelId(128);
-    pub const VERTEX_CENTROID: KernelId = KernelId(129);
-    pub const DIRICHLET_PRESCRIBE_GATED: KernelId = KernelId(134);
-    pub const DIRICHLET_LIFT_ROW: KernelId = KernelId(135);
+    pub const TET_ELASTIC_EMBED: KernelId = KernelId(124);
+    pub const LBVH_MORTON_FROM_BOUNDS: KernelId = KernelId(126);
+    pub const LBVH_NODES: KernelId = KernelId(127);
+    pub const LBVH_NODE_DEPTH: KernelId = KernelId(128);
+    pub const FACE_CENTROID: KernelId = KernelId(129);
+    pub const EDGE_CENTROID: KernelId = KernelId(130);
+    pub const VERTEX_CENTROID: KernelId = KernelId(131);
+    pub const DIRICHLET_PRESCRIBE_GATED: KernelId = KernelId(136);
+    pub const DIRICHLET_LIFT_ROW: KernelId = KernelId(137);
     /// Declared by the neutral tree and NOT dispatched by this driver.
     ///
     /// It carries a row because a library built from this tree carries one:
@@ -281,32 +287,32 @@ pub mod id {
     /// A row is not an invitation. `KernelArgs::KERNEL` ties an id to its
     /// record TYPE, so the only way to dispatch this is to construct its own
     /// arguments, which is a deliberate act rather than a slip.
-    pub const DUMP_LINSYS_ROW_TO_COO: KernelId = KernelId(136);
-    pub const DX_MAGNITUDE: KernelId = KernelId(137);
-    pub const DX_SEED: KernelId = KernelId(138);
-    pub const FIX_XZ_DRAG: KernelId = KernelId(139);
-    pub const MOMENTUM_EMBED: KernelId = KernelId(140);
-    pub const GATHER_POSITION_ABSOLUTE: KernelId = KernelId(141);
-    pub const OVERRIDE_VELOCITY_SEED_LISTED: KernelId = KernelId(142);
-    pub const OVERRIDE_ANGULAR_SEED_LISTED: KernelId = KernelId(143);
-    pub const POSITION_ACCEPT: KernelId = KernelId(144);
-    pub const POSITION_STEP: KernelId = KernelId(145);
-    pub const REWIND_FIX: KernelId = KernelId(146);
-    pub const ROD_STRETCH_RATIO_GATED: KernelId = KernelId(147);
-    pub const COMPUTE_TARGET_SEED: KernelId = KernelId(148);
-    pub const EXTERNAL_FIELD: KernelId = KernelId(65);
-    pub const EXTERNAL_FIELD_IMPLICIT: KernelId = KernelId(66);
-    pub const VELOCITY_TERMS: KernelId = KernelId(149);
-    pub const PLASTICITY_ALPHA: KernelId = KernelId(163);
-    pub const PLASTICITY_FACE_FROM_RECORDS: KernelId = KernelId(171);
-    pub const PLASTICITY_TET_FROM_RECORDS: KernelId = KernelId(173);
-    pub const PLASTICITY_HINGE_FROM_RECORDS: KernelId = KernelId(172);
-    pub const PLASTICITY_ROD_FROM_RECORDS: KernelId = KernelId(174);
-    pub const PLASTICITY_FACE_INVERSE_REST: KernelId = KernelId(164);
-    pub const PLASTICITY_TET_INVERSE_REST: KernelId = KernelId(165);
-    pub const PLASTICITY_CREEP_SINGULAR2: KernelId = KernelId(166);
-    pub const PLASTICITY_CREEP_SINGULAR3: KernelId = KernelId(167);
-    pub const PLASTICITY_CREEP_REST_ANGLE: KernelId = KernelId(168);
+    pub const DUMP_LINSYS_ROW_TO_COO: KernelId = KernelId(138);
+    pub const DX_MAGNITUDE: KernelId = KernelId(139);
+    pub const DX_SEED: KernelId = KernelId(140);
+    pub const FIX_XZ_DRAG: KernelId = KernelId(141);
+    pub const MOMENTUM_EMBED: KernelId = KernelId(142);
+    pub const GATHER_POSITION_ABSOLUTE: KernelId = KernelId(143);
+    pub const OVERRIDE_VELOCITY_SEED_LISTED: KernelId = KernelId(144);
+    pub const OVERRIDE_ANGULAR_SEED_LISTED: KernelId = KernelId(145);
+    pub const POSITION_ACCEPT: KernelId = KernelId(146);
+    pub const POSITION_STEP: KernelId = KernelId(147);
+    pub const REWIND_FIX: KernelId = KernelId(148);
+    pub const ROD_STRETCH_RATIO_GATED: KernelId = KernelId(149);
+    pub const COMPUTE_TARGET_SEED: KernelId = KernelId(150);
+    pub const EXTERNAL_FIELD: KernelId = KernelId(67);
+    pub const EXTERNAL_FIELD_IMPLICIT: KernelId = KernelId(68);
+    pub const VELOCITY_TERMS: KernelId = KernelId(151);
+    pub const PLASTICITY_ALPHA: KernelId = KernelId(165);
+    pub const PLASTICITY_FACE_FROM_RECORDS: KernelId = KernelId(173);
+    pub const PLASTICITY_TET_FROM_RECORDS: KernelId = KernelId(175);
+    pub const PLASTICITY_HINGE_FROM_RECORDS: KernelId = KernelId(174);
+    pub const PLASTICITY_ROD_FROM_RECORDS: KernelId = KernelId(176);
+    pub const PLASTICITY_FACE_INVERSE_REST: KernelId = KernelId(166);
+    pub const PLASTICITY_TET_INVERSE_REST: KernelId = KernelId(167);
+    pub const PLASTICITY_CREEP_SINGULAR2: KernelId = KernelId(168);
+    pub const PLASTICITY_CREEP_SINGULAR3: KernelId = KernelId(169);
+    pub const PLASTICITY_CREEP_REST_ANGLE: KernelId = KernelId(170);
     /// `p = z + beta p` with `beta` read from a device scalar.
     ///
     /// DISPATCHED. It stood here undispatched for a while, with the boilerplate
@@ -320,12 +326,12 @@ pub mod id {
     /// SERIAL ASCENDING PASS, so the first dispatch of it ran a `3 * vertices`
     /// vector update single-threaded beside chunked neighbors. Check the row
     /// against the BODY when you give a kernel its first caller.
-    pub const VEC_COMBINE_INDIRECT: KernelId = KernelId(187);
+    pub const VEC_COMBINE_INDIRECT: KernelId = KernelId(189);
     /// `x += alpha p` and `r -= alpha Ap` with `alpha` still on the device.
-    pub const VEC_ADD_SCALED_INDIRECT: KernelId = KernelId(188);
-    pub const VEC_COPY: KernelId = KernelId(189);
-    pub const VEC_ADD_SCALED: KernelId = KernelId(190);
-    pub const VEC_COMBINE: KernelId = KernelId(191);
+    pub const VEC_ADD_SCALED_INDIRECT: KernelId = KernelId(190);
+    pub const VEC_COPY: KernelId = KernelId(191);
+    pub const VEC_ADD_SCALED: KernelId = KernelId(192);
+    pub const VEC_COMBINE: KernelId = KernelId(193);
     /// `vec_fill` writes one value to every element.
     ///
     /// DISPATCHED, unlike the ids below it. It is what SEEDS a device buffer the
@@ -334,7 +340,7 @@ pub mod id {
     /// the kernel, then read back. Neither staged nor readback storage covers
     /// that on its own, so the seed is a dispatch rather than a fourth buffer
     /// type. CUDA's own `fill_kernel` reaches the same body.
-    pub const VEC_FILL: KernelId = KernelId(192);
+    pub const VEC_FILL: KernelId = KernelId(194);
     /// DISPATCHED by `super::dyncsr`, at 12 call sites (dyncsr.rs:860, ...).
     ///
     /// ITS ROW BELOW IS THEREFORE LOAD-BEARING. A row for an entry nothing
@@ -342,21 +348,21 @@ pub mod id {
     /// the per-item cost can be wrong about a kernel nobody reaches; both
     /// become real the day something does. Check the row against the BODY
     /// rather than against this line.
-    pub const VEC_FILL_U32: KernelId = KernelId(193);
-    pub const ELEMENT_ADD_SCALED: KernelId = KernelId(194);
+    pub const VEC_FILL_U32: KernelId = KernelId(195);
+    pub const ELEMENT_ADD_SCALED: KernelId = KernelId(196);
     /// One level of a blocked fold: one element sums one block of the input.
     ///
     /// A reduction reaches this backend only as a body written without a
     /// threadgroup barrier, which `crates/ppf-cts-compute/src/device.rs`
     /// states; a caller folds to a scalar by dispatching this level by level
     /// with kernel completion as the barrier.
-    pub const VEC_BLOCK_SUM: KernelId = KernelId(195);
-    pub const VEC_BLOCK_SUM_U32: KernelId = KernelId(196);
-    pub const VEC_BLOCK_SUM_COOPERATIVE: KernelId = KernelId(197);
-    pub const RADIX_HISTOGRAM: KernelId = KernelId(175);
-    pub const RADIX_SCATTER: KernelId = KernelId(176);
-    pub const VEC_BLOCK_SUM_ABS_COOPERATIVE: KernelId = KernelId(198);
-    pub const VEC_BLOCK_SUM_DUAL_COOPERATIVE: KernelId = KernelId(199);
+    pub const VEC_BLOCK_SUM: KernelId = KernelId(197);
+    pub const VEC_BLOCK_SUM_U32: KernelId = KernelId(198);
+    pub const VEC_BLOCK_SUM_COOPERATIVE: KernelId = KernelId(199);
+    pub const RADIX_HISTOGRAM: KernelId = KernelId(177);
+    pub const RADIX_SCATTER: KernelId = KernelId(178);
+    pub const VEC_BLOCK_SUM_ABS_COOPERATIVE: KernelId = KernelId(200);
+    pub const VEC_BLOCK_SUM_DUAL_COOPERATIVE: KernelId = KernelId(201);
     /// DISPATCHED by `super::schwarz`, at 1 call site (schwarz.rs:86).
     ///
     /// ITS ROW BELOW IS THEREFORE LOAD-BEARING. A row for an entry nothing
@@ -364,7 +370,7 @@ pub mod id {
     /// the per-item cost can be wrong about a kernel nobody reaches; both
     /// become real the day something does. Check the row against the BODY
     /// rather than against this line.
-    pub const SCHWARZ_COUNT_MEMBERS: KernelId = KernelId(200);
+    pub const SCHWARZ_COUNT_MEMBERS: KernelId = KernelId(202);
     /// DISPATCHED by `super::schwarz`, at 1 call site (schwarz.rs:115).
     ///
     /// ITS ROW BELOW IS THEREFORE LOAD-BEARING. A row for an entry nothing
@@ -372,7 +378,7 @@ pub mod id {
     /// the per-item cost can be wrong about a kernel nobody reaches; both
     /// become real the day something does. Check the row against the BODY
     /// rather than against this line.
-    pub const SCHWARZ_SCATTER_MEMBERS: KernelId = KernelId(201);
+    pub const SCHWARZ_SCATTER_MEMBERS: KernelId = KernelId(203);
     /// DISPATCHED by `super::schwarz`, at 1 call site (schwarz.rs:125).
     ///
     /// ITS ROW BELOW IS THEREFORE LOAD-BEARING. A row for an entry nothing
@@ -380,7 +386,7 @@ pub mod id {
     /// the per-item cost can be wrong about a kernel nobody reaches; both
     /// become real the day something does. Check the row against the BODY
     /// rather than against this line.
-    pub const SCHWARZ_DOMAIN_INVERSE_SIZE: KernelId = KernelId(202);
+    pub const SCHWARZ_DOMAIN_INVERSE_SIZE: KernelId = KernelId(204);
     /// DISPATCHED by `super::schwarz`, at 2 call sites (schwarz.rs:206, ...).
     ///
     /// ITS ROW BELOW IS THEREFORE LOAD-BEARING. A row for an entry nothing
@@ -388,7 +394,7 @@ pub mod id {
     /// the per-item cost can be wrong about a kernel nobody reaches; both
     /// become real the day something does. Check the row against the BODY
     /// rather than against this line.
-    pub const SCHWARZ_FINE_GRAPH_COUNT: KernelId = KernelId(203);
+    pub const SCHWARZ_FINE_GRAPH_COUNT: KernelId = KernelId(205);
     /// DISPATCHED by `super::schwarz`, at 2 call sites (schwarz.rs:229, ...).
     ///
     /// ITS ROW BELOW IS THEREFORE LOAD-BEARING. A row for an entry nothing
@@ -396,7 +402,7 @@ pub mod id {
     /// the per-item cost can be wrong about a kernel nobody reaches; both
     /// become real the day something does. Check the row against the BODY
     /// rather than against this line.
-    pub const SCHWARZ_FINE_GRAPH_FILL: KernelId = KernelId(204);
+    pub const SCHWARZ_FINE_GRAPH_FILL: KernelId = KernelId(206);
     /// DISPATCHED by `super::schwarz`, at 2 call sites (schwarz.rs:306, ...).
     ///
     /// ITS ROW BELOW IS THEREFORE LOAD-BEARING. A row for an entry nothing
@@ -404,7 +410,7 @@ pub mod id {
     /// the per-item cost can be wrong about a kernel nobody reaches; both
     /// become real the day something does. Check the row against the BODY
     /// rather than against this line.
-    pub const SCHWARZ_FACTOR_GATHER: KernelId = KernelId(205);
+    pub const SCHWARZ_FACTOR_GATHER: KernelId = KernelId(207);
     /// DISPATCHED by `super::schwarz`, at 1 call site (schwarz.rs:370).
     ///
     /// ITS ROW BELOW IS THEREFORE LOAD-BEARING. A row for an entry nothing
@@ -412,7 +418,7 @@ pub mod id {
     /// the per-item cost can be wrong about a kernel nobody reaches; both
     /// become real the day something does. Check the row against the BODY
     /// rather than against this line.
-    pub const SCHWARZ_FACTOR_FLOOR: KernelId = KernelId(206);
+    pub const SCHWARZ_FACTOR_FLOOR: KernelId = KernelId(208);
     /// DISPATCHED by `super::schwarz`, at 1 call site (schwarz.rs:381).
     ///
     /// ITS ROW BELOW IS THEREFORE LOAD-BEARING. A row for an entry nothing
@@ -420,7 +426,7 @@ pub mod id {
     /// the per-item cost can be wrong about a kernel nobody reaches; both
     /// become real the day something does. Check the row against the BODY
     /// rather than against this line.
-    pub const SCHWARZ_FACTOR_CHOLESKY_DIAGONAL: KernelId = KernelId(207);
+    pub const SCHWARZ_FACTOR_CHOLESKY_DIAGONAL: KernelId = KernelId(209);
     /// DISPATCHED by `super::schwarz`, at 1 call site (schwarz.rs:398).
     ///
     /// ITS ROW BELOW IS THEREFORE LOAD-BEARING. A row for an entry nothing
@@ -428,7 +434,7 @@ pub mod id {
     /// the per-item cost can be wrong about a kernel nobody reaches; both
     /// become real the day something does. Check the row against the BODY
     /// rather than against this line.
-    pub const SCHWARZ_FACTOR_CHOLESKY_COLUMN: KernelId = KernelId(208);
+    pub const SCHWARZ_FACTOR_CHOLESKY_COLUMN: KernelId = KernelId(210);
     /// DISPATCHED by `super::schwarz`, at 1 call site (schwarz.rs:410).
     ///
     /// ITS ROW BELOW IS THEREFORE LOAD-BEARING. A row for an entry nothing
@@ -436,7 +442,7 @@ pub mod id {
     /// the per-item cost can be wrong about a kernel nobody reaches; both
     /// become real the day something does. Check the row against the BODY
     /// rather than against this line.
-    pub const SCHWARZ_FACTOR_INVERSE_COLUMN: KernelId = KernelId(209);
+    pub const SCHWARZ_FACTOR_INVERSE_COLUMN: KernelId = KernelId(211);
     /// DISPATCHED by `super::schwarz`, at 1 call site (schwarz.rs:421).
     ///
     /// ITS ROW BELOW IS THEREFORE LOAD-BEARING. A row for an entry nothing
@@ -444,7 +450,7 @@ pub mod id {
     /// the per-item cost can be wrong about a kernel nobody reaches; both
     /// become real the day something does. Check the row against the BODY
     /// rather than against this line.
-    pub const SCHWARZ_FACTOR_PACK: KernelId = KernelId(210);
+    pub const SCHWARZ_FACTOR_PACK: KernelId = KernelId(212);
     /// DISPATCHED by `super::schwarz`, at 2 call sites (schwarz.rs:471, ...).
     ///
     /// ITS ROW BELOW IS THEREFORE LOAD-BEARING. A row for an entry nothing
@@ -452,7 +458,7 @@ pub mod id {
     /// the per-item cost can be wrong about a kernel nobody reaches; both
     /// become real the day something does. Check the row against the BODY
     /// rather than against this line.
-    pub const SCHWARZ_APPLY_GATHER: KernelId = KernelId(211);
+    pub const SCHWARZ_APPLY_GATHER: KernelId = KernelId(213);
     /// DISPATCHED by `super::schwarz`, at 2 call sites (schwarz.rs:482, ...).
     ///
     /// ITS ROW BELOW IS THEREFORE LOAD-BEARING. A row for an entry nothing
@@ -460,7 +466,7 @@ pub mod id {
     /// the per-item cost can be wrong about a kernel nobody reaches; both
     /// become real the day something does. Check the row against the BODY
     /// rather than against this line.
-    pub const SCHWARZ_APPLY_LOWER: KernelId = KernelId(212);
+    pub const SCHWARZ_APPLY_LOWER: KernelId = KernelId(214);
     /// DISPATCHED by `super::schwarz`, at 2 call sites (schwarz.rs:494, ...).
     ///
     /// ITS ROW BELOW IS THEREFORE LOAD-BEARING. A row for an entry nothing
@@ -468,7 +474,7 @@ pub mod id {
     /// the per-item cost can be wrong about a kernel nobody reaches; both
     /// become real the day something does. Check the row against the BODY
     /// rather than against this line.
-    pub const SCHWARZ_APPLY_UPPER: KernelId = KernelId(213);
+    pub const SCHWARZ_APPLY_UPPER: KernelId = KernelId(215);
     /// DISPATCHED by `super::schwarz`, at 2 call sites (schwarz.rs:613, ...).
     ///
     /// ITS ROW BELOW IS THEREFORE LOAD-BEARING. A row for an entry nothing
@@ -476,7 +482,7 @@ pub mod id {
     /// the per-item cost can be wrong about a kernel nobody reaches; both
     /// become real the day something does. Check the row against the BODY
     /// rather than against this line.
-    pub const SCHWARZ_RESTRICT_ROW: KernelId = KernelId(214);
+    pub const SCHWARZ_RESTRICT_ROW: KernelId = KernelId(216);
     /// DISPATCHED by `super::schwarz`, at 2 call sites (schwarz.rs:643, ...).
     ///
     /// ITS ROW BELOW IS THEREFORE LOAD-BEARING. A row for an entry nothing
@@ -484,7 +490,7 @@ pub mod id {
     /// the per-item cost can be wrong about a kernel nobody reaches; both
     /// become real the day something does. Check the row against the BODY
     /// rather than against this line.
-    pub const SCHWARZ_PROLONG_ROW: KernelId = KernelId(215);
+    pub const SCHWARZ_PROLONG_ROW: KernelId = KernelId(217);
     /// DISPATCHED by `super::schwarz`, at 1 call site (schwarz.rs:670).
     ///
     /// ITS ROW BELOW IS THEREFORE LOAD-BEARING. A row for an entry nothing
@@ -492,7 +498,7 @@ pub mod id {
     /// the per-item cost can be wrong about a kernel nobody reaches; both
     /// become real the day something does. Check the row against the BODY
     /// rather than against this line.
-    pub const SCHWARZ_COMPOSE_MAP_ROW: KernelId = KernelId(216);
+    pub const SCHWARZ_COMPOSE_MAP_ROW: KernelId = KernelId(218);
     /// DISPATCHED by `super::schwarz`, at 1 call site (schwarz.rs:725).
     ///
     /// ITS ROW BELOW IS THEREFORE LOAD-BEARING. A row for an entry nothing
@@ -500,7 +506,7 @@ pub mod id {
     /// the per-item cost can be wrong about a kernel nobody reaches; both
     /// become real the day something does. Check the row against the BODY
     /// rather than against this line.
-    pub const SCHWARZ_LEVEL0_COUNT: KernelId = KernelId(217);
+    pub const SCHWARZ_LEVEL0_COUNT: KernelId = KernelId(219);
     /// DISPATCHED by `super::schwarz`, at 1 call site (schwarz.rs:749).
     ///
     /// ITS ROW BELOW IS THEREFORE LOAD-BEARING. A row for an entry nothing
@@ -508,7 +514,7 @@ pub mod id {
     /// the per-item cost can be wrong about a kernel nobody reaches; both
     /// become real the day something does. Check the row against the BODY
     /// rather than against this line.
-    pub const SCHWARZ_LEVEL0_FILL: KernelId = KernelId(218);
+    pub const SCHWARZ_LEVEL0_FILL: KernelId = KernelId(220);
     /// DISPATCHED by `super::schwarz`, at 1 call site (schwarz.rs:1132).
     ///
     /// ITS ROW BELOW IS THEREFORE LOAD-BEARING. A row for an entry nothing
@@ -516,31 +522,31 @@ pub mod id {
     /// the per-item cost can be wrong about a kernel nobody reaches; both
     /// become real the day something does. Check the row against the BODY
     /// rather than against this line.
-    pub const SCHWARZ_COARSE_GATHER: KernelId = KernelId(219);
+    pub const SCHWARZ_COARSE_GATHER: KernelId = KernelId(221);
     /// The Galerkin coarsening's four rows, all DISPATCHED by
     /// [`super::schwarz::galerkin`]: the keys and their identity permutation,
     /// the equal-key run flags, each run's head, and the segmented sum of the
     /// nine floats each run carries.
-    pub const SCHWARZ_GALERKIN_KEY: KernelId = KernelId(220);
-    pub const SCHWARZ_GALERKIN_EDGE_FLAG: KernelId = KernelId(221);
-    pub const SCHWARZ_GALERKIN_EDGE_HEAD: KernelId = KernelId(222);
-    pub const SCHWARZ_GALERKIN_SEGMENT_SUM: KernelId = KernelId(223);
+    pub const SCHWARZ_GALERKIN_KEY: KernelId = KernelId(222);
+    pub const SCHWARZ_GALERKIN_EDGE_FLAG: KernelId = KernelId(223);
+    pub const SCHWARZ_GALERKIN_EDGE_HEAD: KernelId = KernelId(224);
+    pub const SCHWARZ_GALERKIN_SEGMENT_SUM: KernelId = KernelId(225);
     /// One row of the block-Jacobi preconditioner, inverted on the device.
     ///
     /// DISPATCHED. It replaces a per-row HOST loop that called the same shared
     /// body through a C-ABI helper, which is why the neutral body predates the
     /// entry point: the physics was already single-sourced and only the walk
     /// over the rows was the driver's.
-    pub const BLOCK_JACOBI_INVERT_ROW: KernelId = KernelId(224);
-    pub const PCG_DOT_TERMS: KernelId = KernelId(225);
+    pub const BLOCK_JACOBI_INVERT_ROW: KernelId = KernelId(226);
+    pub const PCG_DOT_TERMS: KernelId = KernelId(227);
     /// One PDRD body's six reduced wrench rows, folded into an L1 norm on the
     /// DEVICE. The value is renumbered from the canonical walk by
     /// `renumber-kernel-ids.py`; what matters here is that the name exists.
-    pub const PCG_RIGID_GROUP_L1: KernelId = KernelId(232);
-    pub const PCG_UPDATE_ROW_FOLDED: KernelId = KernelId(226);
-    pub const PCG_FOLD_ALPHA: KernelId = KernelId(229);
-    pub const PCG_FOLD_BETA: KernelId = KernelId(231);
-    pub const PCG_ALPHA_TERMS: KernelId = KernelId(227);
+    pub const PCG_RIGID_GROUP_L1: KernelId = KernelId(234);
+    pub const PCG_UPDATE_ROW_FOLDED: KernelId = KernelId(228);
+    pub const PCG_FOLD_ALPHA: KernelId = KernelId(231);
+    pub const PCG_FOLD_BETA: KernelId = KernelId(233);
+    pub const PCG_ALPHA_TERMS: KernelId = KernelId(229);
     /// The same two coefficients over scalars that never leave the device.
     ///
     /// They call the same `pcg_alpha` and `pcg_beta` the parameter forms
@@ -548,102 +554,102 @@ pub mod id {
     /// arrive; what differs is that a fold wrote these into a device buffer
     /// and reading them back to fill a `float` field would stall the
     /// recurrence once per coefficient.
-    pub const PCG_ALPHA_RESIDENT: KernelId = KernelId(228);
-    pub const PCG_BETA_RESIDENT: KernelId = KernelId(230);
-    pub const OPERATOR_APPLY: KernelId = KernelId(233);
-    pub const OPERATOR_APPLY_DYNAMIC: KernelId = KernelId(234);
-    pub const OPERATOR_APPLY_FOLDED: KernelId = KernelId(235);
-    pub const OPERATOR_APPLY_DYNAMIC_FOLDED: KernelId = KernelId(236);
-    pub const OPERATOR_APPLY_SYMMETRIC_FOLDED: KernelId = KernelId(237);
-    pub const MAT3_MUL: KernelId = KernelId(241);
-    pub const FIXED_CSR_PRODUCT_ROW: KernelId = KernelId(242);
+    pub const PCG_ALPHA_RESIDENT: KernelId = KernelId(230);
+    pub const PCG_BETA_RESIDENT: KernelId = KernelId(232);
+    pub const OPERATOR_APPLY: KernelId = KernelId(235);
+    pub const OPERATOR_APPLY_DYNAMIC: KernelId = KernelId(236);
+    pub const OPERATOR_APPLY_FOLDED: KernelId = KernelId(237);
+    pub const OPERATOR_APPLY_DYNAMIC_FOLDED: KernelId = KernelId(238);
+    pub const OPERATOR_APPLY_SYMMETRIC_FOLDED: KernelId = KernelId(239);
+    pub const MAT3_MUL: KernelId = KernelId(243);
+    pub const FIXED_CSR_PRODUCT_ROW: KernelId = KernelId(244);
     /// Tie constraints (`solver/tie.kernel.cpp`), dispatched by `super::tie`:
     /// the expand and fold around the operator, the zero pass, the seed's
     /// consistency term, the held rows' finish and the reduced
     /// preconditioner's diagonal and Cosserat edge blocks.
-    pub const TIE_EXPAND_ROW: KernelId = KernelId(243);
-    pub const TIE_FOLD_ROW: KernelId = KernelId(244);
-    pub const TIE_ZERO_ROW: KernelId = KernelId(245);
-    pub const TIE_CONSISTENCY_ROW: KernelId = KernelId(246);
-    pub const TIE_FINISH_ROW: KernelId = KernelId(247);
-    pub const TIE_PRECOND_ROW: KernelId = KernelId(248);
-    pub const TIE_EDGE_BLOCK_ROW: KernelId = KernelId(249);
+    pub const TIE_EXPAND_ROW: KernelId = KernelId(245);
+    pub const TIE_FOLD_ROW: KernelId = KernelId(246);
+    pub const TIE_ZERO_ROW: KernelId = KernelId(247);
+    pub const TIE_CONSISTENCY_ROW: KernelId = KernelId(248);
+    pub const TIE_FINISH_ROW: KernelId = KernelId(249);
+    pub const TIE_PRECOND_ROW: KernelId = KernelId(250);
+    pub const TIE_EDGE_BLOCK_ROW: KernelId = KernelId(251);
     /// One locked group's centroid drift and largest member displacement, read back to verify the lock held.
     ///
     /// DISPATCHED by `super::lock`, which transcribes `FullProjector` in
     /// `src/kernels/solver/translation_lock.hpp` dispatch for dispatch.
-    pub const TRANSLATION_LOCK_DRIFT_ROW: KernelId = KernelId(250);
+    pub const TRANSLATION_LOCK_DRIFT_ROW: KernelId = KernelId(252);
     /// Zero one group's frame before the two accumulation passes fill it.
     ///
     /// DISPATCHED by `super::lock`, which transcribes `FullProjector` in
     /// `src/kernels/solver/translation_lock.hpp` dispatch for dispatch.
-    pub const LOCK_FRAME_CLEAR_ROW: KernelId = KernelId(251);
+    pub const LOCK_FRAME_CLEAR_ROW: KernelId = KernelId(253);
     /// One group's centroid, the accumulated sum divided by its total mass.
     ///
     /// DISPATCHED by `super::lock`, which transcribes `FullProjector` in
     /// `src/kernels/solver/translation_lock.hpp` dispatch for dispatch.
-    pub const LOCK_FRAME_CENTER_OF_MASS_ROW: KernelId = KernelId(252);
+    pub const LOCK_FRAME_CENTER_OF_MASS_ROW: KernelId = KernelId(254);
     /// One member's mass-weighted position into its group's centroid sum.
     ///
     /// DISPATCHED by `super::lock`, which transcribes `FullProjector` in
     /// `src/kernels/solver/translation_lock.hpp` dispatch for dispatch.
-    pub const LOCK_CENTER_OF_MASS_ACCUMULATE_ROW: KernelId = KernelId(253);
+    pub const LOCK_CENTER_OF_MASS_ACCUMULATE_ROW: KernelId = KernelId(255);
     /// One member's contribution to its group's inertia about that centroid.
     ///
     /// DISPATCHED by `super::lock`, which transcribes `FullProjector` in
     /// `src/kernels/solver/translation_lock.hpp` dispatch for dispatch.
-    pub const LOCK_INERTIA_ACCUMULATE_ROW: KernelId = KernelId(254);
+    pub const LOCK_INERTIA_ACCUMULATE_ROW: KernelId = KernelId(256);
     /// One member's contribution to C v, the constraint-space image of the vector being projected.
     ///
     /// DISPATCHED by `super::lock`, which transcribes `FullProjector` in
     /// `src/kernels/solver/translation_lock.hpp` dispatch for dispatch.
-    pub const LOCK_ROW_SUMS_ACCUMULATE_ROW: KernelId = KernelId(255);
+    pub const LOCK_ROW_SUMS_ACCUMULATE_ROW: KernelId = KernelId(257);
     /// One residual correction of the free part toward the group's right-hand side.
     ///
     /// DISPATCHED by `super::lock`, which transcribes `FullProjector` in
     /// `src/kernels/solver/translation_lock.hpp` dispatch for dispatch.
-    pub const LOCK_REFINE_TOWARD_RHS_ROW: KernelId = KernelId(256);
+    pub const LOCK_REFINE_TOWARD_RHS_ROW: KernelId = KernelId(258);
     /// Remove the constraint-space component from one member's three rows.
     ///
     /// DISPATCHED by `super::lock`, which transcribes `FullProjector` in
     /// `src/kernels/solver/translation_lock.hpp` dispatch for dispatch.
-    pub const LOCK_PROJECT_OUT_ROWS_ROW: KernelId = KernelId(257);
+    pub const LOCK_PROJECT_OUT_ROWS_ROW: KernelId = KernelId(259);
     /// The affine feasible correction q: exact pin increments on removed rows, the minimum-norm free part elsewhere.
     ///
     /// DISPATCHED by `super::lock`, which transcribes `FullProjector` in
     /// `src/kernels/solver/translation_lock.hpp` dispatch for dispatch.
-    pub const LOCK_SEED_FREE_SOLUTION_ROW: KernelId = KernelId(258);
+    pub const LOCK_SEED_FREE_SOLUTION_ROW: KernelId = KernelId(260);
     /// One member's contribution to the group's best-fit angular increment, for the read-only tangent check.
     ///
     /// DISPATCHED by `super::lock`, which transcribes `FullProjector` in
     /// `src/kernels/solver/translation_lock.hpp` dispatch for dispatch.
-    pub const LOCK_TORQUE_ACCUMULATE_ROW: KernelId = KernelId(259);
+    pub const LOCK_TORQUE_ACCUMULATE_ROW: KernelId = KernelId(261);
     /// One group's constraint rows and their Gram matrix, from the frame.
     ///
     /// DISPATCHED by `super::lock`, which transcribes `FullProjector` in
     /// `src/kernels/solver/translation_lock.hpp` dispatch for dispatch.
-    pub const LOCK_CONSTRAINT_ASSEMBLE_ROW: KernelId = KernelId(260);
-    pub const ROD_STRAIN_FORCE_HESSIAN_GATED: KernelId = KernelId(261);
-    pub const ROD_STRAIN_STIFFNESS_GATED: KernelId = KernelId(262);
-    pub const SHELL_STRAIN_EMBED: KernelId = KernelId(263);
-    pub const SHELL_STRAIN_TOI_FROM_RECORDS: KernelId = KernelId(266);
-    pub const SHELL_MAX_STRAIN: KernelId = KernelId(264);
-    pub const ROD_STRAIN_VALUE: KernelId = KernelId(265);
-    pub const ROD_STRAIN_TOI_GATED: KernelId = KernelId(267);
-    pub const FACE_DEFORMATION_GRADIENT: KernelId = KernelId(271);
-    pub const SHELL_STRETCH_TERMS: KernelId = KernelId(272);
-    pub const COLLISION_WINDOW_VERTEX: KernelId = KernelId(268);
-    pub const COLLISION_WINDOW_FACE: KernelId = KernelId(269);
-    pub const COLLISION_WINDOW_EDGE: KernelId = KernelId(270);
-    pub const STITCH_ATOMIC_EMBED_FORCE: KernelId = KernelId(275);
-    pub const SVD3X2: KernelId = KernelId(276);
-    pub const SHELL_STRAIN_RESTORE_SIGMA: KernelId = KernelId(277);
-    pub const SVD3X3_RV: KernelId = KernelId(278);
-    pub const TET_CONVERT_FORCE: KernelId = KernelId(279);
-    pub const TET_DEFORMATION_GRADIENT: KernelId = KernelId(280);
-    pub const TET_DAMPING: KernelId = KernelId(281);
-    pub const VERTEX_FIX_INDEX_FROM_RECORDS: KernelId = KernelId(282);
-    pub const VERTEX_DOF_REMOVAL_MASK: KernelId = KernelId(283);
+    pub const LOCK_CONSTRAINT_ASSEMBLE_ROW: KernelId = KernelId(262);
+    pub const ROD_STRAIN_FORCE_HESSIAN_GATED: KernelId = KernelId(263);
+    pub const ROD_STRAIN_STIFFNESS_GATED: KernelId = KernelId(264);
+    pub const SHELL_STRAIN_EMBED: KernelId = KernelId(265);
+    pub const SHELL_STRAIN_TOI_FROM_RECORDS: KernelId = KernelId(268);
+    pub const SHELL_MAX_STRAIN: KernelId = KernelId(266);
+    pub const ROD_STRAIN_VALUE: KernelId = KernelId(267);
+    pub const ROD_STRAIN_TOI_GATED: KernelId = KernelId(269);
+    pub const FACE_DEFORMATION_GRADIENT: KernelId = KernelId(273);
+    pub const SHELL_STRETCH_TERMS: KernelId = KernelId(274);
+    pub const COLLISION_WINDOW_VERTEX: KernelId = KernelId(270);
+    pub const COLLISION_WINDOW_FACE: KernelId = KernelId(271);
+    pub const COLLISION_WINDOW_EDGE: KernelId = KernelId(272);
+    pub const STITCH_ATOMIC_EMBED_FORCE: KernelId = KernelId(277);
+    pub const SVD3X2: KernelId = KernelId(278);
+    pub const SHELL_STRAIN_RESTORE_SIGMA: KernelId = KernelId(279);
+    pub const SVD3X3_RV: KernelId = KernelId(280);
+    pub const TET_CONVERT_FORCE: KernelId = KernelId(281);
+    pub const TET_DEFORMATION_GRADIENT: KernelId = KernelId(282);
+    pub const TET_DAMPING: KernelId = KernelId(283);
+    pub const VERTEX_FIX_INDEX_FROM_RECORDS: KernelId = KernelId(284);
+    pub const VERTEX_DOF_REMOVAL_MASK: KernelId = KernelId(285);
 
     /// THE ELEMENT-WISE MULTI-LEVEL SCAN, the exclusive scan every pass that
     /// needs one dispatches. Three ids because
@@ -653,37 +659,37 @@ pub mod id {
     /// each block writing its exclusive prefix from that block's own base.
     /// `scan_zero` is the recursion's base and its extent is the array's own
     /// length.
-    pub const SCAN_BLOCK_TOTAL: KernelId = KernelId(184);
-    pub const SCAN_BLOCK_APPLY: KernelId = KernelId(185);
-    pub const SCAN_ZERO: KernelId = KernelId(186);
+    pub const SCAN_BLOCK_TOTAL: KernelId = KernelId(186);
+    pub const SCAN_BLOCK_APPLY: KernelId = KernelId(187);
+    pub const SCAN_ZERO: KernelId = KernelId(188);
 
     /// THE TREE'S PARENT LINKS, ROOT AND LEVELS, as four device passes rather
     /// than a host fold over a downloaded node array.
-    pub const LBVH_SET_PARENT: KernelId = KernelId(130);
-    pub const LBVH_FIND_ROOT: KernelId = KernelId(131);
-    pub const LBVH_COUNT_LEVELS: KernelId = KernelId(132);
-    pub const LBVH_SCATTER_LEVELS: KernelId = KernelId(133);
+    pub const LBVH_SET_PARENT: KernelId = KernelId(132);
+    pub const LBVH_FIND_ROOT: KernelId = KernelId(133);
+    pub const LBVH_COUNT_LEVELS: KernelId = KernelId(134);
+    pub const LBVH_SCATTER_LEVELS: KernelId = KernelId(135);
 
     /// THE SCENE'S CENTROID BOUNDS, reduced a level at a time rather than by
     /// one cooperative kernel; `reduce_bounds.kernel.cpp` states why the
     /// cooperative layer comes out.
-    pub const BOUNDS_LEAF: KernelId = KernelId(177);
-    pub const BOUNDS_MERGE: KernelId = KernelId(178);
+    pub const BOUNDS_LEAF: KernelId = KernelId(179);
+    pub const BOUNDS_MERGE: KernelId = KernelId(180);
 
     /// THE MINIMUM AND MAXIMUM OF A FLOAT ARRAY. One entry each: the leaf pass
     /// reads a float array and writes one float per block, which is the same
     /// shape the merge level needs, so the recursion re-dispatches it rather
     /// than needing a second kernel.
-    pub const REDUCE_MIN_LEAF: KernelId = KernelId(179);
-    pub const REDUCE_MAX_LEAF: KernelId = KernelId(180);
+    pub const REDUCE_MIN_LEAF: KernelId = KernelId(181);
+    pub const REDUCE_MAX_LEAF: KernelId = KernelId(182);
 
     /// THE SMALLEST WORD AND THE UNWRAPPED TOTAL OF AN UNSIGNED ARRAY. The
     /// minimum re-dispatches its own leaf as the merge, as the float pair does;
     /// the total's leaf reads single words and writes (low, high) pairs, so its
     /// merge over pairs is a second entry.
-    pub const REDUCE_MIN_U32_LEAF: KernelId = KernelId(181);
-    pub const REDUCE_SUM_U32_LEAF: KernelId = KernelId(182);
-    pub const REDUCE_SUM_WIDE_MERGE: KernelId = KernelId(183);
+    pub const REDUCE_MIN_U32_LEAF: KernelId = KernelId(183);
+    pub const REDUCE_SUM_U32_LEAF: KernelId = KernelId(184);
+    pub const REDUCE_SUM_WIDE_MERGE: KernelId = KernelId(185);
 
     /// THE FIRST FLAGGED OVERLAP REPORT of one block, which
     /// `REDUCE_MIN_U32_LEAF` then reduces to the one slot the host reads.
@@ -691,67 +697,67 @@ pub mod id {
 
     /// THE PLASTIC COMMIT, which publishes a crept row into the rest shape the
     /// elastic kernels read. Three host scatters before this.
-    pub const PLASTICITY_COMMIT_FACE: KernelId = KernelId(169);
-    pub const PLASTICITY_COMMIT_TET: KernelId = KernelId(170);
+    pub const PLASTICITY_COMMIT_FACE: KernelId = KernelId(171);
+    pub const PLASTICITY_COMMIT_TET: KernelId = KernelId(172);
 
     pub const COLLISION_POINT_FACE_M2C_TRAVERSE: KernelId = KernelId(22);
     pub const COLLISION_POINT_FACE_C2M_TRAVERSE: KernelId = KernelId(23);
     pub const COLLISION_EDGE_EDGE_TRAVERSE: KernelId = KernelId(24);
-    pub const HINGE_LIVE_EMBED_FORCE: KernelId = KernelId(273);
-    pub const ROD_LIVE_EMBED_FORCE: KernelId = KernelId(274);
-    pub const TET_SPECTRAL_CONVERT_HESSIAN: KernelId = KernelId(121);
+    pub const HINGE_LIVE_EMBED_FORCE: KernelId = KernelId(275);
+    pub const ROD_LIVE_EMBED_FORCE: KernelId = KernelId(276);
+    pub const TET_SPECTRAL_CONVERT_HESSIAN: KernelId = KernelId(123);
     /// The operator in its difference form, DISPATCHED by `super::operator`. The
     /// value is renumbered from the canonical walk by `renumber-kernel-ids.py`.
-    pub const OPERATOR_ROW_SUM: KernelId = KernelId(238);
+    pub const OPERATOR_ROW_SUM: KernelId = KernelId(240);
     /// The operator in its difference form, DISPATCHED by `super::operator`. The
     /// value is renumbered from the canonical walk by `renumber-kernel-ids.py`.
-    pub const OPERATOR_APPLY_DIFFERENCE: KernelId = KernelId(239);
+    pub const OPERATOR_APPLY_DIFFERENCE: KernelId = KernelId(241);
     /// The operator in its difference form, DISPATCHED by `super::operator`. The
     /// value is renumbered from the canonical walk by `renumber-kernel-ids.py`.
-    pub const OPERATOR_APPLY_DIFFERENCE_FOLDED: KernelId = KernelId(240);
+    pub const OPERATOR_APPLY_DIFFERENCE_FOLDED: KernelId = KernelId(242);
     /// DISPATCHED by `super::multigrid`. The value is renumbered from the
     /// canonical walk by `renumber-kernel-ids.py`.
-    pub const MULTIGRID_FINE_SMOOTHER_ROW: KernelId = KernelId(150);
+    pub const MULTIGRID_FINE_SMOOTHER_ROW: KernelId = KernelId(152);
     /// DISPATCHED by `super::multigrid`. The value is renumbered from the
     /// canonical walk by `renumber-kernel-ids.py`.
-    pub const MULTIGRID_SMOOTHER_ROW: KernelId = KernelId(151);
+    pub const MULTIGRID_SMOOTHER_ROW: KernelId = KernelId(153);
     /// DISPATCHED by `super::multigrid`. The value is renumbered from the
     /// canonical walk by `renumber-kernel-ids.py`.
-    pub const MULTIGRID_PRODUCT_FINE_ROW: KernelId = KernelId(152);
+    pub const MULTIGRID_PRODUCT_FINE_ROW: KernelId = KernelId(154);
     /// DISPATCHED by `super::multigrid`. The value is renumbered from the
     /// canonical walk by `renumber-kernel-ids.py`.
-    pub const MULTIGRID_PRODUCT_ROW: KernelId = KernelId(153);
+    pub const MULTIGRID_PRODUCT_ROW: KernelId = KernelId(155);
     /// DISPATCHED by `super::multigrid`. The value is renumbered from the
     /// canonical walk by `renumber-kernel-ids.py`.
-    pub const MULTIGRID_GALERKIN_SLOT: KernelId = KernelId(154);
+    pub const MULTIGRID_GALERKIN_SLOT: KernelId = KernelId(156);
     /// DISPATCHED by `super::multigrid`. The value is renumbered from the
     /// canonical walk by `renumber-kernel-ids.py`.
-    pub const MULTIGRID_FIRST_SWEEP_ROW: KernelId = KernelId(155);
+    pub const MULTIGRID_FIRST_SWEEP_ROW: KernelId = KernelId(157);
     /// DISPATCHED by `super::multigrid`. The value is renumbered from the
     /// canonical walk by `renumber-kernel-ids.py`.
-    pub const MULTIGRID_RESIDUAL_ROW: KernelId = KernelId(156);
+    pub const MULTIGRID_RESIDUAL_ROW: KernelId = KernelId(158);
     /// DISPATCHED by `super::multigrid`. The value is renumbered from the
     /// canonical walk by `renumber-kernel-ids.py`.
-    pub const MULTIGRID_SWEEP_ROW: KernelId = KernelId(157);
+    pub const MULTIGRID_SWEEP_ROW: KernelId = KernelId(159);
     /// DISPATCHED by `super::multigrid`. The value is renumbered from the
     /// canonical walk by `renumber-kernel-ids.py`.
-    pub const MULTIGRID_FINE_SWEEP_ROW: KernelId = KernelId(158);
+    pub const MULTIGRID_FINE_SWEEP_ROW: KernelId = KernelId(160);
     /// DISPATCHED by `super::multigrid`. The value is renumbered from the
     /// canonical walk by `renumber-kernel-ids.py`.
-    pub const MULTIGRID_RESTRICT_ROW: KernelId = KernelId(159);
+    pub const MULTIGRID_RESTRICT_ROW: KernelId = KernelId(161);
     /// DISPATCHED by `super::multigrid`. The value is renumbered from the
     /// canonical walk by `renumber-kernel-ids.py`.
-    pub const MULTIGRID_FINE_RESTRICT_ROW: KernelId = KernelId(160);
+    pub const MULTIGRID_FINE_RESTRICT_ROW: KernelId = KernelId(162);
     /// DISPATCHED by `super::multigrid`. The value is renumbered from the
     /// canonical walk by `renumber-kernel-ids.py`.
-    pub const MULTIGRID_PROLONG_ROW: KernelId = KernelId(161);
+    pub const MULTIGRID_PROLONG_ROW: KernelId = KernelId(163);
     /// DISPATCHED by `super::multigrid`. The value is renumbered from the
     /// canonical walk by `renumber-kernel-ids.py`.
-    pub const MULTIGRID_FINE_PROLONG_ROW: KernelId = KernelId(162);
+    pub const MULTIGRID_FINE_PROLONG_ROW: KernelId = KernelId(164);
     /// The number of rows in [`TABLE`], which is every entry point the
     /// neutral tree declares. A library built from this tree carries the
     /// same number in the same order, because both come from one walk.
-    pub const COUNT: usize = 284;
+    pub const COUNT: usize = 286;
 }
 
 // ===========================================================================
@@ -1762,6 +1768,29 @@ pub static TABLE: [KernelDecl; id::COUNT] = [
         2000.0,
         size_of::<ContactEdgeEdgeTraverseArgs>(),
         CONTACT_EDGE_EDGE_TRAVERSE_HOST_REF_OFFSETS,
+    )),
+    // THE CACHE'S FIRST PASS writes only its own query's slots, so it is
+    // DISJOINT and runs on every core.
+    decl_generated_diag(
+        id::CONTACT_EDGE_EDGE_COLLECT,
+        CONTACT_EDGE_EDGE_COLLECT_NAME,
+        Scatter::Disjoint,
+        2000.0,
+        size_of::<ContactEdgeEdgeCollectArgs>(),
+        CONTACT_EDGE_EDGE_COLLECT_HOST_REF_OFFSETS,
+    ),
+    // THE CACHE'S SECOND PASS deposits through the traversal's own slots, so
+    // it is ATOMIC and speculative for the reason the traversal is: a query
+    // with nothing to deposit finishes on every core, and the rest deposit in
+    // ascending order. Its one plain load of another pass's output, the
+    // cache, is written by the first pass and read-only here.
+    speculative(decl_generated_diag(
+        id::CONTACT_EDGE_EDGE_REPLAY,
+        CONTACT_EDGE_EDGE_REPLAY_NAME,
+        Scatter::Atomic,
+        500.0,
+        size_of::<ContactEdgeEdgeReplayArgs>(),
+        CONTACT_EDGE_EDGE_REPLAY_HOST_REF_OFFSETS,
     )),
     decl_generated(
         id::FRICTION_FROZEN_EMBED,

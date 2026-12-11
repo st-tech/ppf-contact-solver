@@ -30,10 +30,12 @@
 #      frame_count or frame_start past the last frame a Blender timeline
 #      holds (Scene.frame_end's hard max, which the limit equals) and takes it.
 #   G. ``every_unbounded_number_is_classified`` -- every number of tools/list
-#      with no maximum is an index, a frame, a vector component, or listed in
-#      UNBOUNDED_BY_DESIGN with why its size makes no work; a new one fails
-#      here until it is bounded or listed, and a listed one that has gained a
-#      maximum fails as stale.
+#      with no maximum is an index, the frame of a key a removal names, a
+#      vector component, or listed in UNBOUNDED_BY_DESIGN with why its size
+#      makes no work; a new one fails here until it is bounded or listed, and
+#      a listed one that has gained a maximum fails as stale. Any other frame
+#      stops at the timeline's last, so a frame argument without that maximum
+#      fails here.
 
 from __future__ import annotations
 
@@ -258,18 +260,21 @@ try:
         for key, sub in t["inputSchema"].get("properties", {}).items():
             unbounded(sub, key, found, t["name"])
 
-    def by_rule(arg):
+    def by_rule(tool, arg):
         last_part = arg.split(".")[-1]
         if arg.endswith("[]"):
             return "a vector component or list entry"
         if re.search(r"(^|_)index$|_vertex$", last_part) or last_part in ("offset", "limit"):
             return "an index, refused past the list it names"
-        if last_part in ("frame", "frame_start", "frame_end"):
-            return "the one frame a key or an operation sits on"
+        # A frame a key, a window or a read sits on stops at the timeline's
+        # last (MAX_TIMELINE_FRAME); only a removal, which names a key that
+        # exists and is refused when none is there, takes any frame.
+        if last_part == "frame" and tool.startswith("remove_"):
+            return "the frame of a key that exists, refused when none is there"
         return None
 
     unlisted = sorted("%s.%s" % k for k in found
-                      if by_rule(k[1]) is None and k not in UNBOUNDED_BY_DESIGN)
+                      if by_rule(*k) is None and k not in UNBOUNDED_BY_DESIGN)
     stale = sorted("%s.%s" % k for k in UNBOUNDED_BY_DESIGN if k not in found)
     mcp_check(result, "G_every_unbounded_number_is_classified",
               not unlisted and not stale and len(found) > 50,
@@ -296,7 +301,6 @@ UNBOUNDED_BY_DESIGN = {
     ("add_collider_keyframe", "radius"): "a radius, drawn with fixed segments",
     ("set_collider_properties", "contact_gap"): _SOLVER,
     ("set_collider_properties", "thickness"): _SOLVER,
-    ("set_collider_properties", "active_duration"): "one cut-off frame, not a range sampled",
     ("set_merge_pair_properties", "stitch_stiffness"): _SOLVER,
     ("set_scene_parameters", "frame_rate"):
         "a solver step is at most one frame, so a higher rate adds no steps "

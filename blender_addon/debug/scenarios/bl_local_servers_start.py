@@ -29,10 +29,33 @@
 #   G_mcp_starts_on_a_free_port           FINISHED, running, on the panel port.
 #   H_mcp_answers_tools_list              a real `tools/list` over HTTP gets a
 #                                         complete result listing tools.
-#   I_mcp_busy_port_moves_on              a port held here: by design it starts
-#                                         on another port, the panel's Port
-#                                         follows, and that port answers.
+#   I_mcp_busy_port_is_refused            a port held here: Start returns
+#                                         CANCELLED naming that port, nothing
+#                                         runs, and the panel's Port keeps it.
+#                                         It once moved to a neighbouring port,
+#                                         where a client configured with the
+#                                         Port reached nothing, or another
+#                                         Blender that held it.
+#   I_mcp_starts_once_the_port_is_free    the holder gone, the same Start runs
+#                                         on that port.
 #   J_mcp_stops                           Stop: not running.
+#
+# A server that runs, asked to start on another port another program holds:
+#   M_mcp_refused_restart_keeps_the_server   CANCELLED naming that port, and the
+#                                         server still answers tools/list on its
+#                                         own. (It was stopped first.)
+#   M_mcp_restart_on_its_own_port_runs    the same Start on its own port restarts it.
+#   N_debug_refused_restart_keeps_the_server  the same for the debug server.
+#
+# A port held on the wildcard address (another program listening on every
+# interface):
+#   K_debug_wildcard_port_is_refused      the debug Start refuses it naming the
+#                                         port, and nothing runs.
+#   L_mcp_wildcard_port_is_refused        so does the MCP Start.
+# Windows lets a bind to the loopback succeed beside a listener on 0.0.0.0,
+# so there both Starts listened on a port another program held. Linux
+# refuses that bind itself, so K and L cannot fail there: they are the
+# Windows run's.
 
 from __future__ import annotations
 
@@ -71,6 +94,13 @@ def op(fn):
 def hold_port():
     s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     s.bind(("localhost", 0))
+    s.listen(1)
+    return s, s.getsockname()[1]
+
+
+def hold_wildcard_port():
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    s.bind(("0.0.0.0", 0))
     s.listen(1)
     return s, s.getsockname()[1]
 
@@ -175,19 +205,102 @@ try:
     state.mcp_port = port
     outcome, text = op(bpy.ops.mcp.start_server)
     running = bool(mcp_mod.is_mcp_running())
-    actual = getattr(mcp_mod.get_mcp_server(), "port", None)
-    ok, details = tools_listed(actual) if running and actual else (False, {})
-    details.update({"outcome": sorted(outcome), "held": port, "actual": actual,
-                    "panel_port": state.mcp_port, "error": text[-300:]})
-    check("I_mcp_busy_port_moves_on",
-          outcome == {"FINISHED"} and running and actual != port
-          and state.mcp_port == actual and ok, details)
+    check("I_mcp_busy_port_is_refused",
+          outcome == {"CANCELLED"} and not running and str(port) in text
+          and state.mcp_port == port,
+          {"outcome": sorted(outcome), "running": running, "held": port,
+           "actual": getattr(mcp_mod.get_mcp_server(), "port", None),
+           "panel_port": state.mcp_port, "error": text[-300:]})
     holder.close()
+    if running:
+        op(bpy.ops.mcp.stop_server)
+
+    # The port released, the same button starts on it.
+    outcome, text = op(bpy.ops.mcp.start_server)
+    running = bool(mcp_mod.is_mcp_running())
+    actual = getattr(mcp_mod.get_mcp_server(), "port", None)
+    check("I_mcp_starts_once_the_port_is_free",
+          outcome == {"FINISHED"} and running and actual == port,
+          {"outcome": sorted(outcome), "running": running, "requested": port,
+           "actual": actual, "error": text[-300:]})
 
     outcome, text = op(bpy.ops.mcp.stop_server)
     running = bool(mcp_mod.is_mcp_running())
     check("J_mcp_stops", outcome == {"FINISHED"} and not running,
           {"outcome": sorted(outcome), "running": running, "error": text[-300:]})
+
+    # ---- A running server asked to start on another taken port -----------
+    # The refusal leaves the server serving where it was: the Start used to stop
+    # it first and then refuse, ending a server that was answering.
+    port = mcp_alloc_free_port()
+    state.mcp_port = port
+    op(bpy.ops.mcp.start_server)
+    holder, other = hold_port()
+    state.mcp_port = other
+    outcome, text = op(bpy.ops.mcp.start_server)
+    running = bool(mcp_mod.is_mcp_running())
+    actual = getattr(mcp_mod.get_mcp_server(), "port", None)
+    ok, details = tools_listed(port) if running and actual == port else (False, {})
+    check("M_mcp_refused_restart_keeps_the_server",
+          outcome == {"CANCELLED"} and running and actual == port and ok
+          and str(other) in text,
+          {"outcome": sorted(outcome), "running": running, "port": port,
+           "actual": actual, "held": other, "answers": details, "error": text[-300:]})
+    holder.close()
+    state.mcp_port = port
+    outcome, text = op(bpy.ops.mcp.start_server)
+    actual = getattr(mcp_mod.get_mcp_server(), "port", None)
+    ok, details = tools_listed(port) if mcp_mod.is_mcp_running() else (False, {})
+    check("M_mcp_restart_on_its_own_port_runs",
+          outcome == {"FINISHED"} and actual == port and ok,
+          {"outcome": sorted(outcome), "actual": actual, "port": port,
+           "answers": details, "error": text[-300:]})
+    op(bpy.ops.mcp.stop_server)
+
+    port = mcp_alloc_free_port()
+    state.reload_port = port
+    op(bpy.ops.addon.start_reload_server)
+    holder, other = hold_port()
+    state.reload_port = other
+    outcome, text = op(bpy.ops.addon.start_reload_server)
+    running = bool(rs.get_reload_server_status())
+    answered = False
+    if running:
+        try:
+            with socket.create_connection(("localhost", port), timeout=5.0) as c:
+                c.sendall(json.dumps({"no_command": True}).encode("utf-8"))
+                c.shutdown(socket.SHUT_WR)
+                answered = b"command" in c.recv(65536)
+        except Exception:
+            answered = False
+    check("N_debug_refused_restart_keeps_the_server",
+          outcome == {"CANCELLED"} and running and answered and str(other) in text,
+          {"outcome": sorted(outcome), "running": running, "answered": answered,
+           "port": port, "held": other, "error": text[-300:]})
+    holder.close()
+    op(bpy.ops.addon.stop_reload_server)
+
+    # ---- A port held on the wildcard address ----------------------------
+    holder, port = hold_wildcard_port()
+    state.reload_port = port
+    outcome, text = op(bpy.ops.addon.start_reload_server)
+    running = bool(rs.get_reload_server_status())
+    check("K_debug_wildcard_port_is_refused",
+          outcome == {"CANCELLED"} and not running and str(port) in text,
+          {"outcome": sorted(outcome), "running": running, "held": port,
+           "error": text[-300:]})
+    if running:
+        op(bpy.ops.addon.stop_reload_server)
+    state.mcp_port = port
+    outcome, text = op(bpy.ops.mcp.start_server)
+    running = bool(mcp_mod.is_mcp_running())
+    check("L_mcp_wildcard_port_is_refused",
+          outcome == {"CANCELLED"} and not running and str(port) in text,
+          {"outcome": sorted(outcome), "running": running, "held": port,
+           "error": text[-300:]})
+    if running:
+        op(bpy.ops.mcp.stop_server)
+    holder.close()
 
 except Exception as exc:
     result["errors"].append(f"{type(exc).__name__}: {exc}")

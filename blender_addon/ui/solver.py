@@ -316,6 +316,17 @@ def _detect_pc2_basename_mismatch(context):
     return (old_name, current)
 
 
+def mesh_topology_stale_message(context) -> str:
+    """The line Run, Resume and Fetch All report when the mesh hash stored at
+    last transfer no longer matches the current scene, or "" when it does (or
+    none was stored). The MCP tools carry the same line as a warning."""
+    try:
+        state = get_addon_data(context.scene).state
+        return state.validate_mesh_hash(context)
+    except Exception as exc:
+        return iface_("The mesh topology check failed: {error}").format(error=exc)
+
+
 def _warn_if_mesh_topology_stale(op, context) -> None:
     """Report a WARNING (and log to the Console) when the mesh hash
     stored at last transfer no longer matches the current scene.
@@ -323,11 +334,7 @@ def _warn_if_mesh_topology_stale(op, context) -> None:
     Doesn't block the operation — transfers must remain in the user's
     control — but makes the divergence visible instead of silently
     running the sim on stale geometry."""
-    try:
-        state = get_addon_data(context.scene).state
-        msg = state.validate_mesh_hash(context)
-    except Exception as exc:
-        msg = iface_("The mesh topology check failed: {error}").format(error=exc)
+    msg = mesh_topology_stale_message(context)
     if msg:
         op.report({"WARNING"}, msg)
         from ..models.console import console
@@ -1521,10 +1528,9 @@ def frames_arriving_refusal() -> str:
     frames are being brought onto the scene, or "": a fetch is downloading or
     applying them, or a simulation runs or starts, whose frames are applied
     as they come."""
-    from ..core.state import Activity
-
-    if (engine.state.activity in (Activity.FETCHING, Activity.APPLYING)
-            or com.animation.frame or com.applying):
+    # A run's last live fetch downloads after the engine has moved on from
+    # the run, with nothing queued yet: frames_arriving counts it.
+    if com.frames_arriving():
         return iface_(
             "The solver is fetching or applying frames; wait for it to finish"
         )
@@ -1592,10 +1598,7 @@ def solver_writes_refusal() -> str:
     has taken from the queue and not finished writing is a fetch's too: the
     queue is empty then, and the rest of the frame is written on later
     ticks."""
-    from ..core.state import Activity
-
-    if (engine.state.activity in (Activity.FETCHING, Activity.APPLYING)
-            or com.animation.frame or com.applying):
+    if com.frames_arriving():
         return iface_(
             "The solver is fetching or applying frames; wait for it to finish"
         )

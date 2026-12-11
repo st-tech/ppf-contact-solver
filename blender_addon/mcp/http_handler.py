@@ -86,6 +86,7 @@ from .protocol import (
     validate_input_response_params,
     validate_legacy_version_header,
     validate_listen_filter,
+    validate_meta_object,
     validate_modern_meta,
     validate_progress_token,
     validate_request_headers,
@@ -115,6 +116,17 @@ SERVER_NAME = server_info()["name"]
 SERVER_VERSION = server_info()["version"]
 
 _MAX_POST_BYTES = 10 * 1024 * 1024
+
+# What the framing around a body may take, apart from the body itself: one
+# chunk-size line (its extension included), the whole trailer section, and all
+# the framing lines of one request. Without them a client could keep a request
+# thread reading framing, of any length, for the whole read deadline.
+_MAX_CHUNK_LINE_BYTES = 4096
+_MAX_TRAILER_BYTES = 8192
+_MAX_CHUNK_FRAMING_BYTES = 1024 * 1024
+
+# The header section of one request (every field line, together).
+_MAX_HEADER_BYTES = 65_536
 
 # The most connections served at once. Each one holds a request thread, a few
 # hundred kilobytes, for as long as it lasts: up to _REQUEST_READ_SECONDS for
@@ -179,6 +191,9 @@ _INSTRUCTIONS = (
 
 # RFC 9110 12.4.2: a weight is 0 to 1 with at most three decimals.
 _QVALUE = re.compile(r"0(\.[0-9]{0,3})?|1(\.0{0,3})?")
+
+# RFC 9112 7.1: a chunk size is one or more hexadecimal digits.
+_CHUNK_SIZE = re.compile(rb"[0-9A-Fa-f]+")
 
 
 def _quality(accept: str, media_type: str, *, exact: bool = False) -> float | None:
@@ -274,6 +289,10 @@ class _RequestReader(io.RawIOBase):
         super().__init__()
         self._connection = connection
         self._deadline = time.monotonic() + seconds
+        # While set, the bytes the reader may still take for the header
+        # section; spent, it reads as the end of the stream and says so.
+        self.header_room: int | None = None
+        self.header_room_spent = False
 
     def readable(self) -> bool:
         return True
@@ -282,11 +301,20 @@ class _RequestReader(io.RawIOBase):
         left = self._deadline - time.monotonic()
         if left <= 0:
             raise TimeoutError("the request was not received in time")
+        if self.header_room is not None:
+            if self.header_room <= 0:
+                self.header_room_spent = True
+                return 0
+            if len(buffer) > self.header_room:
+                buffer = memoryview(buffer)[: self.header_room]
         self._connection.settimeout(left)
         try:
-            return self._connection.recv_into(buffer)
+            count = self._connection.recv_into(buffer)
         finally:
             self._connection.settimeout(_WRITE_SECONDS)
+        if self.header_room is not None:
+            self.header_room -= count
+        return count
 
 
 def reuse_address_allowed(platform: str | None = None) -> bool:
@@ -397,16 +425,30 @@ class MCPRequestHandler(BaseHTTPRequestHandler):
         super().setup()
         self.connection.settimeout(_WRITE_SECONDS)
         self.rfile.close()
-        self.rfile = io.BufferedReader(
-            _RequestReader(self.connection, _REQUEST_READ_SECONDS)
-        )
+        self._reader = _RequestReader(self.connection, _REQUEST_READ_SECONDS)
+        self.rfile = io.BufferedReader(self._reader)
 
     def log_message(self, format, *args):
         return
 
     def parse_request(self):
         """Parse the request, and read its header fields as HTTP defines them."""
-        if not super().parse_request():
+        # The header section may take this much, beyond what the request line
+        # already read ahead. The base class bounds each line and the number
+        # of fields, not their total, which left 100 lines of 64 KiB.
+        self._reader.header_room = _MAX_HEADER_BYTES
+        self._reader.header_room_spent = False
+        try:
+            parsed = super().parse_request()
+        finally:
+            self._reader.header_room = None
+        if self._reader.header_room_spent:
+            self.send_error(
+                HTTPStatus.REQUEST_HEADER_FIELDS_TOO_LARGE,
+                f"The header section is over {_MAX_HEADER_BYTES} bytes",
+            )
+            return False
+        if not parsed:
             return False
         if self.request_version == "HTTP/0.9":
             # A request line without a version: its answer would carry no
@@ -827,25 +869,59 @@ class MCPRequestHandler(BaseHTTPRequestHandler):
                 http_status=408,
             ) from exc
 
+    def _framing_line(self, limit: int, what: str, status: int = 400) -> bytes:
+        """One line of chunked framing, refused past *limit* bytes."""
+        line = self.rfile.readline(limit + 1)
+        if len(line) > limit:
+            raise ProtocolError(
+                INVALID_REQUEST, f"A {what} is over {limit} bytes", http_status=status
+            )
+        if not line.endswith(b"\n"):
+            raise ProtocolError(PARSE_ERROR, "Truncated chunked body")
+        return line
+
     def _read_chunks(self) -> bytes:
         chunks = bytearray()
+        framing = 0
+
+        def framed(line: bytes) -> None:
+            nonlocal framing
+            framing += len(line)
+            if framing > _MAX_CHUNK_FRAMING_BYTES:
+                raise ProtocolError(
+                    INVALID_REQUEST,
+                    f"The chunk framing is over {_MAX_CHUNK_FRAMING_BYTES} bytes",
+                )
+
         while True:
-            line = self.rfile.readline(65_536)
-            if not line.endswith(b"\n"):
-                raise ProtocolError(PARSE_ERROR, "Truncated chunked body")
-            try:
-                size = int(line.split(b";", 1)[0].strip(), 16)
-            except ValueError as exc:
-                raise ProtocolError(PARSE_ERROR, "Malformed chunked body") from exc
-            # int() takes a sign, and read(-1) would wait for the client
-            # to close.
-            if size < 0:
+            line = self._framing_line(_MAX_CHUNK_LINE_BYTES, "chunk-size line")
+            framed(line)
+            # Hexadecimal digits alone (RFC 9112 7.1), then optional space
+            # before an extension. int() would also take a 0x prefix, a sign,
+            # underscores and leading space, so a size another reader of the
+            # same bytes refuses, or reads as another length, was read here.
+            digits = line.split(b";", 1)[0].rstrip(b" \t\r\n")
+            if not _CHUNK_SIZE.fullmatch(digits):
                 raise ProtocolError(PARSE_ERROR, "Malformed chunked body")
+            size = int(digits, 16)
             if size == 0:
-                # The trailer section, which an empty line ends.
-                while self.rfile.readline(65_536).strip():
-                    pass
-                return bytes(chunks)
+                # The trailer section, which an empty line ends. A client that
+                # stops before that line has not finished its request. It is
+                # bounded as a whole, since none of it is used.
+                trailer = 0
+                while True:
+                    line = self._framing_line(
+                        _MAX_TRAILER_BYTES, "trailer line", status=431
+                    )
+                    if not line.strip():
+                        return bytes(chunks)
+                    trailer += len(line)
+                    if trailer > _MAX_TRAILER_BYTES:
+                        raise ProtocolError(
+                            INVALID_REQUEST,
+                            f"A trailer section is over {_MAX_TRAILER_BYTES} bytes",
+                            http_status=431,
+                        )
             if len(chunks) + size > _MAX_POST_BYTES:
                 raise ProtocolError(
                     INVALID_REQUEST,
@@ -855,7 +931,9 @@ class MCPRequestHandler(BaseHTTPRequestHandler):
             if len(chunk) < size:
                 raise ProtocolError(PARSE_ERROR, "Truncated chunked body")
             chunks += chunk
-            if self.rfile.readline(65_536).strip():
+            line = self._framing_line(_MAX_CHUNK_LINE_BYTES, "chunk-size line")
+            framed(line)
+            if line.strip():
                 raise ProtocolError(PARSE_ERROR, "Malformed chunked body")
 
     def do_POST(self):
@@ -960,6 +1038,7 @@ class MCPRequestHandler(BaseHTTPRequestHandler):
                 return era, self._legacy_session(required=False)
             return era, None
 
+        validate_meta_object(message)
         if era == ERA_MODERN:
             meta = request_meta(message)
             validate_modern_meta(meta)
@@ -1207,7 +1286,8 @@ class MCPRequestHandler(BaseHTTPRequestHandler):
 
         Returns the handler's result, or None when the call was cancelled by a
         ``notifications/cancelled`` (*cancelled* is set), in which case nothing
-        may be sent for it. In 2026-07-28 closing the connection cancels the
+        may be sent for it. A call Stop refused before it ran raises the
+        stopped protocol error, as one arriving after Stop does. In 2026-07-28 closing the connection cancels the
         call: that is the transport's cancellation signal, so the connection is
         watched for it, and a call that has not started then never runs. On a
         legacy session a disconnect is not a cancellation, so the task runs on.

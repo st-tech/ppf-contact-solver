@@ -97,18 +97,105 @@ def list_group_material_keyframes(group_uuid: str):
     }
 
 
+def _refuse_unkeyable(owner, path: str, verb: str) -> None:
+    """Refuse a key written to, or taken from, a curve Blender will not edit.
+
+    Blender inserts no key into, and deletes none from, an F-curve whose
+    channel is locked (its padlock in the Graph Editor or Dope Sheet, or its
+    channel group's), one baked to samples, or one in an action linked from
+    another .blend: it prints a warning and goes on. The call would report a
+    key it never wrote, and the value written beside it would stand, so it is
+    refused first, with nothing written. *path* is the property's path from
+    *owner*.
+    """
+    full = owner.path_from_id(path)
+    scene = owner.id_data
+    for fcurve in get_id_fcurves(scene):
+        if fcurve.data_path != full:
+            continue
+        if fcurve.lock or (fcurve.group is not None and fcurve.group.lock):
+            raise MCPError(
+                f"The F-curve of '{path}' is locked (the padlock of its "
+                "channel, or of its channel group, in the Graph Editor or "
+                f"Dope Sheet), so Blender {verb} no key on it; unlock the "
+                "channel first. Nothing was written."
+            )
+        if len(fcurve.sampled_points):
+            raise MCPError(
+                f"The F-curve of '{path}' is baked to samples, so Blender "
+                f"{verb} no key on it; turn it back into keyframes (Channel > "
+                "Unbake) first. Nothing was written."
+            )
+        action = fcurve.id_data
+        if getattr(action, "library", None) is not None:
+            raise MCPError(
+                f"The F-curve of '{path}' is in action '{action.name}', linked "
+                f"from another .blend, so Blender {verb} no key on it. "
+                "Nothing was written."
+            )
+
+
+def _insert_key(owner, path: str, value, frame: int) -> None:
+    """Write *value* to *owner*'s *path* and key it at *frame*, or refuse
+    with the value put back: Blender reports a key it could not insert only
+    by returning False."""
+    _refuse_unkeyable(owner, path, "inserts")
+    previous = getattr(owner, path)
+    if hasattr(previous, "__len__") and not isinstance(previous, str):
+        previous = tuple(previous)
+    setattr(owner, path, value)
+    if not owner.keyframe_insert(data_path=path, frame=frame):
+        setattr(owner, path, previous)
+        raise MCPError(
+            f"Blender inserted no keyframe on '{path}' at frame {frame}; "
+            "nothing was written"
+        )
+
+
+def _delete_keys(owner, path: str, frames) -> None:
+    """Delete *owner*'s keys on *path* at each of *frames*, or refuse with
+    none deleted."""
+    _refuse_unkeyable(owner, path, "deletes")
+    for frame in frames:
+        if not owner.keyframe_delete(data_path=path, frame=frame):
+            raise MCPError(
+                f"Blender deleted no keyframe of '{path}' at frame {frame}"
+            )
+
+
+def _holds_value(group, name: str, value) -> bool:
+    """Whether *group* already holds *value* in *name*, compared as the
+    property stores it: a float slider holds the single-precision image of
+    the number written, so 0.3 is what a slider showing 0.3 holds."""
+    from .group import _material_property, _property_image
+
+    prop = _material_property(group, name)
+    held = getattr(group, name)
+    if prop.type in ("FLOAT", "INT") and isinstance(value, int | float):
+        return _property_image(prop, value) == float(held)
+    return held == value
+
+
 def _check_frame(frame: int) -> None:
-    """Refuse a frame before the earliest the simulation can start on.
+    """Refuse a frame before the earliest the simulation can start on, or
+    past the last a timeline holds.
 
     A key is a Blender frame, and Starting Frame (min 0) is the earliest
     Blender frame simulated time zero can sit on, so a simulation starting at
     0 is keyed at 0, as Insert Keyframe does with the timeline there. A key
-    before it can never be the first value a solve samples.
+    before it can never be the first value a solve samples. Insert Keyframe
+    keys the current frame, which stops at the timeline's last, and no solve
+    samples a later one.
     """
+    from ...core.limits import frame_past_timeline_refusal
+
     earliest = get_addon_data(bpy.context.scene).state.bl_rna.properties[
         "frame_start"].hard_min
     if frame < earliest:
         raise MCPError(f"frame must be at least {earliest}, got {frame}")
+    refusal = frame_past_timeline_refusal("frame", frame)
+    if refusal is not None:
+        raise MCPError(refusal)
 
 
 @group_handler
@@ -122,8 +209,10 @@ def set_group_material_keyframe(
     Between keys the solver follows the curve Blender draws, sampled at every
     solve frame. list_group_material_keyframes names the sliders this
     group's type animates; any other is refused, as is a value outside the
-    slider's own range, and so is a slider whose padlock is closed, as its
-    disabled field is (set_group_material_locks opens it). A keyframed shrink
+    slider's own range, and so is a new value for a slider whose padlock is
+    closed, as its disabled field is (set_group_material_locks opens it); a
+    locked slider is keyed at the value it holds, as the keyframe button
+    beside its disabled field does. A keyframed shrink
     rebuilds the rest shape every step, so it is refused beside a Strain
     Limit on its group, and beside
     Plasticity or a pin tracking its rest shape on any group, with the reason
@@ -137,7 +226,7 @@ def set_group_material_keyframe(
         property_name: The slider to keyframe, as
             list_group_material_keyframes names it (for example shrink_x,
             friction or pdrd_restitution)
-        frame: Blender frame the key sits on
+        frame: Blender frame the key sits on, at most 1048574
         value: The slider's value at that frame, in its own units
     """
     from ...core.encoder.param_anim import refuse_shrink_conflicts
@@ -146,10 +235,14 @@ def set_group_material_keyframe(
     _check_frame(frame)
     group = get_active_group_by_uuid_helper(group_uuid)
     name = _check_property(group, property_name)
-    if name in LOCKABLE_MATERIAL_PROPS and is_locked(group, name):
+    # The padlock disables the field and leaves the keyframe button beside it
+    # live, so a locked slider is keyed at the value it holds and at no other.
+    if (name in LOCKABLE_MATERIAL_PROPS and is_locked(group, name)
+            and not _holds_value(group, name, value)):
         raise MCPError(
             f"'{name}' is locked on group {group_uuid}, so it takes no new "
-            "value; unlock it with set_group_material_locks first"
+            f"value: it holds {getattr(group, name)}, which is the one value "
+            "it can be keyed at; unlock it with set_group_material_locks first"
         )
     _check_material_value(group, name, value)
     refuse_unshown_material(group, {name: value})
@@ -162,8 +255,7 @@ def set_group_material_keyframe(
         refuse_shrink_conflicts(scene, list(iterate_active_object_groups(scene)), by_path)
     except ValueError as exc:
         raise MCPError(str(exc)) from None
-    setattr(group, name, value)
-    group.keyframe_insert(data_path=name, frame=frame)
+    _insert_key(group, name, value, frame)
     return {
         "message": f"Keyframed {name} = {getattr(group, name)} at frame {frame}",
         "group_uuid": group_uuid,
@@ -195,9 +287,8 @@ def remove_group_material_keyframe(group_uuid: str, property_name: str, frame: i
         )
     # At each key's own time: one between whole frames is listed under the
     # nearest, and deleting at the whole frame would leave it.
-    for key in keys:
-        if int(round(key["frame"])) == int(frame):
-            group.keyframe_delete(data_path=property_name, frame=key["frame"])
+    _delete_keys(group, property_name, [
+        key["frame"] for key in keys if int(round(key["frame"])) == int(frame)])
     return {
         "message": f"Removed the {property_name} keyframe at frame {frame}",
         "group_uuid": group_uuid,
@@ -360,7 +451,7 @@ def set_scene_keyframe(
     Args:
         setting: gravity, wind_direction, wind_strength, air_density,
             air_friction, vertex_air_damp or step_size
-        frame: Blender frame the key sits on
+        frame: Blender frame the key sits on, at most 1048574
         value: The value, for every setting but gravity and wind_direction
         vector: [x, y, z], for gravity and wind_direction
     """
@@ -400,9 +491,9 @@ def set_scene_keyframe(
                 f"a keyframe on '{setting}' would silently replace; remove it "
                 "with remove_dynamic_param first"
             )
+    _refuse_unkeyable(state, prop_name, "inserts")
     _refuse_wind_key_change(scene, state, prop_name, frame, new)
-    setattr(state, prop_name, new)
-    state.keyframe_insert(data_path=prop_name, frame=frame)
+    _insert_key(state, prop_name, new, frame)
     return {
         "message": f"Keyframed {setting} at frame {frame}",
         "setting": setting,
@@ -432,12 +523,13 @@ def remove_scene_keyframe(setting: str, frame: int):
             f"'{setting}' has no keyframe at frame {frame}"
             + (f"; its keys are at {frames}" if frames else "")
         )
-    _refuse_wind_key_change(scene, get_addon_data(scene).state, prop_name, frame)
+    state = get_addon_data(scene).state
+    _refuse_unkeyable(state, prop_name, "deletes")
+    _refuse_wind_key_change(scene, state, prop_name, frame)
     # At each key's own time: one between whole frames is listed under the
     # nearest, and deleting at the whole frame would leave it.
-    for key in keys:
-        if int(round(key["frame"])) == int(frame):
-            get_addon_data(scene).state.keyframe_delete(data_path=prop_name, frame=key["frame"])
+    _delete_keys(state, prop_name, [
+        key["frame"] for key in keys if int(round(key["frame"])) == int(frame)])
     return {
         "message": f"Removed the {setting} keyframe at frame {frame}",
         "setting": setting,

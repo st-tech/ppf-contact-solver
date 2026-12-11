@@ -84,8 +84,6 @@ UNBOUNDED = {
     "set_pin_operation.spin_center_vertex", "set_pin_operation.scale_center_vertex",
     "add_material_map.target_value", "set_material_map.target_value",
     "set_group_material_keyframe.value", "set_scene_keyframe.value",
-    "get_object_statistics_series.frame_start",
-    "get_object_statistics_series.frame_end",
 }
 
 

@@ -142,8 +142,8 @@ try:
     plane.keyframe_insert(data_path="location", frame=FRAME_COUNT)
     # LINEAR so every frame step travels the same distance; C's bound is
     # then exact instead of depending on bezier easing at the endpoints.
-    utils_mod = __import__(pkg + ".core.utils", fromlist=["_get_fcurves"])
-    for fc in utils_mod._get_fcurves(plane.animation_data.action):
+    utils_mod = __import__(pkg + ".core.utils", fromlist=["get_id_fcurves"])
+    for fc in utils_mod.get_id_fcurves(plane):
         for kp in fc.keyframe_points:
             kp.interpolation = "LINEAR"
 

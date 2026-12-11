@@ -542,23 +542,31 @@ def scan_object(obj, *, merge_threshold: float, area_eps: float) -> dict:
 
 
 def _active_groups_holding(obj):
-    """Active groups with an assigned entry resolving to *obj*, in slot order.
+    """Active groups, of every scene, with an assigned entry resolving to
+    *obj*, in slot order scene by scene.
+
+    An object linked into two scenes is held by the groups of both, and the
+    pins of those groups name vertex groups and vertices the edit rewrites,
+    so the scene shown is not the only one an edit of the mesh reaches.
 
     Each group's entries are resolved in order up to the first one naming
     *obj* and no further. A resolve can sync stored names, so where it stops
     is part of what this does.
     """
     from ..core.uuid_registry import resolve_assigned
-    from ..models.groups import iterate_object_groups
+    from ..models.groups import has_addon_data, iterate_object_groups
 
-    for group in iterate_object_groups(bpy.context.scene):
-        if not group.active:
+    for scene in bpy.data.scenes:
+        if not has_addon_data(scene):
             continue
-        for assigned in group.assigned_objects:
-            resolved = resolve_assigned(assigned)
-            if resolved is not None and resolved.name == obj.name:
-                yield group
-                break
+        for group in iterate_object_groups(scene):
+            if not group.active:
+                continue
+            for assigned in group.assigned_objects:
+                resolved = resolve_assigned(assigned)
+                if resolved is not None and resolved.name == obj.name:
+                    yield group
+                    break
 
 
 def vertex_count_dependents(obj) -> list[str]:
@@ -591,9 +599,16 @@ def vertex_count_dependents(obj) -> list[str]:
     if get_static_deform_cache(obj) is not None:
         dependents.append(iface_("Capture Deformation cache"))
 
+    # The pins of *obj* alone: a group holding other objects carries their
+    # pins too, which this edit does not touch.
+    from ..core.uuid_registry import get_object_uuid
+
+    obj_uuid = get_object_uuid(obj)
     n_pins = 0
     for group in _active_groups_holding(obj):
-        n_pins += len(group.pin_vertex_groups)
+        n_pins += sum(
+            1 for pin in group.pin_vertex_groups if pin.object_uuid == obj_uuid
+        )
     if n_pins:
         dependents.append(
             iface_("{count} pin group(s): membership may shift").format(
@@ -920,14 +935,18 @@ def refresh_pin_vg_hashes(obj) -> int:
 
     Returns how many pin items were re-stamped.
     """
-    from ..core.uuid_registry import compute_vg_hash
+    from ..core.uuid_registry import compute_vg_hash, get_object_uuid
     from ..models.groups import decode_vertex_group_identifier
 
+    # The pin names its object by UUID. The name in its identifier is the one
+    # the object had when the pin was made, until a draw or a resolve brings
+    # it up, so an object renamed since would be skipped by a name match.
+    obj_uuid = get_object_uuid(obj)
     n = 0
     for group in _active_groups_holding(obj):
         for pin_item in group.pin_vertex_groups:
-            obj_name, vg_name = decode_vertex_group_identifier(pin_item.name)
-            if obj_name != obj.name or not vg_name:
+            vg_name = decode_vertex_group_identifier(pin_item.name)[1]
+            if pin_item.object_uuid != obj_uuid or not vg_name:
                 continue
             fresh = str(compute_vg_hash(obj, vg_name))
             if pin_item.vg_hash != fresh:

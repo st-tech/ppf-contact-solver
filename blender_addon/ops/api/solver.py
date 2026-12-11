@@ -1345,8 +1345,10 @@ class _Solver:
             ``self`` for chaining.
 
         Raises:
-            ValueError: If there is nothing to re-capture, or a capture or
-                bake is already running.
+            ValueError: As the MCP tool refuses it: there is nothing to
+                re-capture, or a capture, a bake, a scene encode, Render
+                Animation or a Resolve Intersections run is going, or a
+                fetch or a simulation (running or starting) brings frames.
 
         Example::
 
@@ -1380,8 +1382,9 @@ class _Solver:
             ``self`` for chaining.
 
         Raises:
-            ValueError: If there is no captured cache to clear, or a
-                capture or bake is already running.
+            ValueError: As the MCP tool refuses it: there is no captured
+                cache to clear, or a capture, a bake, a scene encode, Render
+                Animation or a Resolve Intersections run is going.
 
         Example::
 

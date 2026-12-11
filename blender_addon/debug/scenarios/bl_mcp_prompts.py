@@ -47,6 +47,18 @@
 #      names, and every backend it offers has its connect tool.
 #   J. ``tool_text_spells_its_arguments_in_full`` -- no tool's description
 #      names one of its own arguments by a shortened name.
+#   L. ``run_prompt_names_its_steps_in_order`` -- the run_simulation prompt
+#      names connect, start_remote_server, groups, constraints, parameters,
+#      transfer_data, run_simulation and fetch_animation in that order, and
+#      says which tool takes the frame count it was given.
+#   M. ``pin_prompt_names_its_steps_in_order`` -- the pin_and_constrain prompt
+#      names get_scene_info, create_group, add_objects_to_group,
+#      list_vertex_groups, create_vertex_group and add_pin_vertex_group in
+#      that order: a pin needs a group before it can be added.
+#   K. ``blank_argument_is_unfilled`` -- a value of only spaces is an argument
+#      left unfilled, as an empty one is: a required one is refused by name
+#      instead of rendering "for the goal:   .", an optional one renders as
+#      if absent instead of being refused as no offered choice.
 
 from __future__ import annotations
 
@@ -366,6 +378,33 @@ try:
         {"text": text[:160]},
     )
 
+    # ----- K. blank text is an argument left unfilled ---------------
+    blank = {}
+    for label, name, arguments in (
+        ("required", "tune_parameters", {"goal": "  "}),
+        ("required_tab", "pin_and_constrain", {"object_name": "\t \n"}),
+        ("optional", "run_simulation", {"backend": " ", "frames": "  "}),
+        ("absent", "run_simulation", {}),
+    ):
+        request_id += 1
+        env, resp = mcp_call(pkg, url, "prompts/get",
+                             {"name": name, "arguments": arguments},
+                             request_id=request_id)
+        err = env.get("error") or {}
+        messages = (env.get("result") or {}).get("messages") or [{}]
+        blank[label] = {"status": resp["status"], "code": err.get("code"),
+                        "message": (err.get("message") or "")[:160],
+                        "text": (messages[0].get("content") or {}).get("text", "")}
+    mcp_check(
+        result, "K_blank_argument_is_unfilled",
+        blank["required"]["code"] == -32602 and "goal" in blank["required"]["message"]
+        and blank["required_tab"]["code"] == -32602
+        and "object_name" in blank["required_tab"]["message"]
+        and blank["optional"]["status"] == 200
+        and blank["optional"]["text"] == blank["absent"]["text"] != "",
+        blank,
+    )
+
     # ----- I. the prompts name only tools and arguments that exist ---
     import re as _re
     env, resp = mcp_call(pkg, url, "tools/list", request_id=900)
@@ -441,6 +480,44 @@ try:
         result, "J_tool_text_spells_its_arguments_in_full",
         not short_faults and len(tools) > 0,
         {"faults": short_faults[:20]},
+    )
+
+    # ----- L. the run prompt walks the add-on's order ---------------
+    # The tools run_simulation names appear in the order the add-on needs
+    # them: connect, start the server (a Transfer needs one running), groups,
+    # constraints, parameters, transfer, run, fetch.
+    env, _ = mcp_call(pkg, url, "prompts/get",
+                      {"name": "run_simulation",
+                       "arguments": {"backend": "ssh", "frames": "40"}},
+                      request_id=990)
+    body = " ".join(m.get("content", {}).get("text", "")
+                    for m in (env.get("result") or {}).get("messages", []))
+    order = ["connect_ssh", "start_remote_server", "get_connection_info",
+             "create_group", "add_objects_to_group", "add_pin_vertex_group",
+             "set_scene_parameters", "set_group_material_properties",
+             "transfer_data", "run_simulation", "fetch_animation"]
+    at = [body.find(word) for word in order]
+    mcp_check(
+        result, "L_run_prompt_names_its_steps_in_order",
+        all(i >= 0 for i in at) and at == sorted(at)
+        and "frame_count to 40" in body,
+        {"positions": dict(zip(order, at))},
+    )
+
+    # The pin prompt says a pin lives in a group before it says how to add one.
+    env, _ = mcp_call(pkg, url, "prompts/get",
+                      {"name": "pin_and_constrain",
+                       "arguments": {"object_name": "Cloth"}},
+                      request_id=991)
+    body = " ".join(m.get("content", {}).get("text", "")
+                    for m in (env.get("result") or {}).get("messages", []))
+    order = ["get_scene_info", "create_group", "add_objects_to_group",
+             "list_vertex_groups", "create_vertex_group", "add_pin_vertex_group"]
+    at = [body.find(word) for word in order]
+    mcp_check(
+        result, "M_pin_prompt_names_its_steps_in_order",
+        all(i >= 0 for i in at) and at == sorted(at),
+        {"positions": dict(zip(order, at))},
     )
 
     mcp_mod.stop_mcp_server()

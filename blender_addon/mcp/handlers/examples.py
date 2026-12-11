@@ -38,6 +38,10 @@ def _check_value(param: catalog.Param, value):
         return None
     kind = param.kind
     number = isinstance(value, int | float) and not isinstance(value, bool)
+    # JSON does not tell 2.0 from 2, so a whole number sent as a float is that
+    # integer, as it is for every integer argument of every tool.
+    if kind == catalog.INT and isinstance(value, float) and value.is_integer():
+        value = int(value)
     if kind == catalog.INT and isinstance(value, int) and not isinstance(value, bool):
         # The panel's field is a 32-bit integer, so it holds nothing past it.
         if not -(2**31) <= value < 2**31:

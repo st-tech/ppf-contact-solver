@@ -2632,6 +2632,41 @@ pub trait Device {
         self.run(region, |e| e.elements(args, count))
     }
 
+    /// One dispatch, or a STAGED form of the same work that the caller offers
+    /// beside it; the device picks which one runs.
+    ///
+    /// The staged form is a closure that issues its own dispatches against this
+    /// device, and the caller states that both forms leave every output the
+    /// same, bit for bit. What differs is only where the work runs, so the
+    /// choice is the device's: it is a fact about how the device schedules a
+    /// dispatch, not about what the dispatch computes, and a driver that made it
+    /// would be naming a backend.
+    ///
+    /// THE DEFAULT RUNS THE ONE DISPATCH. A device whose deposits through
+    /// shared slots run in parallel has nothing to gain from splitting work out
+    /// of them and would pay a dispatch and the staging memory for it. A device
+    /// that ORDERS those deposits, running the elements that reach a shared
+    /// slot one after another, overrides this to take the staged form, whose
+    /// point is to move what precedes the deposits out of that ordered part.
+    ///
+    /// # Safety
+    /// As [`EncoderExt::elements`] for `args`, and the closure's own dispatches
+    /// are under the same contract.
+    unsafe fn launch_or_staged<A: KernelArgs, F>(
+        &mut self,
+        region: &'static str,
+        args: &A,
+        count: u32,
+        staged: F,
+    ) -> Result<(), Fault>
+    where
+        Self: Sized,
+        F: FnOnce(&mut Self) -> Result<(), Fault>,
+    {
+        let _ = staged;
+        unsafe { self.launch(region, args, count) }.map(|_| ())
+    }
+
     /// One dispatch of a GROUP-shaped entry, submitted on its own.
     ///
     /// [`Device::launch`]'s shape for the other extent. A caller that wants

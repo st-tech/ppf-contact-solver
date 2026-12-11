@@ -158,7 +158,7 @@ try:
                 remote_root="/tmp/_rig_switch_srv")
         runner.project_name = "rig-srv-old"
         runner._backend = stub
-        runner._submit_cmd(runner._do_query, {"request": "build"})
+        runner._submit_cmd(runner._do_query, {"request": "build"}, 0)
         entered = stub.entered.wait(3.0)
         com.abort()
         aborting = engine.state.activity.name

@@ -66,6 +66,11 @@
 #   N. ``docstrings_reach_the_client`` -- every line a handler's docstring
 #      holds outside its Args section is in the description served, wherever
 #      the line stands.
+#   P. ``every_hint_is_proven_and_well_formed`` -- outside the get/list/remove
+#      /delete/clear families and the escape hatches a tool carries exactly the
+#      hints decorators.PROVEN_ANNOTATIONS lists (each shown by
+#      bl_mcp_accepted_effects) or none; every hint is a boolean and none is
+#      both read-only and destructive.
 #   O. ``a_union_takes_what_its_schema_does`` -- an argument typed integer or
 #      string takes a whole float as the integer, and refuses a fraction.
 
@@ -312,6 +317,31 @@ try:
             for entry in escape.values()
         ),
         escape,
+    )
+
+    # ----- P. a hint is one the rig has proven ---------------------
+    # Outside the name families and the two escape hatches, a tool carries
+    # exactly the hints of decorators.PROVEN_ANNOTATIONS (which
+    # bl_mcp_accepted_effects shows) or none, every hint is a boolean, and no
+    # tool is both read-only and destructive.
+    dec_mod = __import__(pkg + ".mcp.decorators", fromlist=["PROVEN_ANNOTATIONS"])
+    families = READ_ONLY_PREFIXES + DESTRUCTIVE_PREFIXES
+    unproven = []
+    for name in ordered:
+        hints = by_name[name].get("annotations") or {}
+        if name in ESCAPE_HATCHES:
+            continue
+        if not name.startswith(families):
+            # destructiveHint alone restates the protocol's default.
+            if hints != dec_mod.PROVEN_ANNOTATIONS.get(name, {}) and hints != {"destructiveHint": True}:
+                unproven.append([name, hints])
+        if (any(not isinstance(v, bool) for v in hints.values())
+                or (hints.get("readOnlyHint") and hints.get("destructiveHint"))):
+            unproven.append([name, hints])
+    mcp_check(
+        result, "P_every_hint_is_proven_and_well_formed",
+        listed and not unproven and len(dec_mod.PROVEN_ANNOTATIONS) > 0,
+        {"proven": len(dec_mod.PROVEN_ANNOTATIONS), "unproven": offenders(unproven)},
     )
 
     # ----- K. every input schema is closed ----------------------------

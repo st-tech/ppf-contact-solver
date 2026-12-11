@@ -282,6 +282,9 @@ class EffectRunner:
         # leaves a worker held by a command behind (``_leave_command``).
         self._worker_serial = 0
         self._command_held = False
+        # Whether the job the worker is running is a live fetch, under
+        # ``_io_lock`` (``live_fetch_pending``).
+        self._live_fetch_running = False
         # Whether each of the two threads below is still in its loop. A thread
         # decides to leave its loop under ``_life_lock``, and ``restart``
         # decides under the same lock whether one has to be started, so a
@@ -417,11 +420,16 @@ class EffectRunner:
         ended, so the restart did nothing and left the stop standing; the
         worker then left its loop, and every command after it waited forever.
         """
+        abandoned = None
         with self._connect_lock:
             if (self._stop_ticket == self._connect_epoch
                     and self._engine.state.phase == Phase.CONNECTING):
                 self._engine.dispatch(ConnectionFailed(
                     error="The add-on was disabled while connecting."))
+                abandoned, self._backend = self._backend, None
+        if abandoned is not None:
+            self._next_connection()
+            self._close_abandoned(abandoned)
         with self._life_lock:
             self._stop_event.clear()
             if not self._worker_running:
@@ -520,7 +528,7 @@ class EffectRunner:
                     self._submit_cmd(self._do_query, req, cid)
                 else:
                     # Status poll — latest wins
-                    self._submit_poll(self._do_query, req)
+                    self._submit_poll(self._do_query, req, 0)
 
             # -- Data transfer (commands) --
             case DoSendData(remote_path=p, data=d, command_id=c):
@@ -851,7 +859,7 @@ class EffectRunner:
             if now - last < self.ping_interval_s or not self.should_ping():
                 continue
             last = now
-            self._submit_poll(self._do_query, {})
+            self._submit_poll(self._do_query, {}, 0)
 
     def _start_worker(self) -> None:
         self._worker = threading.Thread(
@@ -889,6 +897,7 @@ class EffectRunner:
                 if job[2] == self._conn_gen:
                     self._cmd_running = True
                     self._command_held = job[0] == self._do_exec
+                    self._live_fetch_running = self._is_live_fetch(job)
                     return job
             if self._poll_slot is not None:
                 job = self._poll_slot
@@ -897,17 +906,40 @@ class EffectRunner:
                     return job
             return None
 
+    def _is_live_fetch(self, job) -> bool:
+        """Whether *job* is a live fetch: a run's frames, ``only_latest``."""
+        return job[0] == self._do_fetch_frames and len(job[1]) > 3 and bool(job[1][3])
+
+    def live_fetch_pending(self) -> bool:
+        """Whether a live fetch of this connection is queued or downloading.
+
+        A run's frames reach the frame pump's queue only once the live fetch
+        that brings them has downloaded them on this worker. The last one is
+        sent as the engine moves on from the run, so for as long as it takes
+        the engine reads as idle and the queue as empty while the run's last
+        frames are on their way; this is what tells them.
+        """
+        with self._io_lock:
+            if self._live_fetch_running:
+                return True
+            return any(job[2] == self._conn_gen and self._is_live_fetch(job)
+                       for job in self._cmd_queue)
+
     def withdraw_queued_start(self) -> bool:
         """Take a start request still waiting off the queue; True when there
         was one, which is then known never to have left."""
         with self._io_lock:
-            kept = [job for job in self._cmd_queue
-                    if not (job[0] == self._do_query and job[1] and job[1][0]
-                            and job[1][0].get("request") in ("start", "resume"))]
-            found = len(kept) != len(self._cmd_queue)
-            if found:
-                self._cmd_queue.clear()
-                self._cmd_queue.extend(kept)
+            return self._withdraw_queued_start_locked()
+
+    def _withdraw_queued_start_locked(self) -> bool:
+        """``withdraw_queued_start``, by a caller holding ``_io_lock``."""
+        kept = [job for job in self._cmd_queue
+                if not (job[0] == self._do_query and job[1] and job[1][0]
+                        and job[1][0].get("request") in ("start", "resume"))]
+        found = len(kept) != len(self._cmd_queue)
+        if found:
+            self._cmd_queue.clear()
+            self._cmd_queue.extend(kept)
         return found
 
     def _worker_loop(self, serial: int) -> None:
@@ -962,32 +994,78 @@ class EffectRunner:
                 elif self._backend and not self._backend.is_alive():
                     from .events import ConnectionLost
                     from . import force_field
-                    force_field.abandon_check("the connection was lost")
-                    console.write(f"Connection lost: {e}")
-                    self._report(ConnectionLost(
-                        cause=str(e), unsent=self.withdraw_queued_start()))
+                    # The queue is the lost connection's only while that
+                    # connection is still the current one: the test and the
+                    # clearing are one step under the lock that moves it on.
+                    # Apart, a Disconnect and a Connect between them had the
+                    # new connection's queued jobs cleared (an upload or a
+                    # build request that then never reported, its activity
+                    # stuck) and its queued start withdrawn.
                     with self._io_lock:
-                        self._cmd_queue.clear()
-                        self._poll_slot = None
+                        current = self._running_job.gen == self._conn_gen
+                        if current:
+                            unsent = self._withdraw_queued_start_locked()
+                            self._cmd_queue.clear()
+                            self._poll_slot = None
+                    if current:
+                        force_field.abandon_check("the connection was lost")
+                        console.write(f"Connection lost: {e}")
+                        self._report(ConnectionLost(cause=str(e), unsent=unsent))
+                    else:
+                        console.write(f"[{fn.__name__}] after its connection ended: {e}")
                 elif (fn in (self._do_upload_atomic, self._do_send_data,
                              self._do_receive_data)
-                        and self._job_interrupted()
-                        and self._engine.state.activity != Activity.ABORTING):
-                    # An aborted transfer ending after its Abort was done: what
-                    # is shown now is another request's, which an error with no
-                    # name would end.
+                        and self._job_interrupted()):
+                    # An aborted transfer ending: the Abort that ended it is
+                    # done, and its failure is no news (an Abort's wait is on a
+                    # build, which no transfer's error ends).
                     console.write(f"[{fn.__name__}] aborted: {e}")
                 else:
-                    self._report(ErrorOccurred(
-                        error=str(e), source=fn.__name__,
-                        ends_launch=fn == self._do_launch_server,
-                        ends_stop=fn == self._do_stop_server,
-                    ))
+                    self._report(self._job_error(fn, args, e))
             finally:
                 with self._io_lock:
                     if serial == self._worker_serial:
                         self._cmd_running = False
                         self._command_held = False
+                        self._live_fetch_running = False
+
+    def _job_error(self, fn, args, e: Exception) -> ErrorOccurred:
+        """The error of a worker job that raised, naming the job it is of (as
+        its own report would): an error naming none ended whatever the add-on
+        showed then, a Transfer queued behind a Terminate losing the build it
+        owed to the Terminate's failure."""
+        names: dict = {}
+        if fn == self._do_query:
+            # Every query job is queued with its request and its id.
+            request, command_id = args
+            names = dict(
+                query_failed=True,
+                command_id=command_id,
+                answers_start=request.get("request") in ("start", "resume"),
+                answers_build=request.get("request") == "build",
+                answers_cancel=request.get("request") == "cancel_build",
+            )
+        elif fn == self._do_send_data:
+            names = dict(command_id=args[2])
+        elif fn == self._do_receive_data:
+            names = dict(command_id=args[1])
+        elif fn == self._do_exec:
+            names = dict(command_id=args[2])
+        elif fn == self._do_upload_atomic:
+            names = dict(upload_id=args[5])
+        elif fn == self._do_fetch_map:
+            names = dict(fetch_id=args[1])
+        elif fn == self._do_fetch_frames:
+            names = dict(fetch_id=args[4])
+        elif fn == self._do_terminate:
+            # The Terminate is the abort's own request, as its cancel is.
+            names = dict(answers_cancel=True)
+        return ErrorOccurred(
+            error=str(e), source=fn.__name__,
+            ends_launch=fn == self._do_launch_server,
+            ends_stop=fn == self._do_stop_server,
+            **names,
+        )
 
     # -- I/O implementations --
 
@@ -1226,13 +1304,16 @@ class EffectRunner:
             # A stop that took the ticket closes nothing, and the add-on will
             # never be online over this backend: it is unpublished here, or
             # it outlived the attempt that restart reports failed.
+            #
+            # Whoever takes the reference off the runner closes it, once: this
+            # attempt while it is still published (a stop took the ticket,
+            # which closes nothing), or the Disconnect or the enable reporting
+            # the attempt failed that took it first.
             with self._connect_lock:
-                if self._backend is backend and self._stop_ticket == self._connect_epoch:
+                mine = self._backend is backend
+                if mine:
                     self._backend = None
-            if self._backend is not backend:
-                # A later attempt has taken the reference over, so the close
-                # ``_do_disconnect`` performs on what it finds published did
-                # not reach this one.
+            if mine:
                 self._close_abandoned(backend)
             console.write("Connection canceled while the solver host was probed.")
 
@@ -1383,9 +1464,12 @@ class EffectRunner:
         self._next_connection()
         self._leave_command()
         # (``_next_connection`` forgot this connection's GPU and build lists.)
-        if self._backend:
-            self._backend.disconnect()
-            self._backend = None
+        # Taken off the runner in one step, under the lock an attempt's own
+        # close takes it under: each backend has one closer.
+        with self._connect_lock:
+            backend, self._backend = self._backend, None
+        if backend is not None:
+            backend.disconnect()
         self._forget_project_data()
         # The last command ran on the host being left; kept, it was read as
         # the answer of the next connection's host.
@@ -1572,6 +1656,7 @@ class EffectRunner:
                 error=_NO_ANSWER, source="query",
                 answers_start=request.get("request") in ("start", "resume"),
                 answers_build=request.get("request") == "build",
+                answers_cancel=request.get("request") == "cancel_build",
                 query_failed=True, command_id=command_id,
             ))
         elif (request or not transport_alive
@@ -2700,14 +2785,17 @@ class EffectRunner:
         response, alive = self._backend.query(
             {"request": "terminate"}, self._project_name, self._chunk_size)
         # A terminate the server did not take leaves the run at work, so
-        # waiting for it to stop would end in nothing.
+        # waiting for it to stop would end in nothing. Its failure is the
+        # abort's own request failing, and ends the abort (as its cancel's).
         if not alive and not last_query_unreachable():
             self._report(ErrorOccurred(
-                error=f"Terminate was not answered: {_NO_ANSWER}", source="terminate"))
+                error=f"Terminate was not answered: {_NO_ANSWER}", source="terminate",
+                answers_cancel=True))
             return
         if alive and not response.get("status") and response.get("error"):
             self._report(ErrorOccurred(
-                error=f"Terminate was refused: {response['error']}", source="terminate"))
+                error=f"Terminate was refused: {response['error']}", source="terminate",
+                answers_cancel=True))
             return
         # Wait for simulation to stop
         for _ in range(20):
@@ -2719,7 +2807,8 @@ class EffectRunner:
             # The server accepted the last poll but did not answer it. Its
             # empty response would read as a server that is gone; report the
             # request failing instead and let the next poll show the state.
-            self._report(ErrorOccurred(error=_NO_ANSWER, source="terminate"))
+            self._report(ErrorOccurred(error=_NO_ANSWER, source="terminate",
+                                       answers_cancel=True))
             return
         self._report(ServerPolled(response=response), response=response)
 

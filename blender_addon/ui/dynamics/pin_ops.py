@@ -3,6 +3,7 @@
 # Review: Ryoichi Ando (ryoichi.ando@zozo.com)
 # License: GPL-3.0-or-later
 import json
+import re
 
 import numpy as np
 
@@ -42,22 +43,29 @@ def pin_already_exists(group, obj_uuid: str, vg_name: str) -> bool:
     return False
 
 
-def refresh_pin_hashes(scene, obj, vg_name: str) -> None:
-    """Restate the content hash of every pin naming *vg_name* on *obj*.
+def refresh_pin_hashes(obj, vg_name: str) -> None:
+    """Restate the content hash of every pin naming *vg_name* on *obj*, in
+    every scene.
 
     Called after the membership is rewritten. The hash is what follows a later
-    rename, and what tells the encoder the pinned vertices changed.
+    rename, and what tells the encoder the pinned vertices changed. A vertex
+    group belongs to the object, and an object linked into two scenes is
+    pinned by the groups of both, so the scene shown is not the only one whose
+    pins the rewrite changed.
     """
     from ...core.uuid_registry import compute_vg_hash, get_object_uuid
-    from ...models.groups import decode_vertex_group_identifier
+    from ...models.groups import decode_vertex_group_identifier, has_addon_data
 
     obj_uuid = get_object_uuid(obj)
-    for group in iterate_active_object_groups(scene):
-        for pin in group.pin_vertex_groups:
-            if pin.object_uuid != obj_uuid:
-                continue
-            if decode_vertex_group_identifier(pin.name)[1] == vg_name:
-                pin.vg_hash = str(compute_vg_hash(obj, vg_name))
+    for scene in bpy.data.scenes:
+        if not has_addon_data(scene):
+            continue
+        for group in iterate_active_object_groups(scene):
+            for pin in group.pin_vertex_groups:
+                if pin.object_uuid != obj_uuid:
+                    continue
+                if decode_vertex_group_identifier(pin.name)[1] == vg_name:
+                    pin.vg_hash = str(compute_vg_hash(obj, vg_name))
 
 
 def edit_selection(obj):
@@ -262,7 +270,7 @@ class OBJECT_OT_CreatePinVertexGroup(Operator):
             item.name = identifier
             item.object_uuid = obj_uuid
             item.vg_hash = new_hash
-        refresh_pin_hashes(scene, obj, name)
+        refresh_pin_hashes(obj, name)
 
         bpy.ops.object.mode_set(mode="EDIT")
         apply_object_overlays()
@@ -820,27 +828,39 @@ class OBJECT_OT_DeletePinKeyframes(Operator):
             self.report({"INFO"}, iface_("Keyframe deletion not applicable for curve pins"))
             return {"FINISHED"}
 
-        # Remove every vertex-co fcurve on the mesh's action
-        # (Blender 5.x layered actions and the legacy flat layout
-        # both supported). Capture Deformation PC2, if any, is a
-        # separate motion source and stays untouched.
-        import re
-        rgx = re.compile(r"vertices\[(\d+)\]\.co$")
-        ad = obj.data.animation_data
-        action = ad.action if ad else None
-        if action is not None:
-            linked = linked_data_refusal([obj])
-            if linked:
-                self.report({"ERROR"}, linked)
-                return {"CANCELLED"}
-            removed = _remove_vertex_co_fcurves(action, rgx)
-        else:
-            removed = 0
+        # A captured pin moves through the same EMBEDDED_MOVE row a keyframed
+        # one does, and the encoder reads its capture only through that row,
+        # so dropping it would keep the capture on the pin and stop it driving
+        # anything. Clear Deformation Cache drops the cache and the row
+        # together, as removing the row by hand and MCP delete_pin_keyframes
+        # say when they refuse the same.
+        from ...core.profile import captured_row_refusal
+
+        refusal = captured_row_refusal(pin_item, ["EMBEDDED_MOVE"])
+        if refusal is not None:
+            self.report({"ERROR"}, iface_(refusal))
+            return {"CANCELLED"}
+
+        linked = linked_data_refusal([obj])
+        if linked and obj.data.animation_data is not None \
+                and obj.data.animation_data.action is not None:
+            self.report({"ERROR"}, linked)
+            return {"CANCELLED"}
+        # Only this pin's track goes. Vertex keys are stored per vertex on the
+        # mesh's own action slot, and another pin on the same mesh keyed its
+        # own vertices there: those stay, with that pin's keyframed row. A key
+        # on a vertex no keyframed pin holds any more (a vertex taken out of
+        # the group after it was keyed) goes too, as nothing reads it.
+        removed = _remove_pin_vertex_co_fcurves(obj, pin_item, vg_name)
         # Drop every EMBEDDED_MOVE op too. That op is the encoder's
         # "this pin has keyframe animation" sentinel; clearing the
         # fcurves without clearing it would leave the pin claiming
         # animation it no longer has.
         ops_removed = _remove_embedded_move_ops(pin_item)
+        # A vertex this pin shares with another keyed pin lost its keys with
+        # this one, so another pin can be left with no key at all; its row
+        # goes as well, which frees it to take operations again.
+        _drop_unkeyed_markers(obj)
 
         self.report({"INFO"},
                     iface_("Removed {removed} pin-vertex fcurves, "
@@ -900,66 +920,97 @@ def _remove_embedded_move_ops(pin_item) -> int:
 
 
 def _set_pin_fcurves_linear(obj) -> None:
-    """Set LINEAR interpolation on every vertex-co fcurve on *obj*'s
-    mesh action (Blender 5.x layered or legacy flat). The solver
-    treats pin_anim samples as piecewise-linear, so matching that
-    here keeps the viewport playback consistent with the eventual
-    Transfer.
+    """Set LINEAR interpolation on every vertex-co fcurve that animates
+    *obj*'s mesh. The solver treats pin_anim samples as piecewise-linear, so
+    matching that here keeps the viewport playback consistent with the
+    eventual Transfer.
+
+    Read from the slot that animates the mesh (``get_id_fcurves``): a shared
+    action holds another mesh's curves under another slot, whose
+    interpolation is that mesh's own.
     """
-    ad = obj.data.animation_data
-    action = ad.action if ad is not None else None
-    if action is None:
-        return
-    import re
+    from ...core.utils import get_id_fcurves
+
     rgx = re.compile(r"vertices\[\d+\]\.co$")
-    if hasattr(action, "layers") and len(action.layers) > 0:
-        for layer in action.layers:
-            for strip in layer.strips:
-                for bag in strip.channelbags:
-                    for fc in bag.fcurves:
-                        if rgx.match(fc.data_path) is None:
-                            continue
-                        for kp in fc.keyframe_points:
-                            kp.interpolation = "LINEAR"
-    elif hasattr(action, "fcurves"):
-        for fc in action.fcurves:
-            if rgx.match(fc.data_path) is None:
+    for fc in get_id_fcurves(obj.data):
+        if rgx.match(fc.data_path) is None:
+            continue
+        for kp in fc.keyframe_points:
+            kp.interpolation = "LINEAR"
+
+
+def _keyed_pins_of_mesh(obj):
+    """``[(pin_item, vg_name, object)]`` for every pin on *obj*'s mesh whose motion is
+    its vertex keyframes: it carries the EMBEDDED_MOVE row and holds no
+    capture. Two objects sharing a mesh share its keys, so the pins of both
+    are listed."""
+    from ...core.uuid_registry import get_object_by_uuid
+    from ...models.groups import decode_vertex_group_identifier
+
+    found = []
+    for group in iterate_active_object_groups(bpy.context.scene):
+        for pin_item in group.pin_vertex_groups:
+            if pin_item.has_captured_anim or not any(
+                op.op_type == "EMBEDDED_MOVE" for op in pin_item.operations
+            ):
                 continue
-            for kp in fc.keyframe_points:
-                kp.interpolation = "LINEAR"
+            if not pin_item.object_uuid:
+                continue
+            other = get_object_by_uuid(pin_item.object_uuid)
+            if other is None or other.type != "MESH" or other.data != obj.data:
+                continue
+            _, vg_name = decode_vertex_group_identifier(pin_item.name)
+            if vg_name:
+                found.append((pin_item, vg_name, other))
+    return found
 
 
-def _remove_vertex_co_fcurves(action, rgx) -> int:
-    """Walk ``action`` (Blender 5.x layered or legacy flat) and remove
-    every fcurve whose data_path matches ``vertices[N].co``. Returns
-    the number of fcurves removed. Tolerates malformed actions.
+def _remove_pin_vertex_co_fcurves(obj, pin_item, vg_name) -> int:
+    """Remove the vertex position curves of *pin_item*'s track from *obj*'s
+    mesh and return how many went.
+
+    Read from the slot that animates the mesh (``get_id_fcurves``): a shared
+    action holds another mesh's curves under another slot, and those are not
+    this pin's. Every curve on a vertex of this pin goes, and so does one on
+    a vertex no other keyframed pin of the mesh holds; a curve on a vertex
+    only another keyed pin holds is that pin's track and stays.
     """
-    removed = 0
-    if hasattr(action, "layers") and len(action.layers) > 0:
-        for layer in action.layers:
-            for strip in layer.strips:
-                for slot in action.slots:
-                    cb = strip.channelbag(slot)
-                    if cb is None:
-                        continue
-                    for fc in list(cb.fcurves):
-                        if rgx.match(fc.data_path) is None:
-                            continue
-                        try:
-                            cb.fcurves.remove(fc)
-                            removed += 1
-                        except Exception:
-                            pass
-    elif hasattr(action, "fcurves"):
-        for fc in list(action.fcurves):
-            if rgx.match(fc.data_path) is None:
-                continue
-            try:
-                action.fcurves.remove(fc)
-                removed += 1
-            except Exception:
-                pass
-    return removed
+    from ...core.encoder.pin import _get_pin_indices
+    from ...core.utils import remove_id_fcurves
+
+    mesh = obj.data
+    ad = mesh.animation_data
+    if ad is None or ad.action is None:
+        return 0
+    rgx = re.compile(r"vertices\[(\d+)\]\.co$")
+    own = set(_get_pin_indices(obj, vg_name))
+    others = set()
+    for other_item, other_vg, other_obj in _keyed_pins_of_mesh(obj):
+        if other_item != pin_item:
+            others.update(_get_pin_indices(other_obj, other_vg))
+
+    def doomed(fc) -> bool:
+        m = rgx.match(fc.data_path)
+        if m is None:
+            return False
+        vertex = int(m.group(1))
+        return vertex in own or vertex not in others
+
+    return remove_id_fcurves(mesh, doomed)
+
+
+def _drop_unkeyed_markers(obj) -> int:
+    """Drop the EMBEDDED_MOVE row of every keyframed pin on *obj*'s mesh that
+    has no vertex key left, and return how many pins lost it."""
+    from ...core.encoder.pin import _collect_pin_vertex_fcurve_frames
+
+    dropped = 0
+    for pin_item, vg_name, pin_obj in _keyed_pins_of_mesh(obj):
+        frames, _lookup = _collect_pin_vertex_fcurve_frames(pin_obj, vg_name)
+        if not frames:
+            _remove_embedded_move_ops(pin_item)
+            dropped += 1
+    return dropped
 
 
 class OBJECT_OT_AddPinOperation(Operator):

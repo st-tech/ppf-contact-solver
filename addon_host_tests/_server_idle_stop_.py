@@ -67,7 +67,7 @@ def test_the_ping_thread_polls_a_running_server_and_stops_when_offline(machine):
     runner = runner_mod.EffectRunner(engine)
     sent = []
     try:
-        runner._do_query = lambda request: sent.append(request)
+        runner._do_query = lambda request, command_id: sent.append(request)
         runner._backend = object()
         runner.ping_interval_s = 0.1
         time.sleep(1.2)

@@ -86,6 +86,9 @@
 #   P. edit_mode_measurements_agree
 #         A repair called from Edit Mode on a mesh with nothing to repair
 #         reports nothing to repair, and leaves the caller in Edit Mode.
+#   Q. repeated_name_is_one_object
+#         A name given twice is scanned and repaired once: the scan reports it
+#         once with the totals of a single scan, and a repair counts it once.
 
 from __future__ import annotations
 
@@ -667,6 +670,43 @@ try:
          "operator_status": stale_res.get("operator_status"),
          "counts_after": stale_counts,
          "mode_after_call": stale_mode_after},
+    )
+
+    # ----- Q: a repeated name is one object -----------------------
+    # The operators act on the selection, where an object is selected or
+    # not, so a name given twice is scanned and repaired once, and the
+    # result has to say so rather than count it twice.
+    if bpy.context.mode != "OBJECT":
+        bpy.ops.object.mode_set(mode="OBJECT")
+    build_defective("RepeatSheet")
+    bpy.context.view_layer.update()
+    once = mc.scan_meshes({"object_names": ["RepeatSheet"]})
+    twice = mc.scan_meshes({"object_names": ["RepeatSheet", "RepeatSheet"]})
+    repeat_fix = mc.delete_duplicate_faces(
+        {"object_names": ["RepeatSheet", "RepeatSheet"]}
+    )
+    dh.record(
+        "Q_repeated_name_is_one_object",
+        once.get("status") == "success"
+        and once.get("total_errors", 0) > 0
+        and twice.get("status") == "success"
+        and [rep.get("object") for rep in twice.get("reports", [])]
+        == ["RepeatSheet"]
+        and twice.get("total_errors") == once.get("total_errors")
+        and twice.get("total_notes") == once.get("total_notes")
+        and twice.get("objects_needing_attention") == ["RepeatSheet"]
+        and repeat_fix.get("status") == "success"
+        and repeat_fix.get("changed_count") == 1
+        and "on 1 of 1 mesh object(s)" in repeat_fix.get("message", ""),
+        {"once": {k: once.get(k) for k in
+                  ("status", "message", "total_errors", "total_notes")},
+         "twice": {k: twice.get(k) for k in
+                   ("status", "message", "total_errors", "total_notes",
+                    "objects_needing_attention")},
+         "twice_report_objects": [rep.get("object")
+                                  for rep in twice.get("reports", [])],
+         "repair": {k: repeat_fix.get(k) for k in
+                    ("status", "message", "changed_count")}},
     )
 
 except Exception as exc:

@@ -38,6 +38,13 @@
 #      the facade reads it refused.
 #   L. unanswered_request_ends_only_its_own: a request query a server never
 #      answered ends its own build or named query, not a Fetch All shown since.
+#   N. upload_landing_in_its_tick_finds_its_hook: an upload whose report
+#      arrives within the tick that took the request up still records the
+#      scene (its hook was installed after the tick); a refused request
+#      leaves no hook behind.
+#   M. fetch_needs_connection_and_folder: a Fetch All is refused offline and
+#      before the project's folder is known (after a switch, before the new
+#      project's first answer).
 #
 # No server, no solver: the real reducer, facade and runner, with the jobs the
 # runner would submit to its worker kept, not run.
@@ -245,12 +252,47 @@ try:
         named = online(activity=S.Activity.EXECUTING, command_id=9)
         l2, _ = transitions.transition(named, events.ErrorOccurred(
             error="no answer", source="query", query_failed=True, command_id=9))
-        l3, _ = transitions.transition(fetching, events.ErrorOccurred(error="boom", source="x"))
+        own_fetch = online(activity=S.Activity.FETCHING, fetch_id=3)
+        l3, _ = transitions.transition(own_fetch, events.ErrorOccurred(
+            error="boom", source="_do_fetch_map", fetch_id=3))
+        l4, _ = transitions.transition(own_fetch, events.ErrorOccurred(error="boom", source="x"))
         check("L_unanswered_request_ends_only_its_own",
               l1.activity.name == "FETCHING" and l2.activity.name == "IDLE"
-              and l3.activity.name == "IDLE",
+              and l3.activity.name == "IDLE" and l4.activity.name == "FETCHING",
               {"fetch_after_other": l1.activity.name, "named_after_own": l2.activity.name,
-               "fetch_after_job_error": l3.activity.name})
+               "fetch_after_its_job_error": l3.activity.name,
+               "fetch_after_unnamed_error": l4.activity.name})
+
+        # M. No Fetch All without the connection and the project's folder.
+        _, m_root = transitions.transition(online(remote_root=""), events.FetchRequested(fetch_id=4))
+        _, m_off = transitions.transition(online(phase=S.Phase.OFFLINE, remote_root=""), events.FetchRequested(fetch_id=4))
+        _, m_ok = transitions.transition(online(), events.FetchRequested(fetch_id=4))
+        check("M_fetch_needs_connection_and_folder",
+              not m_root and not m_off and bool(m_ok),
+              {"no_folder": [type(f).__name__ for f in m_root],
+               "offline": [type(f).__name__ for f in m_off],
+               "online": [type(f).__name__ for f in m_ok]})
+
+        # N. An upload landing within the tick that took it up finds its hook.
+        set_state(online())
+        landed = []
+
+        def landing_worker(fn, *a):
+            jobs.append((fn.__name__, a))
+            if fn == runner._do_upload_atomic:
+                engine.dispatch(events.UploadPipelineComplete(upload_id=a[5]))
+
+        runner._submit_cmd = landing_worker
+        took = com.upload_only(data=b"d", param=b"p", data_hash="dh", param_hash="ph",
+                               on_landed=lambda: landed.append(True))
+        left = dict(runner.upload_hooks)
+        refused_hook = com.upload_only(on_landed=lambda: landed.append("refused"))
+        runner._submit_cmd = lambda fn, *a: jobs.append((fn.__name__, a))
+        check("N_upload_landing_in_its_tick_finds_its_hook",
+              took and landed == [True] and not left and not refused_hook
+              and not runner.upload_hooks,
+              {"accepted": took, "hook_called": landed, "hooks_left": list(left),
+               "refused_left": list(runner.upload_hooks)})
     finally:
         (runner._submit_cmd, runner._submit_poll, groups.get_addon_data,
          runner._clear_scene_fetched_record, runner.on_run_taken_up,

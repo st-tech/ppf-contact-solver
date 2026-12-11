@@ -301,6 +301,10 @@ try:
             op.op_type = t
             for n in plain_names(op.bl_rna, op_skip):
                 setattr(op, n, nondefault(op, n, k))
+            # A VERTEX center names a vertex of the pin's object, which a
+            # load refuses otherwise: one of the sheet's, other than unset.
+            for n in ("spin_center_vertex", "scale_center_vertex"):
+                setattr(op, n, k % len(bpy.data.objects["Sheet"].data.vertices))
 
     def pin_snap():
         return snap_rows(pin.operations, op_skip[:1] + op_skip[2:])

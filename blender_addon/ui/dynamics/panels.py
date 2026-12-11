@@ -352,6 +352,7 @@ def _draw_force_field_targets(layout, context, params, source, source_name):
         op = row.operator("scene.force_field_choose_groups",
                           text="Apply to All Groups", icon="CHECKBOX_HLT", emboss=False)
         op.source = source_name
+        op.is_script = source == targets.SCRIPT
     else:
         row.prop(owner, "apply_all")
     if apply_all or groups is None:
@@ -363,8 +364,10 @@ def _draw_force_field_targets(layout, context, params, source, source_name):
     col = list_row.column(align=True)
     op = col.operator_menu_enum("scene.force_field_add_group", "group", text="", icon="ADD")
     op.source = source_name
+    op.is_script = source == targets.SCRIPT
     op = col.operator("scene.force_field_remove_group", text="", icon="REMOVE")
     op.source = source_name
+    op.is_script = source == targets.SCRIPT
     if len(groups) == 0:
         layout.label(text="Choose at least one group", icon="ERROR")
 

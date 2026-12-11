@@ -546,6 +546,35 @@ async fn upload_notify_missing_pickles_errors() {
 }
 
 #[tokio::test]
+async fn upload_notify_naming_no_payload_is_refused_over_earlier_pickles() {
+    // Pickles an earlier upload left are not a payload of this notice: it
+    // would land as a new upload (a new id, the build retired) with nothing
+    // uploaded, which the streamed path refuses.
+    let dir = tempfile::tempdir().unwrap();
+    let project_root = dir.path().join("p");
+    plant_built_project(&project_root, "old000000000");
+    let (addr, cancel) = spawn_server_with_data_root(Some(dir.path().to_path_buf())).await;
+    let before = tcmd(addr, b"--name p").await;
+
+    let header = serde_json::json!({
+        "request": "upload_notify_staged", "name": "p", "upload_id": "new000000000",
+        "data_hash": "", "param_hash": "", "has_data": false, "has_param": false,
+    });
+    let mut s = TcpStream::connect(addr).await.unwrap();
+    s.write_all(b"JSON").await.unwrap();
+    s.write_all(format!("{header}\n").as_bytes()).await.unwrap();
+    s.shutdown().await.unwrap();
+    let bytes = read_to_eof(&mut s).await;
+    let body = std::str::from_utf8(&bytes).unwrap().trim_end();
+    let response: Value = serde_json::from_str(body).expect(body);
+    assert!(response["error"].as_str().unwrap().contains("neither"), "got: {body}");
+
+    let after = tcmd(addr, b"--name p").await;
+    assert_eq!(after["upload_id"], before["upload_id"], "a refused notice minted an upload: {after}");
+    let _ = cancel.send(());
+}
+
+#[tokio::test]
 async fn upload_notify_requires_upload_id() {
     // A missing / empty upload_id is rejected before any disk write.
     let dir = tempfile::tempdir().unwrap();

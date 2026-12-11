@@ -13,14 +13,15 @@ It leaves in one of these ways:
 - its reader goes away without cancelling it (``orphan_mcp_task``): it still
   runs, and its result is discarded;
 - the server stops (``refuse_queued_tasks``): a task that has not started
-  never runs, and its reader is given the refusal as its result.
+  never runs, and its reader is refused with the protocol error a request
+  arriving after Stop gets, never with a tool result.
 """
 
 import threading
 import time
 
 from .integration import get_integrated_handlers, initialize_integrated_system
-from .listener import STOPPED_MESSAGE, stopped_error
+from .listener import stopped_error
 from .undo_steps import history_moves, run_recorded
 
 
@@ -30,6 +31,12 @@ _mcp_results = {}
 _mcp_running: set = set()
 _mcp_lock = threading.Lock()
 _mcp_task_id_counter = 0
+
+# What Stop leaves for a call it refused before it ran. It is not a result:
+# a CallToolResult, even one with isError, says the tool ran. The reader
+# raises the stopped protocol error for it instead, the same answer a call
+# arriving after Stop gets, so the client cannot tell the two apart by timing.
+STOPPED = object()
 
 # Unfinished tasks whose result nobody will read: cancelled while running, or
 # left by a reader that went away. Each is dropped when its task finishes, so
@@ -70,12 +77,16 @@ def try_get_mcp_result(task_id):
     Returns ``(True, result)`` once, then ``(False, None)`` forever after, so
     a caller that polls can tell "not finished yet" from "finished and already
     collected". This is what lets a transport wait on a long tool call without
-    committing to a fixed deadline up front.
+    committing to a fixed deadline up front. A task Stop refused before it
+    ran raises the stopped ``ProtocolError`` instead of returning.
     """
     with _mcp_lock:
-        if task_id in _mcp_results:
-            return True, _mcp_results.pop(task_id)
-    return False, None
+        if task_id not in _mcp_results:
+            return False, None
+        result = _mcp_results.pop(task_id)
+    if result is STOPPED:
+        raise stopped_error()
+    return True, result
 
 
 def mcp_task_pending(task_id) -> bool:
@@ -127,7 +138,7 @@ def orphan_mcp_task(task_id):
 
 
 def refuse_queued_tasks():
-    """Answer every task that has not started with a refusal, and drop it.
+    """Refuse every task that has not started, and drop it.
 
     Called when the server stops. A queued call would otherwise run after
     Stop, or, with the queue simply cleared, leave its reader waiting for a
@@ -139,7 +150,7 @@ def refuse_queued_tasks():
             if task_id in _orphaned_tasks:
                 _orphaned_tasks.discard(task_id)
                 continue
-            _mcp_results[task_id] = {"status": "error", "message": STOPPED_MESSAGE}
+            _mcp_results[task_id] = STOPPED
         _mcp_task_queue.clear()
 
 

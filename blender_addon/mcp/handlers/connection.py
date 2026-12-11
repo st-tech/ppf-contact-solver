@@ -518,7 +518,15 @@ def get_remote_status():
     panel's Realtime or Average Statistics box (title and rows) and
     `scene_info` its Scene Info box, their frames as Blender frames, or null
     and empty when the panel draws none. `encode_progress` is the bar shown
-    while Transfer or Run prepares the scene in Blender, or null.
+    while Transfer or Run prepares the scene in Blender, or null. `traffic` is
+    the transfer rate the panel's status line carries in parentheses while
+    data moves to or from the server (such as "1.2 MB/s"), or null when it
+    shows none. `frames_arriving` is true while frames from the server are on
+    their way onto the objects: a Fetch All downloading or applying them, a
+    run's frames downloading or waiting to be written, which goes on for a
+    while after `current_status` has left Simulation Running (its last frames
+    are fetched as it ends). A bake, a capture, Render Animation, Fetch All
+    and a Resolve run are refused until it is false.
     """
     from ...core import encode_progress
     from ...ui.main_panel import displayed_scene_info, displayed_statistics
@@ -557,6 +565,8 @@ def get_remote_status():
         ),
         "scene_info": displayed_scene_info(response, state),
         "encode_progress": encoding,
+        "traffic": info.traffic or None,
+        "frames_arriving": com.frames_arriving(),
     }
 
 
@@ -583,6 +593,10 @@ def update_remote_status():
 @mcp_handler
 def get_connection_info():
     """Get detailed connection information.
+
+    `project_info` holds `project_name` (the panel's) and
+    `connected_project_name` (the project the open connection works on, null
+    while disconnected).
 
     `jupyter` is the JupyterLab section: its Port, the notebook last exported
     from this scene (`last_export`) and where the Open URL button would open
@@ -611,6 +625,15 @@ def get_connection_info():
     is kept after a failed attempt or a lost connection (get_remote_status,
     which refuses while nothing is connected, cannot report it) until the
     next connection attempt.
+
+    `force_terminate` is the Force Terminate Process row the Connection box
+    draws under a failure whose way out is force_terminate_server:
+    `offered` says whether the panel draws it now, and while it does,
+    `port_status` is its status line (a solver server, another program or
+    nothing on the port, or why the port cannot be checked from here) and
+    `listener` the loopback verdict behind it for a local server type
+    ("ours", "foreign" or "free"; null for a remote type). Both are null
+    while the row is not drawn.
     """
     scene = bpy.context.scene
     ssh_state = get_addon_data(scene).ssh_state
@@ -702,7 +725,18 @@ def get_connection_info():
         "error": com.error,
     }
 
+    from ...ui.connection_ops import force_terminate_note
     from ...ui.jupyter_ops import notebook_url
+    from ...ui.main_panel import force_terminate_row_drawn
+
+    force_terminate = {"offered": False, "port_status": None, "listener": None}
+    if force_terminate_row_drawn(ssh_state):
+        _icon, line, values, listener = force_terminate_note(ssh_state)
+        force_terminate = {
+            "offered": True,
+            "port_status": line.format(**values),
+            "listener": listener,
+        }
 
     return {
         "ssh_config": ssh_config,
@@ -715,6 +749,7 @@ def get_connection_info():
             "last_export_server": state.jupyter_last_export_server or None,
             "url": notebook_url(bpy.context) or None,
         },
+        "force_terminate": force_terminate,
     }
 
 
@@ -734,9 +769,22 @@ def list_solver_gpus():
 
     A selection is stored as both an index and a stable UUID, and the UUID
     wins: a .blend saved against one host and opened against another must not
-    silently resolve to a different physical device.
+    silently resolve to a different physical device. `selected_index` is -1
+    and `selected_uuid` and `selected_name` are null for Automatic;
+    `selected_name` is also null while the selected device is not in the
+    list. `probe_error` is the error the last refresh reported, or null.
+
+    `confirmation` is the line the panel draws under the GPU picker about
+    the server it reached, each entry a `level` ("error" or "info") and its
+    `text`: that the solver is on another GPU than the one selected, that the
+    server resolved no CUDA device, or that it does not report its GPU. It is
+    empty when the server is on the selected GPU (or Automatic), for a server
+    not on CUDA, and while the panel draws no GPU picker (no connection, a
+    CPU device, or macOS native).
     """
     from ...core import gpu_devices
+    from ...ui.dynamics.status_notes import note_dict
+    from ...ui.main_panel import gpu_confirmation_lines, gpu_section_drawn
 
     props = get_addon_data(bpy.context.scene).ssh_state
     devices = gpu_devices.cached_gpu_devices()
@@ -753,6 +801,10 @@ def list_solver_gpus():
         "selected_index": props.solver_gpu_index,
         "selected_uuid": props.solver_gpu_uuid or None,
         "selected_name": selected.name if selected else None,
+        "confirmation": (
+            [note_dict(line) for line in gpu_confirmation_lines(props)]
+            if gpu_section_drawn(props) else []
+        ),
     }
 
 
@@ -925,7 +977,15 @@ def _setting_warnings(props) -> list[str]:
     from ...core.connection import idle_stop_in_force, ping_outlasts_idle_stop
     from ...core import utils
 
-    warnings = []
+    from ...ui.connection_ops import path_warnings
+    from ...ui.main_panel import name_warning
+
+    # The lines under the path fields and the Project Name field.
+    warnings = path_warnings(props)
+    name = get_addon_data(bpy.context.scene).state.project_name
+    named = name_warning(name)
+    if named is not None:
+        warnings.append(named)
     response = com.response
     running = com.is_server_running()
     try:
@@ -944,7 +1004,6 @@ def _setting_warnings(props) -> list[str]:
             "this pair"
         )
     if props.server_type == "WIN_NATIVE" and not utils.windows_long_paths_enabled():
-        name = get_addon_data(bpy.context.scene).state.project_name
         reached = utils.windows_path_too_long(
             utils.resolve_local_path(props.win_native_path), name)
         if reached is not None:
@@ -972,8 +1031,11 @@ def get_connection_settings():
     up).
 
     `warnings` are the warning lines the panel draws about the settings as
-    they stand: a Ping Interval not shorter than the idle stop, and on Windows
-    a Windows Native solver path too long for the cache files of this project.
+    they stand: a path field of the server type in play holding a character a
+    path cannot (which Connect refuses), a Project Name with a space or a
+    special character, a Ping Interval not shorter than the idle stop, and on
+    Windows a Windows Native solver path too long for the cache files of this
+    project.
 
     The solver GPU is set with set_solver_gpu, and a connection profile with
     the profile tools; neither is listed here.
@@ -1037,6 +1099,14 @@ def set_connection_settings(settings: dict):
     known = _connection_settings(props)
     settings = {
         name: canonical_property_value(known[name], value) if name in known else value
+        for name, value in settings.items()
+    }
+    # JSON does not tell 22.0 from 22, so a whole number sent as a float is
+    # that integer, as it is for every integer argument of every tool.
+    settings = {
+        name: int(value)
+        if name in known and known[name].type == "INT"
+        and type(value) is float and value.is_integer() else value
         for name, value in settings.items()
     }
     unknown = sorted(name for name in settings if name not in known)

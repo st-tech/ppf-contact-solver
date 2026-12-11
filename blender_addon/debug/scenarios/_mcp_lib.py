@@ -62,8 +62,8 @@ def mcp_alloc_free_port():
 
 
 def mcp_start_server(pkg, port):
-    # Returns the port the server actually bound, which is not necessarily the
-    # one requested: start() falls forward when the port is taken.
+    # Returns the port the server bound, the one requested: start() raises
+    # on a port that stays taken rather than moving to another.
     mcp_mod = __import__(
         pkg + ".mcp.mcp_server",
         fromlist=["start_mcp_server", "stop_mcp_server", "get_mcp_server"],

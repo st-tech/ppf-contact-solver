@@ -206,11 +206,19 @@ class PPF_OT_FramePump(Operator):
                 from .facade import _engine_is_idle
                 run_heal = not _engine_is_idle()
             if run_heal:
-                heal_mesh_caches_if_stale()
-                # Settled by the pass above. Cleared after the call
-                # rather than before so the debt cannot go missing
-                # between the request and the work it asks for.
-                _heal_requested = False
+                try:
+                    heal_mesh_caches_if_stale()
+                finally:
+                    # Settled by the pass above, whether it healed or
+                    # raised (the error is logged below). Cleared after
+                    # the call rather than before so the debt cannot go
+                    # missing between the request and the work it asks
+                    # for; cleared on a failure too, since a debt that
+                    # cannot be paid kept work_pending() true for good:
+                    # the pump stayed resident, retried and logged every
+                    # tick, and auto-save stayed deferred. A heal still
+                    # owed is asked for again by whatever finds it so.
+                    _heal_requested = False
             _heal_tick_counter += 1
             apply_animation(budget_s=PUMP_BUDGET_S)
         except Exception as e:

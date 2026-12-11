@@ -603,12 +603,16 @@ def _atomic_write_disk(path: str, data: bytes) -> None:
         raise
 
 
-def _notify_upload_via_channel(channel_opener: Callable, request_data: dict) -> None:
-    """Send a payload-free upload notice and await OK."""
+def _notify_upload_via_channel(channel_opener: Callable, request_data: dict,
+                               sent: list) -> None:
+    """Send a payload-free upload notice and await OK. ``sent`` gets True
+    once the notice is on the wire whole: from then on the staged files are
+    the server's to put in place or remove."""
     channel = channel_opener()
     channel.settimeout(_TRANSFER_CHANNEL_TIMEOUT_S)
     try:
         _send_json_header(channel, request_data)
+        sent.append(True)
         _read_ok_response(channel)
     finally:
         channel.close()
@@ -651,6 +655,7 @@ def _upload_atomic_via_disk(
     has_param = bool(param)
 
     staged = []
+    sent: list = []
     try:
         for present, name, payload in ((has_data, DATA_PICKLE, data),
                                        (has_param, PARAM_PICKLE, param)):
@@ -658,8 +663,9 @@ def _upload_atomic_via_disk(
                 continue
             if interrupt_cb and interrupt_cb():
                 raise Exception("Upload interrupted.")
-            staged.append(staged_upload_path(project_root, project_name, name, upload_id))
-            _atomic_write_disk(staged[-1], payload)
+            path = staged_upload_path(project_root, project_name, name, upload_id)
+            _atomic_write_disk(path, payload)
+            staged.append(path)
 
         # The big bytes are on disk now; only this tiny control message
         # crosses the socket so the server advances its state machine.
@@ -674,11 +680,18 @@ def _upload_atomic_via_disk(
                 "has_data": has_data,
                 "has_param": has_param,
             },
+            sent,
         )
     finally:
-        # Gone already when the server took them.
-        for path in staged:
-            if os.path.exists(path):
+        # The staged files are removed here only while the server never had
+        # the notice. Once it has, they are the server's: put in place as the
+        # upload lands, removed by the server as it refuses it. Removed here
+        # as well, the removal raced the server's (its refusal, "busy with
+        # project ...", was replaced by this file not being found), and a
+        # notice whose answer timed out while the server still committed had
+        # its files removed under the commit, the upload lost.
+        if not sent:
+            for path in staged:
                 os.remove(path)
     if progress_cb:
         progress_cb(1.0, "")

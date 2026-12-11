@@ -337,13 +337,29 @@ impl Staged {
                 _ => {}
             }
         }
-        for (tmp, final_) in std::mem::take(&mut self.required) {
+        let mut rest = std::mem::take(&mut self.required).into_iter();
+        while let Some((tmp, final_)) = rest.next() {
             if let Err(e) = ppf_cts_disk::rename(&tmp, &final_) {
-                let _ = ppf_cts_disk::remove_file(&tmp);
+                // This one and every one not yet moved: taken out of
+                // `required`, `Drop` would no longer remove them.
+                remove_staged(&tmp);
+                for (left, _) in rest {
+                    remove_staged(&left);
+                }
                 return Err(io::Error::new(e.kind(), format!("{}: {e}", final_.display())));
             }
         }
         Ok(())
+    }
+}
+
+/// A staged file a failed landing leaves behind: gone already is fine, any
+/// other failure leaves it in the project folder and is said.
+fn remove_staged(path: &Path) {
+    match ppf_cts_disk::remove_file(path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => log::error!("the staged file {} could not be removed: {e}", path.display()),
     }
 }
 
@@ -421,6 +437,26 @@ pub(crate) fn read_param_hash(root: impl AsRef<Path>) -> io::Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // A landing whose rename fails removes the staged files it did not get to,
+    // not only the one that failed: taken out of `required`, `Drop` no longer
+    // sees them, and they stay in the project folder for good.
+    #[test]
+    fn a_failed_commit_leaves_no_staged_file_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        let blocked = dir.path().join("blocked");
+        ppf_cts_disk::create_dir_all(blocked.join("inside")).unwrap();
+        let (tmp1, tmp2) = (dir.path().join("a.tmp"), dir.path().join("b.tmp"));
+        ppf_cts_disk::write(&tmp1, b"1").unwrap();
+        ppf_cts_disk::write(&tmp2, b"2").unwrap();
+        let mut staged = Staged::default();
+        staged.payload(tmp1.clone(), blocked);
+        staged.payload(tmp2.clone(), dir.path().join("b.final"));
+        assert!(staged.commit().is_err());
+        assert!(!ppf_cts_disk::exists(&tmp1), "the failed one stayed");
+        assert!(!ppf_cts_disk::exists(&tmp2), "the one not reached stayed");
+        assert!(!ppf_cts_disk::exists(dir.path().join("b.final")));
+    }
 
     #[test]
     fn a_project_root_is_one_folder_under_the_data_root() {

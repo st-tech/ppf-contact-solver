@@ -202,6 +202,34 @@ async fn data_receive_missing_file_returns_error() {
 }
 
 #[tokio::test]
+async fn data_receive_of_a_directory_answers_not_found() {
+    // A directory opens on Unix and has a size: the header promising it
+    // would be followed by a failed read. It is no file to send.
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("x").join("transfer")).unwrap();
+    let (addr, cancel) =
+        spawn_server_with_data_root(Some(dir.path().to_path_buf())).await;
+    let path = dir.path().join("x").join("transfer");
+
+    let header = serde_json::json!({
+        "request": "data_receive",
+        "name": "x",
+        "path": path.to_string_lossy().to_string(),
+    });
+    let mut s = TcpStream::connect(addr).await.unwrap();
+    s.write_all(b"JSON").await.unwrap();
+    s.write_all(format!("{header}\n").as_bytes()).await.unwrap();
+    s.shutdown().await.unwrap();
+
+    let bytes = read_to_eof(&mut s).await;
+    let body = std::str::from_utf8(&bytes).unwrap().trim_end();
+    let response: Value = serde_json::from_str(body).expect(body);
+    assert_eq!(response["error"], "File not found", "got: {body}");
+
+    let _ = cancel.send(());
+}
+
+#[tokio::test]
 async fn data_send_blocks_path_outside_project_root() {
     // An absolute `path` outside the project root (anything other than
     // `<data_root>/<name>/...`) must be rejected before any disk write,

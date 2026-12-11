@@ -460,7 +460,9 @@ def get_ui_element_status(
     """Get status of Blender addon UI elements - poll results for operators, values for properties.
 
     An operator's `clickable` is its poll, asked with no viewport button
-    under the cursor. A property carries its value and `type`: bool, int,
+    under the cursor. When it is false and the operator says why, the reason
+    the panel gives as the greyed button's tooltip is `unavailable_reason`;
+    a button greyed without a tooltip carries none. A property carries its value and `type`: bool, int,
     float, string, file_path, enum, enum_flag (the list of flags set),
     color, a *_vector, pointer (the name of the datablock, or null) or
     collection (one entry per item). Group properties are named
@@ -516,6 +518,28 @@ def get_ui_element_status(
         raise
     except Exception as e:
         raise MCPError(f"Failed to get UI element status: {str(e)}") from e
+
+
+def _poll_refusal(operator_class, op) -> Optional[str]:
+    """The reason a refused poll gave, which the panel shows as the greyed
+    button's tooltip, or None when the poll named none.
+
+    An operator names the reason by ``cls.poll_message_set(message)`` inside
+    its poll, and Blender keeps it for the tooltip alone. The poll is asked
+    again with that call answered by a recorder on the class itself, which is
+    taken off again whatever the poll does.
+    """
+    if "poll_message_set" in operator_class.__dict__:
+        return None
+    heard: list[str] = []
+    operator_class.poll_message_set = staticmethod(
+        lambda message, *_rest: heard.append(str(message))
+    )
+    try:
+        op.poll()
+    finally:
+        del operator_class.poll_message_set
+    return heard[-1] if heard else None
 
 
 def _get_operator_status(
@@ -627,6 +651,11 @@ def _get_operator_status(
                         except Exception as poll_error:
                             op_info["clickable"] = False
                             op_info["poll_error"] = str(poll_error)
+                        else:
+                            if not op_info["clickable"]:
+                                reason = _poll_refusal(attr, op)
+                                if reason:
+                                    op_info["unavailable_reason"] = reason
 
                         operators.append(op_info)
 
@@ -761,6 +790,8 @@ def _categorize_state_property(prop_name: str) -> str:
         "use_shell",
         "data_size",
         "log_file_path",
+        "reload_port",
+        "uuid_migration_result",
     }
     return "debug" if prop_name in debug_props else "solver"
 

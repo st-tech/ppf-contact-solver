@@ -401,8 +401,10 @@ class _Pin:
             ValueError: If the pin or its group is gone, the pin's object is
                 not a mesh, its group is STATIC, the pin carries a torque or
                 manual vertex keyframes (either of which a captured animation
-                cannot be combined with), or ``positions`` has the wrong
-                shape, too few frames, or a non-finite value.
+                cannot be combined with), ``positions`` has the wrong
+                shape, too few frames, or a non-finite value, or a bake, a
+                capture, an encode, Render Animation or a Resolve
+                Intersections run is going.
 
         Example::
 

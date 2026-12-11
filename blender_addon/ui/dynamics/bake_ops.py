@@ -38,9 +38,10 @@ from ...core.pc2 import (
     solve_kept_elsewhere,
 )
 from ...core.utils import (
-    _get_fcurves,
     attach_modal,
+    get_id_fcurves,
     redraw_all_areas,
+    remove_id_fcurves,
     set_linear_interpolation,
 )
 from ...models.collection_utils import safe_update_index
@@ -304,12 +305,10 @@ def _apply_curve_pose(curve_data, snapshot):
 def _snapshot_fcurves(obj) -> set:
     """Set of ``(data_path, array_index)`` for fcurves that exist on
     ``obj.data`` before the bake — used to discriminate newly-inserted
-    fcurves during abort."""
-    keys = set()
-    if obj.data.animation_data and obj.data.animation_data.action:
-        for fc in _get_fcurves(obj.data.animation_data.action):
-            keys.add((fc.data_path, fc.array_index))
-    return keys
+    fcurves during abort. Read from the slot that animates ``obj.data``: an
+    action shared with another data-block holds that one's curves under its
+    own slot."""
+    return {(fc.data_path, fc.array_index) for fc in get_id_fcurves(obj.data)}
 
 
 def _snapshot_bezier_handles(obj):
@@ -675,7 +674,7 @@ def _solver_active() -> bool:
     is changing what a bake would read."""
     from ..solver import starting_refusal
 
-    return bool(com.busy() or com.animation.frame or com.applying
+    return bool(com.busy() or com.frames_arriving()
                 or is_running(com.info.response)
                 or starting_refusal())
 
@@ -733,14 +732,12 @@ def _start_job(queue: list, kind: str) -> tuple[bool, str]:
 
 def _sk_value_fcurve(shape_keys, sk_name):
     """Find the fcurve driving ``key_blocks["<sk_name>"].value`` on the
-    shape-keys action, or return ``None``."""
-    if shape_keys is None or shape_keys.animation_data is None:
-        return None
-    action = shape_keys.animation_data.action
-    if action is None:
+    shape-keys action, from the slot that animates *shape_keys*, or return
+    ``None``."""
+    if shape_keys is None:
         return None
     target = f'key_blocks["{sk_name}"].value'
-    for fc in _get_fcurves(action):
+    for fc in get_id_fcurves(shape_keys):
         if fc.data_path == target:
             return fc
     return None
@@ -921,8 +918,7 @@ def _finalize_job(context) -> tuple[int, int]:
             )
             reset_object_display(obj)
             if entry["obj_type"] == "CURVE":
-                if obj.data.animation_data and obj.data.animation_data.action:
-                    set_linear_interpolation(obj.data.animation_data.action)
+                set_linear_interpolation(obj.data)
         except Exception as exc:  # noqa: BLE001 - the modal reports it
             failures.append(f"{entry['obj_name']}: {exc}")
             continue
@@ -983,14 +979,9 @@ def _abort_mesh_entry(obj, entry) -> None:
     added_paths = {
         f'key_blocks["{name}"].value' for name in entry.get("added_sk_names", [])
     }
-    action = sk_block.animation_data.action if sk_block.animation_data else None
-    if action is not None and added_paths:
-        for layer in action.layers:
-            for strip in layer.strips:
-                for bag in strip.channelbags:
-                    to_remove = [fc for fc in bag.fcurves if fc.data_path in added_paths]
-                    for fc in to_remove:
-                        bag.fcurves.remove(fc)
+    # Only from the slot that animates this shape-key block: an action shared
+    # with another one holds its curves, of the same names, under its own slot.
+    remove_id_fcurves(sk_block, lambda fc: fc.data_path in added_paths)
     # Remove the shape keys themselves. Non-Basis first so Basis can be
     # removed cleanly afterwards if we were the ones who created it.
     for name in list(entry.get("added_sk_names", [])):
@@ -1005,19 +996,12 @@ def _abort_mesh_entry(obj, entry) -> None:
 
 def _abort_curve_entry(obj, entry) -> None:
     _restore_bezier_handles(obj, entry.get("handle_snapshot"))
-    action = obj.data.animation_data.action if obj.data.animation_data else None
-    if action is None:
-        return
-    pre = entry.get("pre_fcurves", set())
-    for layer in action.layers:
-        for strip in layer.strips:
-            for bag in strip.channelbags:
-                to_remove = [
-                    fc for fc in bag.fcurves
-                    if (fc.data_path, fc.array_index) not in pre
-                ]
-                for fc in to_remove:
-                    bag.fcurves.remove(fc)
+    pre = entry["pre_fcurves"]
+    # Only from the slot that animates this curve's data: an action shared
+    # with another data-block holds that one's curves under its own slot,
+    # and none of them were in the snapshot.
+    remove_id_fcurves(
+        obj.data, lambda fc: (fc.data_path, fc.array_index) not in pre)
 
 
 # ---------------------------------------------------------------------------

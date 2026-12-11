@@ -20,7 +20,7 @@ use ppf_cts_formats::files::{
     STDOUT_LOG, TERMINATE_REQUEST,
 };
 
-use super::{dispatch_re_entrant_in_epoch, solver_busy_for_check};
+use super::solver_busy_for_check;
 use crate::engine::{LaunchOutcome, ServerEngine};
 
 /// The reaped exit status of the launcher process, kept for the monitor.
@@ -419,18 +419,28 @@ fn record_ended(output_dir: &std::path::Path) -> bool {
 /// A solver takes the session's liveness lock as it starts, and refuses to
 /// start while another holds it (status_writer::take_session), so the new
 /// run is launched only once the ending one has let go. One that has not
-/// exited a grace after it was told to is killed, which releases its lock;
-/// a holder this server cannot see stays until a request ends the run.
+/// exited a grace after it was told to is killed, which releases its lock.
+/// A holder still there a grace after the kill (one this server cannot see
+/// or end) is an error naming the session: the wait no longer runs on until
+/// a Terminate, with the Start unanswered all that while.
 async fn session_released(
     engine: &ServerEngine,
     root: &str,
     output_dir: &std::path::Path,
     in_run: impl Fn(&ppf_cts_core::state::ServerState, u64) -> bool,
-) -> std::io::Result<bool> {
+) -> Result<bool, String> {
     use ppf_cts_formats::status::lock;
     let mut deadline = tokio::time::Instant::now() + ENDING_SOLVER_GRACE;
+    let mut killed = false;
     loop {
-        if !lock::is_held_by_other(output_dir)? {
+        let held = lock::is_held_by_other(output_dir).map_err(|e| {
+            format!(
+                "the session {} cannot be examined ({e}); whether the earlier run let go is \
+                 not known, so this run was not started",
+                output_dir.display()
+            )
+        })?;
+        if !held {
             return Ok(true);
         }
         let (now, epoch) = engine.state_and_epoch();
@@ -438,7 +448,15 @@ async fn session_released(
             return Ok(false);
         }
         if tokio::time::Instant::now() >= deadline {
+            if killed {
+                return Err(format!(
+                    "a process still holds the session {} after its solver was killed; \
+                     this run was not started",
+                    output_dir.display()
+                ));
+            }
             kill_project_solvers(root);
+            killed = true;
             deadline = tokio::time::Instant::now() + ENDING_SOLVER_GRACE;
         }
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
@@ -647,19 +665,18 @@ pub(super) async fn launch_solver(
             // for during the grace (and the monitor may have adopted a run
             // started outside since) has nothing here to stop. The wait below
             // then ends on that, as it does for a run ended during it.
-            if in_run(&engine.state(), epoch) {
+            // Read as the state is now, epoch and all: the launch's own epoch
+            // checked against itself left only "a run is live", and the run
+            // adopted since (started outside after a Terminate) was killed.
+            let (now, now_epoch) = engine.state_and_epoch();
+            if in_run(&now, now_epoch) {
                 log::info!(target: "ppf::solver", "DoLaunchSolver: terminating prior solver before relaunch");
                 terminate_project_run(&root);
             }
             let released = match session_released(engine, &root, &output_dir, |s, e| in_run(s, e)).await {
                 Ok(released) => released,
-                Err(e) => {
-                    end(format!(
-                        "the session {} cannot be examined ({e}); whether the earlier run let go is \
-                         not known, so this run was not started",
-                        output_dir.display()
-                    ))
-                    .await;
+                Err(error) => {
+                    end(error).await;
                     return LaunchOutcome::NotStarted;
                 }
             };
@@ -1006,8 +1023,13 @@ async fn supervised_outcome(
 
 async fn end_unlaunched_run(engine: &ServerEngine, epoch: u64, resumable: bool, error: String) {
     log::error!(target: "ppf::solver", "DoLaunchSolver: {error}");
-    dispatch_re_entrant_in_epoch(engine, Event::ErrorOccurred { error }, epoch).await;
-    dispatch_re_entrant_in_epoch(engine, Event::SolverFinished { resumable }, epoch).await;
+    // The error and the end of the run, as one step: dispatched apart, a
+    // Terminate between them ended the run first, the end was then dropped
+    // with its epoch, and the launch's error stood over the Terminate.
+    let effects = engine
+        .dispatch_all_in_epoch(vec![Event::ErrorOccurred { error }, Event::SolverFinished { resumable }], epoch)
+        .unwrap_or_default();
+    super::execute_re_entrant(engine, effects).await;
 }
 
 /// A process the solver scan takes for a running solver of the project whose
@@ -1214,6 +1236,27 @@ mod tests {
         assert!(!session_released(&engine, &root, &out, running).await.unwrap());
     }
 
+    // A holder of the session the kill does not reach (not a solver this
+    // server can see): the wait ends in an error a grace after the kill,
+    // where before it ran on until a Terminate, the Start unanswered.
+    #[tokio::test(start_paused = true)]
+    async fn a_relaunch_over_a_holder_the_kill_misses_is_refused() {
+        let _slot = super::exit_watch::TEST_LOCK.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let out = session_output_dir(dir.path());
+        ppf_cts_disk::create_dir_all(&out).unwrap();
+        let engine = launching_engine(dir.path());
+        let _held = lock::acquire(&out).unwrap();
+        let root = dir.path().to_str().unwrap().to_string();
+        let waited = tokio::time::timeout(
+            ENDING_SOLVER_GRACE * 4,
+            session_released(&engine, &root, &out, running),
+        )
+        .await
+        .expect("the wait never ended");
+        assert!(waited.unwrap_err().contains("still holds the session"));
+    }
+
     // A launch that panics ends its run with the panic's message, so the run
     // does not stay starting with no solver; one with an outcome is left to it.
     #[tokio::test]
@@ -1234,6 +1277,41 @@ mod tests {
         let outcome = super::supervised_outcome(&engine, epoch, false, task).await;
         assert_eq!(outcome, LaunchOutcome::Spawned);
         assert!(running(&engine.state(), 0));
+    }
+
+    // A relaunch over an ending solver of the project stops it only while the
+    // run it is for is the one the state tracks: a run taken up since (the
+    // monitor adopting one started outside after a Terminate) is live at
+    // another epoch, and is left running.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_relaunch_kills_no_run_taken_up_after_its_own_ended() {
+        use ppf_cts_formats::status::{self, lock, Outcome, Phase, RunStatus};
+        let _slot = super::exit_watch::TEST_LOCK.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let out = super::session_output_dir(dir.path());
+        ppf_cts_disk::create_dir_all(&out).unwrap();
+        let Some((_bin, pid)) = super::outside_test_solver(&out) else { return };
+        let ended = RunStatus {
+            phase: Phase::Ended, frame: 3, sim_time: 0.0, resumable: false,
+            outcome: Some(Outcome::Finished), seq: 4, pid: 0,
+            launch_id: "earlier00000".into(), start_frame: Some(0),
+            parent_launch_id: String::new(),
+        };
+        status::write_terminal(&out, &ended).unwrap();
+        let held = lock::acquire(&out).unwrap();
+        let engine = launching_engine(dir.path());
+        let (state, epoch) = engine.state_and_epoch();
+        engine.dispatch(Event::TerminateRequested);
+        engine.dispatch(Event::StartRequested);
+        let (now, now_epoch) = engine.state_and_epoch();
+        let outcome = super::launch_solver(&engine, &state, epoch, None).await;
+        let alive = ppf_cts_disk::exists(format!("/proc/{pid}"));
+        drop(held);
+        super::kill_test_process(pid);
+        assert!(running(&now, 0) && now_epoch != epoch, "{now:?}");
+        assert_eq!(outcome, LaunchOutcome::NotStarted);
+        assert!(alive, "the run taken up since was killed");
     }
 
     // A launch that finds a live run of the project follows it only while the

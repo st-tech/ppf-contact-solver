@@ -532,9 +532,12 @@ A script that records deformations must finish the captures before
   `solver.clear_all_deformations()` and `solver.is_capture_running()`.
 
 Captures advance on Blender's event loop. A call returns once the first
-capture has started, so poll the status (or `solver.is_capture_running()`
-from a timer) before you transfer. Blender started with `--background` runs
-no capture.
+capture has started, so wait for it before you transfer: over MCP, poll
+`get_modal_job_status` until the capture's job reports `running` false and
+read how it ended in `last_outcomes` (a capture over an earlier one leaves
+that one's `frame_count` in `get_static_deformation_status` until it ends,
+and one that fails keeps it); from Python, poll `solver.is_capture_running()`
+from a timer. Blender started with `--background` runs no capture.
 
 :::{admonition} Under the hood
 :class: toggle

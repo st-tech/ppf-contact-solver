@@ -85,6 +85,33 @@ def _names_windows_path(rule: str, kind: str) -> bool:
     return sys.platform == "win32"
 
 
+def path_warnings(props) -> list[str]:
+    """The ``Path cannot contain ...`` lines the Connection box draws under
+    the path fields of the server type in play, in English.
+
+    The same rule as the Connect gate (``_CONNECT_REQUIREMENTS`` and
+    ``find_unusable_path_char``), over the same fields the gate checks, so the
+    warning, the gate and a caller reading the settings cannot disagree. Each
+    line names its field.
+    """
+    kind = props.server_type
+    if kind in NATIVE_PATH_FIELDS:
+        checks = (("native_path", NATIVE_PATH_FIELDS[kind]),)
+    else:
+        checks = tuple(
+            (rule, what) for rule, what in _CONNECT_REQUIREMENTS.get(kind, ())
+            if rule in ("local_path", "remote_path")
+        )
+    lines = []
+    for rule, what in checks:
+        check = (find_unusable_solver_root_char if rule == "native_path"
+                 else find_unusable_path_char)
+        ch = check(getattr(props, what), windows=_names_windows_path(rule, kind))
+        if ch is not None:
+            lines.append(f"{what}: Path cannot contain {ch!r}")
+    return lines
+
+
 def connect_refusal(context) -> str | None:
     """Why Connect cannot start a connection now, or ``None`` when it can.
 
@@ -638,41 +665,47 @@ def local_listener_verdict(port: int) -> str:
     return verdict
 
 
-def force_terminate_status(props) -> tuple[str, str]:
-    """The status line under the Force Terminate Process button, as ``(text, icon)``.
+def force_terminate_note(props) -> tuple[str, str, dict, str | None]:
+    """The status line under the Force Terminate Process button, untranslated,
+    as ``(icon, message, values, listener)``.
 
     Three answers: a server of ours is listening on the port, nothing is,
     or the port cannot be checked from here and why. A local type is asked
-    on the loopback; a remote type is reachable only through the connection,
-    and a panel draw must never issue a backend command, so its answer is
-    read off the engine's own view of the server.
+    on the loopback, and ``listener`` is the verdict (``LISTENER_OURS``,
+    ``LISTENER_FOREIGN`` or ``LISTENER_FREE``); a remote type is reachable
+    only through the connection, and a panel draw must never issue a backend
+    command, so its answer is read off the engine's own view of the server
+    and ``listener`` is None. The panel draws it translated
+    (``force_terminate_status``) and get_connection_info reports it in English.
     """
     port = props.docker_port
     if is_local_server_type(props.server_type):
         verdict = local_listener_verdict(port)
         if verdict == LISTENER_OURS:
-            return (
-                iface_("A solver server is listening on port {port}").format(port=port),
-                "CHECKMARK",
-            )
+            return ("CHECKMARK", "A solver server is listening on port {port}",
+                    {"port": port}, verdict)
         if verdict == LISTENER_FOREIGN:
-            return (
-                iface_("Port {port} is held by another program").format(port=port),
-                "ERROR",
-            )
-        return (
-            iface_("Nothing is listening on port {port}").format(port=port),
-            "INFO",
-        )
+            return ("ERROR", "Port {port} is held by another program",
+                    {"port": port}, verdict)
+        return ("INFO", "Nothing is listening on port {port}", {"port": port}, verdict)
     if com.is_server_running():
-        return (
-            iface_("A solver server is listening on port {port} of the solver host").format(port=port),
-            "CHECKMARK",
-        )
+        return ("CHECKMARK",
+                "A solver server is listening on port {port} of the solver host",
+                {"port": port}, None)
     return (
-        iface_("Cannot check port {port} from here: Force Terminate Process ends the ppf-cts-server on that port").format(port=port),
         "QUESTION",
+        "Cannot check port {port} from here: Force Terminate Process ends the ppf-cts-server on that port",
+        {"port": port},
+        None,
     )
+
+
+def force_terminate_status(props) -> tuple[str, str]:
+    """The status line under the Force Terminate Process button, as
+    ``(text, icon)`` in the interface language: ``force_terminate_note``
+    translated."""
+    icon, message, values, _listener = force_terminate_note(props)
+    return iface_(message).format(**values), icon
 
 
 def force_terminate_refusal(context) -> str | None:

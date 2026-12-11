@@ -206,10 +206,12 @@ only `bpy` is predefined, so `import` anything else in the snippet.
 Reloading purges every add-on module from `sys.modules` (child modules first)
 and re-imports the package. Before disabling, the add-on records whether the
 reload server and the MCP server were running. About one second after the
-fresh import, it starts again the ones that were running, on their default
-ports (8765 and 9633). A server that ran on another port is not restored, and
-a CLI command sent in that interval is refused, so wait a moment before the
-next `debug/main.py` command.
+fresh import, it starts again the ones that were running, each on the port it
+listened on, so its clients find it where they left it. If another program
+took the MCP server's port in the meantime the MCP server stays stopped and
+prints *MCP restart after reload failed* with the reason to the system
+console; it never moves to another port. A CLI command sent in that interval
+is refused, so wait a moment before the next `debug/main.py` command.
 
 The record is stored in `bpy.app.driver_namespace`, because Blender rejects
 arbitrary attribute writes on `bpy.app` itself and the driver namespace

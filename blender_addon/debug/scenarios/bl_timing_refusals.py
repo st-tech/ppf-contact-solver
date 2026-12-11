@@ -72,6 +72,9 @@
 #   R. checkpoint_before_start_refused: a Save Checkpoints frame at or before
 #      the starting frame is refused at encode (and by the MCP setter) naming
 #      the frame, where it was dropped; one after the start encodes.
+#   S. checkpoint_past_timeline_refused: the MCP setter refuses a frame past
+#      the last frame a Blender timeline holds, which no solve reaches and the
+#      panel's Add cannot store, writing nothing; that last frame is taken.
 
 from __future__ import annotations
 
@@ -632,6 +635,28 @@ try:
         and f"Checkpoint frame {START - 1}" in refused_mcp.get("message", ""),
         {"error": err_r[:300], "after_start_error": ok_r[:300],
          "mcp": refused_mcp},
+    )
+
+    # ---- S: a checkpoint frame past the timeline's last frame ----------
+    limits = __import__(pkg + ".core.limits", fromlist=["MAX_TIMELINE_FRAME"])
+    last_frame = limits.MAX_TIMELINE_FRAME
+    state.save_checkpoint_frames.clear()
+    past = mcp_remote.set_save_checkpoint_frames(
+        {"frames": [START + 5, last_frame + 1]})
+    stored_after_past = [int(i.frame) for i in state.save_checkpoint_frames]
+    at_bound = mcp_remote.set_save_checkpoint_frames(
+        {"frames": [START + 5, last_frame]})
+    stored_at_bound = [int(i.frame) for i in state.save_checkpoint_frames]
+    state.save_checkpoint_frames.clear()
+    dh.record(
+        "S_checkpoint_past_timeline_refused",
+        past.get("status") == "error"
+        and f"Checkpoint frame {last_frame + 1}" in past.get("message", "")
+        and stored_after_past == []
+        and at_bound.get("status") == "success"
+        and stored_at_bound == [START + 5, last_frame],
+        {"past": past, "stored_after_past": stored_after_past,
+         "at_bound": at_bound, "stored_at_bound": stored_at_bound},
     )
 except Exception as exc:
     result["errors"].append(f"{type(exc).__name__}: {exc}")

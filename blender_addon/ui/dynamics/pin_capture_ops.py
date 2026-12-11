@@ -1123,6 +1123,16 @@ def write_pin_animation(group, pin_item, obj, vg_name: str, positions,
     from ...core.pc2 import write_pin_anim_pc2
     from ...models.groups import rigid_pin_refusal
     from .pin_ops import _ensure_embedded_move_op
+    from .static_deform_ops import capture_clear_refusal
+
+    # Writing a capture is the mirror of clearing one: a bake, a capture, an
+    # encode, Render Animation and a Resolve run read the captures across
+    # timer ticks, and a running capture of this pin writes its own cache over
+    # this one when it ends, so the animation reported written would not be
+    # the one the pin keeps.
+    refusal = capture_clear_refusal()
+    if refusal:
+        raise ValueError(refusal)
 
     if obj is None or obj.type != "MESH":
         raise ValueError(

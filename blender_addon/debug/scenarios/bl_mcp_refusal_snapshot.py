@@ -28,6 +28,9 @@
 #      tried on every three-number argument among them, left a zero-length
 #      direction or axis paired with a magnitude, which Transfer refuses
 #      (``core.direction_pairs.scene_refusals``, read before and after).
+#   I. fuzz_no_reply_not_json -- every reply, accepted or refused, is one the
+#      transport can write: json.dumps with allow_nan=False, as
+#      http_handler._encode_result does.
 #   E. refused_add_op_keeps_overlay_version -- the two cases of A, named.
 #   G. fuzz_no_unreadable_name_stored -- every string argument whose name
 #      ends in "name" is also given a line break and a bidirectional control

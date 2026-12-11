@@ -1024,6 +1024,25 @@ def test_cancelling_a_queued_task_records_nothing(mcp_module):
     assert not found, "a cancelled task must not produce a result"
 
 
+def test_a_call_stop_refused_from_the_queue_reads_as_the_stopped_error(mcp_module):
+    """A call queued at Stop is refused with the error a call arriving after
+    Stop gets, once, and never with a tool result: isError says the tool ran."""
+    from blender_addon.mcp import task_system as ts  # noqa: PLC0415
+    from blender_addon.mcp.listener import STOPPED_MESSAGE, stopped_error  # noqa: PLC0415
+    from blender_addon.mcp.protocol import ProtocolError  # noqa: PLC0415
+
+    task_id = ts.post_mcp_task("_gate_echo", {"value": 1})
+    ts.refuse_queued_tasks()
+    with pytest.raises(ProtocolError) as refused:
+        ts.try_get_mcp_result(task_id)
+    late = stopped_error()
+    assert (refused.value.code, refused.value.message, refused.value.http_status) == (
+        late.code, late.message, late.http_status) == (-32603, STOPPED_MESSAGE, 503)
+    assert ts.try_get_mcp_result(task_id) == (False, None), "the refusal was read twice"
+    ts.process_mcp_tasks()
+    assert ts.try_get_mcp_result(task_id) == (False, None), "a refused call ran"
+
+
 @pytest.fixture(scope="session")
 def slow_unserializable_tool(mcp_module):
     """A handler that outruns the inline window and then cannot be encoded."""
@@ -2255,6 +2274,75 @@ def test_a_content_length_of_digits_is_read(server):
     assert status == 200
 
 
+def _chunked(size: bytes, tail: bytes = b"\r\n0\r\n\r\n") -> bytes:
+    return size + b"\r\n" + _DISCOVER + tail
+
+
+@pytest.mark.parametrize("size", ["0x{}", "+{}", "{0}_{1}", " {}", "-0{}"])
+def test_a_chunk_size_that_is_not_hex_digits_is_refused(server, size):
+    """int(text, 16) also reads these; RFC 9112 7.1 does not."""
+    digits = f"{len(_DISCOVER):x}"
+    text = size.format(digits[0], digits[1:]) if "{0}" in size else size.format(digits)
+    status, body = _raw_exchange(
+        server, _post_head(["Transfer-Encoding: chunked"]), _chunked(text.encode()))
+    assert status == 400
+    assert json.loads(body)["error"]["message"] == "Malformed chunked body"
+
+
+@pytest.mark.parametrize("size", ["{}", "{U}", "{} ;ext=1", "{};ext"])
+def test_a_chunk_size_of_hex_digits_is_read(server, size):
+    digits = f"{len(_DISCOVER):x}"
+    text = size.format(digits, U=digits.upper())
+    status, _ = _raw_exchange(
+        server, _post_head(["Transfer-Encoding: chunked"]), _chunked(text.encode()))
+    assert status == 200
+
+
+@pytest.mark.parametrize("tail", [b"\r\n0\r\n", b"\r\n0\r\nX-T: 1"])
+def test_a_trailer_section_that_never_ends_is_truncated(server, tail):
+    size = f"{len(_DISCOVER):x}".encode()
+    request = _post_head(["Transfer-Encoding: chunked"]) + b"\r\n\r\n" + _chunked(size, tail)
+    with socket.create_connection(("127.0.0.1", server), timeout=10) as sock:
+        sock.sendall(request)
+        sock.shutdown(socket.SHUT_WR)
+        raw = b""
+        while data := sock.recv(65536):
+            raw += data
+    assert raw.split(b" ", 2)[1] == b"400"
+    assert json.loads(raw.split(b"\r\n\r\n", 1)[1])["error"]["message"] == "Truncated chunked body"
+
+
+def test_wire_integers_are_matched_before_int():
+    """A number read off the wire is matched whole before int() reads it.
+
+    int() also takes a sign, underscores, surrounding space and, with a base,
+    a prefix, so each call in the transport modules sits in a function that
+    first checks the text with ``fullmatch`` or ``isdigit``.
+    """
+    import ast
+    import pathlib
+
+    root = pathlib.Path(__file__).resolve().parents[1] / "blender_addon" / "mcp"
+    unguarded = []
+    for name in ("http_handler.py", "protocol.py", "sessions.py", "subscriptions.py"):
+        tree = ast.parse((root / name).read_text(encoding="utf-8"))
+        for function in ast.walk(tree):
+            if not isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            calls = [node for node in ast.walk(function) if isinstance(node, ast.Call)]
+            guarded = any(
+                isinstance(call.func, ast.Attribute)
+                and call.func.attr in ("fullmatch", "isdigit")
+                for call in calls
+            )
+            for call in calls:
+                if (isinstance(call.func, ast.Name) and call.func.id == "int"
+                        and call.args and not isinstance(call.args[0], ast.Constant)
+                        and not guarded):
+                    unguarded.append(f"{name}:{call.lineno} in {function.name}")
+    assert not unguarded, unguarded
+
+
 def test_both_framings_are_refused(server):
     chunked = f"{len(_DISCOVER):x}".encode() + b"\r\n" + _DISCOVER + b"\r\n0\r\n\r\n"
     status, body = _raw_exchange(
@@ -2874,3 +2962,104 @@ def test_listen_acknowledges_no_resource_subscription(server, mcp_module):
         assert ack["params"]["notifications"] == {}, ack
     finally:
         conn.close()
+
+
+# ----------------------------------------------- the shape of `_meta` and identity
+
+
+def post_raw_legacy_style(port, params):
+    _, session_id = _initialize_as(port, LEGACY_NEWEST)
+    return post_legacy(
+        port,
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": params},
+        session_id,
+    )
+
+
+@pytest.mark.parametrize("meta", [5, "x", [1], True])
+def test_a_legacy_meta_that_is_not_an_object_is_invalid_params(server, meta):
+    """``request_meta`` reads such a member as absent, which served the
+    request as if the client had sent none."""
+    reply = post_raw_legacy_style(server, {"_meta": meta})
+    assert reply.error["code"] == INVALID_PARAMS
+
+
+@pytest.mark.parametrize("token", [[], {}, 1.5, True, None])
+def test_a_progress_token_of_another_type_is_refused_for_every_method(server, token):
+    reply = post_raw_legacy_style(server, {"_meta": {"progressToken": token}})
+    assert reply.error["code"] == INVALID_PARAMS
+    modern = post_modern(
+        server,
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/list",
+         "params": {"_meta": dict(_meta(), progressToken=token)}},
+    )
+    assert modern.status == 400
+    assert modern.error["code"] == INVALID_PARAMS
+
+
+@pytest.mark.parametrize("token", [0, "", "abc"])
+def test_a_progress_token_of_a_served_type_is_accepted_for_every_method(server, token):
+    assert post_raw_legacy_style(server, {"_meta": {"progressToken": token}}).result
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"io.modelcontextprotocol/clientInfo": 5},
+        {"io.modelcontextprotocol/clientInfo": {}},
+        {"io.modelcontextprotocol/clientInfo": {"name": "gate"}},
+        {"io.modelcontextprotocol/clientInfo": {"name": 1, "version": "1"}},
+        {"io.modelcontextprotocol/clientInfo": {"name": "g", "version": "1", "title": 2}},
+        {"io.modelcontextprotocol/logLevel": "loud"},
+        {"io.modelcontextprotocol/logLevel": 3},
+        {"io.modelcontextprotocol/clientCapabilities": {"roots": 5}},
+        {"io.modelcontextprotocol/clientCapabilities": {"sampling": []}},
+    ],
+)
+def test_a_modern_meta_member_of_the_wrong_shape_is_refused(server, change):
+    reply = post_modern(
+        server,
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/list",
+         "params": {"_meta": dict(_meta(), **change)}},
+    )
+    assert reply.status == 400
+    assert reply.error["code"] == INVALID_PARAMS
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"io.modelcontextprotocol/clientInfo": {"name": "g", "version": "1", "title": "G"}},
+        {"io.modelcontextprotocol/logLevel": "debug"},
+        {"io.modelcontextprotocol/clientCapabilities": {"roots": {}, "experimental": {"x": 1}}},
+    ],
+)
+def test_a_modern_meta_member_of_the_right_shape_is_accepted(server, change):
+    reply = post_modern(
+        server,
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/list",
+         "params": {"_meta": dict(_meta(), **change)}},
+    )
+    assert reply.status == 200
+
+
+@pytest.mark.parametrize(
+    ("member", "value"),
+    [
+        ("clientInfo", {}),
+        ("clientInfo", {"name": "gate"}),
+        ("clientInfo", {"name": 1, "version": "1"}),
+        ("capabilities", {"roots": 5}),
+        ("capabilities", {"elicitation": "yes"}),
+    ],
+)
+def test_an_initialize_with_a_malformed_identity_or_capabilities_mints_no_session(
+    server, member, value
+):
+    params = {"protocolVersion": LEGACY_NEWEST, "capabilities": {},
+              "clientInfo": {"name": "gate", "version": "1.0"}}
+    params[member] = value
+    reply = post_raw(server, {"jsonrpc": "2.0", "id": 1, "method": "initialize",
+                              "params": params})
+    assert reply.error["code"] == INVALID_PARAMS
+    assert not reply.headers.get("Mcp-Session-Id")

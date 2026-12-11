@@ -462,6 +462,28 @@ async fn tick(
                             let detail = with_signal_fault(detail, &sidecar);
                             #[cfg(test)]
                             tests::before_verdict(&root, engine);
+                            // A Terminate that landed since the decision
+                            // above ended this run on purpose: no crash is
+                            // sealed over its record, none is reported.
+                            // Nor a crash for a run that ended on its own
+                            // between the read and the probe: it left its
+                            // outcome in the record, which the next tick
+                            // reports as it is. (A run started since is
+                            // another's record, and this one's crash is still
+                            // told.)
+                            if matches!(status::read(&out_dir),
+                                        Ok(Some(ref now)) if now.launch_id == rec.launch_id && now.outcome.is_some())
+                            {
+                                return Ok(());
+                            }
+                            match terminate_intended(&out_dir, engine) {
+                                Ok(false) => {}
+                                Ok(true) => {
+                                    finish_solver(engine, executor, ctx, &root, false).await;
+                                    return Ok(());
+                                }
+                                Err(e) => return refuse_unprobed(engine, executor, ctx, &out_dir, &e).await,
+                            }
                             seal_abrupt_crash(&out_dir, &rec, kind, &detail);
                             report_crash_kind(engine, executor, ctx, &root, kind, &detail)
                                 .await?;
@@ -808,7 +830,11 @@ fn seal_abrupt_crash(
     kind: CrashKind,
     detail: &str,
 ) {
-    let Some(held) = seal_lock_for(out_dir, |now| matches!(now, Ok(Some(r)) if r == rec)) else {
+    // Not over a run a Terminate ended (its request is on disk before the
+    // kill); a request that cannot be read is not a licence to seal either.
+    let Some(held) = seal_lock_for(out_dir, |now| {
+        matches!(now, Ok(Some(r)) if r == rec) && terminate_requested(out_dir).is_ok_and(|asked| !asked)
+    }) else {
         return;
     };
     #[cfg(any(test, feature = "replay"))]
@@ -3248,6 +3274,60 @@ mod tests {
             (Solver::Idle, 0, "", ""),
             "the run the Start superseded was told over the Terminate: {s:?}"
         );
+    }
+
+    /// The run of p is read with no outcome, and ends on its own (its
+    /// terminal record is written) before the tick's verdict: that is no
+    /// crash, and nothing is reported over it.
+    #[tokio::test]
+    async fn a_run_that_finishes_before_the_verdict_is_not_reported_crashed() {
+        let _g = EXIT_WATCH_SLOT.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let (engine, ex) = running_engine(dir.path());
+        let out = make_out_dir(dir.path());
+        status::write_progress(&out, &progress_record(4, 0)).unwrap();
+        let o2 = out.clone();
+        set_before_verdict(dir.path(), move |_| {
+            let fin = status::RunStatus {
+                phase: Phase::Ended,
+                outcome: Some(Outcome::Finished),
+                seq: 9,
+                ..progress_record(9, 0)
+            };
+            status::write_terminal(&o2, &fin).unwrap();
+        });
+        let mut ctx = MonitorContext::default();
+        tick(&engine, ex.as_ref(), &mut ctx, 0).await.unwrap();
+        let s = engine.state();
+        assert_eq!(
+            (s.solver, s.crash_kind.as_str()),
+            (Solver::Running, ""),
+            "a run that finished was reported crashed: {}",
+            s.error
+        );
+    }
+
+    /// The run of p died with no outcome, and the tick decides to seal its
+    /// crash into the record. A Terminate lands before the seal: the run was
+    /// ended on purpose, so no crash is sealed over its record (a later
+    /// selection would read it back as a crash the user chose) and none is
+    /// reported.
+    #[tokio::test]
+    async fn a_terminate_before_the_seal_leaves_the_record_unsealed() {
+        let _g = EXIT_WATCH_SLOT.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let (engine, ex) = running_engine(dir.path());
+        let out = make_out_dir(dir.path());
+        status::write_progress(&out, &progress_record(4, 0)).unwrap();
+        set_before_verdict(dir.path(), |e| {
+            e.dispatch(Event::TerminateRequested);
+        });
+        let mut ctx = MonitorContext::default();
+        tick(&engine, ex.as_ref(), &mut ctx, 0).await.unwrap();
+        let rec = status::read(&out).unwrap().unwrap();
+        assert!(rec.outcome.is_none(), "a crash was sealed over a terminated run: {rec:?}");
+        let s = engine.state();
+        assert_eq!((s.solver, s.error.as_str(), s.crash_kind.as_str()), (Solver::Idle, "", ""));
     }
 
     /// The run of p died with no outcome, and the tick decides to seal its

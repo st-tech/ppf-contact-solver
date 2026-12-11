@@ -18,14 +18,17 @@
 #   D. ending_a_session_ends_every_stream: two GET streams of one session both
 #      close at once on DELETE, and two of another at once on Stop.
 #   E. a_malformed_chunk_is_answered: a negative or oversized chunk size is
-#      refused at once, not waited on.
+#      refused at once, not waited on, and one that is not hexadecimal digits
+#      alone (0x, a sign, an underscore, leading space) is refused, not read
+#      as the number Python's int() makes of it.
 #   F. an_unreadable_number_is_a_parse_error: an integer of 5000 digits is
 #      answered as a parse error, not as an internal one.
 #   G. a_stalled_request_is_given_up: a client that stops, or dribbles, while
 #      sending its request is answered or disconnected after the read bound,
 #      and neither a call longer than that bound nor an open stream is cut.
 #   H. a_truncated_body_is_not_run: a body that ends before its framing says
-#      it does is refused, even when what arrived reads as a whole call.
+#      it does is refused, even when what arrived reads as a whole call; a
+#      chunked body whose trailer section never ends included.
 #   I. a_call_past_the_ceiling_says_whether_it_ran: one still queued says it
 #      never started and never runs; one already running says it may still be.
 #   J. a_client_that_reads_nothing_is_dropped: a response too large to buffer,
@@ -204,9 +207,28 @@ try:
             "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nAccept: application/json\r\n"
             "Content-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n"
             "%s\r\n" % size)
+    # A chunk size is hexadecimal digits and nothing else (RFC 9112 7.1).
+    # Python's int() also reads a 0x prefix, a sign, underscores and leading
+    # space; each is refused, while upper case and space before a chunk
+    # extension are still read.
+    discover = json.dumps({"jsonrpc": "2.0", "id": 9, "method": "server/discover"})
+    hexsize = "%x" % len(discover)
+    for label, size in (("prefixed", "0x" + hexsize), ("signed", "+" + hexsize),
+                        ("underscored", hexsize[0] + "_" + hexsize[1:]),
+                        ("indented", " " + hexsize), ("upper", hexsize.upper()),
+                        ("extension", hexsize + " ;name=value")):
+        chunked[label] = raw(
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nAccept: application/json\r\n"
+            "Content-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n"
+            "%s\r\n%s\r\n0\r\n\r\n" % (size, discover))[-160:]
     mcp_check(result, "E_a_malformed_chunk_is_answered",
               "Malformed chunked body" in chunked["negative"]
-              and "too large" in chunked["oversized"], chunked)
+              and "too large" in chunked["oversized"]
+              and all("Malformed chunked body" in chunked[label]
+                      and '"resultType"' not in chunked[label]
+                      for label in ("prefixed", "signed", "underscored", "indented"))
+              and all('"resultType"' in chunked[label]
+                      for label in ("upper", "extension")), chunked)
 
     # ----- F ---------------------------------------------------------
     digits = raw(
@@ -248,6 +270,11 @@ try:
          % (len(payload), payload)),
         ("short_chunk", head + "Transfer-Encoding: chunked\r\n\r\n%x\r\n%s"
          % (len(payload) + 40, payload)),
+        # Every chunk arrived, and the trailer section did not end.
+        ("cut_trailer", head + "Transfer-Encoding: chunked\r\n\r\n%x\r\n%s\r\n0\r\nX-T: 1"
+         % (len(payload), payload)),
+        ("no_trailer_end", head + "Transfer-Encoding: chunked\r\n\r\n%x\r\n%s\r\n0\r\n"
+         % (len(payload), payload)),
     ):
         truncated[label] = (cut(text)[-200:], len(ts._mcp_task_queue))
         ts._mcp_task_queue.clear()

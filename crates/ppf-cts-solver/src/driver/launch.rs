@@ -372,6 +372,8 @@ static LAUNCH: [Launch; id::COUNT] = [
     launch_contact_point_edge_traverse,
     launch_contact_point_point_traverse,
     launch_contact_edge_edge_traverse,
+    launch_contact_edge_edge_collect,
+    launch_contact_edge_edge_replay,
     launch_friction_frozen_embed,
     launch_friction_frame_apply,
     launch_friction_memory_gather_word,

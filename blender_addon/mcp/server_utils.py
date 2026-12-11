@@ -14,15 +14,21 @@ def is_port_available(port, host="localhost"):
     when a listener is active. The check must behave like the real
     HTTPServer bind (no reuse) so that a running server is correctly
     detected as "port in use".
+
+    The wildcard address is probed too: Windows lets a bind to the loopback
+    succeed beside another program's listener on 0.0.0.0 (as
+    ``core.connection._port_is_in_use`` says), so the server would start
+    on a port that program holds, which a taken port is refused for.
     """
-    try:
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-            if sys.platform != "win32":
-                sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            sock.bind((host, port))
-            return True
-    except OSError:
-        return False
+    for address in (host, "0.0.0.0"):
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+                if sys.platform != "win32":
+                    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                sock.bind((address, port))
+        except OSError:
+            return False
+    return True
 
 
 def wait_for_port_release(port, host="localhost", max_attempts=10, initial_delay=0.1):

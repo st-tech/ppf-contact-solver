@@ -27,7 +27,7 @@
 import re
 
 from ...models.material_locks import ANIMATABLE_MATERIAL_PROPS
-from ..utils import get_id_fcurves
+from ..utils import get_id_fcurves, slot_fcurve_bags
 from .scene_anim import SCENE_ANIM_KEYS
 from ...i18n.text import iface_, join
 
@@ -103,18 +103,8 @@ def _nla_curves(scene):
     out = []
     for track in ad.nla_tracks:
         for strip in track.strips:
-            action = strip.action
-            if action is None:
-                continue
-            slot = strip.action_slot
-            for layer in action.layers:
-                for action_strip in layer.strips:
-                    bag = action_strip.channelbag(slot) if slot is not None else None
-                    if bag is not None:
-                        out.extend((track, strip, fc) for fc in bag.fcurves)
-            out.extend(
-                (track, strip, fc) for fc in (getattr(action, "fcurves", None) or [])
-            )
+            for curves in slot_fcurve_bags(strip.action, strip.action_slot):
+                out.extend((track, strip, fc) for fc in curves)
     return out
 
 

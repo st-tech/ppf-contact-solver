@@ -354,25 +354,17 @@ def _frame_to_world_solver(eval_obj, local: np.ndarray) -> np.ndarray:
     return world.astype(np.float32, copy=False)
 
 
-def _max_keyframe_in_action(action) -> int | None:
-    """Largest keyframe frame across every fcurve of a layered Action.
+def _max_keyframe_of(id_block) -> int | None:
+    """Largest keyframe frame across the F-curves that animate *id_block*.
 
-    Walks Blender 5.x's action.layers[*].strips[*].channelbags[*].fcurves
-    tree; falls back to the legacy flat ``action.fcurves`` on older
-    builds. Returns ``None`` when the action has no keyframes.
+    Read from the slot *id_block* is assigned (``get_id_fcurves``): an action
+    shared with another ID holds that ID's keys under its own slot, and they
+    do not move this one. Returns ``None`` when it has no keyframes.
     """
+    from ...core.utils import get_id_fcurves
+
     max_f = None
-    layers = getattr(action, "layers", None) or []
-    for layer in layers:
-        for strip in layer.strips:
-            for bag in strip.channelbags:
-                for fc in bag.fcurves:
-                    for kp in fc.keyframe_points:
-                        f = int(kp.co[0])
-                        if max_f is None or f > max_f:
-                            max_f = f
-    # Pre-Baklava flat fcurves (in case some build still emits them).
-    for fc in getattr(action, "fcurves", []) or []:
+    for fc in get_id_fcurves(id_block):
         for kp in fc.keyframe_points:
             f = int(kp.co[0])
             if max_f is None or f > max_f:
@@ -380,8 +372,8 @@ def _max_keyframe_in_action(action) -> int | None:
     return max_f
 
 
-def _collect_influencing_actions(obj, _seen=None) -> list:
-    """Every Action that can change *obj*'s depsgraph-evaluated mesh.
+def _collect_influencing_ids(obj, _seen=None) -> list:
+    """Every animated ID that can change *obj*'s depsgraph-evaluated mesh.
 
     Walks (1) the object's own animation_data, (2) its shape-keys
     animation_data, (3) every parent in the chain, (4) the surface a Hair
@@ -391,7 +383,7 @@ def _collect_influencing_actions(obj, _seen=None) -> list:
     self, MeshDeform / SurfaceDeform / Lattice / Hook with their own
     animated cages, shape keys driven by an action. Does NOT walk
     drivers, constraints, or geometry-nodes Scene-Time inputs; those
-    return no actions and the capture falls back to the solver's global
+    contribute nothing and the capture falls back to the solver's global
     frame count (see ``_effective_frame_range``).
     """
     if _seen is None:
@@ -402,26 +394,26 @@ def _collect_influencing_actions(obj, _seen=None) -> list:
     _seen.add(id(obj))
     ad = getattr(obj, "animation_data", None)
     if ad is not None and ad.action is not None:
-        out.append(ad.action)
+        out.append(obj)
     data = getattr(obj, "data", None)
     if data is not None:
         sk = getattr(data, "shape_keys", None)
         if sk is not None:
             sk_ad = getattr(sk, "animation_data", None)
             if sk_ad is not None and sk_ad.action is not None:
-                out.append(sk_ad.action)
+                out.append(sk)
     parent = getattr(obj, "parent", None)
     if parent is not None:
-        out.extend(_collect_influencing_actions(parent, _seen))
+        out.extend(_collect_influencing_ids(parent, _seen))
     # A Hair Curves object follows the surface it is attached to, which is
     # usually its parent as well but does not have to be.
     surface = getattr(data, "surface", None) if data is not None else None
     if surface is not None:
-        out.extend(_collect_influencing_actions(surface, _seen))
+        out.extend(_collect_influencing_ids(surface, _seen))
     for mod in getattr(obj, "modifiers", []) or []:
         target = getattr(mod, "object", None)
         if target is not None:
-            out.extend(_collect_influencing_actions(target, _seen))
+            out.extend(_collect_influencing_ids(target, _seen))
     return out
 
 
@@ -451,7 +443,8 @@ def _effective_frame_range(scene, obj) -> tuple[int, int, str]:
 
       - Keyframed deformers (Armature, Lattice, shape keys, animated
         Geometry Nodes inputs): the highest keyframe across every
-        influencing action. The action settles at its last key, so
+        influencing ID's own action slot (another slot of a shared action
+        animates another ID). The motion settles at its last key, so
         capturing past it would burn frames on a static pose, and the
         viewport timeline being shrunk doesn't truncate the cache.
       - Procedural motion with no detectable keyframes (Geometry Nodes
@@ -467,10 +460,9 @@ def _effective_frame_range(scene, obj) -> tuple[int, int, str]:
     # draw paths that can run during register / fresh load_post.
     from ...core.encoder import resolve_start_frame_or_default
     frame_start = resolve_start_frame_or_default(scene)
-    actions = _collect_influencing_actions(obj)
     max_kf = None
-    for act in actions:
-        f = _max_keyframe_in_action(act)
+    for animated in _collect_influencing_ids(obj):
+        f = _max_keyframe_of(animated)
         if f is not None and (max_kf is None or f > max_kf):
             max_kf = f
     if max_kf is None:

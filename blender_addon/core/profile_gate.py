@@ -281,6 +281,22 @@ def entry_refusal(kind: str, name: str, absolute: str, entry, owner, group,
             kind, entry, scene, state, _op_struct(group, pin_item)) if r]
         if refusals:
             return " ".join(refusals) + " Nothing was written."
+    if kind == "PIN" and "operations" in entry:
+        from .center_vertex import ops_data_refusals, pin_object
+
+        obj = pin_object(pin_item)
+        refusals = [] if obj is None else ops_data_refusals(
+            entry["operations"], _op_struct(group, pin_item), obj,
+            iface_("The profile's pin"))
+        if refusals:
+            return " ".join(refusals) + " Nothing was written."
+    if kind == "MATERIAL" and "pins" in entry:
+        from .center_vertex import embedded_pins_refusals
+
+        refusals = embedded_pins_refusals(
+            entry["pins"], group, _op_struct(group, pin_item))
+        if refusals:
+            return " ".join(refusals) + " Nothing was written."
     if kind == "CONNECTION":
         type_str = entry.get("type", "")
         if PROFILE_TYPE_MAP.get(type_str) is None and _retired_type(type_str) is None:

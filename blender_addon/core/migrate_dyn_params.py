@@ -132,34 +132,28 @@ def _apply_hold_interpolation(scene, state, item, prop):
     constant-interpolation segment; leaving it linear would ramp through values
     the legacy schedule never produced.
     """
-    animation = getattr(scene, "animation_data", None)
-    if animation is None or animation.action is None:
-        return
+    from .utils import get_id_fcurves
+
     path = f"zozo_contact_solver.state.{prop}"
     holds = {int(kf.frame) for i, kf in enumerate(item.keyframes)
              if i and kf.use_hold}
     if not holds:
         return
-    for layer in animation.action.layers:
-        for strip in layer.strips:
-            bag = strip.channelbag(animation.action_slot)
-            if bag is None:
-                continue
-            for curve in bag.fcurves:
-                if curve.data_path != path:
-                    continue
-                points = sorted(curve.keyframe_points, key=lambda k: k.co[0])
-                for hold_frame in holds:
-                    # Interpolation belongs to the key a segment STARTS at, so
-                    # the key that must go constant is the one BEFORE the hold,
-                    # not the hold's own. Marking the hold instead would flatten
-                    # the segment AFTER it, freezing a value the legacy
-                    # schedule meant to move.
-                    previous = None
-                    for point in points:
-                        if point.co[0] < hold_frame:
-                            previous = point
-                        else:
-                            break
-                    if previous is not None:
-                        previous.interpolation = "CONSTANT"
+    for curve in get_id_fcurves(scene):
+        if curve.data_path != path:
+            continue
+        points = sorted(curve.keyframe_points, key=lambda k: k.co[0])
+        for hold_frame in holds:
+            # Interpolation belongs to the key a segment STARTS at, so
+            # the key that must go constant is the one BEFORE the hold,
+            # not the hold's own. Marking the hold instead would flatten
+            # the segment AFTER it, freezing a value the legacy
+            # schedule meant to move.
+            previous = None
+            for point in points:
+                if point.co[0] < hold_frame:
+                    previous = point
+                else:
+                    break
+            if previous is not None:
+                previous.interpolation = "CONSTANT"

@@ -45,7 +45,7 @@ def sending(machine):
     )
     s, _ = transitions.transition(s, events.BuildPipelineRequested(
         data=b"d", param=b"p", data_hash="dh", param_hash="ph",
-        preserve_output=True,
+        preserve_output=True, upload_id=7,
     ))
     assert s.activity == state.Activity.SENDING
     assert s.pending_build and s.pending_build_preserve_output
@@ -56,7 +56,8 @@ def sending(machine):
 def test_giving_up_on_the_upload_drops_the_owed_build(machine, give_up):
     state, transitions, events = machine
     s = sending(machine)
-    event = (events.ErrorOccurred(error="transport failure", source="upload")
+    # The upload's error names it, as the worker reports it.
+    event = (events.ErrorOccurred(error="transport failure", source="upload", upload_id=7)
              if give_up == "ErrorOccurred" else getattr(events, give_up)())
     s, _ = transitions.transition(s, event)
     assert not s.pending_build

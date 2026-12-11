@@ -68,23 +68,6 @@
 #define SM_NUMERIC_MAX(T) std::numeric_limits<T>::max()
 #define SM_INFINITY (std::numeric_limits<float>::infinity())
 
-// Whether the four ACCD queries test a pair for being far before they run the
-// advance (`accd::far_pair`, contact/accd.hpp). Both answers are the same bits;
-// the switch is only about cost, and the cost goes opposite ways on the two
-// kinds of target. On a GPU the test pays: it spares the advance's centering,
-// rescale and closest-point solve and keeps a warp's lanes together. On a CPU
-// it does not: a far pair already leaves the advance on its first stride, and
-// the test's chains of minima and maxima cost about what that stride does.
-// Measured on the CPU backend (public issue 174, four-layer cloth 48x48, four
-// threads): line search 4.71 s with the test and 2.95 s without, every saved
-// frame byte-identical, although the test answered 84% of the 7.4e7 pairs it
-// saw. Answering the minima and maxima inline rather than through `fmaxf`
-// calls brought it only to 3.39 s.
-//
-// Credit: keqingsdog reported the slowdown with a replay that measured both
-// builds on two scenes (GitHub issue #174).
-#define SM_CCD_FAR_PAIR 0
-
 // Trigonometry, exponential and logarithm go through float_math.hpp on this
 // target too, and for the same reason the device does: the oracle has to run
 // the arithmetic the kernel runs, so it takes the same reduction and the same

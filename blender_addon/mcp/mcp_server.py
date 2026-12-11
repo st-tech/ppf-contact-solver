@@ -33,38 +33,43 @@ class BlenderMCPServer:
 
     def start(self, port=DEFAULT_MCP_PORT):
         """Start the MCP server in a separate thread with enhanced cleanup."""
+        # A server that runs is restarted only where the restart can listen: a
+        # Start naming another port that another program holds is refused with
+        # the server left as it was, not stopped first and then refused, which
+        # would end the sessions, streams and calls of a server that was
+        # serving.
+        if self.is_running() and port != self.port and not is_port_available(port):
+            raise Exception(
+                f"MCP Server: port {port} is held by another program "
+                "(possibly another Blender's MCP server); the server keeps "
+                f"running on port {self.port}"
+            )
+
         # First, try to stop any existing instance gracefully
         if self.is_running():
             print("MCP Server: Stopping existing instance...")
             self.stop()
             time.sleep(0.5)  # Wait for graceful shutdown
 
-        self.port = port
-
-        # Check if port is available
+        # A port that stays taken is refused, never traded for another one: a
+        # client is configured with this port, and on a neighbouring one it
+        # would reach nothing, or another Blender's server that took the port
+        # first. The add-on's other local listeners refuse a taken port the
+        # same way (the debug server's Start, a native Connect).
         if not is_port_available(port):
             print(f"MCP Server: Port {port} is not available")
-
-            # Wait for port to become available with exponential backoff
+            # A server this Blender just stopped can still hold it briefly.
             if wait_for_port_release(port, max_attempts=5, initial_delay=0.2):
                 print(f"MCP Server: Port {port} is now available")
             else:
-                # Try alternative ports
-                print("MCP Server: Searching for alternative port...")
-                original_port = port
-                for alt_port in range(port + 1, port + 10):
-                    if is_port_available(alt_port):
-                        print(
-                            f"MCP Server: Using alternative port {alt_port} (original {original_port} unavailable)"
-                        )
-                        port = alt_port
-                        self.port = port
-                        break
-                else:
-                    raise Exception(
-                        f"MCP Server: Could not find available port in range {original_port}-{original_port + 9}"
-                    )
+                raise Exception(
+                    f"MCP Server: port {port} is held by another program "
+                    "(possibly another Blender's MCP server)"
+                )
 
+        # Recorded only past the refusal: a refused start leaves the port of
+        # the last run, which is the one this server may still hold.
+        self.port = port
         self.running = True
         self.shutdown_event.clear()  # Reset shutdown event
 
