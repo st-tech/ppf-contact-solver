@@ -174,6 +174,7 @@
   "Browse Log Path": "Browse Log Path",
   "Build": "Build",
   "Build completed successfully.": "Build completed successfully.",
+  "Canceled before the scene was uploaded.": "Canceled before the scene was uploaded.",
   "Build failed: {error}": "Build failed: {error}",
   "Build ended without a result: {status}": "Build ended without a result: {status}",
   "Building Scene...": "Building Scene...",

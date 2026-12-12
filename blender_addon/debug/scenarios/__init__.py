@@ -215,6 +215,7 @@ from . import bl_capture_cache_after_open
 from . import bl_captures_follow_save_as
 from . import bl_mcp_linked_data_writes
 from . import bl_mcp_linked_objects
+from . import bl_mcp_linked_scene_refused
 from . import bl_mcp_curve_cache_rename
 from . import bl_mcp_unevaluated_objects
 from . import bl_frame_pump_unregister_timer
@@ -260,6 +261,7 @@ from . import bl_mcp_console_reads_current
 from . import bl_timer_failures_are_loud
 from . import bl_mcp_keys_on_locked_curves
 from . import bl_mcp_example_whole_float
+from . import bl_mcp_examples_bounded
 from . import bl_mcp_frames_stop_at_the_timeline
 from . import bl_mcp_force_field_object_named_script
 from . import bl_mcp_panel_readouts
@@ -971,6 +973,7 @@ REGISTRY = {
     "bl_captures_follow_save_as": bl_captures_follow_save_as,
     "bl_mcp_linked_data_writes": bl_mcp_linked_data_writes,
     "bl_mcp_linked_objects": bl_mcp_linked_objects,
+    "bl_mcp_linked_scene_refused": bl_mcp_linked_scene_refused,
     "bl_mcp_curve_cache_rename": bl_mcp_curve_cache_rename,
     "bl_mcp_unevaluated_objects": bl_mcp_unevaluated_objects,
     "bl_frame_pump_unregister_timer": bl_frame_pump_unregister_timer,
@@ -1016,6 +1019,7 @@ REGISTRY = {
     "bl_timer_failures_are_loud": bl_timer_failures_are_loud,
     "bl_mcp_keys_on_locked_curves": bl_mcp_keys_on_locked_curves,
     "bl_mcp_example_whole_float": bl_mcp_example_whole_float,
+    "bl_mcp_examples_bounded": bl_mcp_examples_bounded,
     "bl_mcp_frames_stop_at_the_timeline": bl_mcp_frames_stop_at_the_timeline,
     "bl_mcp_force_field_object_named_script": bl_mcp_force_field_object_named_script,
     "bl_mcp_panel_readouts": bl_mcp_panel_readouts,

@@ -481,6 +481,26 @@ def is_remote_server_running():
     }
 
 
+def _error_as_panel_shows() -> tuple[str, str | None]:
+    """The connection error and the one the panel hides, as ``(error,
+    superseded)``.
+
+    The panel draws neither a port-in-use error nor the Force Terminate row
+    once a solver server of ours answers on the port the message names (the
+    attempt that failed on it has since attached to that server). The error
+    stays in the add-on until the next attempt, so a tool that reported it
+    would say "failed" about a port that answers. Then ``error`` is empty and
+    the message moves to ``superseded``, so a client polling for a failed
+    connect is not told of one, and still sees there was one.
+    """
+    from ...ui.main_panel import _stale_port_error
+
+    error = com.error
+    if error and _stale_port_error(error):
+        return "", error
+    return error, None
+
+
 @connection_handler
 def get_remote_status():
     """Get detailed remote server status.
@@ -514,6 +534,11 @@ def get_remote_status():
     moved on, until another start, a build, a new run or upload, or the
     end of the connection.
 
+    `error` is the line the panel draws, empty when there is none. A
+    port-in-use failure that a solver server of ours has since answered on
+    is not drawn: `error` is empty then and the message is
+    `superseded_error` (null otherwise).
+
     `server_response` counts frames as the solver does. `statistics` is the
     panel's Realtime or Average Statistics box (title and rows) and
     `scene_info` its Scene Info box, their frames as Blender frames, or null
@@ -534,6 +559,7 @@ def get_remote_status():
 
     response = com.response
     info = com.info
+    error, superseded_error = _error_as_panel_shows()
     state = get_addon_data(bpy.context.scene).state
     statistics = displayed_statistics(response, state)
     encoding = None
@@ -546,7 +572,8 @@ def get_remote_status():
         "current_status": info.status.value,
         "progress": info.progress,
         "message": info.message,
-        "error": info.error,
+        "error": error,
+        "superseded_error": superseded_error,
         "server_error": info.server_error,
         "crash_kind": com.crash_kind,
         "exiting_refusal": com.exiting_refusal,
@@ -626,6 +653,16 @@ def get_connection_info():
     which refuses while nothing is connected, cannot report it) until the
     next connection attempt.
 
+    `connection_status.error` is empty while the panel draws none. A
+    port-in-use failure that a solver server of ours has since answered on
+    (the connect attached to it, or it was started meanwhile) is not drawn,
+    so `error` is empty then and the message is `superseded_error` (null
+    otherwise, and in get_remote_status too): the earlier attempt did fail,
+    and what the port holds now is ours, so connect again to attach to it. A
+    client waiting for a failed connect reads `error`; one that finds
+    `connected` false with `superseded_error` set is not looking at a
+    failure that stands.
+
     `force_terminate` is the Force Terminate Process row the Connection box
     draws under a failure whose way out is force_terminate_server:
     `offered` says whether the panel draws it now, and while it does,
@@ -640,6 +677,7 @@ def get_connection_info():
     state = get_addon_data(scene).state
     connection = com.connection
     info = com.info
+    error, superseded_error = _error_as_panel_shows()
 
     # Determine connection type in snake_case
     connection_type = "unknown"
@@ -722,7 +760,8 @@ def get_connection_info():
         "type": connection_type,
         "current_directory": connection.current_directory,
         "status": info.status.value,
-        "error": com.error,
+        "error": error,
+        "superseded_error": superseded_error,
     }
 
     from ...ui.connection_ops import force_terminate_note

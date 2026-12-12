@@ -265,11 +265,23 @@ class AsyncOperator(Operator):
         except Exception as exc:  # noqa: BLE001 - reported, not swallowed
             self._end_stages()
             self.cleanup_modal(context)
-            report_timer_failure(f"{type(self).__name__} modal", exc)
-            self.report({"ERROR"}, iface_("{operation} failed: {error}").format(
+            report_timer_failure(
+                f"{type(self).__name__} modal", exc, repeating=False)
+            self.on_failure(context, iface_("{operation} failed: {error}").format(
                 operation=type(self).bl_label or type(self).__name__, error=exc))
             redraw_all_areas(context)
             return {"CANCELLED"}
+
+    def on_failure(self, context, message):
+        """The modal raised and has been ended. Blender calls no ``cancel()``
+        for it, so whatever a cancel or a timeout records is recorded here.
+        The base reports it where the staged stages report theirs: the status
+        bar and the connection's error, which get_latest_error returns, since
+        the status bar is gone with the next redraw and no tool client reads
+        it."""
+        from .client import communicator
+        communicator.set_error(message)
+        self.report({"ERROR"}, message)
 
     def _poll(self, context):
         """One timer tick of the modal after the stale-class check."""

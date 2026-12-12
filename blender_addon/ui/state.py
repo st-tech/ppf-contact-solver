@@ -120,6 +120,11 @@ def _on_project_name_changed(self, _context):
     name = (self.project_name or "").strip()
     if not name or find_invalid_name_char(name) is not None:
         return
+    if self.id_data is not bpy.context.scene:
+        # Another scene's name changed (a script, a tool): the connection
+        # follows the scene shown, and takes the other's name when that one
+        # is shown (the project-name check at the next action).
+        return
     if com.is_connected():
         switch_scene_project(self, name)
     elif com.is_connecting():

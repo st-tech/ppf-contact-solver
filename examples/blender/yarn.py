@@ -50,6 +50,11 @@ def make_strands(offset: float, width: float, res: float):
     n_ring_points = int(res * 11)
     n_segs = int(width * n_vertical_yarns)
     n_points = n_segs * n_points_per_seg + 1
+    if min(n_vertical_yarns, n_segs, n_points_per_seg) < 1 or n_ring_points < 2:
+        raise ValueError(
+            f"the fabric has {n_vertical_yarns} warp yarns, {n_segs} segments "
+            f"and {n_ring_points} points per loop: lower offset, or raise res "
+            "or width")
     strands = []
 
     # Vertical (warp) yarns with a sinusoidal weave displacement. Each one is
@@ -112,7 +117,14 @@ def _strand_material(name: str, rgb: tuple):
 
 # The most a panel field or an MCP call may ask of a size-driving parameter:
 # {name: (lowest, highest)}. A value outside is refused before anything is built.
-LIMITS = {"offset": (1e-3, 0.1), "res": (0.1, 8.0), "width": (0.01, 4.0)}
+LIMITS = {"offset": (1e-3, 0.1), "res": (0.2, 4.0), "width": (0.05, 4.0)}
+# The most the whole build may ask for: curve points counted from the parameters,
+# which LIMITS cannot bound alone because the sizes multiply. A call asking for
+# more is refused before anything is built.
+BUDGET = ("curve points",
+          "int(res*0.28/(1.3*offset))"
+          " * (int(width*int(res*0.28/(1.3*offset))) * int(res*14) + 1)",
+          2_000_000)
 
 
 def build(offset: float = 4e-3, width: float = 0.5, res: float = 1.0,

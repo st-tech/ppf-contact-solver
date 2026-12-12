@@ -22,6 +22,7 @@
 from __future__ import annotations
 
 import ast
+import math
 import os
 from dataclasses import dataclass
 
@@ -91,6 +92,67 @@ class Example:
     # (name, lowest, highest) of each size-driving parameter the script bounds
     # with a top-level ``LIMITS = {name: (lowest, highest)}``.
     limits: tuple[tuple[str, float, float], ...] = ()
+    # What the whole build may cost, as the script's top-level
+    # ``BUDGET = (what, expression, most)``: *expression* counts *what* (vertices,
+    # curve points) from the parameters, and a build asking for more than
+    # *most* is refused. Each parameter's own LIMITS cannot say this: the
+    # sizes multiply, so every parameter at its highest asks for far more than
+    # any one of them does.
+    budget: "Budget | None" = None
+
+
+@dataclass(frozen=True)
+class Budget:
+    what: str
+    expression: str
+    most: float
+
+    @property
+    def names(self) -> tuple[str, ...]:
+        """The parameters the expression reads, in the order it names them."""
+        found: list[str] = []
+        for node in ast.walk(ast.parse(self.expression, mode="eval")):
+            if (isinstance(node, ast.Name) and node.id not in _BUDGET_NAMES
+                    and node.id not in found):
+                found.append(node.id)
+        return tuple(found)
+
+
+_BUDGET_NAMES = {"pi": math.pi, "int": int, "max": max, "min": min, "abs": abs}
+_BUDGET_OPERATORS = {
+    ast.Add: lambda a, b: a + b, ast.Sub: lambda a, b: a - b,
+    ast.Mult: lambda a, b: a * b, ast.Div: lambda a, b: a / b,
+    ast.FloorDiv: lambda a, b: a // b, ast.Pow: lambda a, b: a ** b,
+}
+
+
+def _budget_value(node: ast.AST, values: dict):
+    """*node* of a budget expression: numbers, the parameters, arithmetic and
+    ``int``, ``max``, ``min`` and ``abs``. Nothing else is read."""
+    if isinstance(node, ast.Expression):
+        return _budget_value(node.body, values)
+    if isinstance(node, ast.Constant) and isinstance(node.value, int | float):
+        return node.value
+    if isinstance(node, ast.Name):
+        if node.id in values:
+            return values[node.id]
+        if node.id in _BUDGET_NAMES and not callable(_BUDGET_NAMES[node.id]):
+            return _BUDGET_NAMES[node.id]
+        raise ValueError(f"budget expression names '{node.id}', which is no parameter")
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub):
+        return -_budget_value(node.operand, values)
+    if isinstance(node, ast.BinOp) and type(node.op) in _BUDGET_OPERATORS:
+        return _BUDGET_OPERATORS[type(node.op)](
+            _budget_value(node.left, values), _budget_value(node.right, values))
+    if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+            and callable(_BUDGET_NAMES.get(node.func.id)) and not node.keywords):
+        return _BUDGET_NAMES[node.func.id](*[_budget_value(a, values) for a in node.args])
+    raise ValueError(f"budget expression has a {type(node).__name__}, which it may not")
+
+
+def budget_cost(budget: Budget, values: dict) -> float:
+    """What *budget*'s expression counts for *values* (parameter name -> value)."""
+    return float(_budget_value(ast.parse(budget.expression, mode="eval"), values))
 
 
 def limit_refusal(example: "Example", values: dict) -> str | None:
@@ -106,6 +168,21 @@ def limit_refusal(example: "Example", values: dict) -> str | None:
             return (
                 f"parameter '{name}' of {example.title} must be from "
                 f"{lowest:g} to {highest:g}, got {value:g}"
+            )
+    budget = example.budget
+    if budget is not None:
+        try:
+            cost = budget_cost(budget, values)
+        except (ArithmeticError, TypeError) as exc:
+            return (
+                f"{example.title} cannot be sized from these parameters "
+                f"({type(exc).__name__}: {exc}); check {', '.join(budget.names)}"
+            )
+        if cost > budget.most:
+            return (
+                f"{example.title} would build about {cost:,.0f} {budget.what}, "
+                f"more than the {budget.most:,.0f} it allows; lower "
+                f"{', '.join(budget.names)}"
             )
     return None
 
@@ -223,6 +300,17 @@ def _limits(tree: ast.Module) -> tuple:
     return ()
 
 
+def _budget(tree: ast.Module) -> Budget | None:
+    """The script's top-level ``BUDGET = (what, expression, most)``."""
+    for node in tree.body:
+        if (isinstance(node, ast.Assign)
+                and any(isinstance(t, ast.Name) and t.id == "BUDGET"
+                        for t in node.targets)):
+            what, expression, most = ast.literal_eval(node.value)
+            return Budget(what, expression, float(most))
+    return None
+
+
 def read_example(path: str) -> Example | None:
     """The script's entry, or None when it opts out of the panel."""
     key = os.path.splitext(os.path.basename(path))[0]
@@ -242,6 +330,7 @@ def read_example(path: str) -> Example | None:
     if build is None:
         return Example(key, path, fallback, "", (), **_error(ERROR_NO_BUILD))
     limits = _limits(tree)
+    budget = _budget(tree)
     doc = ast.get_docstring(build) or ""
     paragraphs = [" ".join(p.split()) for p in doc.split("\n\n") if p.strip()]
     title = paragraphs[0].rstrip(".") if paragraphs else fallback
@@ -266,7 +355,7 @@ def read_example(path: str) -> Example | None:
         else:
             params.append(param)
     return Example(key, path, title, description, tuple(params), tuple(skipped),
-                   limits=limits)
+                   limits=limits, budget=budget)
 
 
 def read_catalog(directory: str | None = None) -> list[Example]:

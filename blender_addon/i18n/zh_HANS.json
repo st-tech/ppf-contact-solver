@@ -176,6 +176,7 @@
   "Browse Log Path": "浏览日志路径",
   "Build": "构建",
   "Build completed successfully.": "构建成功完成。",
+  "Canceled before the scene was uploaded.": "在场景上传之前已取消。",
   "Build failed: {error}": "构建失败：{error}",
   "Build ended without a result: {status}": "构建结束但没有结果：{status}",
   "Building Scene...": "正在构建场景...",

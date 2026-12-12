@@ -817,7 +817,13 @@ class _ModalCaptureBase:
             self.report({"WARNING"}, err)
             return {"CANCELLED"}
         clear_outcome(STATIC_CAPTURE)
-        self._timer = attach_modal(self, context, 0.01)
+        try:
+            self._timer = attach_modal(self, context, 0.01)
+        except BaseException:
+            # No modal exists to run _teardown: the suspended caches would stay
+            # hidden and the job flag set.
+            _cleanup_after_job(context)
+            raise
         redraw_all_areas(context)
         return {"RUNNING_MODAL"}
 

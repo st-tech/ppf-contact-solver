@@ -96,13 +96,20 @@ pub async fn handle_connection(
     executor: std::sync::Arc<dyn EffectExecutor>,
 ) {
     let (mut reader, mut writer) = stream.into_split();
-    let header = match read_header(&mut reader).await {
-        Ok(Some(h)) => h,
-        Ok(None) => {
+    // A connection that sends no header is not a client: it is dropped, or
+    // its open request would hold the idle stop off for good (a peer that
+    // vanished without closing, or one that only connected).
+    let header = match tokio::time::timeout(HEADER_TIMEOUT, read_header(&mut reader)).await {
+        Err(_) => {
+            log::warn!(target: "ppf::wire", "{peer}: no header within {} s; dropped", HEADER_TIMEOUT.as_secs());
+            return;
+        }
+        Ok(Ok(Some(h))) => h,
+        Ok(Ok(None)) => {
             log::debug!(target: "ppf::wire", "{peer}: clean disconnect before header");
             return;
         }
-        Err(e) => {
+        Ok(Err(e)) => {
             log::warn!(target: "ppf::wire", "{peer}: header read: {e}");
             return;
         }
@@ -126,6 +133,9 @@ pub async fn handle_connection(
     }
     drain(&mut reader, &mut writer, peer).await;
 }
+
+/// How long a new connection may take to send its four header bytes.
+const HEADER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// How long a connection answered is read for what its client is still
 /// sending, counted from the last byte.

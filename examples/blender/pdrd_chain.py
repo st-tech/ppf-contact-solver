@@ -24,6 +24,7 @@
 # tessellation.
 
 import math
+import re
 
 import bpy
 import numpy as np
@@ -46,6 +47,17 @@ def _resolve_solver():
             "Preferences > Add-ons first."
         )
     return importlib.import_module(f"{name}.ops.api").solver
+
+
+def _remove_example_objects(pattern: str) -> None:
+    """Delete every object and mesh of the example's own names (``pattern``,
+    matched whole), in every scene. A second run then replaces the first
+    instead of leaving its objects beside the new ones under numbered names,
+    and a run with fewer objects leaves none of the last run's behind."""
+    for obj in [o for o in bpy.data.objects if re.fullmatch(pattern, o.name)]:
+        bpy.data.objects.remove(obj, do_unlink=True)
+    for mesh in [m for m in bpy.data.meshes if re.fullmatch(pattern, m.name)]:
+        bpy.data.meshes.remove(mesh)
 
 
 def make_link_mesh(
@@ -124,7 +136,9 @@ def _add_link(master_mesh, idx: int, rotate_x_deg: float, location):
 
 # The most a panel field or an MCP call may ask of a size-driving parameter:
 # {name: (lowest, highest)}. A value outside is refused before anything is built.
-LIMITS = {"n_links": (1, 64)}
+# At least two links: the static anchor and one dangling link, or the PDRD group
+# holds nothing and there is no chain.
+LIMITS = {"n_links": (2, 64)}
 
 
 def build(
@@ -147,6 +161,7 @@ def build(
     """
     solver = _resolve_solver()
     solver.clear()
+    _remove_example_objects(r"chain_link\.\d+")
 
     master = make_link_mesh(
         "chain_link_master", r_major=r_major, r_minor=r_minor, elong=elong

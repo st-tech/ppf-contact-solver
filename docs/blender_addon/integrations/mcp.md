@@ -173,12 +173,18 @@ change. A raw HTTP example of a `tools/call` is in the **Under the hood** box
 under [Protocol](#protocol).
 
 `tools/list` also carries behavior annotations. Tools named `get_*` and
-`list_*` are marked read-only, tools named `remove_*`, `delete_*` and
-`clear_*` are marked destructive, `resolve_all_intersections` is marked
-destructive because it rewrites vertex coordinates, and `run_python_script` and
-`execute_shell_command` are marked destructive and open-world. A client can use
-them to decide when to ask before running a tool. Other tools carry no
-annotation.
+`list_*` are marked read-only and idempotent, tools named `remove_*`,
+`delete_*` and `clear_*` are marked destructive (`clear_*` also idempotent),
+`resolve_all_intersections` is marked destructive because it rewrites vertex
+coordinates, and `run_python_script` and `execute_shell_command` are marked
+destructive and open-world. A few tools outside those names carry a hint the
+test rig proved by reading the scene back before and after a call:
+`scan_meshes` and `detect_isolated_static_vertices` are read-only, the tools
+that only add (`create_group`, `add_invisible_wall` and the like) are marked
+not destructive, and most `set_*` tools are marked idempotent. Every other tool
+carries no annotation, so a client keeps the protocol default for it (it may
+write and may destroy). A client can use the hints to decide when to ask before
+running a tool.
 
 ### Reading Errors and Panel State
 
@@ -200,11 +206,37 @@ availability check) and the value of add-on properties. `element_type` is
 `operator`, `property` or `all`, `element_name` narrows the answer to one
 name, and `category` is `solver`, `dynamics`, `client` or `debug`. Use it to
 check whether a button is available. It reports `clickable` as `true` or
-`false` and gives no reason, and a `poll_error` string appears when the
-availability check itself raised. `element_name` for an operator is its class
-name as the result lists it, for example `SOLVER_OT_Transfer`; call without
-`element_name` to list the names. `refresh_ui` redraws the areas of the
+`false`. When the button is unavailable and the operator says why, the reason
+the panel shows as the greyed button's tooltip is `unavailable_reason`; a
+button greyed without a tooltip carries none. A `poll_error` string appears
+when the availability check itself raised. `element_name` for an operator is
+its class name as the result lists it, for example `SOLVER_OT_Transfer`, or
+its `bl_idname`; call without `element_name` to list the names, and a name
+that matches nothing is an error. `refresh_ui` redraws the areas of the
 current screen after a script changes state.
+
+Some replies carry a field that reads what the panel draws beside a control.
+`warnings` is the list of warning lines the panel shows (`get_connection_settings`
+and `set_connection_settings` for the connection fields, `set_scene_parameters`
+for the project name, and `run_simulation`, `resume_simulation`,
+`resume_simulation_from` and `fetch_animation` for a mesh topology that changed
+since the last transfer); an empty list means the panel shows none, and a
+warning never stops the call. `capture_available` of
+`get_pin_deformation_status` is the enable of the **Capture Deformation**
+button, so it can be `true` for a pin that `is_deforming` does not name (a hair
+pin moved by its parent). An assigned object flagged `missing` in `get_group`,
+`get_active_groups` and `get_group_objects`, or a merge pair flagged `missing`
+in `list_merge_pairs`, is one whose Blender object has been deleted, which the
+panel draws as **(Missing)**; `remove_object_from_group` takes the row out by
+the name reported.
+
+Blender never calls a repeating timer again once it has raised, and it ends a
+modal operator that raised. The add-on therefore reports such a failure instead
+of leaving it silent: the traceback goes to Blender's console, a line
+`[<site>] failed: <error>` is written to the add-on console that
+`get_console_lines` returns, and the timer or operator carries on or ends
+through its normal cleanup. An operation that stopped without an error of its
+own is worth a look at the last lines there.
 
 ## Instructions and Prompts
 
@@ -285,7 +317,7 @@ continues in Blender. Poll for the outcome:
 
 | Tools that start work | Poll with |
 | --- | --- |
-| `connect` and the `connect_*` tools | `get_connection_info`: `connection_status.connected`, or `connection_status.error` for why an attempt failed or a connection was lost |
+| `connect` and the `connect_*` tools | `get_connection_info`: `connection_status.connected`, or `connection_status.error` for why an attempt failed or a connection was lost (empty, with the message in `superseded_error`, once a solver server of ours answers on the port a port-in-use failure named) |
 | `start_remote_server`, `stop_remote_server`, `update_remote_status`, `transfer_data`, `run_simulation`, `resume_simulation`, `resume_simulation_from`, `update_params`, `terminate_simulation`, `save_and_quit_simulation`, `kill_other_solvers`, `delete_remote_data`, `debug_transfer_without_build`, `build_remote_scene` | `get_remote_status`: `current_status`, `progress`, `message`, `error` |
 | `force_terminate_server` while connected | `get_remote_status`: `server_running` and `kill_report` |
 | `refresh_solver_gpus` | `list_solver_gpus`: `probed` and the refreshed `devices`; `list_solver_builds` for the builds |
@@ -484,7 +516,8 @@ the server notices the disconnect only when it sends the result. On a
 call, as those revisions ask; a `notifications/cancelled` naming the request's
 id does, and the cancelled call gets no response. A call still running
 after 900 seconds is abandoned and answered with an error result, though the
-handler may still be running on Blender's main thread.
+handler may still be running on Blender's main thread; a call that never
+started, behind one that holds the main thread, is dropped from the queue.
 
 **Errors**
 
@@ -498,7 +531,12 @@ such a session the error travels with HTTP `200`; only the session and
 version-header refusals described above keep their `400` and `404`. A body that is
 not JSON, a JSON-RPC batch and a body over 10 MB are refused with `400`. A
 failure inside a tool is not a protocol error: the call succeeds with
-`isError` set.
+`isError` set. The one exception is a call the server never carried out because
+it was stopped, whether it arrived after **Stop MCP Server** or was still queued
+when the server stopped: it gets the JSON-RPC error `-32603` ("The MCP server
+was stopped, so this request was not carried out") with HTTP `503`, in every
+revision, and never an `isError` result, so a client cannot mistake it for a
+tool that ran and failed.
 
 Some refusals happen before any JSON-RPC handling: `403` for a disallowed
 `Origin` or `Host`, `404` for any path other than `/mcp`, `405` for a `GET`
@@ -506,7 +544,12 @@ or `DELETE` without a session, `406` for an `Accept` header that does not
 allow `application/json`, `415` for a body not declared
 `Content-Type: application/json` (a `charset` other than UTF-8 included), and
 `400` for a malformed request line or header section, such as a header folded
-onto a second line. Every refusal, these included, carries a JSON-RPC error
+onto a second line. A header section over 64 KiB, or a chunked trailer over
+8 KiB, is answered `431`; a chunk-size line over 4 KiB, or chunk framing over
+1 MiB in all, `400`. A request that does not arrive whole within 60 seconds is
+answered `408`, an `Expect` other than `100-continue` `417`, a
+`Transfer-Encoding` other than `chunked` `501`, and a request line with no HTTP
+version `505`. Every refusal, these included, carries a JSON-RPC error
 with no `id`; a `HEAD` request gets the headers alone. A request whose JSON
 holds a string that is not Unicode text (an unpaired `\ud800` escape) is
 refused with `-32600` and no `id`, so nothing of it is echoed back.

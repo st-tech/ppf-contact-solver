@@ -29,6 +29,7 @@
 
 import colorsys
 import math
+import re
 
 import bpy
 import mathutils
@@ -52,6 +53,17 @@ def _resolve_solver():
             "Preferences > Add-ons first."
         )
     return importlib.import_module(f"{name}.ops.api").solver
+
+
+def _remove_example_objects(pattern: str) -> None:
+    """Delete every object and mesh of the example's own names (``pattern``,
+    matched whole), in every scene. A second run then replaces the first
+    instead of leaving its objects beside the new ones under numbered names,
+    and a run with fewer objects leaves none of the last run's behind."""
+    for obj in [o for o in bpy.data.objects if re.fullmatch(pattern, o.name)]:
+        bpy.data.objects.remove(obj, do_unlink=True)
+    for mesh in [m for m in bpy.data.meshes if re.fullmatch(pattern, m.name)]:
+        bpy.data.meshes.remove(mesh)
 
 
 def make_card_mesh(name: str, res: int, width: float, height: float):
@@ -150,6 +162,13 @@ def _add_card(card_mesh, idx: int, rotate_y_deg: float):
 # The most a panel field or an MCP call may ask of a size-driving parameter:
 # {name: (lowest, highest)}. A value outside is refused before anything is built.
 LIMITS = {"mesh_res": (1, 64), "n_stack": (1, 64), "sphere_subdiv": (0, 6)}
+# The most the whole build may ask for: vertices counted from the parameters,
+# which LIMITS cannot bound alone because the sizes multiply. A call asking for
+# more is refused before anything is built.
+BUDGET = ("vertices",
+          "(3*n_stack**2 + n_stack)/2 * (mesh_res + 1)**2"
+          " + 10*4**max(sphere_subdiv - 1, 0) + 2",
+          1_000_000)
 
 
 def build(mesh_res: int = 8, n_stack: int = 8, card_height: float = 0.25,
@@ -163,6 +182,7 @@ def build(mesh_res: int = 8, n_stack: int = 8, card_height: float = 0.25,
     examples/cards.ipynb.
     """
     solver = _resolve_solver()
+    _remove_example_objects(r"card\.\d+|sphere")
 
     card_width = 0.75 * card_height
 

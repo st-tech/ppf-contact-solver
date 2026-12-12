@@ -27,6 +27,8 @@
 #      naming it, and once the build is done the Transfer guard
 #      (``_check_project_name_sync``) completes the switch back to proj_A,
 #      whose status (READY, its folder) the server reports again.
+#   F. ``other_scene_rename_leaves_the_connection``: another scene's
+#      project_name changing does not move the connection off the shown scene.
 #   E. ``clear_keeps_the_project``: ``solver.clear()`` resets the scene's
 #      parameters but not the project name, so the open connection stays on
 #      its project: same name, folder, upload id and verdict. Resetting it
@@ -280,6 +282,24 @@ try:
             "after": [st.remote_root, st.server_upload_id, st.solver.name],
         },
     )
+
+    # ----- F: another scene's rename leaves the connection alone --------
+    other = bpy.data.scenes.new("rename_other_scene")
+    try:
+        other.zozo_contact_solver.state.project_name = "proj_Z"
+        time.sleep(0.5)
+        dh.facade.tick()
+        dh.record(
+            "F_other_scene_rename_leaves_the_connection",
+            dh.facade.runner.project_name == "proj_A"
+            and root_is("proj_A"),
+            {
+                "runner_project": dh.facade.runner.project_name,
+                "remote_root": dh.facade.engine.state.remote_root,
+            },
+        )
+    finally:
+        bpy.data.scenes.remove(other)
 
 except Exception as exc:
     result["errors"].append(f"{type(exc).__name__}: {exc}")

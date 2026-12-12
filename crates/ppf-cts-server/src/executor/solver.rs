@@ -440,12 +440,16 @@ async fn session_released(
                 output_dir.display()
             )
         })?;
-        if !held {
-            return Ok(true);
-        }
         let (now, epoch) = engine.state_and_epoch();
+        // The run this launch is for, before the lock: a solver that let go
+        // just as a Terminate and a newer Start moved the state on found the
+        // lock free, and this launch went on to scrub the newer run's save and
+        // terminate requests and its status record.
         if !in_run(&now, epoch) {
             return Ok(false);
+        }
+        if !held {
+            return Ok(true);
         }
         if tokio::time::Instant::now() >= deadline {
             if killed {
@@ -1231,6 +1235,19 @@ mod tests {
         ppf_cts_disk::create_dir_all(&out).unwrap();
         let engine = launching_engine(dir.path());
         let _ending = lock::acquire(&out).unwrap();
+        engine.dispatch(Event::TerminateRequested);
+        let root = dir.path().to_str().unwrap().to_string();
+        assert!(!session_released(&engine, &root, &out, running).await.unwrap());
+    }
+
+    // The run the launch is for is ended while the ending solver lets go: the
+    // lock is free, and the launch still goes no further.
+    #[tokio::test]
+    async fn a_relaunch_ended_as_the_session_is_released_launches_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = session_output_dir(dir.path());
+        ppf_cts_disk::create_dir_all(&out).unwrap();
+        let engine = launching_engine(dir.path());
         engine.dispatch(Event::TerminateRequested);
         let root = dir.path().to_str().unwrap().to_string();
         assert!(!session_released(&engine, &root, &out, running).await.unwrap());

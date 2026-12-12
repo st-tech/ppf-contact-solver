@@ -480,9 +480,9 @@ try:
         handle.write(b"placeholder")
     render_refused = refused("render_animation", {}, "1 frame file(s) already exist",
                              "overwrite")
-    build_refused = refused("build_remote_scene", {}, "operator conditions not met")
+    build_refused = refused("build_remote_scene", {}, "not connected")
     transfer_refused = refused("debug_transfer_without_build", {},
-                               "operator conditions not met")
+                               "not connected")
     migration = ok_call("run_uuid_migration")
     shell_result = ok_call("get_shell_command_result")
     mcp_check(

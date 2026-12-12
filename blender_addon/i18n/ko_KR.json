@@ -176,6 +176,7 @@
   "Browse Log Path": "로그 경로 찾아보기",
   "Build": "빌드",
   "Build completed successfully.": "빌드가 성공적으로 완료되었습니다.",
+  "Canceled before the scene was uploaded.": "씬이 업로드되기 전에 취소되었습니다.",
   "Build failed: {error}": "빌드 실패: {error}",
   "Build ended without a result: {status}": "빌드가 결과 없이 종료되었습니다: {status}",
   "Building Scene...": "씬 구축 중...",

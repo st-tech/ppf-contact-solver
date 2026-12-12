@@ -1216,8 +1216,9 @@ grayed out while the server runs.
   property definition does not show up after a plain reload. If it still does
   not show up, restart Blender, because a reload cannot rebind Blender's
   property definitions in every case.
-- After a reload, the server restarts if it was running, on the default port
-  8765 and not the one you typed. The command-line tool always uses 8765.
+- After a reload, the server restarts if it was running, on the port it was
+  listening on. The command-line tool always uses 8765, so start the server on
+  8765 to use it.
 
 **Command-line tool messages.**
 
@@ -1225,8 +1226,9 @@ grayed out while the server runs.
   in 2 seconds. Start the MCP server from the panel, or run `python
   blender_addon/debug/main.py start-mcp`, which works only while the
   **Add-on Local Debug Server** runs, because it asks that server to start the
-  MCP server. If the MCP server runs on a fallback port, pass
-  `--mcp-port <port>`.
+  MCP server. If the MCP server listens on a **Port** other than 9633, pass
+  `--mcp-port <port>`; the server never listens on a port other than the one
+  set.
 - *Debug/reload port (TCP 8765): unreachable*, printed by `status`: the debug
   server is not running. Registering the add-on does not start it. Tick
   **Debug Options** and press **Start** under **Add-on Local Debug Server**, or

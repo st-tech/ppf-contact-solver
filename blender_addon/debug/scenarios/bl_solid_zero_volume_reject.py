@@ -260,6 +260,11 @@ try:
     solver_ui = __import__(pkg + ".ui.solver", fromlist=["SOLVER_OT_Transfer"])
 
     class _ReportShim:
+        # The operators note when their upload landed (``_landed``); a build
+        # that failed after it is reported as failed, one given up before it
+        # as cancelled.
+        _landed = type("Landed", (), {"is_set": staticmethod(lambda: True)})()
+
         def __init__(self):
             self.reports = []
 

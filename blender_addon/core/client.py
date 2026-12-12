@@ -1081,6 +1081,12 @@ def bind_apply_scene(scene) -> None:
     _apply_scene = (communicator.animation_epoch, scene.session_uid, scene.name)
 
 
+# Whether the last apply left the queued frames waiting for their scene (it is
+# not the active one). The fetch watchdog reads it: a pump that waits is not a
+# pump that hangs, and the frames are not to be dropped for it.
+waiting_for_scene = False
+
+
 def _other_scene_is_active() -> bool:
     """Whether the frames queued are of a scene that is not the active one.
     Frames no request bound (a run started outside) take the scene they are
@@ -1110,6 +1116,13 @@ def _other_scene_is_active() -> bool:
             f"[apply] scene {_apply_scene[2]!r} was deleted: dropped "
             f"{dropped} queued frame(s)"
         )
+        # The fetch is told so: with the queue emptied nothing else ends an
+        # APPLYING fetch, and it waited for the watchdog (30 s) to fail it.
+        # A fetch that is not on (a live frame) ignores the report.
+        from .events import FetchFailed
+        engine.dispatch(FetchFailed(
+            reason=f"scene {_apply_scene[2]!r} was deleted",
+            fetch_id=engine.state.fetch_id))
         return False
     return True
 
@@ -1125,8 +1138,9 @@ def apply_animation(budget_s=None):
     plus one cache file.
     """
     import time
-    global _suspended, _frame_in_hand, _apply_resumes
-    if _other_scene_is_active():
+    global _suspended, _frame_in_hand, _apply_resumes, waiting_for_scene
+    waiting_for_scene = _other_scene_is_active()
+    if waiting_for_scene:
         return
     epoch = communicator.animation_epoch
     steps = None

@@ -103,7 +103,9 @@ def _reset_job() -> None:
 def interrupt_bake_for_undo() -> None:
     """An undo or redo takes back shape keys the running bake has made, so
     the bake cannot go on to delete the caches they were made from."""
-    if _bake_job["active"]:
+    # A bake that already stopped itself keeps its own reason (the group it
+    # left, say): the undo did not stop it.
+    if _bake_job["active"] and not _bake_job["aborted"]:
         _bake_job["aborted"] = True
         _bake_job["undone"] = True
 
@@ -1112,7 +1114,13 @@ class _ModalBakeBase:
             _report_hair_curves_left_on_cache(self, self._hair_left)
             return {"CANCELLED"}
         clear_outcome(BAKE)
-        self._timer = attach_modal(self, context, 0.01)
+        try:
+            self._timer = attach_modal(self, context, 0.01)
+        except BaseException:
+            # No modal exists to end the job: left active it greyed every
+            # action out until the add-on was reloaded.
+            _reset_job()
+            raise
         redraw_all_areas(context)
         return {"RUNNING_MODAL"}
 
@@ -1122,8 +1130,14 @@ class _ModalBakeBase:
         if _bake_job["aborted"]:
             undone = _bake_job.get("undone", False)
             error = _bake_job.get("error", "")
-            _abort_job()
-            self._teardown(context)
+            # The job ends whatever the undo of the entries raises (after an
+            # undo their shape keys or fcurves can be gone): Blender drops a
+            # modal that raises without calling cancel(), and the job flag
+            # would stay set.
+            try:
+                _abort_job()
+            finally:
+                self._teardown(context)
             redraw_all_areas(context)
             if undone:
                 report_outcome(self, BAKE, "ERROR", iface_(
@@ -1139,17 +1153,21 @@ class _ModalBakeBase:
         try:
             more = _tick_job()
         except Exception as exc:  # noqa: BLE001 - must restore state
-            _abort_job()
-            self._teardown(context)
+            try:
+                _abort_job()
+            finally:
+                self._teardown(context)
             redraw_all_areas(context)
             report_outcome(
                 self, BAKE, "ERROR", join(": ", [iface_("Bake aborted"), str(exc)]))
             return {"CANCELLED"}
         redraw_all_areas(context)
         if not more and not _bake_job["aborted"]:
-            n_objs, n_frames = _finalize_job(context)
-            failures = list(_bake_job["cleanup_failures"])
-            self._teardown(context)
+            try:
+                n_objs, n_frames = _finalize_job(context)
+                failures = list(_bake_job["cleanup_failures"])
+            finally:
+                self._teardown(context)
             from .overlay import apply_object_overlays
             apply_object_overlays()
             redraw_all_areas(context)

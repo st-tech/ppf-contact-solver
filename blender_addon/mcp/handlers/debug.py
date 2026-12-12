@@ -215,12 +215,20 @@ def git_pull_local():
     }
 
 
-def _require_poll(op_cls, action: str) -> None:
-    """Refuse unless the debug operator's own poll would let its button run."""
-    from .simulation import _status_detail
+def _require_poll(op_cls, action: str, statuses=(), needs=()) -> None:
+    """Refuse unless the debug operator's own poll would let its button run,
+    naming the cause the way the Solver tools do."""
+    from .simulation import _status_detail, poll_cause
 
     if not op_cls.poll(bpy.context):
-        raise MCPError(f"Cannot {action}: operator conditions not met ({_status_detail()})")
+        cause = poll_cause(op_cls, statuses, needs)
+        detail = _status_detail(advice=not cause)
+        if cause:
+            raise MCPError(f"Cannot {action}: {cause} ({detail})")
+        raise MCPError(
+            f"Cannot {action}: the panel's button for it is greyed out in "
+            f"this state ({detail})"
+        )
 
 
 @debug_handler
@@ -263,7 +271,8 @@ def build_remote_scene():
     """
     from ...ui.debug_ops import DEBUG_OT_Build
 
-    _require_poll(DEBUG_OT_Build, "build")
+    _require_poll(DEBUG_OT_Build, "build",
+                  statuses=("WAITING_FOR_BUILD", "READY", "RESUMABLE"))
     # Use bpy.ops for the modal timer loop
     bpy.ops.debug.build()
     return {

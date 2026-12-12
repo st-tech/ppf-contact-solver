@@ -277,6 +277,12 @@ pub(crate) struct Staged {
     /// The marker of the build made from the payload this upload replaces,
     /// removed before anything is put in place.
     superseded_build: Option<PathBuf>,
+    /// The hashes this upload replaces, removed before the payloads are put in
+    /// place: a crash between the payload's rename and the hash's would leave
+    /// the new payload beside the hash of the one it replaced, which reads as
+    /// that one (a scene that hashes to the old value is then not uploaded
+    /// again). A missing hash reads as unknown, and the scene is uploaded.
+    replaced_hashes: Vec<PathBuf>,
 }
 
 impl Staged {
@@ -320,6 +326,7 @@ impl Staged {
             return Ok(());
         }
         let tmp = write_temp(&path, hash)?;
+        self.replaced_hashes.push(path.clone());
         self.required.push((tmp, path));
         Ok(())
     }
@@ -333,6 +340,14 @@ impl Staged {
             match ppf_cts_disk::remove_file(&marker) {
                 Err(e) if e.kind() != io::ErrorKind::NotFound => {
                     return Err(io::Error::new(e.kind(), format!("{}: {e}", marker.display())));
+                }
+                _ => {}
+            }
+        }
+        for hash in std::mem::take(&mut self.replaced_hashes) {
+            match ppf_cts_disk::remove_file(&hash) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => {
+                    return Err(io::Error::new(e.kind(), format!("{}: {e}", hash.display())));
                 }
                 _ => {}
             }
@@ -566,6 +581,25 @@ mod tests {
         let mut staged = Staged::default();
         let absent = dir.path().join("no-such-dir");
         assert!(staged.data_hash(&absent, "deadbeef").is_err());
+    }
+
+    // The hash of the payload an upload replaces is gone before the new
+    // payload is put in place: a landing that stops between the two leaves
+    // the hash unknown, not the old payload's beside the new one.
+    #[test]
+    fn a_landing_that_stops_leaves_no_old_hash_beside_the_new_payload() {
+        let dir = tempfile::tempdir().unwrap();
+        commit(|s| s.data_hash(dir.path(), "old").unwrap());
+        let tmp = dir.path().join("data.pickle.tmp.1");
+        ppf_cts_disk::write(&tmp, b"x").unwrap();
+        // The payload cannot be put in place: its place is a folder.
+        let blocked = dir.path().join("data.pickle");
+        ppf_cts_disk::create_dir_all(blocked.join("in")).unwrap();
+        let mut staged = Staged::default();
+        staged.payload(tmp, blocked);
+        staged.data_hash(dir.path(), "new").unwrap();
+        assert!(staged.commit().is_err());
+        assert_eq!(read_data_hash(dir.path()).unwrap(), "", "the old payload's hash stayed");
     }
 
     // What an upload staged and did not put in place is removed: a refused

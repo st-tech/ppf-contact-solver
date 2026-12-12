@@ -282,6 +282,10 @@ class DEBUG_OT_TransferWithoutBuild(TransferRequestMixin, AsyncOperator):
             and com.connection.remote_root
             and com.is_connected()
             and com.is_server_running()
+            # Not while the server is busy with another project: the upload
+            # would be refused after its whole scene was encoded, as
+            # Transfer's poll says.
+            and not com.busy_project
             and com.info.status.ready()
             # A run or a resume asked for and not yet answered leaves the
             # last answer (``is_running``) as it was before: the status says

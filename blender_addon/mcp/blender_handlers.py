@@ -520,6 +520,15 @@ def get_ui_element_status(
         raise MCPError(f"Failed to get UI element status: {str(e)}") from e
 
 
+def _first_paragraph(doc: Optional[str]) -> str:
+    """The first paragraph of *doc* on one line: the sentence a docstring wraps
+    over several lines is one sentence, not a first line that stops mid-way."""
+    if not doc:
+        return ""
+    paragraph = doc.strip().split("\n\n", 1)[0]
+    return " ".join(paragraph.split())
+
+
 def _poll_refusal(operator_class, op) -> Optional[str]:
     """The reason a refused poll gave, which the panel shows as the greyed
     button's tooltip, or None when the poll named none.
@@ -636,9 +645,7 @@ def _get_operator_status(
                         op_info = {
                             "name": attr_name,
                             "bl_idname": idname,
-                            "description": attr.__doc__.split("\n")[0].strip()
-                            if attr.__doc__
-                            else "",
+                            "description": _first_paragraph(attr.__doc__),
                             "category": module_name,
                         }
 

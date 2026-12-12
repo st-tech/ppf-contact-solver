@@ -624,7 +624,7 @@ keep theirs.
 
 ## Python / MCP API
 
-The whole surface is available to an MCP client as eleven tools. Eight of
+The whole surface is available to an MCP client as twelve tools. Eight of
 them take an explicit list of object names rather than acting on the
 viewport selection: `scan_meshes`, `merge_by_distance`,
 `remove_loose_vertices`, `dissolve_degenerate_faces`,
@@ -682,6 +682,15 @@ and it cannot be aborted. A call is refused when a name is missing or is not a
 mesh, when an argument is out of range, or when there is no **Shell** object
 that may deform and not two closed **Solid** or **Pdrd** objects with one of
 them free to move.
+
+The twelfth tool, `get_resolve_intersections_report`, reads what the last
+Resolve Intersections and Resolve All Intersections runs did, which the panel's
+**Last run** boxes show. A run the panel's button started goes on in the
+background and ends with nothing but a status bar line, so a client reads its
+result here once `get_modal_job_status` shows it is no longer running. Each
+entry has the fields its tool returns and is `null` when no run has been made
+on this file or the last press was refused; `running` is `true` while the
+panel's background run goes.
 
 The same eight object-list tools are on the scripting API as methods on
 `solver`, where `scan_meshes` returns the report as data. There the call

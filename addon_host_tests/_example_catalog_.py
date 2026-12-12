@@ -102,3 +102,160 @@ def test_signature_kinds(tmp_path):
     assert found["broken"].error.startswith("SyntaxError")
     assert "optout" not in found
     assert os.path.basename(found["probe"].path) == "probe.py"
+
+
+# ---------------------------------------------------------------------------
+# LIMITS and BUDGET: what an example may be asked to build.
+#
+# A parameter's own range cannot bound the build: sizes multiply, so every
+# parameter at its highest asks for far more than any one does (yarn at
+# res 8 held 18 GB of curve points and still growing), and a size parameter
+# left out of LIMITS (woven's scale, five-twist's cylinder_radius) bounds
+# nothing at all. These checks read the scripts' own numbers.
+
+import types
+
+import pytest
+
+_BUILDERS = {}
+
+
+def _script(key):
+    """The example script as a module, with `bpy` stubbed: its pure builders
+    (`make_strands`, `make_woven_cylinder`, `_cylinder_mesh_arrays`) need
+    only numpy."""
+    if key not in _BUILDERS:
+        sys.modules.setdefault("bpy", types.ModuleType("bpy"))
+        spec = importlib.util.spec_from_file_location(
+            "ppf_ex_" + key.replace("-", "_"), EXAMPLES / f"{key}.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _BUILDERS[key] = module
+    return _BUILDERS[key]
+
+
+def _by_key():
+    return {e.key: e for e in catalog.read_catalog(str(EXAMPLES))}
+
+
+def _defaults(example):
+    return {p.name: p.default for p in example.params}
+
+
+def test_every_budget_parameter_has_limits_and_every_limit_names_a_parameter():
+    for key, e in _by_key().items():
+        names = {p.name for p in e.params}
+        bounded = {n for n, _, _ in e.limits}
+        assert bounded <= names, f"{key}: LIMITS names {bounded - names}"
+        if e.budget is not None:
+            assert set(e.budget.names) <= bounded, (
+                f"{key}: BUDGET reads {set(e.budget.names) - bounded} with no LIMITS")
+
+
+def test_every_parameter_that_sizes_a_build_is_bounded_and_budgeted():
+    # What each script's build() lets size the scene. A new size parameter has
+    # to be added here, and so to LIMITS and the BUDGET.
+    sizing = {
+        "cards": {"mesh_res", "n_stack", "sphere_subdiv"},
+        "five-twist": {"n", "n_cylinders", "cylinder_radius", "half_length"},
+        "noodle": {"n_grid", "n_segments"},
+        "pdrd_chain": {"n_links"},
+        "woven": {"n", "scale"},
+        "yarn": {"offset", "res", "width"},
+    }
+    found = _by_key()
+    assert set(found) == set(sizing)
+    for key, names in sizing.items():
+        assert {n for n, _, _ in found[key].limits} == names, key
+        if key != "pdrd_chain":
+            assert found[key].budget is not None and set(found[key].budget.names) == names, key
+
+
+def test_each_parameter_at_its_lowest_and_highest_is_taken_beside_the_defaults():
+    for key, e in _by_key().items():
+        for name, lowest, highest in e.limits:
+            for value in (lowest, highest):
+                values = _defaults(e) | {name: value}
+                assert catalog.limit_refusal(e, values) is None, (key, name, value)
+            for value in (type(lowest)(lowest - 1) if isinstance(lowest, int) else lowest * 0.5,
+                          highest + 1 if isinstance(highest, int) else highest * 2):
+                assert "must be from" in catalog.limit_refusal(e, _defaults(e) | {name: value})
+
+
+def test_some_corner_of_the_box_is_refused_by_the_budget():
+    # The sizes multiply: a corner of the box asks for what no single extreme
+    # does, and the budget is what refuses it.
+    import itertools
+
+    for key, e in _by_key().items():
+        if e.budget is None:
+            continue
+        limits = [(n, lo, hi) for n, lo, hi in e.limits]
+        refused = []
+        for pick in itertools.product((1, 2), repeat=len(limits)):
+            corner = _defaults(e) | {n: (lo, hi)[i - 1] for (n, lo, hi), i in zip(limits, pick)}
+            refusal = catalog.limit_refusal(e, corner)
+            if refusal:
+                assert "more than the" in refusal and e.budget.names[0] in refusal, refusal
+                refused.append(pick)
+        assert refused, f"{key}: no corner of the box reaches the budget, which then bounds nothing"
+        # And the budget is not so low that a single extreme is refused: that
+        # is test_each_parameter_at_its_lowest_and_highest_is_taken above.
+
+
+def test_a_budget_expression_reads_only_arithmetic_and_parameters():
+    for text in ("__import__('os')", "a.b", "[1][0]", "open('x')", "a if b else c"):
+        budget = catalog.Budget("things", text, 1.0)
+        with pytest.raises(ValueError):
+            catalog.budget_cost(budget, {"a": 1, "b": 2, "c": 3})
+    assert catalog.budget_cost(catalog.Budget("t", "int(pi*a)*max(b, 2)**2", 1), {"a": 2, "b": 1}) == 24
+
+
+def test_a_budget_that_cannot_be_evaluated_is_a_refusal_not_a_crash():
+    e = catalog.Example("x", "x.py", "X", "", (), budget=catalog.Budget("t", "1/a", 10.0))
+    assert "cannot be sized" in catalog.limit_refusal(e, {"a": 0})
+
+
+def test_the_budget_counts_what_the_builders_make():
+    yarn, woven, twist = _script("yarn"), _script("woven"), _script("five-twist")
+    found = _by_key()
+    for offset, res, width in ((4e-3, 1.0, 0.5), (1e-3, 1.0, 0.5), (0.1, 1.0, 0.5), (0.02, 0.2, 0.5),
+                               (4e-3, 4.0, 0.5), (0.02, 2.0, 2.0)):
+        points = sum(len(v) for v, _ in yarn.make_strands(offset, width, res))
+        cost = catalog.budget_cost(found["yarn"].budget,
+                                   {"offset": offset, "res": res, "width": width})
+        # The budget leaves out the selvedge loops of the two long edges.
+        assert cost <= points <= 1.3 * cost + 100, (offset, res, width)
+    for n, scale in ((256, 2.0), (4, 0.1), (1024, 8.0), (100, 2.02), (50, 0.37)):
+        points = sum(len(v) for v, _ in woven.make_woven_cylinder(n, 4e-3, scale))
+        assert points == catalog.budget_cost(found["woven"].budget, {"n": n, "scale": scale})
+    for n, cylinders, radius, half in ((180, 5, 0.55, 2.6), (8, 1, 0.55, 2.6),
+                                       (720, 5, 0.55, 2.6), (30, 3, 10.0, 0.2)):
+        verts = twist._cylinder_mesh_arrays(radius, -half, half, n)[0]
+        cost = catalog.budget_cost(found["five-twist"].budget, {
+            "n": n, "n_cylinders": 1, "cylinder_radius": radius, "half_length": half})
+        assert len(verts) == cost, (n, radius, half)
+
+
+def test_the_builders_make_something_at_the_lowest_of_every_limit():
+    yarn, woven, twist = _script("yarn"), _script("woven"), _script("five-twist")
+    found = _by_key()
+    d = _defaults(found["yarn"])
+    for name in ("offset", "res", "width"):
+        for value in {n: (lo, hi) for n, lo, hi in found["yarn"].limits}[name]:
+            strands = yarn.make_strands(**{k: d[k] for k in ("offset", "width", "res")} | {name: value})
+            assert strands and all(len(v) >= 2 for v, _ in strands), (name, value)
+    # The corner of the lowest values, where a count could reach zero.
+    low = {n: lo for n, lo, hi in found["yarn"].limits}
+    with pytest.raises(ValueError, match="lower offset"):
+        yarn.make_strands(low["offset"] * 100, low["width"], low["res"])
+    for scale in (0.1, 0.37, 2.02, 8.0):
+        strands = woven.make_woven_cylinder(4, 4e-3, scale)
+        assert strands and all(len(v) >= 2 for v, _ in strands)
+    for n, radius, half in ((8, 0.55, 2.6), (180, 0.1, 2.6), (180, 10.0, 0.2), (8, 0.1, 0.2)):
+        try:
+            verts, faces, ny, per_ring = twist._cylinder_mesh_arrays(radius, -half, half, n)
+        except ValueError as exc:
+            assert "sides" in str(exc)
+        else:
+            assert ny >= 3 and len(faces) == ny * n

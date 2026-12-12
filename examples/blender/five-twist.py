@@ -40,6 +40,7 @@
 
 import colorsys
 import math
+import re
 
 import bpy
 import numpy as np
@@ -64,6 +65,17 @@ def _resolve_solver():
     return importlib.import_module(f"{name}.ops.api").solver
 
 
+def _remove_example_objects(pattern: str) -> None:
+    """Delete every object and mesh of the example's own names (``pattern``,
+    matched whole), in every scene. A second run then replaces the first
+    instead of leaving its objects beside the new ones under numbered names,
+    and a run with fewer objects leaves none of the last run's behind."""
+    for obj in [o for o in bpy.data.objects if re.fullmatch(pattern, o.name)]:
+        bpy.data.objects.remove(obj, do_unlink=True)
+    for mesh in [m for m in bpy.data.meshes if re.fullmatch(pattern, m.name)]:
+        bpy.data.meshes.remove(mesh)
+
+
 def _cylinder_mesh_arrays(r: float, min_x: float, max_x: float, n: int):
     """Mirror frontend's app.mesh.cylinder(r, min_x, max_x, n) topology
     but emit quads instead of triangles.
@@ -76,6 +88,10 @@ def _cylinder_mesh_arrays(r: float, min_x: float, max_x: float, n: int):
     """
     dx = (max_x - min_x) / n
     ny = int(2.0 * math.pi * r / dx)
+    if ny < 3:
+        raise ValueError(
+            f"the cylinder has {ny} sides: raise n or cylinder_radius, or "
+            "shorten half_length, until it has at least 3")
     dy = 2.0 * math.pi / ny
 
     V = np.zeros(((n + 1) * ny, 3), dtype=np.float64)
@@ -157,7 +173,14 @@ def _add_vertex_group(obj, name: str, indices):
 
 # The most a panel field or an MCP call may ask of a size-driving parameter:
 # {name: (lowest, highest)}. A value outside is refused before anything is built.
-LIMITS = {"n": (4, 720), "n_cylinders": (1, 16)}
+LIMITS = {"n": (8, 720), "n_cylinders": (1, 16),
+          "cylinder_radius": (0.1, 10.0), "half_length": (0.2, 50.0)}
+# The most the whole build may ask for: vertices counted from the parameters,
+# which LIMITS cannot bound alone because the sizes multiply. A call asking for
+# more is refused before anything is built.
+BUDGET = ("vertices",
+          "n_cylinders * (n + 1) * int(pi * cylinder_radius * n / half_length)",
+          3_000_000)
 
 
 def build(n: int = 180, n_cylinders: int = 5, ring_radius: float = 1.0,
@@ -178,6 +201,7 @@ def build(n: int = 180, n_cylinders: int = 5, ring_radius: float = 1.0,
     in examples/five-twist.ipynb.
     """
     solver = _resolve_solver()
+    _remove_example_objects(r"cyl\.\d+")
 
     rng = np.random.default_rng(rng_seed)
 

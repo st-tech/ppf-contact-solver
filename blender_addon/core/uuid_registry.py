@@ -795,6 +795,9 @@ def _settle_tick():
     except Exception as e:
         from .timer_failures import report_timer_failure
         report_timer_failure("copy settle pass", e)
+    else:
+        from .timer_failures import timer_step_ok
+        timer_step_ok("copy settle pass")
     return _SETTLE_INTERVAL_S
 
 

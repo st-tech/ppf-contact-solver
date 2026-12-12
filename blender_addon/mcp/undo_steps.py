@@ -392,6 +392,46 @@ def _record_undo_step(tool: str) -> None:
         bpy.ops.ed.undo_push(message=f"MCP: {tool}")
 
 
+# NO_STEP tools that keep what they did in the scene's add-on state (the
+# upload record, the fetched frames), which a linked scene drops.
+_RECORDS_ON_SCENE = frozenset({
+    "clear_local_animation", "fetch_animation", "resume_simulation",
+    "resume_simulation_from", "run_simulation", "transfer_data",
+    "update_params",
+})
+
+
+def scene_not_editable(tool: str) -> str | None:
+    """Why *tool*, which edits the file, cannot run on the scene shown, or
+    None when it can.
+
+    A scene linked from another .blend keeps nothing written to it: Blender
+    takes the write and drops it when the file is saved, so every field a
+    tool wrote there, and every group it made, was gone on the next open
+    while the reply said it was done. The panel greys those fields; a tool
+    refuses by name instead. A script (``SCRIPT``) is not refused: it is how
+    a client moves to a scene that can be edited.
+    """
+    if tool not in EDITS and tool not in FIELDS_THEN_ACTS \
+            and tool not in NEW_CURVE and tool not in JOB \
+            and tool not in _RECORDS_ON_SCENE:
+        return None
+    import bpy  # pyright: ignore
+
+    scene = bpy.context.scene
+    if scene is None or scene.is_editable:
+        return None
+    source = scene.library.filepath if scene.library is not None else ""
+    return (
+        f"{tool} was not run: the scene shown, '{scene.name}', is "
+        + (f"linked from {source!r}" if source else "not editable")
+        + " and cannot be edited, so what the call wrote would be lost when "
+        "the file is reopened. Show a scene of this file, or make this one "
+        "local (Outliner > Blender File > Scenes > right-click > Make Local), "
+        "first."
+    )
+
+
 def run_recorded(tool: str, handler: Callable, args: dict) -> dict:
     """Run *handler* on Blender's main thread and record what it changed."""
     global _wrote
@@ -401,6 +441,9 @@ def run_recorded(tool: str, handler: Callable, args: dict) -> dict:
             "message": f"{tool} is in no class of mcp.undo_steps, so it was "
             "not run",
         }
+    locked = scene_not_editable(tool)
+    if locked is not None:
+        return {"status": "error", "message": locked}
     waits = tool in JOB or tool in NO_STEP_WAITS or operator_pushes_undo(tool)
     running = user_operator_running() if waits else None
     if running is not None:

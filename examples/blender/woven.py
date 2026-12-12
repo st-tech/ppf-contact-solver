@@ -36,8 +36,10 @@ def _resolve_solver():
 
 def make_woven_cylinder(n: int, offset: float, scale: float):
     dx, width = 1.0 / (n - 1), 1.25
-    scale = 2.0 * 1.48 * scale
-    v_steps = int(25.0 * scale)
+    # Even, so that ring_steps (three times it) is even whatever the scale.
+    # The counts are those BUDGET reads.
+    v_steps = 2 * int(37.0 * scale)
+    h_steps = int(88.8 * scale)
     sep, strands = 0.5, []
 
     for i in range(v_steps):
@@ -47,7 +49,6 @@ def make_woven_cylinder(n: int, offset: float, scale: float):
         xyz[:, 1], xyz[:, 2] = sep * np.sin(theta), sep * np.cos(theta)
         strands.append((xyz, False))
 
-    h_steps = int(30.0 * scale)
     ring_steps = v_steps * 3
     assert ring_steps % 2 == 0, "ring_steps must be even"
     amp, dx_h, half_v = 1.2 * offset, 1.0 / (h_steps - 1), v_steps // 2
@@ -79,7 +80,13 @@ def _strand_material(name: str, rgb: tuple):
 
 # The most a panel field or an MCP call may ask of a size-driving parameter:
 # {name: (lowest, highest)}. A value outside is refused before anything is built.
-LIMITS = {"n": (4, 1024)}
+LIMITS = {"n": (4, 1024), "scale": (0.1, 8.0)}
+# The most the whole build may ask for: curve points counted from the parameters,
+# which LIMITS cannot bound alone because the sizes multiply. A call asking for
+# more is refused before anything is built.
+BUDGET = ("curve points",
+          "2*int(37*scale) * n + (int(88.8*scale) - 2) * 6*int(37*scale)",
+          1_500_000)
 
 
 def build(n: int = 256, offset: float = 4e-3, scale: float = 2.0,

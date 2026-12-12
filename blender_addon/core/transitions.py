@@ -1788,9 +1788,9 @@ def _interpret_response(
                 busy_with="",
                 other_solvers=other_solvers,
                 other_solver_projects=other_solver_projects,
-                server_upload_id=server_upload_id,
-                server_data_hash=server_data_hash,
-                server_param_hash=server_param_hash,
+                # The upload id and hashes stay as they were: an answer that
+                # is only an error carries none, and blanked they read as
+                # "unknown", which Run and Resume let through.
             ),
             log_effects,
         )

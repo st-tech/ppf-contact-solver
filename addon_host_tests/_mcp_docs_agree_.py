@@ -258,3 +258,120 @@ def test_a_tool_or_argument_a_prompt_names_exists():
         if w not in TOOLS and w not in params and w not in choices
     )
     assert unknown == []
+
+
+# ---------------------------------------------------------------------------
+# Numbers and names the MCP page states about the transport and the hints,
+# read off the code that enforces them, so a changed limit fails here until
+# the page says it.
+
+MCP_PAGE = DOCS / "integrations" / "mcp.md"
+
+
+def _module_constants(path: Path) -> dict:
+    """The top-level ``NAME = <literal expression>`` constants of a module."""
+    found = {}
+    for node in ast.parse(path.read_text(encoding="utf-8")).body:
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+            try:
+                found[node.targets[0].id] = eval(  # noqa: S307 - literal arithmetic only
+                    compile(ast.Expression(node.value), "<const>", "eval"), {"__builtins__": {}}, dict(found))
+            except Exception:  # noqa: BLE001 - not a literal constant
+                pass
+    return found
+
+
+def _errors_section() -> str:
+    page = MCP_PAGE.read_text(encoding="utf-8")
+    return page[page.index("**Errors**"):page.index("**Thread model**")]
+
+
+def test_the_framing_limits_the_page_states_are_the_ones_the_transport_enforces():
+    const = _module_constants(MCP / "http_handler.py")
+    text = " ".join(_errors_section().split())
+    assert const["_MAX_POST_BYTES"] == 10 * 1024 * 1024 and "a body over 10 MB" in text
+    assert const["_MAX_HEADER_BYTES"] == 64 * 1024 and "header section over 64 KiB" in text
+    assert const["_MAX_TRAILER_BYTES"] == 8 * 1024 and "chunked trailer over 8 KiB" in text
+    assert const["_MAX_CHUNK_LINE_BYTES"] == 4 * 1024 and "chunk-size line over 4 KiB" in text
+    assert const["_MAX_CHUNK_FRAMING_BYTES"] == 1024 * 1024 and "chunk framing over 1 MiB" in text
+    assert const["_REQUEST_READ_SECONDS"] == 60 and "within 60 seconds is answered `408`" in text
+    page = " ".join(MCP_PAGE.read_text(encoding="utf-8").split())
+    assert const["_TOOL_CALL_MAX_SECONDS"] == 900 and "after 900 seconds" in page
+    assert const["_TOOL_CALL_INLINE_SECONDS"] == 1.0 and "within about a second" in page
+
+
+def test_the_statuses_the_page_states_are_the_ones_the_transport_sends():
+    source = (MCP / "http_handler.py").read_text(encoding="utf-8")
+    text = " ".join(_errors_section().split())
+    for status, phrase in ((431, "is answered `431`"), (408, "`408`"), (417, "`417`"),
+                           (501, "`501`"), (505, "`505`")):
+        assert phrase in text, status
+        assert re.search(rf"\b{status}\b|HTTPStatus\.\w+\b", source), status
+    assert "HTTP_VERSION_NOT_SUPPORTED" in source and "REQUEST_HEADER_FIELDS_TOO_LARGE" in source
+    assert "_send_status(417" in source and "http_status=501" in source
+    # The answer to a call the server never carried out because it stopped.
+    listener = (MCP / "listener.py").read_text(encoding="utf-8")
+    message = re.search(r'STOPPED_MESSAGE = "([^"]+)"', listener).group(1)
+    assert "ProtocolError(INTERNAL_ERROR, STOPPED_MESSAGE, http_status=503)" in listener
+    assert "`-32603`" in text and f'("{message}")' in text and "HTTP `503`" in text
+
+
+def test_the_page_names_the_hints_the_code_gives():
+    consts = _module_constants(MCP / "decorators.py")
+    read_only = sorted(consts["_READ_ONLY_PREFIXES"])
+    destructive = sorted(consts["_DESTRUCTIVE_PREFIXES"])
+    page = MCP_PAGE.read_text(encoding="utf-8")
+    para = " ".join(page[page.index("`tools/list` also carries behavior annotations"):].split("\n\n")[0].split())
+    for prefix in read_only + destructive:
+        assert f"`{prefix}*`" in para, prefix
+    # The tools the rig proved read-only are named; nothing says a tool outside
+    # the families never carries a hint while PROVEN_ANNOTATIONS gives some.
+    source = ast.parse((MCP / "decorators.py").read_text(encoding="utf-8"))
+    proven = next(n for n in source.body if isinstance(n, ast.AnnAssign)
+                  and getattr(n.target, "id", "") == "PROVEN_ANNOTATIONS")
+    read_only_tools = [k.value for k, v in zip(proven.value.keys, proven.value.values)
+                       if getattr(v, "id", "") == "_READ_ONLY_PROVEN"]
+    assert read_only_tools
+    for name in read_only_tools:
+        assert f"`{name}`" in para, name
+    assert len(proven.value.keys) > 0 and "Every other tool carries no annotation" in para
+    # And the explicit hints on handlers (run_python_script, execute_shell_command,
+    # resolve_all_intersections) are the ones the page names.
+    explicit = set()
+    for path in _handler_files():
+        for node in ast.parse(path.read_text(encoding="utf-8")).body:
+            if isinstance(node, ast.FunctionDef):
+                for dec in node.decorator_list:
+                    if isinstance(dec, ast.Call) and any(k.arg == "annotations" for k in dec.keywords):
+                        explicit.add(node.name)
+    for name in explicit:
+        assert name in TOOLS
+        assert (f"`{name}`" in para) or any(name.startswith(p) for p in read_only), name
+
+
+def test_the_start_section_states_the_ports_the_code_enforces():
+    page = " ".join(MCP_PAGE.read_text(encoding="utf-8").split())
+    server = (MCP / "mcp_server.py").read_text(encoding="utf-8")
+    refusal = server[server.index("A port that stays taken is refused"):]
+    attempts = int(re.search(r"wait_for_port_release\(port, max_attempts=(\d+)", refusal).group(1))
+    assert {5: "five"}[attempts] + " attempts with a growing delay" in page
+    state = (ROOT / "blender_addon" / "ui" / "state.py").read_text(encoding="utf-8")
+    block = state[state.index("mcp_port: IntProperty("):][:300]
+    low, high = (int(re.search(rf"{k}=(\d+)", block).group(1)) for k in ("min", "max"))
+    assert f"The range is {low} to {high}" in page
+    default = _module_constants(ROOT / "blender_addon" / "models" / "defaults.py")["DEFAULT_MCP_PORT"]
+    assert f"the default is `{default}`" in page
+
+
+def test_no_page_describes_a_port_swap_the_servers_do_not_make():
+    # A taken port is refused, never traded for another one (the MCP server's
+    # Start, the debug server's Start and the restart after a reload alike).
+    # The pages said otherwise after the code stopped doing it: a "fallback
+    # port" for the CLI to be told, and a restart on 8765 "not the one you typed".
+    swaps = re.compile(r"port\s*\+\s*\d|next[_ ]free[_ ]port|find_available_port")
+    for path in (MCP / "mcp_server.py", MCP / "server_utils.py", ROOT / "blender_addon" / "core" / "reload_server.py"):
+        assert not swaps.search(path.read_text(encoding="utf-8")), path.name
+    stale = ("fallback port", "next free port", "not the one you typed", "different port automatically")
+    wrong = {str(p.relative_to(ROOT)): phrase for p in PAGES for phrase in stale
+             if phrase in " ".join(p.read_text(encoding="utf-8").split()).lower()}
+    assert wrong == {}

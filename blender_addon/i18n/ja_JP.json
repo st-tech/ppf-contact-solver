@@ -176,6 +176,7 @@
   "Browse Log Path": "ログパスを参照",
   "Build": "ビルド",
   "Build completed successfully.": "ビルドが正常に完了しました。",
+  "Canceled before the scene was uploaded.": "シーンをアップロードする前にキャンセルされました。",
   "Build failed: {error}": "ビルドに失敗しました: {error}",
   "Build ended without a result: {status}": "結果なしでビルドが終了しました: {status}",
   "Building Scene...": "シーンを構築中...",

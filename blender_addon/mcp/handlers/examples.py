@@ -18,16 +18,25 @@ from ..decorators import MCPError, mcp_handler
 from ..undo_steps import mark_written
 
 
-def _param_entry(param: catalog.Param) -> dict:
+def _param_entry(param: catalog.Param, limits: dict) -> dict:
     default = param.default
     if isinstance(default, tuple):
         default = list(default)
-    return {
+    entry = {
         "name": param.name,
         "kind": param.kind,
         "default": default,
         "optional": param.optional,
     }
+    if param.name in limits:
+        entry["minimum"], entry["maximum"] = limits[param.name]
+    return entry
+
+
+def _budget_entry(budget: "catalog.Budget | None") -> dict | None:
+    if budget is None:
+        return None
+    return {"what": budget.what, "most": budget.most, "parameters": list(budget.names)}
 
 
 def _check_value(param: catalog.Param, value):
@@ -78,8 +87,13 @@ def list_examples():
     populate_example takes), `title`, `description`, and `parameters`: one
     per keyword parameter of the script's build() that a panel field can
     hold, with its `kind` (INT, FLOAT, BOOL, STR or VEC3), its `default`,
-    and `optional` when the default is null and the script then picks its
-    own value. `skipped` names build() parameters with no panel field, which
+    `optional` when the default is null and the script then picks its own
+    value, and `minimum` and `maximum` when the script bounds it (a value
+    outside is refused). `budget` is null, or what the whole build may ask
+    for: `what` it counts (vertices or curve points), the `most` it allows
+    and the `parameters` that size it together, since sizes multiply and a
+    build asking for more is refused whatever each parameter's own range.
+    `skipped` names build() parameters with no panel field, which
     keep the script's default. An entry carrying `error` cannot be populated,
     and the error says why.
     """
@@ -90,7 +104,11 @@ def list_examples():
                 "key": example.key,
                 "title": example.title,
                 "description": example.description,
-                "parameters": [_param_entry(p) for p in example.params],
+                "parameters": [
+                    _param_entry(p, {n: (lo, hi) for n, lo, hi in example.limits})
+                    for p in example.params
+                ],
+                "budget": _budget_entry(example.budget),
                 "skipped": list(example.skipped),
                 "error": example.error or None,
             }
@@ -126,7 +144,10 @@ def populate_example(
         target: NEW for a new scene, or CURRENT for this one
         parameters: Values for build()'s parameters by name, as list_examples
             gives them; one left out takes the script's default, and null
-            passes the script its own choice where the parameter is optional
+            passes the script its own choice where the parameter is optional.
+            A value outside the parameter's minimum and maximum, or a set of
+            values asking for more than the example's budget, is refused
+            before anything is built
     """
     from ...ui.examples import populate_example as populate
 

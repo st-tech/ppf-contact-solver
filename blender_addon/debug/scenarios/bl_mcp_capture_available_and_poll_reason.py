@@ -18,6 +18,11 @@
 #      gives the panel as the greyed button's tooltip (``unavailable_reason``)
 #      and none for a clickable one.
 #
+#   C. ``an_operator_description_is_its_whole_first_paragraph`` -- the
+#      description get_ui_element_status gives an operator is its docstring's
+#      first paragraph on one line; the first line alone stopped mid-sentence
+#      for every operator whose summary wraps.
+#
 # Assertion-only: no server / build / run.
 
 from __future__ import annotations
@@ -155,6 +160,25 @@ try:
         and not clickable_with_reason,
         {"reason": reason, "grey": len(grey), "with_reason": len(with_reason),
          "clickable_with_reason": clickable_with_reason[:3]},
+    )
+
+    # ----- C --------------------------------------------------------
+    # The first paragraph of an operator's docstring, whole: Transfer's reads
+    # "... overwriting data.pickle and param.pickle without touching ..." and
+    # the listing stopped at "overwriting data.pickle and".
+    def paragraph(doc):
+        return " ".join((doc or "").strip().split("\n\n", 1)[0].split())
+
+    solver_ui = __import__(pkg + ".ui.solver", fromlist=["x"])
+    expected = paragraph(solver_ui.SOLVER_OT_Transfer.__doc__)
+    transfer = [o for o in operators if o["name"] == "SOLVER_OT_Transfer"]
+    wrapped = "\n" in solver_ui.SOLVER_OT_Transfer.__doc__.strip().split("\n\n", 1)[0]
+    mcp_check(
+        result, "C_an_operator_description_is_its_whole_first_paragraph",
+        wrapped and transfer and transfer[0]["description"] == expected
+        and "param.pickle" in expected,
+        {"wrapped": wrapped, "expected": expected,
+         "transfer": transfer and transfer[0]["description"]},
     )
 
     mcp_mod.stop_mcp_server()

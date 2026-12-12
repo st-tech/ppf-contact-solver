@@ -20,7 +20,15 @@
 #   C. modal_failure_is_cleaned_up: a modal operator of the add-on's async
 #      base whose completion test raised is ended through the cleanup a
 #      cancel runs (Blender calls no cancel() for a modal that raised), and
-#      the failure is recorded under the operator's name.
+#      the failure is recorded under the operator's name, and it is the
+#      connection's error (what get_latest_error returns) as well.
+#   D. fetch_modal_failure_ends_last_fetch: the Fetch All operator's
+#      failure hook records the ERROR outcome get_fetch_status reports as
+#      last_fetch (null there reads as a fetch still running).
+#   E. repeated_failures_are_bounded: a step failing on every tick is
+#      counted, and with a message that changes each tick it is shown
+#      at most once in the rate limit window; one that ran well in
+#      between is shown again, and a held message is shown on recovery.
 
 from __future__ import annotations
 
@@ -174,10 +182,68 @@ try:
             bpy.utils.unregister_class(PPF_OT_test_raising_modal)
         recorded = failures.timer_failures().get(
             "PPF_OT_test_raising_modal modal", {})
+        client = __import__(pkg + ".core.client", fromlist=["communicator"])
+        local_error = client.communicator.error
         mcp_check(result, "C_modal_failure_is_cleaned_up",
                   bool(cleaned)
-                  and "injected is_complete failure" in recorded.get("last", ""),
-                  {"cleaned": bool(cleaned), "recorded": recorded})
+                  and "injected is_complete failure" in recorded.get("last", "")
+                  and "injected is_complete failure" in (local_error or ""),
+                  {"cleaned": bool(cleaned), "recorded": recorded,
+                   "local_error": local_error})
+
+        # D. the Fetch All operator's failure hook.
+        import types
+        jobs = __import__(pkg + ".ui.dynamics.job_outcomes", fromlist=["_"])
+        solver_ui = __import__(pkg + ".ui.solver", fromlist=["_"])
+        simulation = __import__(pkg + ".mcp.handlers.simulation", fromlist=["_"])
+        reported = []
+        stand_in = types.SimpleNamespace(
+            report=lambda level, text: reported.append((tuple(level), text)))
+        jobs.clear_outcome(jobs.FETCH)
+        before = jobs.outcomes_on("").get(jobs.FETCH)
+        solver_ui.SOLVER_OT_FetchData.on_failure(
+            stand_in, bpy.context, "Fetch All Animation failed: injected")
+        after = jobs.outcomes_on("").get(jobs.FETCH)
+        mcp_check(result, "D_fetch_modal_failure_ends_last_fetch",
+                  before is None and (after or {}).get("level") == "ERROR"
+                  and "injected" in (after or {}).get("message", "")
+                  and bool(reported),
+                  {"before": before, "after": after, "reported": reported})
+        jobs.clear_outcome(jobs.FETCH)
+
+        # E. repeated failures.
+        import io
+        import sys as _sys
+        site = "repeat-site"
+        failures.forget_timer_failures()
+        taken = []
+        keep = console.messages
+        console.messages = taken
+        saved_err, _sys.stderr = _sys.stderr, io.StringIO()
+        try:
+            for i in range(2000):
+                failures.report_timer_failure(site, RuntimeError("same"))
+            same = sum(1 for m in taken if site in m)
+            for i in range(2000):
+                failures.report_timer_failure(site, RuntimeError("n=%d" % i))
+            changing = sum(1 for m in taken if site in m)
+            failures.timer_step_ok(site)
+            flushed = sum(1 for m in taken if site in m)
+            for i in range(50):
+                failures.report_timer_failure(site, RuntimeError("n=%d" % i))
+            failures.report_timer_failure(site, RuntimeError("x" * 100000))
+            failures.timer_step_ok(site)
+            longest = max(len(m) for m in taken)
+        finally:
+            _sys.stderr = saved_err
+            console.messages = keep
+        counted = failures.timer_failures().get(site, {})
+        mcp_check(result, "E_repeated_failures_are_bounded",
+                  same == 1 and changing <= 2 and flushed <= 3
+                  and counted.get("count") == 4051 and longest < 600,
+                  {"same": same, "changing": changing, "flushed": flushed,
+                   "counted": counted.get("count"), "longest": longest})
+        failures.forget_timer_failures()
 
     steps = session()
 
@@ -208,7 +274,9 @@ def run(ctx: r.ScenarioContext) -> dict:
     checks = dict(result.get("checks", {}))
     for name in ("A_console_flush_failure_keeps_the_timer",
                  "B_settle_failure_keeps_the_timer",
-                 "C_modal_failure_is_cleaned_up"):
+                 "C_modal_failure_is_cleaned_up",
+                 "D_fetch_modal_failure_ends_last_fetch",
+                 "E_repeated_failures_are_bounded"):
         checks.setdefault(name, {"ok": False, "details": "not recorded"})
     verdict = r.report_named_checks(checks)
     if result.get("errors"):

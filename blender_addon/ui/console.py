@@ -9,7 +9,7 @@
 
 import bpy  # pyright: ignore
 
-from ..core.timer_failures import report_timer_failure
+from ..core.timer_failures import report_timer_failure, timer_step_ok
 from ..core.utils import get_timer_wait_time
 from ..models.console import console
 
@@ -25,6 +25,8 @@ def timer_callback():
         console.process_messages()
     except Exception as e:
         report_timer_failure("console flush", e)
+    else:
+        timer_step_ok("console flush")
 
     # Also process MCP tasks in the main thread
     try:
@@ -33,6 +35,8 @@ def timer_callback():
         process_mcp_tasks()
     except Exception as e:
         report_timer_failure("MCP task pump", e)
+    else:
+        timer_step_ok("MCP task pump")
 
     return get_timer_wait_time()
 

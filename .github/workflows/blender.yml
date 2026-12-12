@@ -674,17 +674,21 @@ jobs:
           aws-region: ${{ env.AWS_REGION }}
           role-duration-seconds: 21600
 
+      # Bounded like the Linux leg's collect step: a lost instance must end
+      # this in minutes, not at the job's limit.
       - name: Collect remote server log
         if: success() || failure()
+        timeout-minutes: 15
         run: |
           INSTANCE_ID=$(cat /tmp/instance_id.txt)
           aws ec2-instance-connect open-tunnel --instance-id "$INSTANCE_ID" --local-port 2222 &
           TUNNEL_PID=$!; sleep 5
           trap 'kill $TUNNEL_PID 2>/dev/null || true' EXIT
           mkdir -p ci
-          rsync -az -e "ssh -i /tmp/ec2key -p 2222 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null" \
+          SSHO="-i /tmp/ec2key -p 2222 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=4"
+          timeout 300 rsync -az -e "ssh $SSHO" \
             ubuntu@localhost:/home/ubuntu/ppf-cts-server.log ./ci/ 2>/dev/null || echo "no server log"
-          rsync -az -e "ssh -i /tmp/ec2key -p 2222 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null" \
+          timeout 300 rsync -az -e "ssh $SSHO" \
             ubuntu@localhost:/home/ubuntu/remote-build.log ./ci/ 2>/dev/null || echo "no remote build log"
           cp report.json ./ci/ 2>/dev/null || true
           kill $TUNNEL_PID 2>/dev/null || true
@@ -1055,20 +1059,28 @@ jobs:
           aws-region: ${{ env.AWS_REGION }}
           role-duration-seconds: 21600
 
+      # Bounded twice. A lost instance (terminated under the run, or reclaimed)
+      # leaves the tunnel open with nothing behind it, and an ssh or rsync
+      # without a timeout then waits for the whole job's limit: run
+      # 48942095369 spent 77 minutes here. ServerAlive ends a dead peer in
+      # about a minute, `timeout` bounds each transfer, and the step limit
+      # bounds the step as a whole.
       - name: Collect results
         if: success() || failure()
+        timeout-minutes: 15
         run: |
           mkdir -p ci
           INSTANCE_ID=$(cat /tmp/instance_id.txt)
           aws ec2-instance-connect open-tunnel --instance-id "$INSTANCE_ID" --local-port 2222 &
           TUNNEL_PID=$!; sleep 5
           trap 'kill $TUNNEL_PID 2>/dev/null || true' EXIT
-          rsync -az -e "ssh -i /tmp/ec2key -p 2222 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null" \
+          SSHO="-i /tmp/ec2key -p 2222 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=4"
+          timeout 300 rsync -az -e "ssh $SSHO" \
             ubuntu@localhost:/home/ubuntu/report.json ./ci/ 2>/dev/null || echo "no report.json"
           # Prune large binaries from worker dirs before pulling logs.
-          ssh -i /tmp/ec2key -p 2222 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null ubuntu@localhost \
+          timeout 120 ssh $SSHO ubuntu@localhost \
             "find /home/ubuntu/ppf-debug -type f \( -name '*.bin' -o -name '*.pickle' -o -name '*.ply' -o -name '*.blend' \) -delete 2>/dev/null" || true
-          rsync -az -e "ssh -i /tmp/ec2key -p 2222 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null" \
+          timeout 600 rsync -az -e "ssh $SSHO" \
             ubuntu@localhost:/home/ubuntu/ppf-debug/ ./ci/ppf-debug/ 2>/dev/null || echo "no worker dirs"
           kill $TUNNEL_PID 2>/dev/null || true
           ls -laR ci/ | head -60
@@ -1726,8 +1738,17 @@ jobs:
         run: |
           IDS="$(cat /tmp/build_id.txt /tmp/rig_ids.txt 2>/dev/null | tr '\n' ' ')"
           [ -n "$IDS" ] && aws ec2 terminate-instances --instance-ids $IDS --region "$AWS_REGION" || true
+          # Only the Windows leg's own instances: the Windows build and rig
+          # instances carry a Role tag (the launch function above), the macOS
+          # and Linux legs' instances do not. Sweeping by run id and purpose
+          # alone also matched the Linux shards, which run under the same
+          # run id in a Full Deploy and were still working when Windows
+          # finished: run 48942095369 lost all four of them that way, and
+          # their collect step then waited on instances that no longer existed.
+          # The run-level cleanup job below ends whatever a leg leaves.
           ORPHANS=$(aws ec2 describe-instances \
             --filters "Name=tag:RunId,Values=${{ github.run_id }}" "Name=tag:Purpose,Values=BlenderCI" \
+                      "Name=tag-key,Values=Role" \
                       "Name=instance-state-name,Values=pending,running,stopping,stopped" \
             --query 'Reservations[].Instances[].InstanceId' --region "$AWS_REGION" --output text || true)
           [ -n "$ORPHANS" ] && aws ec2 terminate-instances --instance-ids $ORPHANS --region "$AWS_REGION" || true

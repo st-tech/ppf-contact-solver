@@ -14,8 +14,11 @@ from ..decorators import (
 )
 
 
-def _status_detail() -> str:
-    """Return a compact status/error suffix for MCP-facing failures."""
+def _status_detail(advice: bool = True) -> str:
+    """Return a compact status/error suffix for MCP-facing failures.
+
+    *advice* False leaves out the two sentences that say what to do, for a
+    refusal that already names its cause."""
     detail = [f"status={com.info.status.value}"]
     error = (
         com.info.error
@@ -31,7 +34,7 @@ def _status_detail() -> str:
         detail.append(f"start_refused={refusal}")
     from ...core import encode_progress
 
-    if encode_progress.is_active():
+    if advice and encode_progress.is_active():
         # A staged encode (Transfer, Update Params, Run) greys the solver
         # buttons before the connection is busy, which the status does not
         # show.
@@ -39,7 +42,7 @@ def _status_detail() -> str:
             "the scene is being encoded by a Transfer, Update Params or Run; "
             "wait for it to finish"
         )
-    if com.is_connected() and not com.is_server_running():
+    if advice and com.is_connected() and not com.is_server_running():
         # The usual reason a button is greyed over an open connection: the
         # server is gone (killed, crashed, stopped), and what the status shows
         # is the last thing it said. A run it was holding goes on without it.
@@ -50,11 +53,127 @@ def _status_detail() -> str:
     return ", ".join(detail)
 
 
-def _require_operator_poll(op_cls, action: str, also=()) -> None:
+def _statuses(*names):
+    from ...core.client import RemoteStatus
+
+    return tuple(getattr(RemoteStatus, n) for n in names)
+
+
+_RUNNABLE = ("READY", "RESUMABLE", "SIMULATION_FAILED")
+_RESUMABLE = ("READY", "RESUMABLE", "SIMULATION_FAILED")
+_UPLOADED = ("WAITING_FOR_BUILD", "READY", "RESUMABLE", "SIMULATION_FAILED")
+
+
+def _run_is_simulating() -> bool:
+    from ...ui.solver_control_ops import run_is_simulating
+
+    return run_is_simulating()
+
+
+def _has_simulated_frame() -> bool:
+    frame = (com.info.response or {}).get("frame", -1)
+    return (int(frame) if frame is not None else -1) > 0
+
+
+_NEEDS_CHECKPOINT = [
+    (lambda: len(com.saved_state_frames()) > 0,
+     "no checkpoint is saved; list_checkpoint_frames shows what exists"),
+]
+
+
+def poll_cause(op_cls, statuses=(), needs=(), needs_server=True,
+               run_ok=False) -> str:
+    """The cause of a greyed solver or debug button, in words a client can act
+    on, or "" when none of the conditions the polls share names it.
+
+    The operator's own reason comes first (``poll_message_set``, which Blender
+    keeps for the tooltip alone and the poll is asked again to read). Then,
+    in the order the polls test them: no connection, a server that is not
+    running, a request in flight, a status that has to finish, a run going,
+    a status the action does not accept (*statuses*), and last the operator's
+    own conditions *needs*, each a ``(still_true, message)`` pair. *run_ok*
+    leaves out the run-going cause, for the action that needs one.
+    """
+    from ...core.derived import is_server_busy_from_response as is_running
+    from ...core.client import RemoteStatus
+
+    heard: list[str] = []
+    if "poll_message_set" not in op_cls.__dict__:
+        op_cls.poll_message_set = staticmethod(
+            lambda message, *_rest: heard.append(str(message))
+        )
+        try:
+            op_cls.poll(bpy.context)
+        finally:
+            del op_cls.poll_message_set
+    if heard:
+        return heard[-1]
+    status = com.info.status
+    if not com.is_connected():
+        return (
+            "not connected to a solver server; connect (the saved settings) "
+            "or connect_ssh, connect_docker, connect_linux_native, "
+            "connect_win_native or connect_mac_native connects"
+        )
+    if needs_server and not com.is_server_running():
+        return (
+            "the server is not running; start_remote_server starts it, and "
+            "a run it held is picked up again"
+        )
+    if com.busy():
+        from ...core.facade import engine
+
+        activity = engine.state.activity.name.lower()
+        return (
+            f"a request to the server is still in flight ({activity}); poll "
+            "get_remote_status until it ends"
+        )
+    from ...core import encode_progress
+
+    if encode_progress.is_active():
+        return (
+            "the scene is being encoded by a Transfer, Update Params or Run; "
+            "wait for it to finish"
+        )
+    if status == RemoteStatus.SERVER_BUSY_ELSEWHERE or com.busy_project:
+        return (
+            f"the server is busy with another project ({com.busy_project!r}); "
+            "get_remote_status shows it, and the server stays on it until "
+            "that run or build ends"
+        )
+    if not run_ok and (status.in_progress() or is_running(com.info.response)):
+        ends = (
+            "; save_and_quit_simulation ends a run"
+            if status.value == "Simulation Running..." or is_running(com.info.response)
+            else ""
+        )
+        return (
+            f"the server is busy ({status.value}); poll get_remote_status "
+            f"until it ends{ends}"
+        )
+    statuses = _statuses(*statuses) if statuses and isinstance(statuses[0], str) else statuses
+    if statuses and status not in statuses:
+        hint = {
+            RemoteStatus.WAITING_FOR_DATA: "the server holds no data for this "
+                "project; transfer_data uploads the scene",
+            RemoteStatus.WAITING_FOR_BUILD: "the uploaded scene is not built "
+                "yet; transfer_data builds it, or build_remote_scene builds "
+                "what the server holds",
+        }.get(status, "get_remote_status shows what it is waiting for")
+        return f"the status is {status.value!r}, which does not allow it: {hint}"
+    for still_true, message in needs:
+        if not still_true():
+            return message
+    return ""
+
+
+def _require_operator_poll(op_cls, action: str, also=(), statuses=(),
+                           needs=(), needs_server=True, run_ok=False) -> None:
     """Validate the exact Blender operator poll used by the UI operator.
 
     *also* names further reasons the panel gives for the button being greyed,
-    added to the refusal when the poll says no."""
+    added to the refusal when the poll says no; *statuses* and *needs* are
+    what :func:`poll_cause` names first."""
     try:
         allowed = bool(op_cls.poll(bpy.context))
     except Exception as exc:
@@ -62,9 +181,13 @@ def _require_operator_poll(op_cls, action: str, also=()) -> None:
             f"Cannot {action}: operator poll failed ({type(exc).__name__}: {exc})"
         ) from exc
     if not allowed:
-        detail = ", ".join([_status_detail(), *also])
+        cause = poll_cause(op_cls, statuses, needs, needs_server, run_ok)
+        detail = ", ".join([_status_detail(advice=not cause), *also])
+        if cause:
+            raise MCPError(f"Cannot {action}: {cause} ({detail})")
         raise MCPError(
-            f"Cannot {action}: operator conditions not met ({detail})"
+            f"Cannot {action}: the panel's button for it is greyed out in "
+            f"this state ({detail})"
         )
 
 
@@ -188,7 +311,8 @@ def run_simulation():
             "which Run does not overwrite; clear_local_animation removes it "
             f"({_status_detail()})"
         )
-    _require_operator_poll(SOLVER_OT_Run, "start simulation")
+    _require_operator_poll(SOLVER_OT_Run, "start simulation",
+                           statuses=_RUNNABLE)
     warnings = _topology_warnings()
     _press_staged(bpy.ops.solver.run, "start simulation")
     return {
@@ -215,7 +339,8 @@ def resume_simulation():
     from ...ui.solver import SOLVER_OT_Resume
 
     _refuse_frame_delivery("resume simulation")
-    _require_operator_poll(SOLVER_OT_Resume, "resume simulation")
+    _require_operator_poll(SOLVER_OT_Resume, "resume simulation",
+                           statuses=_RESUMABLE, needs=_NEEDS_CHECKPOINT)
     warnings = _topology_warnings()
     # Use bpy.ops for the modal timer loop
     bpy.ops.solver.resume()
@@ -276,7 +401,11 @@ def kill_other_solvers():
     """
     from ...ui.solver_control_ops import SOLVER_OT_KillOtherSolvers
 
-    _require_operator_poll(SOLVER_OT_KillOtherSolvers, "stop other solvers")
+    _require_operator_poll(
+        SOLVER_OT_KillOtherSolvers, "stop other solvers",
+        needs=[(lambda: com.other_solvers > 0,
+                "the server reports no solver of another project "
+                "(`other_solvers` is 0 in get_remote_status)")])
     bpy.ops.solver.kill_other_solvers()
     return {
         "message": "Stop of other solvers initiated",
@@ -296,7 +425,11 @@ def save_and_quit_simulation():
     """
     from ...ui.solver_control_ops import SOLVER_OT_SaveAndQuit
 
-    _require_operator_poll(SOLVER_OT_SaveAndQuit, "save and quit")
+    _require_operator_poll(
+        SOLVER_OT_SaveAndQuit, "save and quit", run_ok=True,
+        needs=[(_run_is_simulating,
+                "no run of this project is simulating on the server "
+                "(`current_status` in get_remote_status)")])
     services.save_and_quit()
     return {
         "message": "Save and quit initiated",
@@ -320,7 +453,8 @@ def update_params():
     from ...ui.solver import SOLVER_OT_UpdateParams
 
     _refuse_scene_job("update parameters")
-    _require_operator_poll(SOLVER_OT_UpdateParams, "update parameters")
+    _require_operator_poll(SOLVER_OT_UpdateParams, "update parameters",
+                           statuses=_UPLOADED)
     # Use bpy.ops for the modal timer loop
     bpy.ops.solver.update_params()
     return {
@@ -341,7 +475,10 @@ def delete_remote_data():
     from ...ui.solver import SOLVER_OT_DeleteRemoteData
 
     _refuse_other_project("delete remote data")
-    _require_operator_poll(SOLVER_OT_DeleteRemoteData, "delete remote data")
+    _require_operator_poll(
+        SOLVER_OT_DeleteRemoteData, "delete remote data",
+        needs=[(lambda: (com.info.response or {}).get("data") == "READY",
+                "the server holds no data of this project to delete")])
     # Use bpy.ops for the modal timer loop
     bpy.ops.solver.delete_remote_data()
     return {
@@ -375,7 +512,11 @@ def fetch_animation():
     reason = frames_arriving_refusal()
     if reason:
         raise MCPError(f"Cannot fetch animation: {reason}")
-    _require_operator_poll(SOLVER_OT_FetchData, "fetch animation")
+    _require_operator_poll(
+        SOLVER_OT_FetchData, "fetch animation", statuses=_RUNNABLE,
+        needs=[(_has_simulated_frame,
+                "the server holds no simulated frame yet; run_simulation "
+                "makes them")])
     warnings = _topology_warnings()
     # Use bpy.ops for the modal timer loop
     bpy.ops.solver.fetch_remote_data()
@@ -402,12 +543,19 @@ def clear_local_animation():
     this deletes or the frame it sets back (get_modal_job_status names the
     job), and while a fetch or a simulation is under way.
     """
-    from ...ui.solver import SOLVER_OT_ClearAnimation, solver_cache_delete_refusal
+    from ...ui.solver import (
+        SOLVER_OT_ClearAnimation,
+        local_animation_blocks_run,
+        solver_cache_delete_refusal,
+    )
 
     reason = solver_cache_delete_refusal()
     if reason:
         raise MCPError(f"Cannot clear animation: {reason}")
-    _require_operator_poll(SOLVER_OT_ClearAnimation, "clear animation")
+    _require_operator_poll(
+        SOLVER_OT_ClearAnimation, "clear animation",
+        needs=[(lambda: local_animation_blocks_run(bpy.context),
+                "the scene holds no solved animation to clear")])
     # Use bpy.ops since the operator contains complex clear logic
     bpy.ops.solver.clear_animation()
     return "Local animation data cleared"
@@ -468,7 +616,8 @@ def resume_simulation_from(frame: int):
     if refusal is not None:
         raise MCPError(refusal)
     _refuse_frame_delivery("resume from a checkpoint")
-    _require_operator_poll(SOLVER_OT_ResumeFrom, "resume from a checkpoint")
+    _require_operator_poll(SOLVER_OT_ResumeFrom, "resume from a checkpoint",
+                           statuses=_RESUMABLE, needs=_NEEDS_CHECKPOINT)
     context = bpy.context
 
     # Mirror SOLVER_OT_ResumeFrom.invoke(), which EXEC_DEFAULT below skips.

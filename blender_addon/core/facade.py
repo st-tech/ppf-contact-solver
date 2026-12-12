@@ -974,6 +974,13 @@ def _watchdog_check() -> None:
 
     key = (s.activity, round(s.progress, 3))
     now = _time.monotonic()
+    from . import client as _client
+    if s.activity == Activity.APPLYING and _client.waiting_for_scene:
+        # The frames wait for their scene, which another one has replaced in
+        # the window: nothing is hung, and failing the fetch cleared them.
+        _last_progress_key = key
+        _stuck_since = now
+        return
     if key != _last_progress_key:
         _last_progress_key = key
         _stuck_since = now

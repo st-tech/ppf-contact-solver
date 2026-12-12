@@ -5,6 +5,7 @@
 import functools
 import os
 import shutil
+import threading
 
 import bpy  # pyright: ignore
 
@@ -539,6 +540,21 @@ def report_build_outcome(op) -> None:
         )
 
 
+def report_build_outcome_if_landed(op) -> None:
+    """``report_build_outcome`` for an operator whose upload may have been
+    given up: an Abort of the upload ends the wait with the status the server
+    held before (READY from an earlier build), which read as a build that
+    just finished. Reported only when this operator's upload landed.
+
+    The landing is noted in ``op._landed`` (an Event), never on the
+    operator itself from the report's callback: the report can come after the
+    modal ended, when Blender has freed the operator and touching it raises."""
+    if not op._landed.is_set():
+        op.report({"INFO"}, iface_("Canceled before the scene was uploaded."))
+        return
+    report_build_outcome(op)
+
+
 class TransferRequestMixin:
     """Shared request methods for transfer operators.
 
@@ -911,7 +927,10 @@ class SOLVER_OT_Transfer(AsyncOperator):
         scene = context.scene
         stamp = get_addon_data(scene).state.pending_transfer_stamp()
 
+        landed = self._landed = threading.Event()
+
         def record_landed_upload():
+            landed.set()
             get_addon_data(scene).state.commit_transfer(stamp)
             com.animation.clear()
 
@@ -938,7 +957,7 @@ class SOLVER_OT_Transfer(AsyncOperator):
     def on_complete(self, context):
         from ..models.console import console as _console
         _console.write(f"[Transfer] complete: {com.info.status.value}")
-        report_build_outcome(self)
+        report_build_outcome_if_landed(self)
 
 
 @refuse_when_unavailable
@@ -1408,11 +1427,17 @@ class SOLVER_OT_UpdateParams(AsyncOperator):
         # leave ``data_hash`` empty here: param-only uploads don't
         # touch the server's data fingerprint, so omitting it
         # preserves whatever's already on disk.
+        landed = self._landed = threading.Event()
+
+        def note_landed():
+            landed.set()
+
         if not com.build_pipeline(
             data=b"", param=param_data,
             param_hash=param_hash,
             preserve_output=True,
             message="Updating parameters...",
+            on_landed=note_landed,
         ):
             # What is in the way, in the words the panel shows it.
             self.report({"ERROR"}, iface_(com.info.status.value))
@@ -1432,7 +1457,7 @@ class SOLVER_OT_UpdateParams(AsyncOperator):
         return com.is_aborting()
 
     def on_complete(self, context):
-        report_build_outcome(self)
+        report_build_outcome_if_landed(self)
 
 
 def local_animation_blocks_run(context) -> bool:
@@ -2220,6 +2245,9 @@ class SOLVER_OT_FetchData(AsyncOperator):
         self._fetch_id = com.fetch(context)
         if not self._fetch_id:
             return not_taken_up(self)
+        # The scene the frames are applied to: the window may show another
+        # one when the fetch ends.
+        self._scene = context.scene
         start_fetch(com.session_id)
         self.setup_modal(context)
         return {"RUNNING_MODAL"}
@@ -2235,6 +2263,12 @@ class SOLVER_OT_FetchData(AsyncOperator):
         record_canceled(FETCH)
         super().cancel(context)
 
+    def on_failure(self, context, message):
+        # The modal raised: get_fetch_status's last_fetch is how a client
+        # reads the end of a Fetch All, and null there means one is running.
+        report_outcome(self, FETCH, "ERROR", message)
+        com.set_error(message)
+
     def on_complete(self, context):
         redraw_all_areas(context)
         if engine.state.completed_fetch != self._fetch_id:
@@ -2243,16 +2277,18 @@ class SOLVER_OT_FetchData(AsyncOperator):
             return
         report_outcome(self, FETCH, "INFO", iface_("Animation data fetch finished."))
 
-        state = get_addon_data(context.scene).state
+        scene = self._scene
+        state = get_addon_data(scene).state
         start_frame = resolve_start_frame(state)
         fetched = state.convert_fetched_frames_to_list()
         frame_count = max(fetched) if fetched else 0
         if frame_count > 0:
-            context.scene.frame_end = frame_count + start_frame
-            context.scene.frame_start = start_frame
+            scene.frame_end = frame_count + start_frame
+            scene.frame_start = start_frame
 
-        context.scene.frame_set(start_frame)
-        bpy.ops.screen.animation_play()
+        scene.frame_set(start_frame)
+        if context.scene == scene:
+            bpy.ops.screen.animation_play()
 
 
 @refuse_when_unavailable

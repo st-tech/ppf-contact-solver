@@ -34,6 +34,9 @@
 #         activity is back to IDLE, and ``state.error`` reflects the
 #         watchdog reason. This avoids a 30 s wall-clock wait while
 #         exercising the same code path the persistent timer drives.
+#   D. waiting_frames_survive_the_watchdog
+#         APPLYING with frames waiting for their scene (another scene is
+#         active) past the timeout: the watchdog leaves the fetch alone.
 
 from __future__ import annotations
 
@@ -223,6 +226,39 @@ try:
         },
     )
     dh.log("C.done")
+
+    # ----- D: frames waiting for their scene are not a hung fetch --
+    # APPLYING with the progress unchanged past the timeout, but the apply
+    # left the frames waiting (another scene is active): the watchdog leaves
+    # the fetch, and its frames, alone.
+    client_mod = __import__(pkg + ".core.client", fromlist=["waiting_for_scene"])
+    facade_mod._watchdog_reset()
+    with dh.facade.engine._lock:
+        dh.facade.engine._state = replace(
+            dh.facade.engine._state,
+            activity=Activity.APPLYING,
+            progress=0.5,
+            error="",
+        )
+    client_mod.waiting_for_scene = True
+    try:
+        facade_mod._watchdog_check()
+        facade_mod._stuck_since = time.monotonic() - (timeout_s + 1.0)
+        facade_mod._watchdog_check()
+        dh.facade.tick()
+        s_after_d = dh.facade.engine.state
+        dh.record(
+            "D_waiting_frames_survive_the_watchdog",
+            s_after_d.activity.name == "APPLYING" and s_after_d.error == "",
+            {"activity": s_after_d.activity.name, "error": s_after_d.error},
+        )
+    finally:
+        client_mod.waiting_for_scene = False
+        with dh.facade.engine._lock:
+            dh.facade.engine._state = replace(
+                dh.facade.engine._state, activity=Activity.IDLE, progress=0.0)
+        facade_mod._watchdog_reset()
+    dh.log("D.done")
 
 except Exception as exc:
     result["errors"].append(f"{type(exc).__name__}: {exc}")

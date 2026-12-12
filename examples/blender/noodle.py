@@ -71,6 +71,10 @@ def _hue_for(idx: int) -> tuple:
 # The most a panel field or an MCP call may ask of a size-driving parameter:
 # {name: (lowest, highest)}. A value outside is refused before anything is built.
 LIMITS = {"n_grid": (1, 40), "n_segments": (2, 4000)}
+# The most the whole build may ask for: curve points counted from the parameters,
+# which LIMITS cannot bound alone because the sizes multiply. A call asking for
+# more is refused before anything is built.
+BUDGET = ("curve points", "n_grid**2 * (n_segments + 1)", 2_000_000)
 
 
 def build(n_grid: int = 11, scale: float = 0.05, n_segments: int = 960,
