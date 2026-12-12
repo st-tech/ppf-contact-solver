@@ -264,9 +264,6 @@ where
         Ok(event) => event,
         Err(refusal) => return write_response(writer, &refusal.into_response()).await,
     };
-    if let (Some(req), None) = (request, &event) {
-        log::warn!(target: "ppf::wire", "{peer}: unknown TCMD request {req}");
-    }
     if request.is_none() {
         log::debug!(target: "ppf::wire", "{peer}: TCMD ping name={name}");
     }
@@ -848,8 +845,17 @@ pub(crate) fn request_event(args: &easy_parse::Args) -> Result<Option<Event>, Se
             ServerError::BadRequest(format!("resume_from {text:?} is not a frame number"))
         })?),
     };
+    if let Some(negative) = resume_from.filter(|n| *n < 0) {
+        return Err(ServerError::BadRequest(format!(
+            "resume_from {negative} is not a frame number"
+        )));
+    }
     let preserve_output = get_arg(args, "preserve_output") == Some("1");
-    Ok(tcmd_request_to_event(req, resume_from, preserve_output))
+    // A name that is no request is refused as the JSON path refuses one, not
+    // answered as a ping: the client waits for an effect that never comes.
+    tcmd_request_to_event(req, resume_from, preserve_output)
+        .map(Some)
+        .ok_or_else(|| ServerError::UnknownRequest(req.to_string()))
 }
 
 /// A request as it is applied, with what it reads from the files of the
@@ -1719,6 +1725,26 @@ mod tests {
         tcmd(&engine, "--name p").await;
         let before = engine.state();
         let resp = tcmd(&engine, "--name p --request resume --resume_from abc").await;
+        assert!(resp["error"].as_str().unwrap().contains("resume_from"), "{resp}");
+        assert_eq!(engine.state(), before);
+    }
+
+    // A request name the server does not know is refused by name, as the JSON
+    // path refuses one: answered as a ping, the client waited on an effect
+    // that never came. A negative resume_from is no frame number either.
+    #[tokio::test]
+    async fn an_unknown_request_and_a_negative_resume_from_are_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        ran_to_frame_three(dir.path(), "p");
+        let engine = ServerEngine::new(crate::EngineConfig {
+            data_root: Some(dir.path().to_path_buf()),
+            ..Default::default()
+        });
+        tcmd(&engine, "--name p").await;
+        let before = engine.state();
+        let resp = tcmd(&engine, "--name p --request pause_everything").await;
+        assert!(resp["error"].as_str().unwrap().contains("pause_everything"), "{resp}");
+        let resp = tcmd(&engine, "--name p --request resume --resume_from -5").await;
         assert!(resp["error"].as_str().unwrap().contains("resume_from"), "{resp}");
         assert_eq!(engine.state(), before);
     }

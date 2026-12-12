@@ -25,6 +25,7 @@ _runner_mod = load_addon_module("core.effect_runner")
 _facade_mod = load_addon_module("core.facade")
 EffectRunner = _runner_mod.EffectRunner
 Activity = _facade_mod.Activity
+Server = _facade_mod.Server
 Facade = _facade_mod.CommunicatorFacade
 
 
@@ -80,14 +81,15 @@ def test_another_command_is_not_a_live_fetch():
     assert runner.live_fetch_pending() is False
 
 
-def _facade(activity=Activity.IDLE, pending=False, applying=False, live=False):
+def _facade(activity=Activity.IDLE, pending=False, applying=False, live=False,
+            server=Server.RUNNING):
     runner = SimpleNamespace(
         has_pending_animation_frames=lambda: pending,
         applying=applying,
         live_fetch_pending=lambda: live,
     )
     return SimpleNamespace(
-        _engine=SimpleNamespace(state=SimpleNamespace(activity=activity)),
+        _engine=SimpleNamespace(state=SimpleNamespace(activity=activity, server=server)),
         _runner=runner,
     )
 
@@ -102,3 +104,20 @@ def test_frames_arrive_while_each_of_the_five_things_that_bring_them_holds():
 
 def test_no_frames_arrive_when_none_of_them_holds():
     assert Facade.frames_arriving(_facade()) is False
+
+
+def test_a_live_fetch_on_a_server_that_is_gone_brings_no_frames():
+    # The server killed under a run: the fetch still on the worker ends only
+    # once its connection attempts fail (about two seconds each on Windows),
+    # and until then it must not read as frames arriving, or every tool that
+    # needs the server is refused with "fetching or applying frames" rather
+    # than naming the stopped server (bl_mcp_server_killed_mid_job).
+    for server in (Server.UNKNOWN, Server.LAUNCHING, Server.STOPPING):
+        assert Facade.frames_arriving(_facade(live=True, server=server)) is False
+    assert Facade.frames_arriving(_facade(live=True, server=Server.RUNNING)) is True
+
+
+def test_frames_already_downloaded_arrive_whatever_became_of_the_server():
+    for server in (Server.UNKNOWN, Server.RUNNING):
+        assert Facade.frames_arriving(_facade(pending=True, server=server)) is True
+        assert Facade.frames_arriving(_facade(applying=True, server=server)) is True

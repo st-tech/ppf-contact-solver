@@ -248,6 +248,14 @@ _UNDRAWN_MATERIAL = {
     ("ROD", "rod_model"): "single option",
 }
 
+# Material parameters the panel draws for a type only while the group holds
+# them on, which the every-switch-on pass reaches and the report lists only
+# when the group really holds them (bl_sand_switches_can_turn_off drives that).
+_DRAWN_ONLY_WHILE_ON = {
+    ("SAND", "allow_existing_intersection"),
+    ("SAND", "allow_rest_proximity"),
+}
+
 # Every writing tool and the reader that reports what it wrote.
 _READERS = {
     "set_viewport_preview": "get_viewport_previews",
@@ -782,6 +790,7 @@ try:
         params_drawn = {
             n for n in on_panel
             if n not in lock_names and n not in _GROUP_LEVEL
+            and (kind, n) not in _DRAWN_ONLY_WHILE_ON
             and not excluded(("ObjectGroup", n))
         }
         entries = expect("get_group_material_properties",

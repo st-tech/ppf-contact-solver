@@ -91,11 +91,23 @@ where
             return write_response(writer, &resp).await;
         }
     };
-    if let Some(parent) = target.parent() {
-        ppf_cts_disk::tokio::create_dir_all(parent).await?;
-    }
     let payload = read_exact_n_chunked(reader, size as usize).await?;
-    ppf_cts_disk::tokio::write(&target, &payload).await?;
+    // A write that fails is answered with its cause: returned bare, it closed
+    // the connection with no answer, which the client read as a lost server.
+    // Staged and renamed, so a notebook open in Jupyter never reads half of
+    // one that two sends write at once.
+    let written = async {
+        if let Some(parent) = target.parent() {
+            ppf_cts_disk::tokio::create_dir_all(parent).await?;
+        }
+        let tmp = PathBuf::from(format!("{}.tmp.{}", target.display(), crate::upload::temp_suffix()));
+        crate::upload::stage_and_rename(&tmp, &target, &payload).await
+    }
+    .await;
+    if let Err(e) = written {
+        let resp = ServerError::Internal(format!("notebook_send {rel}: {e}")).into_response();
+        return write_response(writer, &resp).await;
+    }
     writer.write_all(b"OK\n").await?;
     Ok(())
 }

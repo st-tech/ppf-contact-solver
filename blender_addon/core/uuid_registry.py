@@ -784,9 +784,17 @@ _SETTLE_INTERVAL_S = 0.5
 @bpy.app.handlers.persistent
 def _settle_tick():
     """Run the copy pass when the file's objects or scenes changed since it
-    last ran. O(1) otherwise."""
-    if _data_key() != _settled_key[0]:
-        settle_shared_uuids()
+    last ran. O(1) otherwise.
+
+    A pass that raised is reported and tried again on the next tick: Blender
+    never calls a timer that raised again, and the panel would stop telling a
+    copy from its original for the rest of the session."""
+    try:
+        if _data_key() != _settled_key[0]:
+            settle_shared_uuids()
+    except Exception as e:
+        from .timer_failures import report_timer_failure
+        report_timer_failure("copy settle pass", e)
     return _SETTLE_INTERVAL_S
 
 

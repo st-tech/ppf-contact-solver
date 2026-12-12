@@ -149,6 +149,11 @@ class Console:
                     )
                     return
 
+        if bpy.app.background:
+            raise RuntimeError(
+                "The console window cannot be opened: Blender is running "
+                "with --background, which has no window to show it in"
+            )
         bpy.ops.wm.window_new()
         new_window = bpy.context.window_manager.windows[-1]
         for area in new_window.screen.areas:

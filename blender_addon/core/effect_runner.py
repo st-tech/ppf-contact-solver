@@ -987,47 +987,59 @@ class EffectRunner:
                     if not has_pending_cmd:
                         self._do_query({})
             except Exception as e:
-                if self._running_job.gen != self._conn_gen:
-                    # The connection this job was for is gone; its failure is
-                    # the closed transport's, and reports into nothing.
-                    console.write(f"[{fn.__name__}] after its connection ended: {e}")
-                elif self._backend and not self._backend.is_alive():
-                    from .events import ConnectionLost
-                    from . import force_field
-                    # The queue is the lost connection's only while that
-                    # connection is still the current one: the test and the
-                    # clearing are one step under the lock that moves it on.
-                    # Apart, a Disconnect and a Connect between them had the
-                    # new connection's queued jobs cleared (an upload or a
-                    # build request that then never reported, its activity
-                    # stuck) and its queued start withdrawn.
-                    with self._io_lock:
-                        current = self._running_job.gen == self._conn_gen
-                        if current:
-                            unsent = self._withdraw_queued_start_locked()
-                            self._cmd_queue.clear()
-                            self._poll_slot = None
-                    if current:
-                        force_field.abandon_check("the connection was lost")
-                        console.write(f"Connection lost: {e}")
-                        self._report(ConnectionLost(cause=str(e), unsent=unsent))
-                    else:
-                        console.write(f"[{fn.__name__}] after its connection ended: {e}")
-                elif (fn in (self._do_upload_atomic, self._do_send_data,
-                             self._do_receive_data)
-                        and self._job_interrupted()):
-                    # An aborted transfer ending: the Abort that ended it is
-                    # done, and its failure is no news (an Abort's wait is on a
-                    # build, which no transfer's error ends).
-                    console.write(f"[{fn.__name__}] aborted: {e}")
-                else:
-                    self._report(self._job_error(fn, args, e))
+                # The handler's own failure (a dead backend that raises on
+                # the question, a report that cannot be built) ends here: out
+                # of the worker loop it killed the thread, the queue was never
+                # drained again and every switch was refused for good.
+                try:
+                    self._job_failed(fn, args, e)
+                except Exception as inner:  # noqa: BLE001
+                    console.write(f"[{fn.__name__}] failure handler failed: {inner}")
             finally:
                 with self._io_lock:
                     if serial == self._worker_serial:
                         self._cmd_running = False
                         self._command_held = False
                         self._live_fetch_running = False
+
+    def _job_failed(self, fn, args, e: Exception) -> None:
+        """What a worker job that raised means to the state machine: the
+        connection lost, an aborted transfer ending, or the job's own error."""
+        if self._running_job.gen != self._conn_gen:
+            # The connection this job was for is gone; its failure is
+            # the closed transport's, and reports into nothing.
+            console.write(f"[{fn.__name__}] after its connection ended: {e}")
+        elif self._backend and not self._backend.is_alive():
+            from .events import ConnectionLost
+            from . import force_field
+            # The queue is the lost connection's only while that
+            # connection is still the current one: the test and the
+            # clearing are one step under the lock that moves it on.
+            # Apart, a Disconnect and a Connect between them had the
+            # new connection's queued jobs cleared (an upload or a
+            # build request that then never reported, its activity
+            # stuck) and its queued start withdrawn.
+            with self._io_lock:
+                current = self._running_job.gen == self._conn_gen
+                if current:
+                    unsent = self._withdraw_queued_start_locked()
+                    self._cmd_queue.clear()
+                    self._poll_slot = None
+            if current:
+                force_field.abandon_check("the connection was lost")
+                console.write(f"Connection lost: {e}")
+                self._report(ConnectionLost(cause=str(e), unsent=unsent))
+            else:
+                console.write(f"[{fn.__name__}] after its connection ended: {e}")
+        elif (fn in (self._do_upload_atomic, self._do_send_data,
+                     self._do_receive_data)
+                and self._job_interrupted()):
+            # An aborted transfer ending: the Abort that ended it is
+            # done, and its failure is no news (an Abort's wait is on a
+            # build, which no transfer's error ends).
+            console.write(f"[{fn.__name__}] aborted: {e}")
+        else:
+            self._report(self._job_error(fn, args, e))
 
     def _job_error(self, fn, args, e: Exception) -> ErrorOccurred:
         """The error of a worker job that raised, naming the job it is of (as
@@ -1094,6 +1106,9 @@ class EffectRunner:
         self._clear_other_scenes_records(scene)
         if scene is not None and has_addon_data(scene):
             get_addon_data(scene).state.clear_fetched_frames()
+            # The statistics of the frames the record held go with it.
+            from .statistics_cache import clear_statistics_cache
+            clear_statistics_cache()
 
     def _drop_scene_fetched_after(self, upto: int) -> None:
         """Drop the frames after *upto* from the active scene's record of
@@ -1112,6 +1127,9 @@ class EffectRunner:
         for i in reversed(range(len(record))):
             if record[i].value > upto:
                 record.remove(i)
+        # The statistics of the frames the record drops go with them.
+        from .statistics_cache import drop_frames_after
+        drop_frames_after(upto)
 
     def _keep_scene_fetched_up_to(self, upto: int, run: str) -> list[int]:
         """Drop the frames after *upto* from the active scene's record of
@@ -1130,6 +1148,9 @@ class EffectRunner:
         state = get_addon_data(scene).state
         kept = [f for f in state.convert_fetched_frames_to_list() if f <= upto]
         record = state.fetched_frame
+        # The statistics of the frames the record drops go with them.
+        from .statistics_cache import drop_frames_after
+        drop_frames_after(upto)
         if not kept:
             record.clear()
             return []
@@ -1166,15 +1187,22 @@ class EffectRunner:
 
         Reads ``bpy`` state on the main thread, as ``_last_saved_session_id``.
         """
-        import bpy  # pyright: ignore
-        from ..models.groups import get_addon_data, has_addon_data
-        scene = bpy.context.scene
-        if scene is None or not has_addon_data(scene):
+        # A read that fails is logged, as the session id's is: raised out of
+        # DoConnect, the connect attempt was never ticketed or started and the
+        # panel showed Connecting until the artist cancelled.
+        try:
+            import bpy  # pyright: ignore
+            from ..models.groups import get_addon_data, has_addon_data
+            scene = bpy.context.scene
+            if scene is None or not has_addon_data(scene):
+                return ""
+            state = get_addon_data(scene).state
+            if not state.convert_fetched_frames_to_list():
+                return ""
+            return state.fetched_frame[0].run
+        except Exception as e:
+            console.write(f"fetched-record run read failed: {e}")
             return ""
-        state = get_addon_data(scene).state
-        if not state.convert_fetched_frames_to_list():
-            return ""
-        return state.fetched_frame[0].run
 
     # -- connection attempts --
 
@@ -1189,7 +1217,7 @@ class EffectRunner:
             self._connect_epoch += 1
             return self._connect_epoch
 
-    def _adopt_backend(self, backend, epoch: int) -> bool:
+    def _adopt_backend(self, backend, epoch: int) -> "int | None":
         """Publish *backend* as the connection, unless the attempt was dropped.
 
         The test and the assignment are ONE step under the lock, because the
@@ -1199,13 +1227,17 @@ class EffectRunner:
         so it closes it. Either way the backend has exactly one owner, and no
         live transport is ever left in a runner the state machine believes is
         offline.
+
+        The generation the connection was given, or None when the attempt was
+        dropped: the probes of this attempt are asked of that one, not of
+        whichever is current when they begin.
         """
         with self._connect_lock:
             if epoch != self._connect_epoch:
-                return False
+                return None
             self._next_connection()
             self._backend = backend
-            return True
+            return self._conn_gen
 
     def _report_attempt(self, epoch: int, event) -> bool:
         """Dispatch *event* for the attempt holding *epoch*, if it still does.
@@ -1285,11 +1317,12 @@ class EffectRunner:
             if not self._report_attempt(epoch, ConnectionFailed(error=str(e))):
                 console.write(f"Canceled connection attempt failed: {e}")
             return
-        if not self._adopt_backend(backend, epoch):
+        adopted_gen = self._adopt_backend(backend, epoch)
+        if adopted_gen is None:
             self._close_abandoned(backend)
             return
-        self._probe_solver_host_gpus(backend)
-        self._probe_solver_host_builds(backend)
+        self._probe_solver_host_gpus(backend, adopted_gen)
+        self._probe_solver_host_builds(backend, adopted_gen)
         if not self._report_attempt(epoch, Connected(
             remote_root=remote_root,
             session_id=session_id,
@@ -1338,6 +1371,15 @@ class EffectRunner:
         if backend is not None:
             self._submit_cmd(self._probe_solver_host_builds, backend)
 
+    def _job_generation(self) -> int:
+        """The connection the running job was submitted under. Read from the
+        runner's current one as the probe began, a probe whose connection was
+        replaced before it started took the next connection's generation, and
+        its answer (a failure, from the backend that was closed) was written
+        into the next connection's caches."""
+        gen = self._running_job.gen
+        return self._conn_gen if gen is None else gen
+
     def _install_probe(self, generation, write, *args) -> None:
         """Put a probe's answer in its cache, while the connection it was
         asked of (*generation*, read as the probe began) is still the one. A
@@ -1347,7 +1389,7 @@ class EffectRunner:
             if self._conn_gen == generation:
                 write(*args)
 
-    def _probe_solver_host_builds(self, backend) -> None:
+    def _probe_solver_host_builds(self, backend, generation: "int | None" = None) -> None:
         """List the solver builds on the machine *backend* will run the server on.
 
         ONLY A REMOTE BACKEND IS ASKED. A native connection's builds are on this
@@ -1366,7 +1408,8 @@ class EffectRunner:
         # a Start Server during a Refresh found no listing and refused with
         # "holds no solver", and the panel's checks had nothing to check.
         # A new connection begins empty, since ``_do_disconnect`` forgot it.
-        generation = self._conn_gen
+        if generation is None:
+            generation = self._job_generation()
         if backend.backend_type in NATIVE_BACKENDS:
             return
         root = remote_builds.normalize_root(backend.current_directory)
@@ -1400,7 +1443,7 @@ class EffectRunner:
         # different one. One probe, one root, one answer.
         self._install_probe(generation, remote_builds.load_builds, result.get("stdout") or [], root)
 
-    def _probe_solver_host_gpus(self, backend) -> None:
+    def _probe_solver_host_gpus(self, backend, generation: "int | None" = None) -> None:
         """Enumerate the GPUs of the machine *backend* will run the server on.
 
         One path for every backend: ``exec_command`` reaches the solver host
@@ -1417,7 +1460,8 @@ class EffectRunner:
         # ``validate_selection`` had no list during a Refresh and passed any
         # GPU index to the launch. A new connection begins empty, since
         # ``_do_disconnect`` forgot it.
-        generation = self._conn_gen
+        if generation is None:
+            generation = self._job_generation()
         # The macOS native solver runs on the system default Metal device and
         # offers no way to select another, and macOS carries no nvidia-smi to
         # enumerate with. An empty cache is what the panel reads as "no
@@ -1462,6 +1506,14 @@ class EffectRunner:
         # The jobs queued for this connection go with it, and so does what a
         # job still running reports (see ``_report``).
         self._next_connection()
+        # A transfer still running for this connection is told to stop: a
+        # native or Docker backend's disconnect closes nothing a job reads, so
+        # an upload, receive or fetch ran to its end, its report dropped, and
+        # held the worker (and the next connection's first query) behind it.
+        # The raised flag is replaced, as DoClearInterrupt does, so jobs of
+        # the next connection start with a lowered one.
+        self._interrupt.set()
+        self._interrupt = threading.Event()
         self._leave_command()
         # (``_next_connection`` forgot this connection's GPU and build lists.)
         # Taken off the runner in one step, under the lock an attempt's own
@@ -2535,6 +2587,12 @@ class EffectRunner:
                 # Not once the run has ended: the fetch its last answer
                 # asks for is the one that brings the final frame.
                 with self._anim_lock:
+                    # A fetch of a context that has moved on (a Transfer, an
+                    # Abort or a clear since it was queued) is not kept: sent
+                    # later with the present context, it brought the old
+                    # run's latest frame into the new animation.
+                    if self._fetch_context_moved(fetched, epoch):
+                        return
                     behind = self._applying or bool(self._anim_frames)
                     if behind:
                         # Kept, newest request over an older one, and sent

@@ -360,8 +360,9 @@ try:
                == ["192.0.2.5", "inner.example.com", "outer.example.com"],
                {"closed": [e[1] for e in events]})
 
-        # A hop that refuses tears down what was already opened, and names
-        # itself rather than surfacing as a bare socket error.
+        # A hop that refuses tears down what was already opened, closes its
+        # own half-open client, and names itself rather than surfacing as a
+        # bare socket error.
         events.clear()
         refuse.add("inner.example.com")
         failure = None
@@ -374,7 +375,8 @@ try:
                failure is not None and "inner.example.com:2202" in failure,
                {"error": failure})
         record("E_failed_chain_is_torn_down",
-               [e[1] for e in events if e[0] == "close"] == ["outer.example.com"]
+               [e[1] for e in events if e[0] == "close"]
+               == ["inner.example.com", "outer.example.com"]
                and not [e for e in events
                         if e[0] == "connect" and e[1] == "192.0.2.5"],
                {"events": events})

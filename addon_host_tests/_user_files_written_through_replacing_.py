@@ -84,6 +84,8 @@ ADD_ON_OWNED = {
         "the statistics cache under the .blend's data folder, written to .tmp and renamed over",
     ("core/statistics_cache.py", "_ensure_object_file"):
         "the statistics cache under the .blend's data folder",
+    ("core/statistics_cache.py", "drop_frames_after"):
+        "the statistics cache under the .blend's data folder, cut to the frames a Resume keeps",
     ("models/console.py", "_write_failure"):
         "the console log the user named, probed by opening it for appending: nothing is replaced",
     ("models/console.py", "process_messages"):

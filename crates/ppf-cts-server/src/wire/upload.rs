@@ -108,14 +108,16 @@ where
         .into_response();
         return write_response(writer, &resp).await;
     }
-    if engine.state().build == ppf_cts_core::state::Build::Building {
-        return write_response(writer, &building_response()).await;
-    }
     // Another project while the selected one builds or runs: an upload sets
     // the project context, which would move the server off the project
-    // whose build or run is in flight (see `ServerState::is_busy`).
+    // whose build or run is in flight (see `ServerState::is_busy`). Named
+    // first: the build of that project is not one this project's session can
+    // abort.
     if let Some(resp) = busy_with_another(engine, name) {
         return write_response(writer, &resp).await;
+    }
+    if engine.state().build == ppf_cts_core::state::Build::Building {
+        return write_response(writer, &building_response()).await;
     }
     if let Some(resp) = deleting_response(engine, name, &project_root) {
         return write_response(writer, &resp).await;
@@ -280,14 +282,16 @@ where
     // staged for it are the server's to remove: it does not send them again,
     // and nothing else sweeps the staging folder.
     let _unstaged = UnstagedOnDrop::of(name, &upload_id, &project_root, req);
-    if engine.state().build == ppf_cts_core::state::Build::Building {
-        return write_response(writer, &building_response()).await;
-    }
     // Another project while the selected one builds or runs: an upload sets
     // the project context, which would move the server off the project
-    // whose build or run is in flight (see `ServerState::is_busy`).
+    // whose build or run is in flight (see `ServerState::is_busy`). Named
+    // first: the build of that project is not one this project's session can
+    // abort.
     if let Some(resp) = busy_with_another(engine, name) {
         return write_response(writer, &resp).await;
+    }
+    if engine.state().build == ppf_cts_core::state::Build::Building {
+        return write_response(writer, &building_response()).await;
     }
     if let Some(resp) = deleting_response(engine, name, &project_root) {
         return write_response(writer, &resp).await;
@@ -621,5 +625,23 @@ mod tests {
         assert_eq!(ppf_cts_disk::read(root.join(DATA_PICKLE)).unwrap(), b"old", "the build's payload changed under it");
         assert_eq!(ppf_cts_disk::read(root.join(PARAM_PICKLE)).unwrap(), b"old");
         assert_eq!(files(&root), on_disk, "the refused upload left files behind");
+    }
+
+    // An upload for another project while the selected one builds is told the
+    // server is busy with that project, not "abort the build first": the
+    // build is not one the uploading project's session can abort.
+    #[tokio::test]
+    async fn an_upload_for_another_project_names_the_busy_one_not_the_build() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = ServerEngine::new(crate::EngineConfig {
+            data_root: Some(dir.path().to_path_buf()),
+            ..Default::default()
+        });
+        assert_eq!(upload(&engine, "p", b"old", b"old").await, "OK\n");
+        engine.dispatch(Event::BuildRequested { preserve_output: false });
+        assert_eq!(engine.state().build, Build::Building);
+        let answer = upload(&engine, "q", b"new", b"new").await;
+        assert!(!answer.contains("Abort the build first"), "{answer}");
+        assert!(answer.contains("\"p\"") || answer.contains(" p"), "{answer}");
     }
 }

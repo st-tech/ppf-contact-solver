@@ -219,6 +219,7 @@ from . import bl_mcp_curve_cache_rename
 from . import bl_mcp_unevaluated_objects
 from . import bl_frame_pump_unregister_timer
 from . import bl_mcp_refusal_writes_nothing
+from . import bl_mcp_show_console_headless
 from . import bl_mcp_refusal_snapshot
 from . import bl_mcp_accepted_effects
 from . import bl_mcp_undo_every_edit
@@ -256,6 +257,7 @@ from . import bl_mcp_capture_zero_area_edit_mode
 from . import bl_mcp_profiles_across_files
 from . import bl_mcp_connection_identities
 from . import bl_mcp_console_reads_current
+from . import bl_timer_failures_are_loud
 from . import bl_mcp_keys_on_locked_curves
 from . import bl_mcp_example_whole_float
 from . import bl_mcp_frames_stop_at_the_timeline
@@ -293,6 +295,8 @@ from . import bl_transfer_forgets_last_runs_frames
 from . import bl_project_rename_while_connecting
 from . import bl_switch_drops_held_live_fetch
 from . import bl_padlock_wins_over_profile
+from . import bl_profile_carries_every_parameter
+from . import bl_sand_switches_can_turn_off
 from . import bl_rename_clears_fetched_record
 from . import bl_still_pinned_plane_runs_to_end
 from . import bl_cleared_animation_stays_cleared
@@ -510,6 +514,7 @@ from . import bl_job_matrix_real_jobs
 from . import bl_frame_range_past_timeline
 from . import bl_mcp_real_solve_object_types
 from . import bl_mcp_real_solve_runtime
+from . import bl_mcp_resume_drops_statistics
 from . import bl_mcp_selected_rows
 from . import bl_mcp_capture_available_and_poll_reason
 from . import bl_mcp_greyed_fields
@@ -970,6 +975,7 @@ REGISTRY = {
     "bl_mcp_unevaluated_objects": bl_mcp_unevaluated_objects,
     "bl_frame_pump_unregister_timer": bl_frame_pump_unregister_timer,
     "bl_mcp_refusal_writes_nothing": bl_mcp_refusal_writes_nothing,
+    "bl_mcp_show_console_headless": bl_mcp_show_console_headless,
     "bl_mcp_refusal_snapshot": bl_mcp_refusal_snapshot,
     "bl_mcp_accepted_effects": bl_mcp_accepted_effects,
     "bl_mcp_undo_every_edit": bl_mcp_undo_every_edit,
@@ -1007,6 +1013,7 @@ REGISTRY = {
     "bl_mcp_profiles_across_files": bl_mcp_profiles_across_files,
     "bl_mcp_connection_identities": bl_mcp_connection_identities,
     "bl_mcp_console_reads_current": bl_mcp_console_reads_current,
+    "bl_timer_failures_are_loud": bl_timer_failures_are_loud,
     "bl_mcp_keys_on_locked_curves": bl_mcp_keys_on_locked_curves,
     "bl_mcp_example_whole_float": bl_mcp_example_whole_float,
     "bl_mcp_frames_stop_at_the_timeline": bl_mcp_frames_stop_at_the_timeline,
@@ -1044,6 +1051,8 @@ REGISTRY = {
     "bl_project_rename_while_connecting": bl_project_rename_while_connecting,
     "bl_switch_drops_held_live_fetch": bl_switch_drops_held_live_fetch,
     "bl_padlock_wins_over_profile": bl_padlock_wins_over_profile,
+    "bl_profile_carries_every_parameter": bl_profile_carries_every_parameter,
+    "bl_sand_switches_can_turn_off": bl_sand_switches_can_turn_off,
     "bl_rename_clears_fetched_record": bl_rename_clears_fetched_record,
     "bl_still_pinned_plane_runs_to_end": bl_still_pinned_plane_runs_to_end,
     "bl_cleared_animation_stays_cleared": bl_cleared_animation_stays_cleared,
@@ -1292,6 +1301,7 @@ REGISTRY = {
     "bl_frame_range_past_timeline": bl_frame_range_past_timeline,
     "bl_mcp_real_solve_object_types": bl_mcp_real_solve_object_types,
     "bl_mcp_real_solve_runtime": bl_mcp_real_solve_runtime,
+    "bl_mcp_resume_drops_statistics": bl_mcp_resume_drops_statistics,
     "bl_mcp_selected_rows": bl_mcp_selected_rows,
     "bl_mcp_capture_available_and_poll_reason": bl_mcp_capture_available_and_poll_reason,
     "bl_mcp_greyed_fields": bl_mcp_greyed_fields,

@@ -799,12 +799,24 @@ class CommunicatorFacade:
         a Fetch All downloading or applying them, a live fetch of a run
         downloading them (the run's last one goes on after the engine has
         moved on from the run), frames waiting in the frame pump's queue, or
-        one the pump has part written (main thread)."""
+        one the pump has part written (main thread).
+
+        A live fetch counts only while the server is known to run. Once the
+        server is gone (killed, crashed, stopped) the fetch on the I/O worker
+        can bring nothing, and it ends by itself only after its connection
+        attempts have failed: on Windows each one to a closed port takes about
+        two seconds, and a fetch makes several. Counted for that long, every
+        tool that needs the server answered "fetching or applying frames"
+        instead of naming the stopped server. Frames already downloaded (the
+        queue, one part written) still count: they are applied whatever
+        became of the server."""
+        state = self._engine.state
         return bool(
-            self._engine.state.activity in (Activity.FETCHING, Activity.APPLYING)
+            state.activity in (Activity.FETCHING, Activity.APPLYING)
             or self._runner.has_pending_animation_frames()
             or self._runner.applying
-            or self._runner.live_fetch_pending()
+            or (state.server == Server.RUNNING
+                and self._runner.live_fetch_pending())
         )
 
     @property

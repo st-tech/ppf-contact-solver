@@ -201,6 +201,17 @@ _SCENE_PARAM_FIELDS = {
     "schwarz_levels": "schwarz_levels",
     "include_face_mass": "include_face_mass",
     "disable_contact": "disable_contact",
+    # The other solver settings the Advanced Parameters and the Save and
+    # Checkpoints boxes draw, which get_scene_parameters reports: a profile
+    # that left one out loaded with the scene's own value, so a saved entry
+    # solved differently from one scene to the next. World Scaling, Take Unit
+    # Scale from Scene and Fix XZ Above Height are left out on purpose: each
+    # is a size or a height in the scene's own units, and a profile does not
+    # resize the scene it is loaded into.
+    "friction_mode": "friction_mode",
+    "keep_states": "keep_states",
+    "save_state_on_finish": "save_state_on_finish",
+    "post_snap_exactly": "post_snap_exactly",
 }
 
 # TOML key → ObjectGroup property name for material params.
@@ -255,6 +266,25 @@ _MATERIAL_PARAM_FIELDS = {
     "bend_plasticity_threshold": "bend_plasticity_threshold",
     "bend_rest_angle_source": "bend_rest_angle_source",
     "use_collision_windows": "use_collision_windows",
+    # Every other material parameter a group holds, which the clipboard and
+    # the Duplicate button copy with it. A parameter left out here kept the
+    # new group's default on Duplicate and on every load, whatever the saved
+    # entry was made from. The grain radius of a SAND group is not here: it
+    # is the radius the group was converted at, and no write may change it.
+    "allow_self_intersection": "allow_self_intersection",
+    "allow_inter_object_intersection": "allow_inter_object_intersection",
+    "allow_inter_group_intersection": "allow_inter_group_intersection",
+    "allow_existing_intersection": "allow_existing_intersection",
+    "bend_warp": "bend_warp",
+    "bend_weft": "bend_weft",
+    "bending_damping": "bending_damping",
+    "deformation_damping": "deformation_damping",
+    "force_field_weight": "force_field_weight",
+    "length_factor": "length_factor",
+    "pdrd_density": "pdrd_density",
+    "pdrd_restitution": "pdrd_restitution",
+    "sand_friction": "sand_friction",
+    "sand_particle_mass": "sand_particle_mass",
 }
 
 _VECTOR_PROPERTIES = {"gravity_3d", "wind_direction", "color"}

@@ -822,6 +822,9 @@ class SOLVER_OT_Transfer(AsyncOperator):
             and com.info.status.ready()
             and not com.info.status.in_progress()
             and not is_running(response)
+            # The server busy with another project answers no status, and
+            # refuses the upload after the whole scene was encoded for it.
+            and not com.busy_project
             and com.connection.remote_root
         )
 

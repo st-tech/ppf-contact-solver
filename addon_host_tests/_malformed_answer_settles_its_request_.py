@@ -112,3 +112,17 @@ def test_a_server_answer_of_the_right_types_passes_the_check():
     assert T._answer_shape_error(quiet(progress=0.5, frame=3, info="x",
                                        other_solver_projects=["a"], violations=[])) == ""
     assert T._answer_shape_error(quiet(progress=None)) == ""
+
+
+def test_an_answer_with_an_error_and_no_status_does_not_end_an_aborts_wait():
+    # It states nothing of the solver: the solver the state already held
+    # (NO_BUILD while the build ran) read as the build's end, and the wait ended
+    # with the cancel still queued.
+    from dataclasses import replace
+    state = replace(online(), activity=S.Activity.ABORTING, build_requests=1,
+                    solver=S.Solver.NO_BUILD)
+    state, _ = T.transition(state, E.ServerPolled(response=quiet(status="", error="cannot examine")))
+    assert state.activity == S.Activity.ABORTING
+    # An answer that does state the solver ends it.
+    state, _ = T.transition(state, E.ServerPolled(response=quiet(status="NO_BUILD")))
+    assert state.activity == S.Activity.IDLE

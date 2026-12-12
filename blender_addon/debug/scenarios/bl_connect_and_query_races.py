@@ -136,8 +136,8 @@ try:
         eng = engine_mod.Engine()
         rnr = runner_mod.EffectRunner(eng)
         rnr.project_name = "rig-connect-races"
-        rnr._probe_solver_host_gpus = lambda backend: probe_gate.wait(5.0)
-        rnr._probe_solver_host_builds = lambda backend: None
+        rnr._probe_solver_host_gpus = lambda backend, generation=None: probe_gate.wait(5.0)
+        rnr._probe_solver_host_builds = lambda backend, generation=None: None
         rnr._do_validate_path = lambda: None
         return eng, rnr
 

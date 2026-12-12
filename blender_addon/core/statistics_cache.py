@@ -501,13 +501,49 @@ def generation() -> int:
     return _generation
 
 
-def clear_statistics_cache() -> None:
-    global _generation
-    _generation += 1
+def _cache_directories() -> set:
     directories = {get_pc2_dir()}
     if not bpy_data_is_saved():
         directories.add(os.path.join(tempfile.gettempdir(), "data"))
-    for directory in directories:
+    return directories
+
+
+def drop_frames_after(solver_frame: int) -> None:
+    """Remove the records of every frame after *solver_frame* from every
+    object's cache file, as the record of fetched frames drops them.
+
+    A Resume rewrites the frames after its checkpoint, and the record of
+    fetched frames says they are not fetched. The statistics of the run it
+    continues stay in the files until a fetch writes the new run's over
+    them (the manifest is the same, so nothing clears them), and the
+    statistics tools and the panel read them as this run's: a frame the
+    resumed run has not reached, or that its live fetch skipped, showed the
+    earlier run's values. A frame the file no longer holds reads as not
+    recorded.
+    """
+    if solver_frame < 0:
+        raise StatisticsCacheError(
+            f"cannot keep statistics up to frame {solver_frame}")
+    keep = _HEADER.size + (solver_frame + 1) * _RECORD.size
+    for directory in _cache_directories():
+        if not os.path.isdir(directory):
+            continue
+        for name in os.listdir(directory):
+            if not name.endswith(".stats"):
+                continue
+            path = os.path.join(directory, name)
+            # Closed before the file is cut: the writer holds it open and
+            # appends at its end.
+            cache_files.release(path)
+            if os.path.getsize(path) > keep:
+                with open(path, "r+b") as file:
+                    file.truncate(keep)
+
+
+def clear_statistics_cache() -> None:
+    global _generation
+    _generation += 1
+    for directory in _cache_directories():
         try:
             names = os.listdir(directory)
         except FileNotFoundError:

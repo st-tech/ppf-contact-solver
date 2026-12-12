@@ -219,7 +219,7 @@ class _SceneState:
 
 
 @pytest.fixture
-def scene_state(mods, monkeypatch):
+def scene_state(mods, monkeypatch, tmp_path):
     holder = {}
     groups = types.ModuleType("blender_addon.models.groups")
     groups.has_addon_data = lambda scene: True
@@ -233,8 +233,11 @@ def scene_state(mods, monkeypatch):
     monkeypatch.setitem(sys.modules, "blender_addon.models.groups", groups)
     monkeypatch.setattr(sys.modules["bpy"], "context",
                         types.SimpleNamespace(scene=object()), raising=False)
+    # The runner drops the statistics of the frames it drops from the record,
+    # which reads the .blend's cache folder: an empty one under tmp_path.
     monkeypatch.setattr(sys.modules["bpy"], "data", types.SimpleNamespace(
-        scenes=holder.setdefault("others", [])), raising=False)
+        scenes=holder.setdefault("others", []),
+        filepath=str(tmp_path / "scene.blend")), raising=False)
     return holder
 
 

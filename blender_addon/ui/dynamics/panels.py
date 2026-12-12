@@ -327,6 +327,21 @@ def _draw_intersection_allowances(param_box, group, actual_index):
                 text="Pairs this close at the start pass through",
                 icon="INFO",
             )
+    # A SAND group is never offered either switch, and the build refuses one
+    # that carries it on, so a switch left on (the group was switched to SAND
+    # while it was on, or a paste or an older file brought it) is drawn, in
+    # alert, for as long as it is on, so it can be turned off.
+    from ...models.intersection_allowances import (
+        SAND_UNOFFERED_SWITCHES,
+        unoffered_switch_stuck_on,
+    )
+
+    for name in SAND_UNOFFERED_SWITCHES:
+        if unoffered_switch_stuck_on(group, name):
+            row = box.row()
+            row.alert = True
+            row.prop(group, name)
+            box.label(text="Not supported on sand: turn it off", icon="ERROR")
     note = status_notes.inter_object_note(group)
     if note is not None:
         status_notes.draw_note(box, note)

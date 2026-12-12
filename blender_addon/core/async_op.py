@@ -8,6 +8,7 @@ from bpy.types import Operator  # pyright: ignore
 from ..i18n.text import iface_
 
 from . import encode_progress
+from .timer_failures import report_timer_failure
 from .utils import attach_modal, get_timer_wait_time, redraw_all_areas
 
 
@@ -109,13 +110,29 @@ class AsyncOperator(Operator):
             while self._stages is not None:
                 if self._run_stage_tick(context) == {"CANCELLED"}:
                     return {"CANCELLED"}
-            self.setup_modal(context)
+            try:
+                self.setup_modal(context)
+            except BaseException:
+                # No window to attach to: the operator is never run again and has no
+                # cancel() call, so the bar it began would stay on and grey out every
+                # staged operator for the rest of the session.
+                self._end_stages()
+                self.cleanup_modal(context)
+                raise
             return {"RUNNING_MODAL"}
         # Paint the bar with the first stage's label now, during the ~one-tick
         # gap before the first timer fires, so that label is on screen while
         # the first (blocking) stage runs rather than appearing only after it.
         redraw_all_areas(context)
-        self.setup_modal(context)
+        try:
+            self.setup_modal(context)
+        except BaseException:
+            # No window to attach to: the operator is never run again and has no
+            # cancel() call, so the bar it began would stay on and grey out every
+            # staged operator for the rest of the session.
+            self._end_stages()
+            self.cleanup_modal(context)
+            raise
         return {"RUNNING_MODAL"}
 
     def _end_stages(self):
@@ -180,7 +197,9 @@ class AsyncOperator(Operator):
         if self._stage_index >= len(self._stages):
             # All stages done; the dispatching stage (if any) has set the
             # server status, so let the completion poll take over this tick.
+            # The timeout is for that wait, not for the encode before it.
             self._end_stages()
+            self._start_time = time.time()
             return None
         # Publish the next (now-current) stage so the upcoming redraw shows
         # its label and an advanced bar before it blocks the main thread.
@@ -236,6 +255,24 @@ class AsyncOperator(Operator):
             self.cleanup_modal(context)
             redraw_all_areas(context)
             return {"CANCELLED"}
+        # Blender ends a modal operator whose modal() raised without calling
+        # cancel(): the event timer would keep sending events into the window
+        # and the subclass's own state (a job flag, a request in flight) would
+        # never be released. A raise is reported with its traceback and ends
+        # the operator through the same cleanup as a cancel.
+        try:
+            return self._poll(context)
+        except Exception as exc:  # noqa: BLE001 - reported, not swallowed
+            self._end_stages()
+            self.cleanup_modal(context)
+            report_timer_failure(f"{type(self).__name__} modal", exc)
+            self.report({"ERROR"}, iface_("{operation} failed: {error}").format(
+                operation=type(self).bl_label or type(self).__name__, error=exc))
+            redraw_all_areas(context)
+            return {"CANCELLED"}
+
+    def _poll(self, context):
+        """One timer tick of the modal after the stale-class check."""
         if self.auto_redraw:
             redraw_all_areas(context)
         if self.is_cancelled():

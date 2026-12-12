@@ -145,7 +145,7 @@ try:
         the first probe open instead, which is how a cancel is made to land in
         the window AFTER the backend is adopted.
         '''
-        def probe(backend):
+        def probe(backend, generation=None):
             if probe_gate is not None:
                 probe_gate.wait(timeout=60.0)
 
@@ -153,7 +153,7 @@ try:
         runner = effect_runner.EffectRunner(engine)
         runner.project_name = "cancel_releases"
         runner._probe_solver_host_gpus = probe
-        runner._probe_solver_host_builds = lambda backend: None
+        runner._probe_solver_host_builds = lambda backend, generation=None: None
         runner._do_validate_path = lambda: None
         return engine, runner
 

@@ -110,6 +110,25 @@ def allowance_offered(group, spec: AllowanceSpec) -> bool:
     return not (spec is EXISTING_ALLOWANCE and group.object_type == "SAND")
 
 
+# The two checkboxes a SAND group is never offered: Allow Existing
+# Intersections (above) and Allow Rest Proximity, which follows it. The
+# encoder refuses a SAND group that carries either one on, telling the artist
+# to turn it off, so a group that arrives with one on (switched to SAND while
+# it was on, pasted onto, or opened from an older file) has to be able to.
+SAND_UNOFFERED_SWITCHES = ("allow_existing_intersection", "allow_rest_proximity")
+
+
+def unoffered_switch_stuck_on(group, name: str) -> bool:
+    """Whether *name* is one of the checkboxes a SAND group is never offered
+    and *group* holds it on, which the panel and MCP then draw and take as
+    something to turn off, and nothing else."""
+    return (
+        group.object_type == "SAND"
+        and name in SAND_UNOFFERED_SWITCHES
+        and bool(getattr(group, name))
+    )
+
+
 # What the panel and the MCP surface say about an allowance that is fixed on.
 STATIC_SELF_ALWAYS_ALLOWED = (
     "A static object's self-intersections, and its intersections with other "

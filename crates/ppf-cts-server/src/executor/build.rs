@@ -735,10 +735,15 @@ pub(super) async fn drive_build_worker(
                     "[BUILD] {name}: cancel observed; signaling worker pid={pid:?}",
                 );
                 if let Err(reason) = send_cancel_signal(&mut child).await {
-                    let stopped = stop_worker_note(&mut child);
-                    return BuildOutcome::Failed(format!(
-                        "the cancel could not be delivered to the build worker: {reason}{stopped}"
-                    ));
+                    // A worker already seen to have exited has nothing to
+                    // deliver the cancel to: the build ends cancelled below,
+                    // as it does for a cancel that lands after the drain.
+                    if worker_exit.is_none() {
+                        let stopped = stop_worker_note(&mut child);
+                        return BuildOutcome::Failed(format!(
+                            "the cancel could not be delivered to the build worker: {reason}{stopped}"
+                        ));
+                    }
                 }
                 sigterm_sent = true;
                 cancel_sent_at = Some(std::time::Instant::now());
@@ -2303,6 +2308,36 @@ mod tests {
         }
         let second = next.lock().clone().unwrap();
         assert!(second.is_cancelled(), "the cancel of the second build was lost");
+    }
+
+    /// A cancel that lands after the worker has exited, while a descendant
+    /// still holds its stdout open, ends the build cancelled, not failed with
+    /// "the cancel could not be delivered".
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_cancel_after_the_worker_exited_ends_cancelled() {
+        use crate::config::EngineConfig;
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("mock_exited_worker.sh");
+        ppf_cts_disk::write(&script, "#!/bin/sh\nsleep 3 &\nexit 0\n").unwrap();
+        let engine = ServerEngine::new(EngineConfig::default());
+        engine
+            .land_upload("demo", "/tmp/demo", ppf_cts_core::events::Event::upload_landed("uid"), || Ok(()))
+            .unwrap();
+        engine.dispatch(ppf_cts_core::events::Event::BuildRequested { preserve_output: false });
+        let cancel = engine.install_cancel_handle();
+        let canceller = engine.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(WORKER_EXIT_POLL_INTERVAL * 2).await;
+            canceller.cancel_active_build();
+        });
+        let outcome = tokio::time::timeout(
+            Duration::from_secs(20),
+            drive_build_worker(&engine, cancel, Path::new("/bin/sh"), &script, "demo", "/tmp/demo", false),
+        )
+        .await
+        .expect("the build never returned");
+        assert!(matches!(outcome, BuildOutcome::Cancelled), "the cancel after the exit did not end cancelled");
     }
 
     /// A worker that does not stop when cancelled is not killed, and the

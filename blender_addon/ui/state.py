@@ -95,6 +95,11 @@ def switch_scene_project(state, name: str) -> str:
     refusal = com.switch_project(name)
     if not refusal and before and before != name:
         state.clear_fetched_frames()
+        # The statistics of the frames the record held are the old project's
+        # too; the statistics tools read them until a fetch replaces them.
+        from ..core.statistics_cache import clear_statistics_cache
+
+        clear_statistics_cache()
     return refusal
 
 
@@ -1810,17 +1815,25 @@ _carried: dict[int, tuple] = {}
 @bpy.app.handlers.persistent
 def _carry_records(*_args):
     # What is in the middle of writing the data the step replaces ends first.
-    from .dynamics.bake_ops import interrupt_bake_for_undo
-    interrupt_bake_for_undo()
-    from .dynamics.pin_capture_ops import interrupt_pin_capture_for_undo
-    from .dynamics.static_deform_ops import interrupt_capture_for_undo
-    interrupt_capture_for_undo()
-    interrupt_pin_capture_for_undo()
-    # A Resolve run moves what the step replaces, and holds the scene's other
-    # jobs off until it ends.
-    from ..mesh_ops.intersection_ops import get_busy, request_abort
-    if get_busy() is not None:
-        request_abort()
+    # The records are carried whatever an interrupt raises: left empty, every
+    # scene read as one the step brought back and lost its fetched frames.
+    try:
+        from .dynamics.bake_ops import interrupt_bake_for_undo
+        interrupt_bake_for_undo()
+        from .dynamics.pin_capture_ops import interrupt_pin_capture_for_undo
+        from .dynamics.static_deform_ops import interrupt_capture_for_undo
+        interrupt_capture_for_undo()
+        interrupt_pin_capture_for_undo()
+        # A Resolve run moves what the step replaces, and holds the scene's
+        # other jobs off until it ends.
+        from ..mesh_ops.intersection_ops import get_busy, request_abort
+        if get_busy() is not None:
+            request_abort()
+    finally:
+        _carry_scene_records()
+
+
+def _carry_scene_records():
     _carried.clear()
     for scene in bpy.data.scenes:
         if has_addon_data(scene):

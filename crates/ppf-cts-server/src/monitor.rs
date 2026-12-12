@@ -164,16 +164,22 @@ async fn tick(
         // its launcher's status would never be recorded, and a Terminate
         // before its solver starts would find no launcher to end.
         let adopted = Event::ExternalSolverAdopted { has_data_on_disk, has_app_on_disk };
-        adopt(engine, executor, ctx, &s.root, adopted).await;
+        let accepted = adopt(engine, executor, ctx, &s.root, adopted).await;
         (s, ctx.epoch) = engine.state_and_epoch();
-        // Past-date the start instant so the grace check below treats
-        // the long-running external solver as already past its window.
-        ctx.solver_started_at = Some(
-            tokio::time::Instant::now()
-                .checked_sub(Duration::from_millis(grace_ms.saturating_add(1000)))
-                .unwrap_or_else(tokio::time::Instant::now),
-        );
-        ctx.last_solver_state = s.solver;
+        // Only for the run adopted. A dropped adoption (a Start landed since
+        // the state was read) leaves the run that Start began to the edge
+        // below, which gives it its own grace: past-dated here, a launch
+        // with no armed launcher was judged with none.
+        if accepted {
+            // Past-date the start instant so the grace check below treats
+            // the long-running external solver as already past its window.
+            ctx.solver_started_at = Some(
+                tokio::time::Instant::now()
+                    .checked_sub(Duration::from_millis(grace_ms.saturating_add(1000)))
+                    .unwrap_or_else(tokio::time::Instant::now),
+            );
+            ctx.last_solver_state = s.solver;
+        }
     }
 
     // Post-mortem external adoption. Mirror of the live-adoption block
@@ -3478,6 +3484,12 @@ mod tests {
         let _ = solver.wait();
         assert_eq!((s.solver, s.launched), (Solver::Running, false), "{s:?}");
         assert!(kept, "the dropped adoption released the watch on the launch spawned meanwhile");
+        // The run that Start began is timed from now, not from before its grace.
+        let started = ctx.solver_started_at.expect("the new run's start instant");
+        assert!(
+            started.elapsed() < Duration::from_millis(500),
+            "the dropped adoption past-dated the start instant of the run started meanwhile"
+        );
     }
 
     /// A run of p crashed, and its solver is still exiting a moment after it

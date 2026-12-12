@@ -201,13 +201,22 @@ class PPF_OT_FramePump(Operator):
             # engine was never served: _heal_requested stayed set, so
             # work_pending() stayed true, the pump never finished, and
             # Blender's auto-save was deferred for as long as it lived.
+            heal_error = None
             run_heal = _heal_tick_counter == 0 or _heal_requested
             if not run_heal and _heal_tick_counter % _HEAL_EVERY_N_TICKS == 0:
                 from .facade import _engine_is_idle
                 run_heal = not _engine_is_idle()
+            # The counter moves on whatever the heal does, and the frames are
+            # applied whatever it does: a heal that raised on every tick left
+            # the counter at 0 and skipped apply_animation, so no queued frame
+            # was ever applied and the fetch stayed APPLYING.
+            _heal_tick_counter += 1
             if run_heal:
                 try:
                     heal_mesh_caches_if_stale()
+                except Exception as e:
+                    # Raised again once the frames are applied.
+                    heal_error = e
                 finally:
                     # Settled by the pass above, whether it healed or
                     # raised (the error is logged below). Cleared after
@@ -219,8 +228,9 @@ class PPF_OT_FramePump(Operator):
                     # tick, and auto-save stayed deferred. A heal still
                     # owed is asked for again by whatever finds it so.
                     _heal_requested = False
-            _heal_tick_counter += 1
             apply_animation(budget_s=PUMP_BUDGET_S)
+            if heal_error is not None:
+                raise heal_error
         except Exception as e:
             _log_pump_error(str(e))
         if self._idle_expired():

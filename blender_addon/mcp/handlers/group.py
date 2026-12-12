@@ -11,6 +11,7 @@ import mathutils  # pyright: ignore
 from ...models.collection_utils import safe_update_index
 from ...models.intersection_allowances import (
     INTERSECTION_ALLOWANCES,
+    SAND_UNOFFERED_SWITCHES,
     SELF_ALLOWANCE,
     STATIC_SELF_ALWAYS_ALLOWED,
     allowance_by_key,
@@ -18,6 +19,7 @@ from ...models.intersection_allowances import (
     allowance_offered,
     allowance_objects,
     allowed_object_uuids,
+    unoffered_switch_stuck_on,
 )
 from ...models.groups import (
     assign_display_indices,
@@ -2474,6 +2476,22 @@ def _offered_enum_identifiers(prop) -> list[str]:
     return offered_enum_identifiers(prop)
 
 
+_STUCK_SWITCH_NOTE = (
+    "A SAND group is never offered this checkbox and the build refuses a "
+    "group that carries it on. It is on, which the panel draws so it can be "
+    "turned off; only false is accepted."
+)
+
+
+def _stuck_switches(group) -> set[str]:
+    """The checkboxes a SAND group is never offered that it holds on, which
+    its report lists and a write may turn off (never on)."""
+    return {
+        name for name in SAND_UNOFFERED_SWITCHES
+        if unoffered_switch_stuck_on(group, name)
+    }
+
+
 def _material_property_report(group, name: str) -> dict:
     """One material parameter as an MCP caller sees it.
 
@@ -2649,10 +2667,13 @@ def get_group_material_properties(group_uuid: str):
             "which carries no material parameters. The types that do are "
             f"{', '.join(sorted(_MATERIAL_PROPERTIES_BY_TYPE))}."
         )
+    names = names | _stuck_switches(group)
 
     properties = {
         name: _material_property_report(group, name) for name in sorted(names)
     }
+    for name in _stuck_switches(group):
+        properties[name]["description"] = _STUCK_SWITCH_NOTE
     for spec in INTERSECTION_ALLOWANCES:
         if allowance_fixed_on(group, spec) and spec.enable_prop in properties:
             report = properties[spec.enable_prop]
@@ -2851,7 +2872,10 @@ def set_group_material_properties(group_uuid: str, properties: dict):
 
     Intersection allowances (accepted on every group type: SOLID, SHELL, ROD,
     PDRD, SAND, STATIC, except allow_existing_intersection, which SAND does
-    not accept). Each reaches every object assigned to the group while
+    not accept). A SAND group that carries allow_existing_intersection or
+    allow_rest_proximity on, from before it was switched to SAND or from a
+    paste or an older file, lists it in get_group_material_properties and
+    accepts false for it, which the build asks for; never true. Each reaches every object assigned to the group while
     its allow_self_intersection_all_objects /
     allow_inter_object_intersection_all_objects /
     allow_inter_group_intersection_all_objects /
@@ -3000,7 +3024,10 @@ def set_group_material_properties(group_uuid: str, properties: dict):
 
     def validate_properties_for_group_type(props: dict, object_type: str):
         """Validate that properties are appropriate for the group type."""
-        valid_props = _MATERIAL_PROPERTIES_BY_TYPE.get(object_type, set())
+        valid_props = (
+            _MATERIAL_PROPERTIES_BY_TYPE.get(object_type, set())
+            | _stuck_switches(group)
+        )
         # A parameter reported "fixed" is refused as a change; its own value,
         # as the report gives it, is not one.
         if object_type == "STATIC" and props.get(SELF_ALLOWANCE.enable_prop) is True:
@@ -3019,6 +3046,14 @@ def set_group_material_properties(group_uuid: str, properties: dict):
             raise ValidationError(
                 f"{_SAND_GRAIN_RADIUS} cannot be set on a SAND group. "
                 f"{_SAND_GRAIN_RADIUS_FIXED}."
+            )
+        turned_on = sorted(
+            name for name in _stuck_switches(group) if props.get(name)
+        )
+        if turned_on:
+            raise ValidationError(
+                f"{', '.join(turned_on)} cannot be turned on for a "
+                f"{object_type} group: {_STUCK_SWITCH_NOTE} Nothing was written."
             )
         invalid_props = set(props.keys()) - valid_props
 
@@ -3140,11 +3175,11 @@ def set_group_material_locks(group_uuid: str, locks: dict):
 
     A lock guards a parameter's value against being changed: the panel
     disables a locked field, set_group_material_properties refuses it, and
-    the tools that overwrite a whole group at once, apply_material_preset and
-    paste_material_parameters, leave it as it is. A load_profile does not
-    honor a lock. A lock does not stop keyframes the parameter already
-    carries, and a locked parameter can still be keyframed at its current
-    value. get_group_material_properties reports each lockable parameter's
+    the tools that overwrite a whole group at once, apply_material_preset,
+    paste_material_parameters and load_profile (MATERIAL), leave it as it is
+    and name it under 'kept_locked'. A lock does not stop keyframes the
+    parameter already carries, and a locked parameter can still be keyframed
+    at its current value. get_group_material_properties reports each lockable parameter's
     lock as "locked".
 
     Only parameters the group's type carries and that have a padlock are

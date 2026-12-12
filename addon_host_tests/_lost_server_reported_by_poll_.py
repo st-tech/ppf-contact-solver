@@ -319,12 +319,12 @@ def test_a_backend_a_disable_cut_off_while_probing_is_closed_once(mods, monkeypa
     probing, release = threading.Event(), threading.Event()
     monkeypatch.setattr(runner_mod, "create_backend", lambda *_a: old)
 
-    def probe(_backend):
+    def probe(_backend, _generation=None):
         probing.set()
         assert release.wait(5)
 
     runner._probe_solver_host_gpus = probe
-    runner._probe_solver_host_builds = lambda _backend: None
+    runner._probe_solver_host_builds = lambda _backend, _generation=None: None
     runner._last_saved_session_id = lambda: ""
     runner._saved_record_run = lambda: ""
     try:

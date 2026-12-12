@@ -790,12 +790,10 @@ def save_profile(
     edit such a file by hand first.
 
     An entry does not hold every setting. A SCENE entry leaves out World
-    Scaling, Take Unit Scale from Scene, Friction Mode, fix_xz, Post Snap, Save
-    State on Finish, Keep Saved States, the Save Checkpoints list and the
-    force fields. A MATERIAL entry leaves out the PDRD and Sand parameters, the damping rows, the directional
-    bend rows, a Rod's Shrink (length_factor), Force Field Weight, the Allow
-    Intersections settings and the material maps. 'entry_keys' lists what was
-    stored.
+    Scaling, Take Unit Scale from Scene and fix_xz, which are sizes in the
+    scene's own units, the Save Checkpoints list and the force fields. A
+    MATERIAL entry leaves out a SAND group's grain radius, the material maps
+    and the padlocks. 'entry_keys' lists what was stored.
 
     With no 'path' the file already bound is written, which for MATERIAL and
     PIN is the file bound to the group and for SCENE and CONNECTION the file

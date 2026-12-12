@@ -877,12 +877,16 @@ class SSHBackend:
                                     chunk_size, progress_cb, interrupt_cb, bps_window)
 
     def disconnect(self) -> None:
-        if self._instance:
-            self._instance.close()
-            self._instance = None
-        # Closed from the far end inward, so a hop is only torn down once
-        # nothing is still tunneled over it.
-        _close_jump_clients(self._jump_clients)
+        # The hops are closed whatever the target's close raises; the error
+        # still propagates.
+        try:
+            if self._instance:
+                instance, self._instance = self._instance, None
+                instance.close()
+        finally:
+            # Closed from the far end inward, so a hop is only torn down once
+            # nothing is still tunneled over it.
+            _close_jump_clients(self._jump_clients)
 
     def is_alive(self) -> bool:
         if not self._instance:
@@ -1523,10 +1527,12 @@ def _open_jump_chain(
     """
     clients: list = []
     sock = None
+    connecting = None
     try:
         for index, hop in enumerate(jumps):
             client = paramiko.SSHClient()
             client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+            connecting = client
             client.connect(
                 hostname=hop["host"],
                 port=hop.get("port", 22),
@@ -1541,6 +1547,7 @@ def _open_jump_chain(
             transport = client.get_transport()
             transport.set_keepalive(keepalive)
             clients.append(client)
+            connecting = None
             if index + 1 < len(jumps):
                 next_hop = jumps[index + 1]
                 dest = (next_hop["host"], next_hop.get("port", 22))
@@ -1557,6 +1564,10 @@ def _open_jump_chain(
         # the one past the last connected client, and the channel to the next
         # hop is opened in the same iteration that connected it.
         failed = jumps[min(len(clients), len(jumps) - 1)]
+        # A hop whose connect raised was never listed, and holds a socket and
+        # a transport thread until it is collected.
+        if connecting is not None:
+            connecting.close()
         _close_jump_clients(clients)
         raise Exception(
             f"Jump host {failed['host']}:{failed.get('port', 22)} failed: {exc}"
@@ -1630,6 +1641,9 @@ def create_backend(backend_type: str, config: dict) -> ConnectionBackend:
                 auth_timeout=SSH_HANDSHAKE_TIMEOUT_S,
             )
         except Exception:
+            # The client that failed to connect holds a socket and a transport
+            # thread of its own; only the hops were closed.
+            instance.close()
             _close_jump_clients(jump_clients)
             raise
         instance.get_transport().set_keepalive(keepalive)

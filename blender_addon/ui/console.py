@@ -9,25 +9,30 @@
 
 import bpy  # pyright: ignore
 
+from ..core.timer_failures import report_timer_failure
 from ..core.utils import get_timer_wait_time
 from ..models.console import console
 
 
 def timer_callback():
-    """Blender timer callback to process messages and MCP tasks."""
-    console.process_messages()
+    """Blender timer callback to process messages and MCP tasks.
+
+    Each step runs under its own report: a console flush that raised must not
+    end the timer, because Blender never calls a timer that raised again and
+    no MCP tool call would be served for the rest of the session.
+    """
+    try:
+        console.process_messages()
+    except Exception as e:
+        report_timer_failure("console flush", e)
 
     # Also process MCP tasks in the main thread
     try:
         from ..mcp.task_system import process_mcp_tasks
 
         process_mcp_tasks()
-    except ImportError:
-        # MCP server module not available, skip
-        pass
     except Exception as e:
-        # Log error but don't crash the timer
-        console.write(f"MCP task processing error: {e}")
+        report_timer_failure("MCP task pump", e)
 
     return get_timer_wait_time()
 

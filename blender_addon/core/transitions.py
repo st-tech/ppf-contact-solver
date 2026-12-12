@@ -226,6 +226,14 @@ def _busy_refusal(r: dict) -> bool:
             and bool(str(r.get("busy_project", "") or "")))
 
 
+def _bare_error(r: dict) -> bool:
+    """An error-only answer that is not the busy refusal: the server could not
+    examine the project (wire/mod.rs answers it before any request is applied).
+    It states nothing of the solver or of a build."""
+    return (not r.get("status") and bool(r.get("error"))
+            and not _busy_refusal(r))
+
+
 def _start_turned_down(state: AppState, event: Event) -> bool:
     """*event* is the server's answer to this add-on's start request, taken
     over the connection, saying the server took no run up for it: refused
@@ -558,11 +566,16 @@ def _transition(state: AppState, event: Event) -> tuple[AppState, list[Effect]]:
         case ServerLost(answers_start=start_lost, answers_build=build_lost,
                         command_id=lost_id):
             own_build, build_requests = _build_answer(state, build_lost)
-            return (
-                replace(_server_lost(state, start_lost, own_build, lost_id),
-                        build_requests=build_requests),
-                [DoLog("Server not responding.")],
-            )
+            lost = replace(_server_lost(state, start_lost, own_build, lost_id),
+                           build_requests=build_requests)
+            # A stop or a launch is settled by its own report, never by a
+            # poll: a loss read in between (the poll asked the server before
+            # the Stop was taken) ended STOPPING, the stop's report was then
+            # ignored by its guard, its error and the crash kind stayed, and
+            # Start Server was offered while the kill still ran.
+            if state.server in (Server.STOPPING, Server.LAUNCHING):
+                lost = replace(lost, server=state.server)
+            return lost, [DoLog("Server not responding.")]
 
         # ── Server response interpretation ─────────────────
         case ServerPolled(response=r, answers_start=answers_start,
@@ -655,7 +668,12 @@ def _transition(state: AppState, event: Event) -> tuple[AppState, list[Effect]]:
                         Solver.READY, Solver.RESUMABLE, Solver.FAILED,
                         Solver.NO_DATA, Solver.NO_BUILD,
                     )
-                if solver_terminal and state.activity in (
+                # An answer that states nothing of the solver (an error with
+                # no status) is no word that the build or the run an Abort
+                # waits on is over: read from the state it left, the solver
+                # that was there before ended the wait with the cancel still
+                # queued, and Build was offered over a build still running.
+                if solver_terminal and not _bare_error(r) and state.activity in (
                     Activity.BUILDING, Activity.ABORTING,
                 ):
                     new_state = replace(
