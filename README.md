@@ -12,19 +12,19 @@ involving 👚 shells, 🪵 solids, 🪢 rods, 🧱 rigid bodies and ⏳ sand. S
 [![Blender CI](https://github.com/st-tech/ppf-contact-solver/actions/workflows/blender.yml/badge.svg)](https://github.com/st-tech/ppf-contact-solver/actions/workflows/blender.yml)
 ![solver_logo](./asset/image/teaser-image.jpg)
 
-> 🤖 **LLM Transparency:** We **highly** respect that readers expect to hear the author's original voice and tone, which we work to retain throughout. Our use of LLMs is clarified in [(Markdown)](./articles/llm_transparency.md).
+> 🤖 **LLM Transparency:** We work to retain the author's original voice. Our use of LLMs is clarified in [(Markdown)](./articles/llm_transparency.md).
 
-> ⚖️ **Criticism for Fairness:** Criticism of this solver exists, and we share it for fairness. See our summary [(Markdown)](./articles/criticism.md).
+> ⚖️ **Criticism for Fairness:** We share criticism of this solver [(Markdown)](./articles/criticism.md).
 
 ## 📌 TL;DR
 
-To use this through Blender, watch the [Faebe Tutorials walkthrough](https://www.youtube.com/watch?v=FfCDo5dDYro) (the earlier [CGMatter walkthrough](https://www.youtube.com/watch?v=D0k6evTvJDg) is also good, though some of it is now outdated). Release download is [here](https://github.com/st-tech/ppf-contact-solver/releases) and the video tutorials are [here](https://st-tech.github.io/ppf-contact-solver/blender_addon/tutorial.html). Read public criticism [(Markdown)](./articles/criticism.md) and [Disclaimer and Limitations](#-disclaimer-and-limitations) before use.
+For Blender, watch the [Faebe Tutorials walkthrough](https://www.youtube.com/watch?v=FfCDo5dDYro) (the earlier [CGMatter walkthrough](https://www.youtube.com/watch?v=D0k6evTvJDg) is also good, though some of it is now outdated). Get the [release](https://github.com/st-tech/ppf-contact-solver/releases) and [video tutorials](https://st-tech.github.io/ppf-contact-solver/blender_addon/tutorial.html). Read [criticism](./articles/criticism.md) and [Disclaimer and Limitations](#-disclaimer-and-limitations) before use.
 
-⚠️ When not in use, disable or uninstall our add-on. Undiscovered bugs may affect performance, auto-save, or other parts of Blender in unexpected ways (e.g., [#36](https://github.com/st-tech/ppf-contact-solver/issues/36) and [#145](https://github.com/st-tech/ppf-contact-solver/issues/145), both fixed). We do our best to remove bugs.
+⚠️ Disable or uninstall the add-on when not in use ([why](#-disclaimer-and-limitations)).
 
 ## 👀 Quick Look
 
-🎨 Simulate remotely from our [Blender add-on](https://st-tech.github.io/ppf-contact-solver) (screenshots taken on macOS; you can also run locally on a modern NVIDIA GPU on Windows or Linux, or on an Apple silicon Mac)
+🎨 Simulate remotely or locally from our [Blender add-on](https://st-tech.github.io/ppf-contact-solver) (screenshots taken on macOS)
 
 <https://github.com/user-attachments/assets/f266111e-7380-428b-8a3c-25eac4f039e5>
 
@@ -39,10 +39,10 @@ To use this through Blender, watch the [Faebe Tutorials walkthrough](https://www
 ## 🚧 Disclaimer and Limitations
 
 - **⏳ Offline use:** Not real time, though some examples reach interactive rates.
-- **🧪 Not production ready (yet):** Many bugs remain, including undiscovered ones. We are actively working to make it production-proof. Known bugs are tracked in [Issues](https://github.com/st-tech/ppf-contact-solver/issues).
+- **🧪 Not production ready (yet):** Many bugs remain, including undiscovered ones. Known ones are in [Issues](https://github.com/st-tech/ppf-contact-solver/issues).
 - **🔌 Disable when not in use:** Disable or uninstall the add-on when you are not using it. Undiscovered bugs may affect performance, auto-save, or other parts of Blender in unexpected ways (e.g., [#36](https://github.com/st-tech/ppf-contact-solver/issues/36) and [#145](https://github.com/st-tech/ppf-contact-solver/issues/145), both fixed).
 - **🐌 CPU and Metal backends are slow:** Meant for evaluation, learning, and small examples. Larger scenes need a powerful GPU.
-- **⚖️ Criticism exists:** We share critical comments from community videos for fairness [(Markdown)](./articles/criticism.md).
+- **⚖️ Criticism exists:** Critical comments from community videos [(Markdown)](./articles/criticism.md).
 
 <details>
 <summary><b>Show more limitations</b></summary>
@@ -50,7 +50,7 @@ To use this through Blender, watch the [Faebe Tutorials walkthrough](https://www
 - **🐢 Not the fastest:** Other recent work reports faster results. Our speed-ups so far are in the [optimization history](#-optimization-history).
 - **📉 Not differentiable:** No gradients, so inverse design and learning are out of scope.
 - **👤 Development pace:** Maintained by Ryoichi Ando alone, with limited time.
-- **🟥 AMD GPUs not tested every version:** The ROCm backend has run on real AMD hardware (see [the discussion](https://github.com/st-tech/ppf-contact-solver/discussions/131#discussioncomment-18525860)), but the author owns no AMD hardware and does not test every version. We rely on community bug reports.
+- **🟥 AMD GPUs not tested every version:** ROCm has run on real hardware ([discussion](https://github.com/st-tech/ppf-contact-solver/discussions/131#discussioncomment-18525860)), but the author owns none and relies on community bug reports.
 - **🛠️ Add-on setup takes effort:** Not one click. The solver backend is deployed separately, locally or remotely.
 
 </details>
@@ -168,18 +168,15 @@ To use this through Blender, watch the [Faebe Tutorials walkthrough](https://www
 
 ##### 📌 Reference Implementation
 
-The main branch is undergoing frequent updates and will deviate from the paper.
-To retain consistency with the paper, we have created a new branch ```sigasia-2024```.
+The main branch deviates from the paper. The ```sigasia-2024``` branch stays consistent with it.
 
 - 🛠️ Only maintenance updates are planned for this branch.
-- 🚫 General users *should not* use this branch as it is not optimized for best performance.
+- 🚫 General users *should not* use it: not optimized for performance.
 - 🚫 All algorithmic changes listed in this [(Markdown)](./articles/bug.md) are excluded from this branch.
-- 📦 We also provide a pre-compiled Docker image: ```ghcr.io/st-tech/ppf-contact-solver-compiled-sigasia-2024:latest``` of this branch.
+- 📦 Pre-compiled Docker image: ```ghcr.io/st-tech/ppf-contact-solver-compiled-sigasia-2024:latest```
 - 🌐 [Template Link for vast.ai](https://cloud.vast.ai?ref_id=85288&template_id=0c7544fb5eda5ac95bf945c6b1249175)
 
 ## ⚡️ Requirements
-
-A GPU is recommended, but not required. The right backend is picked for you when a run starts.
 
 | Hardware | Backend | Runs on | Good to know |
 | --- | --- | --- | --- |
@@ -195,60 +192,58 @@ You will also need:
 
 ## 💨 Getting Started
 
-Whether you plan to use the Blender add-on or the JupyterLab interface, the solver engine itself must first be deployed. The steps below apply to both.
+Deploy the solver engine first, for both the Blender add-on and JupyterLab.
 
-> ⚠️ Do not run `warmup.py` locally. If you do, you are very likely to hit failures and find it difficult to cleanup.
+> ⚠️ Do not run `warmup.py` locally. It is likely to fail and hard to clean up.
 
-> 🤔 If you are cautious, you can review the [build workflow](https://github.com/st-tech/ppf-contact-solver/actions/workflows/release.yml) to verify safety yourself.
-We try to maximize transparency; **we never build locally and upload.**
+> 🤔 **We never build locally and upload.** Review the [build workflow](https://github.com/st-tech/ppf-contact-solver/actions/workflows/release.yml) yourself.
 
 #### 🍎 macOS Native
 
-For Apple silicon Macs, a self-contained folder carrying the Metal and CPU backends.
-No Python, Homebrew, or Xcode installation is needed, and nothing is installed outside the folder.
+A self-contained folder for Apple silicon Macs (Metal and CPU).
+No Python, Homebrew, or Xcode needed, and nothing is installed outside the folder.
 
 1. Download the latest release from [GitHub Releases](https://github.com/st-tech/ppf-contact-solver/releases) and unzip
 2. Open Terminal and change into the unzipped folder
 3. Run `./ppf-contact-solver`
 
-JupyterLab frontend will auto-start. You should be able to access it at <http://localhost:8080>.
-Keep the terminal window open; `Ctrl+C` shuts it down.
+JupyterLab auto-starts at <http://localhost:8080>.
+Keep the terminal open; `Ctrl+C` shuts it down.
 
 #### 🪟 Windows Native Executable
 
-For Windows 10/11 users, a self-contained executable (several hundred MB) is available.
-No Python, Docker, or CUDA Toolkit installation is needed.
-All should simply work out of the box [(Video)](https://zozo.box.com/s/9rthkw122fyss5qxuf5mie9xywg7jzdz).
-The x86_64 archive carries the CUDA, ROCm, and CPU backends, so one download serves an NVIDIA machine and an AMD one, while a Windows on ARM machine runs the CPU backend.
+A self-contained executable (several hundred MB) for Windows 10/11 [(Video)](https://zozo.box.com/s/9rthkw122fyss5qxuf5mie9xywg7jzdz).
+No Python, Docker, or CUDA Toolkit needed.
+The x86_64 archive carries CUDA, ROCm, and CPU; Windows on ARM runs CPU.
 
 1. Install the latest driver for your GPU: NVIDIA [(Link)](https://www.nvidia.com/en-us/drivers/) or AMD [(Link)](https://www.amd.com/en/support), skipped for a CPU-only run
 2. Download the latest release from [GitHub Releases](https://github.com/st-tech/ppf-contact-solver/releases) and unzip
 3. Double click `start.bat`
 
-JupyterLab frontend will auto-start. You should be able to access it at <http://localhost:8080>.
+JupyterLab auto-starts at <http://localhost:8080>.
 
 #### 🐧 Linux Native
 
-A self-contained directory for x86_64 and aarch64 machines running glibc 2.28 or newer.
-The x86_64 archive carries the CUDA, ROCm, and CPU backends, and the aarch64 one carries CUDA and the CPU backend.
-No Python, CUDA Toolkit, or ROCm installation is needed.
+A self-contained directory for x86_64 and aarch64 with glibc 2.28 or newer.
+The x86_64 archive carries CUDA, ROCm, and CPU; aarch64 carries CUDA and CPU.
+No Python, CUDA Toolkit, or ROCm needed.
 
 1. Install the latest driver for your GPU: NVIDIA [(Link)](https://www.nvidia.com/en-us/drivers/) or AMD [(Link)](https://www.amd.com/en/support), skipped for a CPU-only run
 2. Download the latest release from [GitHub Releases](https://github.com/st-tech/ppf-contact-solver/releases) and unzip
 3. Run `./ppf-contact-solver`
 
-JupyterLab frontend will auto-start. You should be able to access it at <http://localhost:8080>.
-Keep the terminal window open; `Ctrl+C` shuts it down.
+JupyterLab auto-starts at <http://localhost:8080>.
+Keep the terminal open; `Ctrl+C` shuts it down.
 
 #### 🐳 Docker (Linux and Windows)
 
-Install a NVIDIA driver [(Link)](https://www.nvidia.com/en-us/drivers/) on your host system and follow the instructions below specific to the operating system to get a Docker running:
+Install an NVIDIA driver [(Link)](https://www.nvidia.com/en-us/drivers/) on the host, then Docker:
 
 🐧 Linux | 🪟 Windows
 ----|----
-Install the Docker engine from here [(Link)](https://docs.docker.com/engine/install/). Also, install the NVIDIA Container Toolkit [(Link)](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html). Just to make sure that the Container Toolkit is loaded, run `sudo service docker restart`. | Install the Docker Desktop [(Link)](https://docs.docker.com/desktop/setup/install/windows-install/). You may need to log out or reboot after the installation. After logging back in, launch Docker Desktop to ensure that Docker is running.
+Install the Docker engine [(Link)](https://docs.docker.com/engine/install/) and the NVIDIA Container Toolkit [(Link)](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html), then run `sudo service docker restart`. | Install Docker Desktop [(Link)](https://docs.docker.com/desktop/setup/install/windows-install/), log out or reboot if asked, and launch it.
 
-Next, run the following command to start the container. If no edits are needed, just copy and paste:
+Then start the container:
 
 ##### 🪟 Windows (PowerShell)
 
@@ -280,10 +275,7 @@ docker run --rm -it \
   $IMAGE_NAME # Image size ~1GB
 ```
 
-The image download shall be started.
-Our image is hosted on [GitHub Container Registry](https://github.com/st-tech/ppf-contact-solver/pkgs/container/ppf-contact-solver-compiled) (~1GB).
-JupyterLab will then auto-start.
-Eventually you should be seeing:
+The image (~1GB) is pulled from [GitHub Container Registry](https://github.com/st-tech/ppf-contact-solver/pkgs/container/ppf-contact-solver-compiled), and you should eventually see:
 
 ```
 ==== JupyterLab Launched! 🚀 ====
@@ -292,59 +284,49 @@ Eventually you should be seeing:
 ================================
 ```
 
-Next, open your browser and navigate to <http://localhost:8080>. The port `8080` can change if you change the `MY_WEB_PORT` variable.
-Keep your terminal window open.
-Now you are ready to go! 🎉
+Open <http://localhost:8080> (or your `MY_WEB_PORT`) and keep the terminal open. 🎉
 
 #### 🛑 Shutting Down
 
-To shut down the container, just press `Ctrl+C` in the terminal.
-The container will be removed and all traces will be cleaned up. 🧹
+Press `Ctrl+C`. The container is removed with all traces. 🧹
 
-> If you wish to keep the container running in the background, replace `--rm` with `-d`. To shutdown the container and remove it, run `docker stop ppf-contact-solver && docker rm ppf-contact-solver`.
+> To run in the background, replace `--rm` with `-d`. To stop and remove, run `docker stop ppf-contact-solver && docker rm ppf-contact-solver`.
 
 #### 🔧 Advanced Installation
 
-If you wish to build the docker image from scratch, please refer to the cleaner installation guide [(Markdown)](./articles/install.md).
+To build the Docker image from scratch, see the installation guide [(Markdown)](./articles/install.md).
 
 ## 🐍 How To Use
 
-We provide two frontends: a Blender add-on and a JupyterLab interface. The Blender add-on lets you build scenes and run simulations entirely within Blender's UI, while JupyterLab lets you script everything in Python from your browser. Both communicate with the same solver engine, so pick whichever you like.
+Two frontends share the same solver engine: a Blender add-on (Blender's UI) and JupyterLab (Python in your browser).
 
-In both cases, you can interact with the simulator on your laptop while the actual simulation runs on a remote headless server over the internet.
-This means that **you don't have to own NVIDIA hardware**, but can rent it at [vast.ai](https://vast.ai) for less than $0.5 per hour.
-That said, if you do have a modern NVIDIA GPU on a local Windows or Linux machine, or an Apple silicon Mac, you can also run the solver directly on it.
-Actually, this [(Video)](https://zozo.box.com/s/jgd6ijfmwee04vvnnfzapq7m2eq7cxy8) was recorded on a [vast.ai](https://vast.ai) instance.
-The experience is good! 👍
+With either, the simulation can run on a remote headless server, so **you don't have to own NVIDIA hardware**: rent it at [vast.ai](https://vast.ai) for less than $0.5 per hour, as in this [(Video)](https://zozo.box.com/s/jgd6ijfmwee04vvnnfzapq7m2eq7cxy8). 👍
+A local NVIDIA GPU (Windows/Linux) or Apple silicon Mac works too.
 
 ### 🎨 Blender Add-on
 
-Our Blender add-on aims to offer a familiar UI that best feels like everything works locally, but under the hood, it communicates with a remote server where **all** simulations run, and then the results are fetched back.
+The add-on feels local, while simulations can run on a **remote** server and results are fetched back.
+It works even on **macOS** 😊, and **your laptop battery is spared**. 🔋
 
-This provides a unique experience where users can leverage powerful **remote** GPUs while working seamlessly in their local Blender environment. Remarkably, our Blender add-on works even on **macOS** systems 😊, unlike other CUDA-based physics simulator add-ons that require local NVIDIA GPUs.
-More importantly, **you can work on a laptop without worrying about draining the battery fast**. 🔋
-
-Follow this page [How to Install](https://st-tech.github.io/ppf-contact-solver/blender_addon/getting_started/install.html) to learn how to install the add-on. For a thorough walk through workflow, we refer to our documentation below:
+See [How to Install](https://st-tech.github.io/ppf-contact-solver/blender_addon/getting_started/install.html), and the documentation for the full workflow:
 
 <p align="center">
   <a href="https://st-tech.github.io/ppf-contact-solver"><img src="./asset/image/read-blender-addon-docs.svg" alt="Read Blender Add-on Documentation" height="35"></a>
 </p>
 
-> ⚠️ When not in use, disable or uninstall the add-on. Undiscovered bugs may affect performance, auto-save, or other parts of Blender in unexpected ways (e.g., [#36](https://github.com/st-tech/ppf-contact-solver/issues/36) and [#145](https://github.com/st-tech/ppf-contact-solver/issues/145), both fixed).
+> ⚠️ Disable or uninstall the add-on when not in use ([why](#-disclaimer-and-limitations)).
 
-🎬 Prefer video? Watch this first to learn. [Faebe Tutorials](https://www.youtube.com/@faebetutorials) walks through the full setup in this video tutorial:
+🎬 Prefer video? [Faebe Tutorials](https://www.youtube.com/@faebetutorials) walks through the full setup:
 
 <p align="center"><a href="https://www.youtube.com/watch?v=FfCDo5dDYro"><img src="https://img.youtube.com/vi/FfCDo5dDYro/maxresdefault.jpg" alt="ZOZOs CLOTH SIMULATION TUTORIAL BLENDER!"></a></p>
 
-An earlier walkthrough by [CGMatter](https://www.youtube.com/@CGMatter), [*ZoZos Contact Solver - The ultimate Blender cloth simulator*](https://www.youtube.com/watch?v=D0k6evTvJDg), is also good, though parts of it are now outdated. Thank you, CGMatter.
+An earlier walkthrough by [CGMatter](https://www.youtube.com/@CGMatter), [*ZoZos Contact Solver - The ultimate Blender cloth simulator*](https://www.youtube.com/watch?v=D0k6evTvJDg), is also good, though partly outdated. Thank you, CGMatter.
 
 <p align="center"><a href="https://www.youtube.com/watch?v=D0k6evTvJDg"><img src="https://img.youtube.com/vi/D0k6evTvJDg/maxresdefault.jpg" alt="ZoZos Contact Solver - The ultimate Blender cloth simulator"></a></p>
 
-Here are some highlights:
-
 #### 📖 Docs Look
 
-We maintain a [full docs site](https://st-tech.github.io/ppf-contact-solver) with workflow guides and recorded walkthroughs for the add-on:
+Our [docs site](https://st-tech.github.io/ppf-contact-solver) has workflow guides and recorded walkthroughs:
 
 <table>
 <tr>
@@ -358,8 +340,6 @@ We maintain a [full docs site](https://st-tech.github.io/ppf-contact-solver) wit
 </table>
 
 #### 🖼️ UI Look
-
-Here are a couple of screenshots of the add-on running inside Blender:
 
 <table>
 <tr>
@@ -376,7 +356,7 @@ Here are a couple of screenshots of the add-on running inside Blender:
 
 #### 🤖 From Natural Language to Simulation (via MCP)
 
-We expose all of the add-on's tools through an MCP server, so any LLM (Claude, Codex, etc.) can drive the whole pipeline from a natural language prompt. Scene building, parameter tweaks, and running the simulation all happen without UI clicks. Here are two examples:
+All add-on tools are exposed through an MCP server, so any LLM (Claude, Codex, etc.) can build, tune, and run a scene from a prompt:
 
 <table>
 <tr>
@@ -391,7 +371,7 @@ We expose all of the add-on's tools through an MCP server, so any LLM (Claude, C
 
 #### 🐍 From a Python Script to Simulation
 
-You can also drive the entire pipeline from a Python script inside Blender's scripting editor. This is handy for procedural scene setup and batch variant generation. Below is a full example that drapes a sheet over a sphere:
+A script in Blender's scripting editor can drive the whole pipeline, handy for procedural setup and batch variants. This drapes a sheet over a sphere:
 
 ```python
 import addon_utils
@@ -466,18 +446,15 @@ Then restart Blender. Updating the add-on restores our catalog, so re-apply it a
 
 ### 🌐 JupyterLab
 
-Our frontend is accessible through a browser using our built-in JupyterLab interface.
-All is set up when you open it for the first time.
-Results can be interactively viewed through the browser and exported as needed.
-Our Python interface is designed with the following principles in mind:
+View and export results in the browser through our built-in JupyterLab.
+Our Python interface follows these principles:
 
-- **🛠️ In-Pipeline Tri/Tet Creation**: Depending on external 3D/CAD softwares for triangulation or tetrahedralization makes dynamic resolution changes cumbersome. We provide handy `.triangulate()` and `.tetrahedralize()` calls to keep everything in-pipeline, allowing users to skip explicit mesh exports to 3D/CAD software.
-- **🚫 No Mesh Data Included**: Preparing mesh data using external tools can be cumbersome. Our frontend minimizes this effort by allowing meshes to be created on the fly or downloaded when needed.
-- **🔗 Method Chaining**: We adopt the method chaining style from JavaScript, making the API intuitive to understand and read smoothly.
-- **📦 Single Import for Everything**: All frontend features are accessible by simply importing with `from frontend import App`.
+- **🛠️ In-Pipeline Tri/Tet Creation**: `.triangulate()` and `.tetrahedralize()` avoid exports to external 3D/CAD software, so changing resolution is easy.
+- **🚫 No Mesh Data Included**: Meshes are created on the fly or downloaded when needed.
+- **🔗 Method Chaining**: JavaScript-style chaining keeps the API readable.
+- **📦 Single Import for Everything**: Everything comes from `from frontend import App`.
 
-Here's an example of draping five sheets over a sphere with two corners pinned.
-We have more examples in the [examples](./examples/) directory. Please take a look! 👀
+This drapes five sheets over a sphere with two corners pinned (more in [examples](./examples/)). 👀
 
 ```python
 # import our frontend
@@ -553,17 +530,15 @@ session.export.animation()
 
 #### 📚 Python APIs and Parameters
 
-- Full API documentation is available on our [GitHub Pages](https://st-tech.github.io/ppf-contact-solver/jupyterlab_api/module_reference.html). The major APIs are documented using docstrings and compiled with [Sphinx](https://www.sphinx-doc.org/en/master/)
-We have also included [`jupyter-lsp`](https://github.com/jupyter-lsp/jupyterlab-lsp) to provide interactive linting assistance and display docstrings as you type. See this video [(Video)](https://zozo.box.com/s/52atrfn70vn8u07iwzbyrrz5ameczo03) for an example.
-The behaviors can be changed through the settings.
+- Full API documentation: [GitHub Pages](https://st-tech.github.io/ppf-contact-solver/jupyterlab_api/module_reference.html), built from docstrings with [Sphinx](https://www.sphinx-doc.org/en/master/).
+- [`jupyter-lsp`](https://github.com/jupyter-lsp/jupyterlab-lsp) lints and shows docstrings as you type [(Video)](https://zozo.box.com/s/52atrfn70vn8u07iwzbyrrz5ameczo03), configurable in the settings.
+- Parameters for `param.set(key,value)`: [(Simulation Parameters)](https://st-tech.github.io/ppf-contact-solver/jupyterlab_api/simulation_parameters.html) [(Material Parameters)](https://st-tech.github.io/ppf-contact-solver/jupyterlab_api/material_parameters.html).
 
-- A list of parameters used in `param.set(key,value)` is documented here: [(Simulation Parameters)](https://st-tech.github.io/ppf-contact-solver/jupyterlab_api/simulation_parameters.html) [(Material Parameters)](https://st-tech.github.io/ppf-contact-solver/jupyterlab_api/material_parameters.html).
-
-> ⚠️ Please note that our Python APIs are subject to breaking changes as this repository undergoes frequent iterations. If you need APIs to be fixed, please fork.
+> ⚠️ Our Python APIs are subject to breaking changes. Fork if you need them fixed.
 
 ## 🔍 Obtaining Logs
 
-Logs for the simulation can also be queried through our Python APIs. Here's an example of how to get a list of recorded logs, fetch them, and compute the average.
+Query simulation logs through the Python APIs:
 
 ```python
 # get a list of log names
@@ -590,10 +565,7 @@ for line in session.get.log.stdout(n_lines=8):
     print(line)
 ```
 
-Below are some representatives.
-`vid_time` refers to the video time in seconds and is recorded as `float`.
-`ms` refers to the consumed simulation time in milliseconds recorded as `int`.
-`vid_frame` is the video frame count recorded as `int`.
+Some representative logs, where `vid_time` is video time in seconds (`float`), `ms` is simulation time in milliseconds (`int`), and `vid_frame` is the video frame count (`int`):
 
 | **Name** | **Description** | **Format**
 |---------------|----------------|------------
@@ -606,11 +578,11 @@ Below are some representatives.
 | num-contact | Contact count | `list[(vid_time,count)]` |
 | max-sigma | Max stretch | `list(vid_time,float)` |
 
-The full list of log names and their descriptions is documented here: [(GitHub Pages)](https://st-tech.github.io/ppf-contact-solver/jupyterlab_api/log_channels.html).
+Full list of logs: [(GitHub Pages)](https://st-tech.github.io/ppf-contact-solver/jupyterlab_api/log_channels.html).
 
-Note that some entries have multiple records at the same video time. This occurs because the same operation is executed multiple times within a single step during the inner Newton's iterations. For example, the linear system solve is performed at each Newton's step, so if multiple Newton's steps are executed, multiple linear system solve times appear in the record at the same video time.
+Some entries have several records at the same video time, since operations such as the linear solve repeat at each Newton step.
 
-If you would like to retrieve the raw log stream, you can do so by
+To get the raw log stream:
 
 ```python
 # Last 8 lines. Omit for everything.
@@ -618,7 +590,7 @@ for line in session.get.log.stdout(n_lines=8):
     print(line)
 ```
 
-This will output something like:
+Sample output:
 
 ```text
 * dt: 1.000e-03
@@ -631,17 +603,14 @@ This will output something like:
    > fillin_pass...0 msec
 ```
 
-If you would like to read `stderr`, you can do so using `session.get.log.stderr()` (if it exists).
-This returns `list[str]`.
-All the log files are updated in real-time and can be fetched right after the simulation starts; you don't have to wait until it finishes.
+`session.get.log.stderr()` returns `stderr` as `list[str]` (if it exists).
+Logs update in real time, so you can fetch them while the simulation runs.
 
 ## 🖼️ Catalogue
 
 ### 🎨 Blender Add-on Examples
 
-These scenes are all built with our [add-on](#-blender-add-on). The simulation itself runs on a remote solver, or directly on your local machine if you have a modern NVIDIA GPU on Windows or Linux, or an Apple silicon Mac.
-
-You set the geometry, constraints, and parameters from Blender's UI, and the saved `.blend` carries everything the add-on needs.
+All built with our [add-on](#-blender-add-on). Each saved `.blend` carries everything the add-on needs.
 
 ||||
 |---|---|---|
@@ -650,7 +619,7 @@ You set the geometry, constraints, and parameters from Blender's UI, and the sav
 |[press.blend](https://zozo.box.com/s/n1upezi7j0eufmrsief4qh252of7g1nq) [(Video)](https://zozo.box.com/s/nt8s46e6kke9poruvxmtxv5v56p2ysit)|[zebra.blend](https://zozo.box.com/s/qcos081dolarpczz8mheegvwqalxcnu2) [(Video)](https://zozo.box.com/s/rvcqynftqk27fczplafm0wgt95xmhb1k)|[curtain.blend](https://zozo.box.com/s/f8775589v2jd3nnmm7dzjrfy44xmbuhl) [(Video)](https://zozo.box.com/s/e558genjdno7jz9m0svojte5eco6q7tm)|
 |![](./docs/blender_addon/images/gallery/press.webp)|![](./docs/blender_addon/images/gallery/zebra.webp)|![](./docs/blender_addon/images/gallery/curtain.webp)|
 
-The simulated portion (objects, groups, pins, and solver parameters) is generated by a script you drop into Blender's Scripting editor. Cameras, lighting, and any non-simulated props are still set up in Blender's UI. Each script is linked above its thumbnail.
+Each script below, run in Blender's Scripting editor, generates the simulated portion (objects, groups, pins, and parameters). Cameras, lighting, and props are set up in Blender's UI.
 
 |||||
 |---|---|---|---|
@@ -659,7 +628,7 @@ The simulated portion (objects, groups, pins, and solver parameters) is generate
 
 ### 🌐 JupyterLab Examples
 
-All these examples run on our Python frontend through JupyterLab. Click any notebook to see how the scene is built, or click the video link to watch the result.
+All run on our Python frontend. Each has a notebook and a video.
 
 |||||
 |---|---|---|---|
@@ -676,8 +645,7 @@ All these examples run on our Python frontend through JupyterLab. Click any note
 
 #### 🏗️ Large Scale Examples
 
-Large scale examples are run on a [vast.ai](https://vast.ai) instance with an RTX 4090.
-These examples are not included in GitHub Action tests since they can take days to finish.
+Run on a [vast.ai](https://vast.ai) RTX 4090. They can take days, so GitHub Actions skip them.
 
 | | | |
 |---|---|---|
@@ -690,9 +658,7 @@ These examples are not included in GitHub Action tests since they can take days 
 | large-five-twist | [6ab6984](https://github.com/st-tech/ppf-contact-solver/commit/6ab6984d95f67673f1ebfdc996b0320123d88bed) | 8.2M | 16.4M | ```N/A``` | 184.1M | 2,413 | 144.5s |
 | large-woven | [4c07b83](https://github.com/st-tech/ppf-contact-solver/commit/4c07b834b299e49bb08797940e9f0869789301b8) | 2.7M | ```N/A``` | 2.7M | 8.9M | 946 | 436.8s |
 
-📝 Large scale examples take a very long time, and it's easy to lose connection or close the browser.
-Our frontend lets you close and reopen it at your convenience. Just recover your session after you reconnect.
-Here's an example cell how to recover:
+📝 You can close the browser or lose connection. Recover the session after reconnecting:
 
 ```python
 # In case you shutdown the server (or kernel) and still want
@@ -719,40 +685,34 @@ session.stream()
 
 ## 🚀 GitHub Actions
 
-We implemented GitHub Actions that test all of our examples except for large scale ones, which take from days to weeks to finish.
-We perform explicit intersection checks at the end of each step, which raises an error if an intersection is detected.
-**This ensures that all steps are confirmed to be penetration-free if tests pass.**
-The runner types are described as follows:
+GitHub Actions test all examples except the large scale ones.
+An explicit intersection check at the end of each step raises an error, so
+**passing tests confirm every step is penetration-free.**
 
 ### [![Getting Started](https://github.com/st-tech/ppf-contact-solver/actions/workflows/getting-started.yml/badge.svg)](https://github.com/st-tech/ppf-contact-solver/actions/workflows/getting-started.yml)
 
-This action builds the solver and runs a single headless example from start to finish on a freshly launched `g6e.2xlarge` AWS instance, so every run starts from a clean environment. 🌱
+Builds the solver and runs one headless example on a fresh `g6e.2xlarge` AWS instance. 🌱
 
 ### [![All Examples](https://github.com/st-tech/ppf-contact-solver/actions/workflows/run-all-once.yml/badge.svg)](https://github.com/st-tech/ppf-contact-solver/actions/workflows/run-all-once.yml) [![All Examples (Windows Native)](https://github.com/st-tech/ppf-contact-solver/actions/workflows/run-all-once-win.yml/badge.svg)](https://github.com/st-tech/ppf-contact-solver/actions/workflows/run-all-once-win.yml)
 
-Like the Getting Started action, these build the solver and run the examples from start to finish on freshly launched `g6e.2xlarge` AWS instances, so every run starts from a clean environment.
-Each example runs in parallel on its own instance, which reduces the total action time. 🌱
+The same for all examples, in parallel with one fresh instance each. 🌱
 
 ### [![Blender CI](https://github.com/st-tech/ppf-contact-solver/actions/workflows/blender.yml/badge.svg)](https://github.com/st-tech/ppf-contact-solver/actions/workflows/blender.yml)
 
-This action exercises our [Blender add-on](#-blender-add-on) on Linux, Windows, and macOS in parallel. The Linux and Windows jobs run against the real CUDA solver on freshly launched `g6e.2xlarge` AWS instances, and the macOS job runs on a free GitHub-hosted runner that drives another such instance over the add-on's SSH connection. Blender 5.2.0 is installed from the official Blender Foundation mirror, and the add-on is installed as a Blender 5 extension. A headless test rig then runs the scenario registry covering add-on UI flows, sharded across the instances.
+Tests the [Blender add-on](#-blender-add-on) on Blender 5.2.0 across Linux, Windows, and macOS in parallel, against the real CUDA solver on fresh `g6e.2xlarge` AWS instances (macOS drives one over SSH). A headless rig runs the add-on UI scenarios, sharded across instances.
 
 ### 📦 Action Artifacts
 
-We generate zipped action artifacts for each run. These artifacts include:
+Each run produces zipped artifacts, deleted after a month:
 
-- **📝 Logs**: Detailed logs of the simulation runs.
-- **📊 Metrics**: Performance metrics and statistics.
-- **📹 Videos**: Simulated animations.
-
-Please note that these artifacts will be deleted after a month.
+- **📝 Logs**
+- **📊 Metrics**
+- **📹 Videos**
 
 ### ⚔️ Ten Consecutive Runs
 
-We know that you can't judge the reliability of contact resolution by simply watching a single success video example.
-To ensure greater transparency, we implemented GitHub Actions to run many of our examples via automated GitHub Actions, not just once, but **10 times in a row** for both Linux and Windows.
-This means that **a single failure out of 10 tests is considered a failure of the entire test suite!**
-Also, we apply small jitters to the position of objects in the scene, so **at each run, the scene is slightly different.**
+One success video can't show reliability, so GitHub Actions run many examples **10 times in a row** on Linux and Windows.
+**A single failure fails the whole suite**, and small position jitters make **each run slightly different.**
 
 ##### 🪟 Windows Native
 
@@ -804,7 +764,7 @@ Also, we apply small jitters to the position of objects in the scene, so **at ea
 
 ## 📡 Deploying on Cloud Services
 
-We describe how to deploy the solver on vast.ai, Scaleway, Amazon Web Services and Google Compute Engine [(Markdown)](./articles/cloud_services.md).
+Deploying on vast.ai, Scaleway, Amazon Web Services and Google Compute Engine [(Markdown)](./articles/cloud_services.md).
 
 ## 🤝 Community Response
 
@@ -921,10 +881,9 @@ Alongside our [official Blender add-on](#-blender-add-on), the following communi
 
 ### 📣 Sharing Your Work
 
-Our work still needs many improvements, and our documentation and tutorial videos are not very sophisticated.
-The author would greatly appreciate it if you made your own tutorial videos, write-ups, or blog posts about the solver, and posted them online on YouTube, your blog, social media, or anywhere else.
+Our docs and tutorials need work. The author would greatly appreciate your own videos, write-ups, or blog posts, posted anywhere.
 
-If you post about it on [X.com](https://x.com), please consider using the [**#ZOZOContactSolver**](https://x.com/hashtag/ZOZOContactSolver) tag so the author and community users can find your work.
+On [X.com](https://x.com), please consider tagging [**#ZOZOContactSolver**](https://x.com/hashtag/ZOZOContactSolver) so others can find it.
 
 ## 💼 Commercial Use and Beyond
 
@@ -944,7 +903,7 @@ How to reach the author, and how to share your work [(Markdown)](./articles/cont
 
 ## 🔒 Our Penetration-free Guarantee
 
-We employ Continuous Collision Detection (CCD), **not Discrete Collision Detection (DCD)**. Our [cubic barrier](#-technical-materials) theoretically guarantees penetration-free contact by construction, not heuristics, **only when a solution is found.** A solution may not be found in extreme cases. In such cases, as well as with bugs, the solver may crash, stall, or take nearly forever to find a solution. **What we guarantee is that every step that succeeds is free of intersections.**
+We use Continuous Collision Detection (CCD), **not Discrete Collision Detection (DCD)**. Our [cubic barrier](#-technical-materials) theoretically guarantees penetration-free contact by construction, not heuristics, **only when a solution is found.** In extreme cases, or with bugs, the solver may crash, stall, or take nearly forever. **What we guarantee is that every step that succeeds is free of intersections.**
 
 Why no intersections remain after a successful step, and why an intersection error can also mean an impossible setup [(Markdown)](./articles/penetration_free.md).
 
@@ -995,7 +954,6 @@ Why no intersections remain after a successful step, and why an intersection err
 
 ## 🙏 Acknowledgements
 
-The author thanks [ZOZO, Inc.](https://corp.zozo.com/en/) for permitting the release of the code and the team members for assisting with the internal paperwork for this project.
-The author expresses gratitude to GitHub community users for their feedback in [Issues](https://github.com/st-tech/ppf-contact-solver/issues) and [Discussions](https://github.com/st-tech/ppf-contact-solver/discussions), which has greatly helped track down and fix bugs, and for proposing feature requests that have strengthened this solver ([Community Credits](./articles/community_credits.md)).
-The author also thanks everyone who has shared videos featuring this solver on YouTube, helping introduce it to a wider audience.
+The author thanks [ZOZO, Inc.](https://corp.zozo.com/en/) for permitting the release, and team members for help with internal paperwork.
+Thanks also to GitHub users whose [Issues](https://github.com/st-tech/ppf-contact-solver/issues), [Discussions](https://github.com/st-tech/ppf-contact-solver/discussions), and feature requests strengthened this solver ([Community Credits](./articles/community_credits.md)), and to everyone who shared videos on YouTube.
 This repository is owned by [ZOZO, Inc.](https://corp.zozo.com/en/)
