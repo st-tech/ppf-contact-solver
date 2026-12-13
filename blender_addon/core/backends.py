@@ -164,17 +164,43 @@ _TRANSFER_CHANNEL_TIMEOUT_S = 30.0
 SSH_HANDSHAKE_TIMEOUT_S = 20.0
 
 
+# paramiko's own text for a handshake that ran out of time. Its three timers
+# (connect, banner, authentication) expire together, so which of two messages
+# the caller sees is a race: the authentication step finding the transport
+# already closed ("No existing session"), or the banner read itself giving up
+# ("Error reading SSH protocol banner", with nothing after it for a timeout).
+# On Windows the banner read can also be cut by the timer closing the socket
+# under it, which appends "[WinError 10038]" (an operation on a non-socket).
+# A reset or a refusal appends its own errno, so those stay as paramiko says.
+_BANNER_TIMEOUT_TEXTS = (
+    "Error reading SSH protocol banner",
+    "Error reading SSH protocol banner[WinError 10038]",
+)
+
+
+def _is_stalled_handshake(exc: Exception) -> bool:
+    if type(exc).__name__ != "SSHException":
+        return False
+    text = str(exc)
+    if text == "No existing session":
+        return True
+    return any(
+        text == known or text.startswith(known + " ") for known in _BANNER_TIMEOUT_TEXTS
+    )
+
+
 def _handshake_failure(exc: Exception, host: str, port: int) -> Exception:
     """*exc* as the user should read it, for a connect to *host*:*port*.
 
     A host that accepts the TCP connection and then does not finish the SSH
     handshake within ``SSH_HANDSHAKE_TIMEOUT_S`` ends paramiko's connect with
-    "No existing session": its three timers run out together, the transport
-    is closed by the banner timer, and the authentication step then finds no
-    session. That names nothing the user can act on, so it is replaced by
-    what happened. Any other failure is returned as it is.
+    "No existing session" or with "Error reading SSH protocol banner",
+    whichever of its timers is read first: they run out together, the
+    transport is closed by the banner timer, and the authentication step then
+    finds no session. Neither names anything the user can act on, so both
+    are replaced by what happened. Any other failure is returned as it is.
     """
-    if type(exc).__name__ == "SSHException" and str(exc) == "No existing session":
+    if _is_stalled_handshake(exc):
         return Exception(
             f"The SSH handshake with {host}:{port} did not finish within "
             f"{SSH_HANDSHAKE_TIMEOUT_S:.0f} s: the host accepted the "
