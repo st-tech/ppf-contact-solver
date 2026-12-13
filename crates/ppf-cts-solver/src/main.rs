@@ -644,12 +644,19 @@ fn remove_files_in_dir(path: &str) -> std::io::Result<()> {
             // frontend asking to hold at an early frame writes it before
             // it launches, and a hold wiped here runs the whole scene.
             //
+            // ``terminate_request`` is kept for the same reason: this run's
+            // session scrub removed every earlier one when it took the
+            // session, so one present now was written after, by a Terminate
+            // between that and this wipe. Wiped, the stop left no durable
+            // intent, and a restarted server read it as a crash.
+            //
             // ``status.lock`` is this run's liveness lock, taken before the
             // wipe: removed, a solver starting next would take a new file's
             // lock beside this one. (The session's ``seal.lock`` is in the
             // directory above, which no wipe reaches.)
             if entry.file_name() == ppf_cts_formats::files::SAVE_AND_QUIT
                 || entry.file_name() == ppf_cts_formats::files::HOLD_AT_FRAME
+                || entry.file_name() == ppf_cts_formats::files::TERMINATE_REQUEST
                 || entry.file_name() == ppf_cts_formats::files::STATUS_LOCK
             {
                 continue;
@@ -1088,6 +1095,28 @@ fn read<'de, T: serde::Deserialize<'de>>(data: &'de [u8]) -> T {
 mod tests {
     use super::{discard_after_resume_point, prune_checkpoints, prune_out_streams};
     use std::collections::HashSet;
+
+    // The wipe of a fresh run keeps the control files written for it between
+    // its launch and the wipe, and removes every other file.
+    #[test]
+    fn a_fresh_runs_wipe_keeps_the_requests_written_for_it() {
+        use ppf_cts_disk::PathExt as _;
+        use ppf_cts_formats::files;
+        let root = tempfile::tempdir().unwrap();
+        let out = root.path().join("output");
+        ppf_cts_disk::create_dir_all(&out).unwrap();
+        let kept = [files::SAVE_AND_QUIT, files::HOLD_AT_FRAME, files::TERMINATE_REQUEST];
+        for name in kept {
+            ppf_cts_disk::write(out.join(name), "1").unwrap();
+        }
+        let gone = out.join("vert_3.bin");
+        ppf_cts_disk::write(&gone, b"frame").unwrap();
+        super::remove_files_in_dir(&out.to_string_lossy()).unwrap();
+        for name in kept {
+            assert!(out.join(name).disk_exists(), "{name} was wiped");
+        }
+        assert!(!gone.disk_exists());
+    }
 
     // A fresh run (`--load 0`) started while a live solver of its session
     // runs: refused, and the live run's frames, record, completion marker and

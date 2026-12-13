@@ -4,6 +4,8 @@
 # License: GPL-3.0-or-later
 import json
 
+import numpy as np
+
 import bpy  # pyright: ignore
 
 from bpy.types import Operator  # pyright: ignore
@@ -14,6 +16,11 @@ from ..models.collection_utils import find_merge_pair_index
 from ..models.groups import get_addon_data, iterate_active_object_groups, pair_supports_cross_stitch
 from ..ui.state import get_snap_objects
 from ..core.availability import refuse_when_unavailable
+from ..core.stepped import Job, drain
+from ..core.stepped_op import SteppedOperator
+
+# Vertices a Python loop handles between two yields, a few milliseconds of work.
+_CHUNK = 2000
 
 
 def _get_group_type_by_obj(scene, obj):
@@ -29,8 +36,12 @@ def _get_group_type_by_obj(scene, obj):
 
 
 def _get_snap_points(scene, obj):
+    return drain(_snap_point_steps(scene, obj))
+
+
+def _snap_point_steps(scene, obj):
     if obj.type == "MESH":
-        return _shipped_world_points(scene, obj)
+        return (yield from _shipped_world_point_steps(scene, obj))
     if obj.type == "CURVE" and _get_group_type_by_obj(scene, obj) == "ROD":
         from ..core.curve_rod import sample_curve
 
@@ -43,6 +54,10 @@ def _get_snap_points(scene, obj):
 
 
 def _shipped_world_points(scene, obj):
+    return drain(_shipped_world_point_steps(scene, obj))
+
+
+def _shipped_world_point_steps(scene, obj):
     """World-space positions of a mesh's vertices in the pose the encoder
     ships, one per vertex of ``obj.data`` in its order.
 
@@ -66,9 +81,18 @@ def _shipped_world_points(scene, obj):
         ),
     )
     mat = obj.matrix_world
+    points = []
     if local is None:
-        return [mat @ vert.co for vert in obj.data.vertices]
-    return [mat @ Vector(co) for co in local]
+        vertices = obj.data.vertices
+        for start in range(0, len(vertices), _CHUNK):
+            yield
+            stop = min(start + _CHUNK, len(vertices))
+            points.extend(mat @ vertices[i].co for i in range(start, stop))
+        return points
+    for start in range(0, len(local), _CHUNK):
+        yield
+        points.extend(mat @ Vector(co) for co in local[start:start + _CHUNK])
+    return points
 
 
 def _get_pair_contact_gaps(scene, obj_a, obj_b):
@@ -130,6 +154,42 @@ def _closest_point_on_segment(point, a, b):
     return a + ab * t
 
 
+def _closest_segment_candidates(source_points, segments):
+    """Yield the ``(source, segment)`` index pairs that can be the closest, in
+    the order a loop over sources and then segments meets them.
+
+    Comparing every source with every segment in Python froze the UI on two
+    long rods. The distances are computed here in bulk and double precision,
+    and every pair within the rounding of the single-precision ``Vector``
+    arithmetic of the smallest so far is yielded, for the caller to measure as
+    it always has, so the pair it picks is the same one. One block of sources
+    is held at a time.
+    """
+    src = np.array(source_points, dtype=np.float64)
+    ends = np.array(segments, dtype=np.float64)
+    a, ab = ends[:, 0], ends[:, 1] - ends[:, 0]
+    denom = np.einsum("ij,ij->i", ab, ab)
+    inverse = np.divide(1.0, denom, out=np.zeros_like(denom), where=denom > 0.0)
+    finite = np.abs(ends[np.isfinite(ends)])
+    extent = max(
+        float(finite.max()) if finite.size else 0.0,
+        float(np.abs(src[np.isfinite(src)]).max(initial=0.0)),
+    )
+    margin = 64.0 * float(np.finfo(np.float32).eps) * (1.0 + extent)
+
+    step = max(1, 1_000_000 // len(segments))
+    best = np.inf
+    for start in range(0, len(src), step):
+        rel = src[start:start + step, None, :] - a[None, :, :]
+        t = np.clip(np.einsum("ijk,jk->ij", rel, ab) * inverse, 0.0, 1.0)
+        rel -= t[:, :, None] * ab[None, :, :]
+        dist = np.sqrt(np.einsum("ijk,ijk->ij", rel, rel))
+        dist[np.isnan(dist)] = np.inf
+        best = min(best, float(dist.min()))
+        si, ei = np.nonzero(dist <= best + margin)
+        yield from zip((si + start).tolist(), ei.tolist())
+
+
 def _iter_rod_segments(scene, obj):
     """Yield world-space (p0, p1) endpoint pairs for each rod edge of a ROD
     target, so the closest point on a target edge can be computed: the
@@ -148,6 +208,10 @@ def _iter_rod_segments(scene, obj):
 
 
 def _closest_source_target_pair(scene, source_points, target_obj, target_type):
+    return drain(_closest_pair_steps(scene, source_points, target_obj, target_type))
+
+
+def _closest_pair_steps(scene, source_points, target_obj, target_type):
     """Return (source_point, target_point, dist): the globally-closest pair
     between the SOURCE object's points *source_points* (as
     ``_get_snap_points`` returns them) and the closest point on the TARGET
@@ -164,24 +228,29 @@ def _closest_source_target_pair(scene, source_points, target_obj, target_type):
         segments = list(_iter_rod_segments(scene, target_obj))
         if not segments:
             return None, None, float("inf")
-        for src in source_points:
-            for a, b in segments:
-                proj = _closest_point_on_segment(src, a, b)
-                dist = (src - proj).length
-                if dist < best_dist:
-                    best_dist = dist
-                    best_src = src
-                    best_tgt = proj
+        candidates = _closest_segment_candidates(source_points, segments)
+        for n, (si, ei) in enumerate(candidates):
+            if not n % _CHUNK:
+                yield
+            src = source_points[si]
+            proj = _closest_point_on_segment(src, *segments[ei])
+            dist = (src - proj).length
+            if dist < best_dist:
+                best_dist = dist
+                best_src = src
+                best_tgt = proj
         return best_src, best_tgt, best_dist
 
     # MESH / SOLID target: closest point on the nearest triangle, found through
     # a world-space BVH over the target's loop-triangles (O(N log M)). The
     # nearest triangle by surface distance is exactly the minimum the old
     # per-triangle scan picked.
-    bvh, _tris, _verts_world = _build_target_triangle_bvh(scene, target_obj)
+    bvh, _tris, _verts_world = yield from _triangle_bvh_steps(scene, target_obj)
     if bvh is None:
         return None, None, float("inf")
-    for src in source_points:
+    for n, src in enumerate(source_points):
+        if not n % _CHUNK:
+            yield
         loc, _normal, idx, dist = bvh.find_nearest(src)
         if idx is None:
             continue
@@ -235,6 +304,10 @@ def _resolve_stitch_source_target(scene, obj_a, obj_b):
 
 
 def _build_target_triangle_bvh(scene, obj):
+    return drain(_triangle_bvh_steps(scene, obj))
+
+
+def _triangle_bvh_steps(scene, obj):
     """World-space BVH over a target mesh's loop-triangles, with parallel
     ``(tris, verts_world)`` tables.
 
@@ -255,10 +328,12 @@ def _build_target_triangle_bvh(scene, obj):
     from ..core.numpy_mesh_utils import loop_triangle_indices
     if obj.type != "MESH":
         return None, None, None
-    verts_world = _shipped_world_points(scene, obj)
-    tris = [[int(r[0]), int(r[1]), int(r[2])] for r in loop_triangle_indices(obj.data)]
+    verts_world = yield from _shipped_world_point_steps(scene, obj)
+    yield
+    tris = loop_triangle_indices(obj.data).tolist()
     if not tris:
         return None, None, None
+    yield
     bvh = BVHTree.FromPolygons(verts_world, tris, all_triangles=True)
     return bvh, tris, verts_world
 
@@ -294,15 +369,51 @@ def _closest_point_on_triangle(point, p0, p1, p2):
 # Geetaur that solids and static objects could not be snapped (GitHub issue
 # #70).
 def _build_explicit_cross_stitch(scene, obj_a, obj_b, threshold):
+    return drain(_cross_stitch_steps(scene, obj_a, obj_b, threshold))
+
+
+def _point_list_steps(points, rows, slot):
+    """``[x, y, z]`` of the point each row names in *slot*, as steps."""
+    listed = []
+    for start in range(0, len(rows), _CHUNK):
+        yield
+        listed.extend(
+            [float(points[row[slot]].x), float(points[row[slot]].y), float(points[row[slot]].z)]
+            for row in rows[start:start + _CHUNK]
+        )
+    return listed
+
+
+def _stitch_json_steps(stitch: dict):
+    """``json.dumps(stitch, separators=(",", ":"))``, one run of rows at a
+    time: the encoder holds the interpreter for as long as one call takes."""
+    fields = []
+    for key, value in stitch.items():
+        if isinstance(value, list):
+            runs = []
+            for start in range(0, len(value), _CHUNK):
+                yield
+                runs.append(json.dumps(
+                    value[start:start + _CHUNK], separators=(",", ":"))[1:-1])
+            text = "[" + ",".join(runs) + "]"
+        else:
+            text = json.dumps(value)
+        fields.append(f"{json.dumps(key)}:{text}")
+    yield
+    return "{" + ",".join(fields) + "}"
+
+
+def _cross_stitch_steps(scene, obj_a, obj_b, threshold):
     source_obj, target_obj, target_type = _resolve_stitch_source_target(
         scene, obj_a, obj_b,
     )
     if source_obj is None:
         return None
 
-    source_points = _get_snap_points(scene, source_obj)
+    source_points = yield from _snap_point_steps(scene, source_obj)
+    yield
     if target_type == "ROD":
-        target_points = _get_snap_points(scene, target_obj)
+        target_points = yield from _snap_point_steps(scene, target_obj)
         if not source_points or not target_points:
             return None
         kd = kdtree.KDTree(len(target_points))
@@ -312,6 +423,8 @@ def _build_explicit_cross_stitch(scene, obj_a, obj_b, threshold):
         ind = []
         w = []
         for si, source_point in enumerate(source_points):
+            if not si % _CHUNK:
+                yield
             _, ti, dist = kd.find(source_point)
             if dist > threshold:
                 continue
@@ -328,19 +441,15 @@ def _build_explicit_cross_stitch(scene, obj_a, obj_b, threshold):
         tgt_uid = get_or_create_object_uuid(target_obj)
         if not src_uid or not tgt_uid:
             return None
+        sources = yield from _point_list_steps(source_points, ind, 0)
+        targets = yield from _point_list_steps(target_points, ind, 3)
         return {
             "source_uuid": src_uid,
             "target_uuid": tgt_uid,
             "ind": ind,
             "w": w,
-            "source_points": [
-                [float(source_points[row[0]].x), float(source_points[row[0]].y), float(source_points[row[0]].z)]
-                for row in ind
-            ],
-            "target_points": [
-                [float(target_points[row[3]].x), float(target_points[row[3]].y), float(target_points[row[3]].z)]
-                for row in ind
-            ],
+            "source_points": sources,
+            "target_points": targets,
         }
 
     if target_obj.type != "MESH":
@@ -352,7 +461,7 @@ def _build_explicit_cross_stitch(scene, obj_a, obj_b, threshold):
     # triangle by surface distance is the same minimum the brute force picked;
     # _closest_point_on_triangle then yields the barycentric anchor and the
     # projected target point exactly as before.
-    bvh, tris, verts_world = _build_target_triangle_bvh(scene, target_obj)
+    bvh, tris, verts_world = yield from _triangle_bvh_steps(scene, target_obj)
     if bvh is None:
         return None
 
@@ -360,6 +469,8 @@ def _build_explicit_cross_stitch(scene, obj_a, obj_b, threshold):
     w = []
     target_positions = []
     for si, source_point in enumerate(source_points):
+        if not si % _CHUNK:
+            yield
         _loc, _normal, idx, dist = bvh.find_nearest(source_point, threshold)
         if idx is None or dist > threshold:
             continue
@@ -385,21 +496,27 @@ def _build_explicit_cross_stitch(scene, obj_a, obj_b, threshold):
     tgt_uid = get_or_create_object_uuid(target_obj)
     if not src_uid or not tgt_uid:
         return None
+    sources = yield from _point_list_steps(source_points, ind, 0)
     return {
         "source_uuid": src_uid,
         "target_uuid": tgt_uid,
         "ind": ind,
         "w": w,
-        "source_points": [
-            [float(source_points[row[0]].x), float(source_points[row[0]].y), float(source_points[row[0]].z)]
-            for row in ind
-        ],
+        "source_points": sources,
         "target_points": target_positions,
     }
 
 
-def _snap_pair(operator, context, obj_a, obj_b):
-    """Snap ``obj_a`` to ``obj_b`` and (re)build the merge pair entry.
+def _snap_pair(operator, context, obj_a, obj_b) -> set:
+    """:func:`_snap_pair_steps` in one call, for an MCP tool."""
+    return drain(_snap_pair_steps(operator, context, obj_a, obj_b, Job("")))
+
+
+def _snap_pair_steps(operator, context, obj_a, obj_b, job):
+    """Snap ``obj_a`` to ``obj_b`` and (re)build the merge pair entry, as steps.
+
+    The object is moved and the pair written only once: a run canceled or
+    failed after the move puts the object back where it was.
 
     Shared by :class:`OBJECT_OT_SnapToVertices` (driven by the snap-A /
     snap-B dropdowns) and :class:`OBJECT_OT_ResnapMergePair` (driven by
@@ -433,9 +550,14 @@ def _snap_pair(operator, context, obj_a, obj_b):
             ).format(name=obj.name))
             return {"CANCELLED"}
 
+    frame = context.scene.frame_current
     try:
-        points_a = _get_snap_points(context.scene, obj_a)
-        points_b = _get_snap_points(context.scene, obj_b)
+        points_a = yield from _snap_point_steps(context.scene, obj_a)
+        job.progress = 0.15
+        yield
+        points_b = yield from _snap_point_steps(context.scene, obj_b)
+        job.progress = 0.3
+        yield
     except ValueError as exc:
         operator.report({"ERROR"}, str(exc))
         return {"CANCELLED"}
@@ -463,12 +585,14 @@ def _snap_pair(operator, context, obj_a, obj_b):
 
     # Nothing has moved since points_a / points_b were read, so the source's
     # points are one of them rather than a second evaluation of its mesh.
-    source_point, target_point, min_distance = _closest_source_target_pair(
+    source_point, target_point, min_distance = yield from _closest_pair_steps(
         context.scene,
         points_a if source_obj is obj_a else points_b,
         target_obj,
         target_type,
     )
+    job.progress = 0.55
+    yield
     if source_point is None or target_point is None:
         operator.report({"ERROR"}, iface_("Could not find a closest source/target feature"))
         return {"CANCELLED"}
@@ -498,6 +622,12 @@ def _snap_pair(operator, context, obj_a, obj_b):
     # source needs the inverse.
     approach = target_point - source_point
     approach_len = approach.length
+    # Playback, or a script, can move the frame between two steps, and the
+    # positions read so far are of the frame the run began on.
+    if context.scene.frame_current != frame:
+        operator.report({"ERROR"}, iface_("The frame changed; nothing was moved"))
+        return {"CANCELLED"}
+    before = move_obj.location.copy()
     if approach_len > 1e-9:
         translation = approach - approach.normalized() * keep
         if move_obj is target_obj:
@@ -505,54 +635,64 @@ def _snap_pair(operator, context, obj_a, obj_b):
             # toward the source instead of the source toward the target.
             translation = -translation
         _apply_world_translation(move_obj, translation)
-        context.view_layer.update()
 
-    # Threshold for selecting which source vertices participate in the
-    # cross-stitch. Now that the closest pair sits ``keep`` apart, a vertex
-    # belongs to the seam only if it is within a couple of contact bands of
-    # the target. Key the radius to ``keep`` (the contact-derived gap), NOT
-    # the object's size: a mesh-scale radius (a fraction of the bounding-box
-    # diagonal) balloons on large sheets and wrongly stitches far corners
-    # whose gap is many times offset+gap. The small absolute floor only
-    # guards the degenerate case where contact params are ~0 (so ``keep``
-    # collapses to ~1e-5); it is far below any real seam spacing.
-    threshold = max(2.5 * keep, 1e-4)
-    explicit_cross_stitch = _build_explicit_cross_stitch(
-        context.scene, obj_a, obj_b, threshold=threshold,
-    )
+    written = False
+    try:
+        if approach_len > 1e-9:
+            context.view_layer.update()
+        yield
 
-    from ..core.uuid_registry import get_or_create_object_uuid
-    uuid_a = get_or_create_object_uuid(obj_a)
-    uuid_b = get_or_create_object_uuid(obj_b)
-    if not uuid_a or not uuid_b:
-        operator.report(
-            {"ERROR"},
-            iface_("Cannot snap: one or both objects are library-linked (unwritable)"),
+        # Threshold for selecting which source vertices participate in the
+        # cross-stitch. Now that the closest pair sits ``keep`` apart, a vertex
+        # belongs to the seam only if it is within a couple of contact bands of
+        # the target. Key the radius to ``keep`` (the contact-derived gap), NOT
+        # the object's size: a mesh-scale radius (a fraction of the bounding-box
+        # diagonal) balloons on large sheets and wrongly stitches far corners
+        # whose gap is many times offset+gap. The small absolute floor only
+        # guards the degenerate case where contact params are ~0 (so ``keep``
+        # collapses to ~1e-5); it is far below any real seam spacing.
+        threshold = max(2.5 * keep, 1e-4)
+        explicit_cross_stitch = yield from _cross_stitch_steps(
+            context.scene, obj_a, obj_b, threshold=threshold,
         )
-        return {"CANCELLED"}
-    pair_index = find_merge_pair_index(state.merge_pairs, uuid_a, uuid_b)
-    if pair_index >= 0:
-        pair_item = state.merge_pairs[pair_index]
-    else:
-        pair_item = state.merge_pairs.add()
-        pair_item.object_a = obj_a.name
-        pair_item.object_b = obj_b.name
-        pair_item.object_a_uuid = uuid_a
-        pair_item.object_b_uuid = uuid_b
-        state.merge_pairs_index = len(state.merge_pairs) - 1
-    if explicit_cross_stitch:
-        # Stamp the source-mesh vertex counts into the JSON so
-        # cleanup_stale_merge_pairs can detect a topology edit after
-        # snap (changing vertex count) and clear the stale indices.
-        if obj_a.type == "MESH":
-            explicit_cross_stitch["a_vert_count"] = len(obj_a.data.vertices)
-        if obj_b.type == "MESH":
-            explicit_cross_stitch["b_vert_count"] = len(obj_b.data.vertices)
-        pair_item.cross_stitch_json = json.dumps(
-            explicit_cross_stitch, separators=(",", ":"),
-        )
-    else:
-        pair_item.cross_stitch_json = ""
+        stitch_json = ""
+        if explicit_cross_stitch:
+            # Stamp the source-mesh vertex counts into the JSON so
+            # cleanup_stale_merge_pairs can detect a topology edit after
+            # snap (changing vertex count) and clear the stale indices.
+            if obj_a.type == "MESH":
+                explicit_cross_stitch["a_vert_count"] = len(obj_a.data.vertices)
+            if obj_b.type == "MESH":
+                explicit_cross_stitch["b_vert_count"] = len(obj_b.data.vertices)
+            stitch_json = yield from _stitch_json_steps(explicit_cross_stitch)
+        job.progress = 0.9
+        yield
+
+        from ..core.uuid_registry import get_or_create_object_uuid
+        uuid_a = get_or_create_object_uuid(obj_a)
+        uuid_b = get_or_create_object_uuid(obj_b)
+        if not uuid_a or not uuid_b:
+            written = True
+            operator.report(
+                {"ERROR"},
+                iface_("Cannot snap: one or both objects are library-linked (unwritable)"),
+            )
+            return {"CANCELLED"}
+        pair_index = find_merge_pair_index(state.merge_pairs, uuid_a, uuid_b)
+        if pair_index >= 0:
+            pair_item = state.merge_pairs[pair_index]
+        else:
+            pair_item = state.merge_pairs.add()
+            pair_item.object_a = obj_a.name
+            pair_item.object_b = obj_b.name
+            pair_item.object_a_uuid = uuid_a
+            pair_item.object_b_uuid = uuid_b
+            state.merge_pairs_index = len(state.merge_pairs) - 1
+        pair_item.cross_stitch_json = stitch_json
+        written = job.wrote = True
+    finally:
+        if not written and not job.stale:
+            move_obj.location = before
 
     from ..ui.dynamics.overlay import apply_object_overlays
 
@@ -590,7 +730,7 @@ def _frame_job_running(cls) -> bool:
 
 
 @refuse_when_unavailable
-class OBJECT_OT_SnapToVertices(Operator):
+class OBJECT_OT_SnapToVertices(SteppedOperator, Operator):
     """Snap object A to object B based on nearest vertices"""
 
     bl_idname = "object.snap_to_vertices"
@@ -608,18 +748,18 @@ class OBJECT_OT_SnapToVertices(Operator):
             and state.snap_object_a != state.snap_object_b
         )
 
-    def execute(self, context):
+    def steps(self, context, job):
         from ..core.uuid_registry import get_object_by_uuid
 
         state = get_addon_data(context.scene).state
         # Dropdown identifiers are UUIDs (see ui/state.py::get_snap_objects).
         obj_a = get_object_by_uuid(state.snap_object_a)
         obj_b = get_object_by_uuid(state.snap_object_b)
-        return _snap_pair(self, context, obj_a, obj_b)
+        return (yield from _snap_pair_steps(self, context, obj_a, obj_b, job))
 
 
 @refuse_when_unavailable
-class OBJECT_OT_ResnapMergePair(Operator):
+class OBJECT_OT_ResnapMergePair(SteppedOperator, Operator):
     """Re-run snap on the active merge pair to rebuild its stitch
     indices (useful after the addon's curve sampling rule changes or
     after edits that invalidated the cached cross-stitch JSON)."""
@@ -639,7 +779,7 @@ class OBJECT_OT_ResnapMergePair(Operator):
         pair = state.merge_pairs[idx]
         return bool(pair.object_a_uuid and pair.object_b_uuid)
 
-    def execute(self, context):
+    def steps(self, context, job):
         from ..core.uuid_registry import get_object_by_uuid
 
         state = get_addon_data(context.scene).state
@@ -650,7 +790,7 @@ class OBJECT_OT_ResnapMergePair(Operator):
         pair = state.merge_pairs[idx]
         obj_a = get_object_by_uuid(pair.object_a_uuid)
         obj_b = get_object_by_uuid(pair.object_b_uuid)
-        return _snap_pair(self, context, obj_a, obj_b)
+        return (yield from _snap_pair_steps(self, context, obj_a, obj_b, job))
 
 
 @refuse_when_unavailable
@@ -703,5 +843,6 @@ def register():
 
 
 def unregister():
-    for cls in reversed(classes):
-        bpy.utils.unregister_class(cls)
+    from ..ui.dynamics.utils import unregister_classes
+
+    unregister_classes(classes)

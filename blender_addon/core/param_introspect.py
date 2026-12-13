@@ -33,6 +33,10 @@ MATERIAL_CLIPBOARD_EXCLUDE = frozenset({
     "color",
     "assigned_objects_index",
     "pin_vertex_groups_index",
+    # The selected row of the group's own material maps, which no paste
+    # carries: it would move the destination's selection to a row of the
+    # SOURCE's list, or past the end of an empty one.
+    "material_maps_index",
     # The three intersection-allowance subsets and the switch that selects
     # each. The subset itself is a COLLECTION and is skipped anyway, and it
     # could not cross a paste even in principle: it names objects of the

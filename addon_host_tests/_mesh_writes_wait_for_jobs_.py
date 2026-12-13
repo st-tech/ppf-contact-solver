@@ -34,7 +34,7 @@ OWN_JOB: dict[str, str] = {
 # refusal matrix that bl_job_refusal_matrix checks every route against.
 #
 GUARDS = (
-    "poll_mesh_edit", "mesh_edit_refusal", "can_clean", "_no_scene_job",
+    "poll_mesh_edit", "mesh_edit_refusal", "populate_refusal", "can_clean", "_no_scene_job",
     "capture_refusal", "scene_job_refusal", "_bake_poll_refused",
     "solver_cache_delete_refusal",
     # Run and Fetch All put back each object's shape (Run once the server
@@ -246,7 +246,8 @@ def test_own_job_names_mesh_writing_operators():
 # convert_to_particle_mesh and populate_example did and the repair tools did
 # not: an agent read nothing about a refusal the call then gave.
 HANDLERS = ADDON / "mcp" / "handlers"
-JOB_GUARD = "mesh_edit_refusal"
+# populate_refusal is mesh_edit_refusal and the frames of a fetch or a run.
+JOB_GUARDS = ("mesh_edit_refusal", "populate_refusal")
 
 
 def guarded_tools(sources: dict) -> dict:
@@ -276,7 +277,7 @@ def guarded_tools(sources: dict) -> dict:
                 out.add((imports[module][name], name))
         return out
 
-    reach = {key for key, node in funcs.items() if JOB_GUARD in _called_names(node)}
+    reach = {key for key, node in funcs.items() if set(JOB_GUARDS) & set(_called_names(node))}
     for _pass in range(len(funcs) + 1):
         grown = {key for key, node in funcs.items()
                  if key not in reach and resolved(key[0], node) & reach}

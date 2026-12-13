@@ -27,15 +27,11 @@
 # kept here the same way.
 
 import hashlib
-import math
-
 import numpy as np
 
 import gpu  # pyright: ignore
 from gpu_extras.batch import batch_for_shader  # pyright: ignore
-from mathutils import Vector  # pyright: ignore
-
-from .primitives import _line_to_tris, _orthonormal_basis
+from .primitives import _arrows
 
 # A preview never draws more arrows than this, whatever the resolution says.
 _MAX_ARROWS = 48 * 48 * 48
@@ -161,25 +157,23 @@ def preview_fields(scene, state):
     return pts, cell, fields
 
 
-def _field_arrow(start, end, thickness):
-    """A thin arrow whose head is sized by ITS OWN length: a quarter of it,
-    and no wider than a third of that, so a weak spot draws a small arrow
-    rather than a full-size head on a stub."""
-    diff = end - start
-    length = diff.length
-    if length < 1e-9:
-        return []
-    direction = diff / length
-    head = min(0.25 * length, 12.0 * thickness)
-    radius = max(head / 3.0, thickness)
-    base = end - direction * head
-    tris = _line_to_tris(start, base, thickness)
-    u, v = _orthonormal_basis(direction)
-    ring = [base + (u * math.cos(a) + v * math.sin(a)) * radius
-            for a in (2.0 * math.pi * i / 6 for i in range(6))]
-    for i in range(6):
-        tris.extend((end, ring[i], ring[(i + 1) % 6]))
-    return tris
+def _field_arrows(starts, ends, thickness):
+    """Thin arrows from each row of *starts* to the same row of *ends*, each
+    head sized by ITS OWN length: a quarter of it, and no wider than a third
+    of that, so a weak spot draws a small arrow rather than a full-size head
+    on a stub. ``(M, 3)`` triangle corners, arrow by arrow."""
+    starts = np.asarray(starts, dtype=np.float64).reshape(-1, 3)
+    ends = np.asarray(ends, dtype=np.float64).reshape(-1, 3)
+    diff = ends - starts
+    length = np.linalg.norm(diff, axis=1)
+    drawn = length >= 1e-9
+    starts, ends, diff, length = (
+        starts[drawn], ends[drawn], diff[drawn], length[drawn])
+    direction = diff / length[:, None]
+    head = np.minimum(0.25 * length, 12.0 * thickness)
+    radius = np.maximum(head / 3.0, thickness)
+    base = ends - direction * head[:, None]
+    return _arrows(starts, ends, base, thickness, radius, direction)
 
 
 def build_force_field_batches(scene, state, view_distance):
@@ -201,13 +195,10 @@ def build_force_field_batches(scene, state, view_distance):
         top = float(mag[finite].max())
         if top <= 1e-12:
             continue
-        tris = []
-        for p, v, m in zip(pts[finite], vec[finite], mag[finite]):
-            if m <= top * 1e-3:
-                continue
-            start = Vector(p)
-            end = start + Vector(v) * (0.9 * cell / top)
-            tris.extend(_field_arrow(start, end, thickness))
-        if tris:
+        shown = mag[finite] > top * 1e-3
+        starts = pts[finite][shown]
+        tris = _field_arrows(
+            starts, starts + vec[finite][shown] * (0.9 * cell / top), thickness)
+        if len(tris):
             batches.append((batch_for_shader(shader, "TRIS", {"pos": tris}), color))
     return batches

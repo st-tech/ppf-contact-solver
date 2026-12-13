@@ -29,16 +29,18 @@ def timer_callback():
         timer_step_ok("console flush")
 
     # Also process MCP tasks in the main thread
+    wait = get_timer_wait_time()
     try:
-        from ..mcp.task_system import process_mcp_tasks
+        from ..mcp.task_system import process_mcp_tasks, timer_wait_time
 
         process_mcp_tasks()
+        wait = timer_wait_time(wait)
     except Exception as e:
         report_timer_failure("MCP task pump", e)
     else:
         timer_step_ok("MCP task pump")
 
-    return get_timer_wait_time()
+    return wait
 
 
 def register():

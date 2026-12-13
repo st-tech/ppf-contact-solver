@@ -256,10 +256,22 @@ pub(crate) fn temp_suffix() -> String {
 /// stages and commits the one file, so it is unsuitable for the
 /// multi-file commit of an upload (`Staged`).
 pub(crate) async fn stage_and_rename(tmp: &Path, final_: &Path, bytes: &[u8]) -> io::Result<()> {
-    ppf_cts_disk::tokio::write(tmp, bytes).await?;
-    if let Err(e) = ppf_cts_disk::tokio::rename(tmp, final_).await {
-        let _ = ppf_cts_disk::tokio::remove_file(tmp).await;
-        return Err(e);
+    // A write that fails part way (a full disk, a quota) leaves a truncated
+    // file: each failed send left another, on a disk already full, and in
+    // the examples tree a stray name in the notebook's file list.
+    let staged = match ppf_cts_disk::tokio::write(tmp, bytes).await {
+        Ok(()) => ppf_cts_disk::tokio::rename(tmp, final_).await,
+        Err(e) => Err(e),
+    };
+    if let Err(e) = staged {
+        return Err(match ppf_cts_disk::tokio::remove_file(tmp).await {
+            Ok(()) => e,
+            Err(r) if r.kind() == io::ErrorKind::NotFound => e,
+            Err(r) => io::Error::new(
+                e.kind(),
+                format!("{e}; the unwritten {} could not be removed: {r}", tmp.display()),
+            ),
+        });
     }
     Ok(())
 }
@@ -452,6 +464,21 @@ pub(crate) fn read_param_hash(root: impl AsRef<Path>) -> io::Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // A write that fails leaves nothing of the staged name behind. /dev/full
+    // fails every write, so a link to it is a staged file whose write fails.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_failed_write_leaves_no_staged_file_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        let tmp = dir.path().join("payload.tmp.1");
+        ppf_cts_disk::symlink("/dev/full", &tmp).unwrap();
+        let target = dir.path().join("payload");
+        let err = stage_and_rename(&tmp, &target, b"x").await.unwrap_err();
+        assert!(!err.to_string().is_empty());
+        assert!(ppf_cts_disk::symlink_metadata(&tmp).is_err(), "the staged name stayed");
+        assert!(!ppf_cts_disk::PathExt::disk_exists(target.as_path()));
+    }
 
     // A landing whose rename fails removes the staged files it did not get to,
     // not only the one that failed: taken out of `required`, `Drop` no longer

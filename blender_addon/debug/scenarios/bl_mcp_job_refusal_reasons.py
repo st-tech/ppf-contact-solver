@@ -22,6 +22,12 @@
 #      bakes, or "another Capture Deformation job" unless it captures. A
 #      mesh repair during a bake, and Render Animation during a static
 #      capture, used to say so.
+#   D. ``no_reply_names_an_api_function`` -- no refusal under any of those
+#      jobs carries "bpy.ops" or "poll()": bake_all_animation,
+#      bake_all_single_frame, bake_group_animation and bake_group_single_frame
+#      fell through to the operator's poll and answered "Operator
+#      bpy.ops.solver.bake_all_animation.poll() Static-collider capture is in
+#      progress; wait for it to finish".
 #   C. ``idle_takes_them`` -- with no job, the Re-capture button and the
 #      mesh-edit guard are open, and symmetric_triangulate runs.
 
@@ -87,6 +93,13 @@ try:
         ("convert_to_particle_mesh", {"object_name": "Ball", "grain_radius": 0.1},
          "ppf.convert_to_particle_mesh", "other"),
         ("bake_all_animation", {}, "solver.bake_all_animation", "bake"),
+        ("bake_all_single_frame", {}, "solver.bake_all_single_frame", "bake"),
+        ("bake_group_animation", {"group_uuid": cloth.uuid, "object_name": plane.name},
+         "object.bake_animation", "bake"),
+        ("bake_group_single_frame", {"group_uuid": cloth.uuid, "object_name": plane.name},
+         "object.bake_single_frame", "bake"),
+        ("add_pin_keyframe", {"group_uuid": cloth.uuid, "vertex_group_identifier": plane.name + "::AllPin"},
+         "object.make_pin_keyframe", "other"),
         ("clear_all_deformations", {}, None, "other"),
         ("migrate_pc2_cache", {}, None, "other"),
         ("resolve_intersections", {}, None, "other"),
@@ -121,25 +134,37 @@ try:
             return text.split("poll() ", 1)[-1].strip()
         return "<poll false but the call ran>"
 
-    mismatched, another = [], []
+    mismatched, another, api_text = [], [], []
     seen = {}
     for job, (on, off) in JOBS.items():
         on()
         try:
             for name, args, idname, kind in PAIRS:
+                # The button's own poll decides first (reading it writes
+                # nothing), so a job that does not hold this button, such as an
+                # encode for Make Keyframe, which only reads the frame, expects
+                # the tool to accept as well: the tool and the button agree.
+                shown = poll_message(idname) if idname is not None else None
+                button_free = (idname is not None and shown is None
+                               and not (job == "render" and name == "render_animation"))
                 reply = tool(name, args)
                 text = str(reply.get("message", ""))
                 seen[job + ":" + name] = text[:200]
-                if reply.get("status") != "error":
+                refused = reply.get("status") == "error"
+                if button_free:
+                    if refused:
+                        mismatched.append((job, name, "button available", text[:200]))
+                elif not refused:
                     mismatched.append((job, name, "accepted", text[:200]))
                 elif idname is not None and not (job == "render" and name == "render_animation"):
                     # Render Animation's own running render is told by the
                     # tool more exactly ("already running") than by the
                     # Stop button the panel shows instead.
-                    shown = poll_message(idname)
                     if not shown or shown not in text:
                         mismatched.append((job, name, shown, text[:200]))
                 low = text.lower()
+                if "bpy.ops" in text or "poll()" in text:
+                    api_text.append((job, name, text[:200]))
                 if ("another bake job" in low and kind != "bake") or (
                         "another capture deformation job" in low and kind != "capture"):
                     another.append((job, name, text[:200]))
@@ -150,6 +175,8 @@ try:
               {"mismatched": mismatched, "replies": seen})
     dh.record("B_another_job_means_one_of_the_same_kind", not another,
               {"another": another})
+    dh.record("D_no_reply_names_an_api_function", not api_text,
+              {"api_text": api_text})
 
     solver_ui = __import__(pkg + ".ui.solver", fromlist=["x"])
     recapture_open = bool(solver_ui.SOLVER_OT_RecaptureAllDeformations.poll(bpy.context))

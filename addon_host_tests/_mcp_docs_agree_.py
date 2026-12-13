@@ -375,3 +375,14 @@ def test_no_page_describes_a_port_swap_the_servers_do_not_make():
     wrong = {str(p.relative_to(ROOT)): phrase for p in PAGES for phrase in stale
              if phrase in " ".join(p.read_text(encoding="utf-8").split()).lower()}
     assert wrong == {}
+
+
+def test_the_page_states_the_loopback_addresses_the_server_binds():
+    page = " ".join(MCP_PAGE.read_text(encoding="utf-8").split())
+    server = (MCP / "mcp_server.py").read_text(encoding="utf-8")
+    # The code binds both loopback families on the one port, and the page says so.
+    assert '("127.0.0.1", port)' in server and '("::1", port)' in server
+    assert "`127.0.0.1` and, on a host with IPv6, `::1` on the same port" in page
+    assert "`ipv6_note`" in page and "`listening`" in page
+    # No page claims an IPv4-only listener any more.
+    assert "binds to `localhost` only" not in page

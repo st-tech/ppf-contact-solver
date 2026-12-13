@@ -194,9 +194,13 @@ try:
 
     # ----- F --------------------------------------------------------
     bake_all = call("bake_all_animation")
-    mcp_check(result, "F_bake_all_needs_a_ui_context",
+    # The bake started in E is still running, so Bake All is refused with the
+    # panel's reason for it, and never with bpy.ops' own poll text.
+    mcp_check(result, "F_bake_all_is_refused_with_the_reason_not_the_api_text",
               bake_all.get("status") == "error"
-              and "poll" in bake_all.get("message", ""),
+              and bool(bake_all.get("message", "").strip())
+              and "poll()" not in bake_all.get("message", "")
+              and "bpy.ops" not in bake_all.get("message", ""),
               {"reply": bake_all})
 
     # ----- G --------------------------------------------------------

@@ -224,3 +224,115 @@ def test_the_handler_wrapper_refuses_before_the_handler_runs(
         assert ran == [0.25]
     finally:
         decorators._handler_registry.pop("_set_things", None)
+
+
+def _owner(**values):
+    """A stand-in RNA owner: *values* are ``name=(type, held)``."""
+    props = {n: types.SimpleNamespace(type=t) for n, (t, _) in values.items()}
+    owner = types.SimpleNamespace(
+        bl_rna=types.SimpleNamespace(properties=props))
+    for name, (_, held) in values.items():
+        setattr(owner, name, held)
+    return owner
+
+
+def test_stored_equal_compares_a_float_property_in_its_own_precision(bindings):
+    owner = _owner(gap=("FLOAT", _f32(0.3)), big=("FLOAT", _FLT_MAX))
+    assert bindings.stored_equal(owner, "gap", 0.3)
+    assert bindings.stored_equal(owner, "gap", _f32(0.3))
+    assert not bindings.stored_equal(owner, "gap", 0.31)
+    assert not bindings.stored_equal(owner, "gap", 0.0)
+    # a magnitude no float holds is not the float it would round to
+    assert bindings.stored_equal(owner, "big", _FLT_MAX)
+    assert not bindings.stored_equal(owner, "big", 1e39)
+    # a string, a bool and None are never read as a float's image
+    assert not bindings.stored_equal(owner, "gap", "0.3")
+    assert not bindings.stored_equal(owner, "gap", None)
+
+
+def test_stored_equal_does_not_round_an_integer_or_a_switch(bindings):
+    owner = _owner(count=("INT", 3), on=("BOOLEAN", True), name=("STRING", "a"))
+    assert bindings.stored_equal(owner, "count", 3)
+    assert not bindings.stored_equal(owner, "count", 4)
+    assert not bindings.stored_equal(owner, "count", 3.5)
+    # an integer is compared as an integer: 2**24 + 1 has no float image
+    wide = _owner(n=("INT", 16777217), zero=("FLOAT", 0.0))
+    assert bindings.stored_equal(wide, "n", 16777217)
+    assert not bindings.stored_equal(wide, "n", 16777216)
+    # a magnitude past the largest float is no float's image (not 0)
+    assert not bindings.stored_equal(wide, "zero", 1e39)
+    assert not bindings.stored_equal(wide, "zero", -1e39)
+    assert bindings.stored_equal(owner, "on", True)
+    assert not bindings.stored_equal(owner, "on", False)
+    assert bindings.stored_equal(owner, "name", "a")
+    assert not bindings.stored_equal(owner, "name", "b")
+    assert not bindings.stored_equal(owner, "name", "")
+
+
+def test_stored_equal_compares_vectors_by_length_and_component(bindings):
+    owner = _owner(v=("FLOAT", [_f32(0.1), _f32(0.2), 0.0]), none=("FLOAT", []))
+    assert bindings.stored_equal(owner, "v", [0.1, 0.2, 0.0])
+    assert bindings.stored_equal(owner, "v", (0.1, 0.2, 0.0))
+    assert not bindings.stored_equal(owner, "v", [0.1, 0.2, 0.5])
+    assert not bindings.stored_equal(owner, "v", [0.1, 0.2])
+    assert not bindings.stored_equal(owner, "v", [0.1, 0.2, 0.0, 0.0])
+    assert not bindings.stored_equal(owner, "v", [])
+    assert bindings.stored_equal(owner, "none", [])
+    assert not bindings.stored_equal(owner, "none", [0.0])
+    # a scalar is not a one-element vector
+    assert not bindings.stored_equal(owner, "v", 0.1)
+    # a held that is not a sequence never equals a vector
+    scalar = _owner(s=("FLOAT", _f32(0.1)))
+    assert not bindings.stored_equal(scalar, "s", [0.1])
+
+
+def test_stored_equal_without_an_rna_property_compares_exactly(bindings):
+    owner = types.SimpleNamespace(
+        bl_rna=types.SimpleNamespace(properties={}), x=0.30000001192092896)
+    assert bindings.stored_equal(owner, "x", 0.30000001192092896)
+    assert not bindings.stored_equal(owner, "x", 0.3)
+
+
+def test_stored_equal_survives_a_pack_that_overflows(bindings, monkeypatch):
+    # Blender's Python raises OverflowError for a magnitude past the largest
+    # float where newer interpreters answer infinity; both mean "no image".
+    def overflow(fmt, value):
+        raise OverflowError("float too large to pack with f format")
+    owner = _owner(zero=("FLOAT", 0.0))
+    monkeypatch.setattr(bindings.struct, "pack", overflow)
+    assert not bindings.stored_equal(owner, "zero", 1e39)
+    assert bindings.stored_equal(_owner(big=("FLOAT", 1e39)), "big", 1e39)
+
+
+def _json_prop(identifier, kind, length=0):
+    return types.SimpleNamespace(identifier=identifier, type=kind, array_length=length)
+
+
+def test_json_value_reads_each_property_type_as_json_carries_it(bindings):
+    owner = types.SimpleNamespace(
+        gap=_f32(0.3), count=3, on=True, name="a", mode="X",
+        pos=(_f32(0.1), _f32(0.2), 0.0), idx=(1, 2.0), flags=(True, 0))
+    value = bindings.json_value
+    assert value(owner, _json_prop("gap", "FLOAT")) == 0.3
+    assert value(owner, _json_prop("count", "INT")) == 3
+    assert value(owner, _json_prop("on", "BOOLEAN")) is True
+    assert value(owner, _json_prop("name", "STRING")) == "a"
+    assert value(owner, _json_prop("mode", "ENUM")) == "X"
+    assert value(owner, _json_prop("pos", "FLOAT", 3)) == [0.1, 0.2, 0.0]
+    assert value(owner, _json_prop("idx", "INT", 2)) == [1, 2]
+    assert value(owner, _json_prop("flags", "BOOLEAN", 2)) == [True, False]
+    # the JSON type of each, not only its value (2 == 2.0 and True == 1)
+    owner.count, owner.on = 3.0, 1
+    assert type(value(owner, _json_prop("count", "INT"))) is int
+    assert value(owner, _json_prop("on", "BOOLEAN")) is True
+    assert type(value(owner, _json_prop("pos", "FLOAT", 3))) is list
+    assert all(type(v) is float for v in value(owner, _json_prop("pos", "FLOAT", 3)))
+    assert all(type(v) is int for v in (value(owner, _json_prop("idx", "INT", 2))))
+    assert all(v is True or v is False
+               for v in value(owner, _json_prop("flags", "BOOLEAN", 2)))
+    assert type(value(types.SimpleNamespace(m=7), _json_prop("m", "ENUM"))) is str
+    zero = types.SimpleNamespace(gap=0.0, count=0, on=False, empty="")
+    assert value(zero, _json_prop("gap", "FLOAT")) == 0.0
+    assert value(zero, _json_prop("count", "INT")) == 0
+    assert value(zero, _json_prop("on", "BOOLEAN")) is False
+    assert value(zero, _json_prop("empty", "STRING")) == ""

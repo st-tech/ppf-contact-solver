@@ -34,6 +34,8 @@ class MCP_OT_StartServer(Operator):
                         actual_port=get_mcp_server().port
                     ),
                 )
+                if get_mcp_server().ipv6_note:
+                    self.report({"WARNING"}, get_mcp_server().ipv6_note)
             else:
                 self.report({"ERROR"}, iface_("Failed to start MCP server - unknown error"))
                 return {"CANCELLED"}

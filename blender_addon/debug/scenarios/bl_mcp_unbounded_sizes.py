@@ -295,7 +295,6 @@ except Exception as exc:
 _SOLVER = "a value the solver reads, not a size the add-on works through"
 UNBOUNDED_BY_DESIGN = {
     ("capture_viewport_image", "max_size"): "capped by the viewport's own size",
-    ("create_curve", "bevel_depth"): "a radius drawn at the curve's fixed resolution",
     ("add_invisible_sphere", "radius"): "a radius, drawn with fixed segments",
     ("set_collider_properties", "radius"): "a radius, drawn with fixed segments",
     ("add_collider_keyframe", "radius"): "a radius, drawn with fixed segments",

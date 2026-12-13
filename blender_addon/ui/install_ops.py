@@ -7,12 +7,29 @@
 
 from ..core.async_op import AsyncOperator
 from ..core.utils import redraw_all_areas
-from ..core.module import clear_install_status, get_installing_status, install_module
+from ..core.module import (
+    clear_install_status,
+    get_install_error_message,
+    get_install_result,
+    get_installing_status,
+    install_module,
+)
+from ..i18n.text import iface_
 from ..core.availability import refuse_when_unavailable
 
 
 # Credit: paulthien97-ai reported the missing-module traceback on Transfer
 # (GitHub issue #66).
+
+
+def _report_install_failure(op) -> None:
+    """Say so when the install that just ended failed: the buttons come back
+    as they were, so a failed install otherwise looks like nothing happened."""
+    if get_install_result() is False:
+        op.report({"ERROR"}, iface_("Installation failed: {error}").format(
+            error=get_install_error_message()))
+
+
 @refuse_when_unavailable
 class REMOTE_OT_InstallCbor2(AsyncOperator):
     """Install the cbor2 library.
@@ -45,6 +62,7 @@ class REMOTE_OT_InstallCbor2(AsyncOperator):
         return not get_installing_status()
 
     def on_complete(self, context):
+        _report_install_failure(self)
         redraw_all_areas(context)
 
 
@@ -72,6 +90,7 @@ class REMOTE_OT_InstallParamiko(AsyncOperator):
         return not get_installing_status()
 
     def on_complete(self, context):
+        _report_install_failure(self)
         redraw_all_areas(context)
 
 
@@ -99,6 +118,7 @@ class REMOTE_OT_InstallDocker(AsyncOperator):
         return not get_installing_status()
 
     def on_complete(self, context):
+        _report_install_failure(self)
         redraw_all_areas(context)
 
 

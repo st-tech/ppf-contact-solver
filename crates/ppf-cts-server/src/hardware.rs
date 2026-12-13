@@ -102,8 +102,12 @@ pub fn runtime_usage() -> RuntimeUsage {
     // first poll always reporting 0.0% CPU. The mutex is held for
     // microseconds (one refresh + a couple of reads), and status
     // polls are serialized at the wire layer anyway.
-    let mutex = SYSINFO.get_or_init(|| std::sync::Mutex::new(sysinfo::System::new()));
-    let mut sys = mutex.lock().expect("sysinfo mutex poisoned");
+    // A lock that a panic does not poison: one panic while it was held made
+    // every later status poll panic too, and a poll that panics in its
+    // blocking task is never answered, so the client never learned that the
+    // request it carried (a select, a start, a kill) had been applied.
+    let mutex = SYSINFO.get_or_init(|| parking_lot::Mutex::new(sysinfo::System::new()));
+    let mut sys = mutex.lock();
     sys.refresh_cpu_usage();
     let cpus = sys.cpus();
     if !cpus.is_empty() {
@@ -270,7 +274,7 @@ fn parse_runtime_gpu_usage(stdout: &str, visible: Option<&str>) -> RuntimeUsage 
     out
 }
 
-static SYSINFO: std::sync::OnceLock<std::sync::Mutex<sysinfo::System>> =
+static SYSINFO: std::sync::OnceLock<parking_lot::Mutex<sysinfo::System>> =
     std::sync::OnceLock::new();
 
 /// Run the hardware probe. Intended to be called once at server startup; the
@@ -489,7 +493,18 @@ fn run_with_timeout(cmd: &mut Command, timeout: Duration) -> Option<String> {
 
     let start = std::time::Instant::now();
     loop {
-        match child.try_wait().ok()? {
+        let waited = match child.try_wait() {
+            Ok(waited) => waited,
+            Err(_) => {
+                // Not known to have ended: left running, it was the probe a
+                // later poll found still stuck. Ended and reaped aside, as a
+                // timed-out one is.
+                let _ = child.kill();
+                std::thread::spawn(move || child.wait());
+                return None;
+            }
+        };
+        match waited {
             Some(status) if status.success() => {
                 let _ = child.wait();
                 return reader.join().ok();
@@ -514,6 +529,20 @@ fn run_with_timeout(cmd: &mut Command, timeout: Duration) -> Option<String> {
 mod tests {
     use super::{parse_runtime_gpu_usage, probe};
     use ppf_cts_core::utils::{backend, Backend};
+
+    // One panic while the usage lock was held made every later poll panic
+    // too, and a poll that panics is never answered.
+    #[test]
+    fn a_panic_while_the_usage_lock_was_held_does_not_end_every_later_poll() {
+        let _ = super::runtime_usage(); // creates the lock
+        let held = std::thread::spawn(|| {
+            let lock = super::SYSINFO.get().expect("created by the first poll");
+            let _guard = lock.lock();
+            panic!("a panic with the lock held");
+        });
+        assert!(held.join().is_err());
+        let _ = super::runtime_usage();
+    }
 
     /// The reported rows are the ones that APPLY, and this is the regression
     /// gate for the defect that motivated it: on macOS the panel showed a row

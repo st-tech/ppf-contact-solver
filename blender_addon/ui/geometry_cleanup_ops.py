@@ -19,6 +19,7 @@ from bpy.props import BoolProperty, StringProperty  # pyright: ignore
 
 from ..core.availability import refuse_when_unavailable
 from ..core.client import communicator as com
+from ..core.edit_modes import keep_mode
 from ..core.utils import (
     DegenerateTessellationError,
     find_degenerate_tessellation,
@@ -98,6 +99,13 @@ class MESH_OT_RemoveIsolatedVertices(bpy.types.Operator):
         return poll_mesh_edit(cls)
 
     def execute(self, context):
+        # The repair leaves Edit Mode to rewrite the mesh datablock; the
+        # artist's Edit Mode session (every object of it) is put back, as
+        # the tool of the same name does.
+        with keep_mode():
+            return self._repair(context)
+
+    def _repair(self, context):
         # bmesh from_mesh/to_mesh read/write the mesh datablock, which is
         # stale while an object is in Edit Mode; leave it first.
         if context.mode != "OBJECT":
@@ -183,6 +191,13 @@ class MESH_OT_TriangulateDegenerateFaces(bpy.types.Operator):
         return poll_mesh_edit(cls)
 
     def execute(self, context):
+        # The repair leaves Edit Mode to rewrite the mesh datablock; the
+        # artist's Edit Mode session (every object of it) is put back, as
+        # the tool of the same name does.
+        with keep_mode():
+            return self._repair(context)
+
+    def _repair(self, context):
         # bmesh from_mesh/to_mesh read and write the mesh datablock, which is
         # stale while an object is in Edit Mode; leave it first.
         if context.mode != "OBJECT":

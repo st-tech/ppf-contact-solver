@@ -207,12 +207,15 @@ where
     }
     let payload_len = u32::from_be_bytes(len_buf) as usize;
     if payload_len > MAX_TCMD_BYTES {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            format!(
-                "TCMD payload length {payload_len} exceeds max {MAX_TCMD_BYTES}"
-            ),
-        ));
+        // Said, not closed on: a bare close reads as a server that is gone.
+        let mut resp = ServerError::BadRequest(format!(
+            "TCMD payload length {payload_len} exceeds max {MAX_TCMD_BYTES}"
+        ))
+        .into_tcmd_response();
+        if let Value::Object(ref mut obj) = resp {
+            crate::response::insert_identity(obj, engine.config());
+        }
+        return write_response(writer, &resp).await;
     }
     let buf = if payload_len == 0 {
         Vec::new()
@@ -232,7 +235,19 @@ where
             return write_response(writer, &resp).await;
         }
     };
-    let args = easy_parse::parse(line);
+    let args = match easy_parse::parse_checked(line) {
+        Ok(args) => args,
+        Err(key) => {
+            // Said, not answered as a ping: a `--request` with its value
+            // missing is not a poll, and the client would wait for an effect
+            // that never comes.
+            let mut resp = ServerError::BadRequest(format!("--{key} has no value")).into_tcmd_response();
+            if let Value::Object(ref mut obj) = resp {
+                crate::response::insert_identity(obj, engine.config());
+            }
+            return write_response(writer, &resp).await;
+        }
+    };
 
     let name = match get_arg(&args, "name") {
         Some(n) => n.to_string(),
@@ -272,7 +287,13 @@ where
     }
     let event = match request_event(&args) {
         Ok(event) => event,
-        Err(refusal) => return write_response(writer, &refusal.into_response()).await,
+        Err(refusal) => {
+            let mut resp = refusal.into_tcmd_response();
+            if let Value::Object(ref mut obj) = resp {
+                crate::response::insert_identity(obj, engine.config());
+            }
+            return write_response(writer, &resp).await;
+        }
     };
     if request.is_none() {
         log::debug!(target: "ppf::wire", "{peer}: TCMD ping name={name}");
@@ -555,7 +576,14 @@ const BUSY_WITH: &str = "busy_with";
 /// answer is what the kill leaves, so a solver just signalled and still
 /// exiting is not announced again.
 fn insert_other_solvers(obj: &mut serde_json::Map<String, Value>, root: &str, killed: bool) {
-    let (count, projects) = if killed { (0, Vec::new()) } else { other_solvers(root) };
+    let (count, projects) = if killed {
+        // What the kill leaves is zero, and the scan kept for the next second
+        // of polls still counted the solvers it ended.
+        forget_other_solvers_scan();
+        (0, Vec::new())
+    } else {
+        other_solvers(root)
+    };
     obj.insert(OTHER_SOLVERS.into(), json!(count));
     obj.insert(OTHER_SOLVER_PROJECTS.into(), json!(projects));
 }
@@ -564,11 +592,17 @@ fn insert_other_solvers(obj: &mut serde_json::Map<String, Value>, root: &str, ki
 /// projects they run (sorted, one entry each). A connected add-on polls
 /// several times a second and this takes a scan of the process table, so
 /// one scan serves a second of polls for the same project.
+type OtherSolversScan = (std::time::Instant, String, (usize, Vec<String>));
+static LAST_OTHER_SOLVERS: parking_lot::Mutex<Option<OtherSolversScan>> = parking_lot::Mutex::new(None);
+
+/// Drop the scan kept for the next polls: what it counted is no longer so.
+fn forget_other_solvers_scan() {
+    *LAST_OTHER_SOLVERS.lock() = None;
+}
+
 fn other_solvers(root: &str) -> (usize, Vec<String>) {
     use std::time::{Duration, Instant};
-    type Scan = (Instant, String, (usize, Vec<String>));
-    static LAST: parking_lot::Mutex<Option<Scan>> = parking_lot::Mutex::new(None);
-    let mut last = LAST.lock();
+    let mut last = LAST_OTHER_SOLVERS.lock();
     if let Some((at, r, found)) = last.as_ref() {
         if r == root && at.elapsed() < Duration::from_secs(1) {
             return found.clone();
@@ -860,7 +894,18 @@ pub(crate) fn request_event(args: &easy_parse::Args) -> Result<Option<Event>, Se
             "resume_from {negative} is not a frame number"
         )));
     }
-    let preserve_output = get_arg(args, "preserve_output") == Some("1");
+    // Keeping the checkpoints is the safe side, and the flag is how a build is
+    // asked to: a value that is not 0 or 1 ("true", "yes") read as 0 made the
+    // build wipe them.
+    let preserve_output = match get_arg(args, "preserve_output") {
+        None | Some("0") => false,
+        Some("1") => true,
+        Some(other) => {
+            return Err(ServerError::BadRequest(format!(
+                "preserve_output {other:?} is not 0 or 1"
+            )));
+        }
+    };
     // A name that is no request is refused as the JSON path refuses one, not
     // answered as a ping: the client waits for an effect that never comes.
     tcmd_request_to_event(req, resume_from, preserve_output)
@@ -982,6 +1027,27 @@ where
 
 #[cfg(test)]
 mod tests {
+    // The scan kept for a second of polls still counted the solvers a kill
+    // had ended: the poll after it said they were there.
+    #[test]
+    fn a_kill_forgets_the_scan_kept_for_the_next_polls() {
+        *super::LAST_OTHER_SOLVERS.lock() = Some((
+            std::time::Instant::now(),
+            "/r/p".to_string(),
+            (3, vec!["q".to_string()]),
+        ));
+        let mut obj = serde_json::Map::new();
+        super::insert_other_solvers(&mut obj, "/r/p", true);
+        assert_eq!(obj[super::OTHER_SOLVERS], 0);
+        // Other tests poll through the same cache at the same time: what
+        // must be gone is the scan planted here, not every scan.
+        let kept = super::LAST_OTHER_SOLVERS.lock().clone();
+        assert!(
+            !matches!(&kept, Some((_, r, (3, p))) if r == "/r/p" && p == &["q".to_string()]),
+            "{kept:?}"
+        );
+    }
+
     /// A selection of a session whose liveness lock or terminate request
     /// cannot be examined is refused with the reason, not read as a session at
     /// rest; one whose status record cannot be used reads as the crash of the
@@ -1038,6 +1104,25 @@ mod tests {
         // Another request, refused or not: no reason of this kind.
         assert_eq!(refused_request_reason(&Event::StartRequested, &[], &none), None);
         assert_eq!(refused_request_reason(&Event::TerminateRequested, &[], &none), None);
+    }
+
+    // A preserve_output that is not 0 or 1 is refused: read as 0 it made the
+    // build wipe the checkpoints the flag was there to keep.
+    #[test]
+    fn a_preserve_output_that_is_no_flag_is_refused() {
+        let ask = |v: Option<&str>| {
+            let line = match v {
+                Some(v) => format!("--request build --name p --preserve_output {v}"),
+                None => "--request build --name p".to_string(),
+            };
+            request_event(&easy_parse::parse(&line))
+        };
+        assert!(matches!(ask(Some("1")), Ok(Some(Event::BuildRequested { preserve_output: true }))));
+        assert!(matches!(ask(Some("0")), Ok(Some(Event::BuildRequested { preserve_output: false }))));
+        assert!(matches!(ask(None), Ok(Some(Event::BuildRequested { preserve_output: false }))));
+        for bad in ["true", "True", "2", "yes", "-1"] {
+            assert!(matches!(ask(Some(bad)), Err(ServerError::BadRequest(_))), "{bad}");
+        }
     }
 
     // The reason goes in `request_refused` and in an error the answer has not

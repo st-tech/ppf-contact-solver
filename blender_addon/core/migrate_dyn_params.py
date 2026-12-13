@@ -104,6 +104,7 @@ def convert_legacy_dyn_params(scene) -> str:
         converted.append(item.param_type)
 
     if converted:
+        _settle_to_curves(scene, state)
         # Everything but a kept entry goes: an entry with fewer than two
         # keyframes never reached the solver, so it carries nothing to keep.
         for item_index in reversed(range(len(items))):
@@ -157,3 +158,31 @@ def _apply_hold_interpolation(scene, state, item, prop):
                     break
             if previous is not None:
                 previous.interpolation = "CONSTANT"
+
+
+def _settle_to_curves(scene, state):
+    """Give every keyed scene setting the value its curve holds at the current
+    frame. Building the keys wrote each slider with the last key's value, and
+    Blender evaluates an animated property only when the frame changes, so
+    without this the slider read that last value (a wind of strength 1 beside
+    a curve at 0) until the next frame change moved it, which a Transfer's
+    encode does."""
+    from .utils import get_id_fcurves
+
+    prefix = "zozo_contact_solver.state."
+    frame = scene.frame_current
+    for curve in get_id_fcurves(scene):
+        if not curve.data_path.startswith(prefix) or not len(curve.keyframe_points):
+            continue
+        prop = curve.data_path[len(prefix):]
+        if prop not in state.bl_rna.properties:
+            # A curve of a setting this add-on no longer has (a file from an
+            # older version) or of a nested path: it drives no slider here.
+            continue
+        value = float(curve.evaluate(frame))
+        if state.bl_rna.properties[prop].is_array:
+            current = list(getattr(state, prop))
+            current[curve.array_index] = value
+            setattr(state, prop, tuple(current))
+        else:
+            setattr(state, prop, value)

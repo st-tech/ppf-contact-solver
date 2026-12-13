@@ -171,10 +171,9 @@ def _wait_port_free(port: int, deadline: float) -> list[int]:
     """Poll the port until no listener is left or *deadline* passes; return
     the listeners still present."""
     while True:
-        try:
-            left = find_local_listener_pids(port)
-        except (OSError, subprocess.SubprocessError):
-            left = []
+        # An inspection that fails raises: read as "nobody left", a kill
+        # that could not look would have been reported as clean.
+        left = find_local_listener_pids(port)
         if not left or time.monotonic() >= deadline:
             return left
         time.sleep(0.1)
@@ -227,7 +226,13 @@ def kill_local_server(port: int) -> KillReport:
                 continue
             except OSError as exc:
                 errors.append(f"kill pid {pid}: {exc}")
-        left = _wait_port_free(port, time.monotonic() + _TERM_GRACE_S) if pids else []
+        try:
+            left = _wait_port_free(port, time.monotonic() + _TERM_GRACE_S) if pids else []
+        except (OSError, subprocess.SubprocessError) as exc:
+            return KillReport(
+                where, port, killed=tuple(pids),
+                error="; ".join(errors + [f"could not look at the port after the kill: {exc}"]),
+                checked=False)
         for pid in left:
             try:
                 os.kill(pid, signal.SIGKILL)
@@ -238,12 +243,18 @@ def kill_local_server(port: int) -> KillReport:
         # A detached wrapper (``bash -c "...; ppf-cts-server --port N"``)
         # holds no socket, so the listener walk cannot see it.
         subprocess.run(
-            ["pkill", "-f", f"{SERVER_PROCESS_NAME} .*--port {port}"],
+            ["pkill", "-f", f"{SERVER_PROCESS_NAME} .*--port {port}([^0-9]|$)"],
             capture_output=True, timeout=_TOOL_TIMEOUT_S, check=False,
             creationflags=NO_WINDOW,
         )
 
-    survivors = _wait_port_free(port, time.monotonic() + 1.0) if pids else []
+    try:
+        survivors = _wait_port_free(port, time.monotonic() + 1.0) if pids else []
+    except (OSError, subprocess.SubprocessError) as exc:
+        return KillReport(
+            where, port, killed=tuple(pids),
+            error="; ".join(errors + [f"could not look at the port after the kill: {exc}"]),
+            checked=False)
     return KillReport(
         where, port,
         killed=tuple(pids),

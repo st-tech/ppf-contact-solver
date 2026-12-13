@@ -44,17 +44,21 @@ def _build_assigned_object_enum_items(group) -> list:
     callbacks share this body; each is wrapped with @dynamic_enum_items so the
     returned strings outlive the callback return.
     """
-    from ..core.uuid_registry import get_object_by_uuid
+    from ..core.uuid_registry import get_object_by_uuid, index_memo, object_index
 
-    items = []
-    for assigned in group.assigned_objects:
-        if assigned.included and assigned.uuid:
-            obj = get_object_by_uuid(assigned.uuid)
-            label = obj.name if obj else (assigned.name or assigned.uuid[:8])
-            items.append((assigned.uuid, label, ""))
-    if not items:
-        items.append(("NONE", iface_("None"), tip_("No objects assigned")))
-    return items
+    def build():
+        items = []
+        for assigned in group.assigned_objects:
+            if assigned.included and assigned.uuid:
+                obj = get_object_by_uuid(assigned.uuid)
+                label = obj.name if obj else (assigned.name or assigned.uuid[:8])
+                items.append((assigned.uuid, label, ""))
+        if not items:
+            items.append(("NONE", iface_("None"), tip_("No objects assigned")))
+        return items
+
+    with object_index():
+        return index_memo(("assigned_items", group.as_pointer()), build)
 
 
 def _invalidate_overlay_from_group(self=None, ctx=None):
@@ -284,11 +288,9 @@ class ObjectGroup(PropertyGroup):
         # Reset all properties using the centralized defaults
         for property_name, default_value in OBJECT_GROUP_DEFAULTS.items():
             if hasattr(self, property_name):
-                try:
-                    setattr(self, property_name, default_value)
-                except Exception:
-                    # Some properties might be read-only or have constraints
-                    continue
+                # A default Blender refuses raises: a group slot recycled with
+                # a leftover parameter would carry it into the next group.
+                setattr(self, property_name, default_value)
 
         # Set color based on default object type
         self.color = get_object_type(OBJECT_GROUP_DEFAULTS["object_type"])
@@ -302,10 +304,11 @@ class ObjectGroup(PropertyGroup):
         #
         # Every assigned object's membership ends here, and a merge pair ends
         # with its object's membership, so the pairs naming them go too.
-        from .dynamics.utils import cleanup_merge_pairs_for_object
-        for assigned in self.assigned_objects:
-            if assigned.uuid:
-                cleanup_merge_pairs_for_object(self.id_data, assigned.uuid)
+        from .dynamics.utils import cleanup_merge_pairs_for_objects
+        cleanup_merge_pairs_for_objects(
+            self.id_data,
+            {assigned.uuid for assigned in self.assigned_objects if assigned.uuid},
+        )
         self.assigned_objects.clear()
         self.pin_vertex_groups.clear()
         self.material_maps.clear()

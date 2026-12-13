@@ -10,7 +10,9 @@
 # of the encoder), and the panel keeps storing it as an in-between state while
 # the artist types one field after the other. An MCP call sets a whole state
 # at once, so MCP refuses the call that would leave one, judged on the state
-# the call results in.
+# the call results in. A frame window whose End is not after its Start (the
+# other shape Transfer refuses by name, ``check_frame_window``) is kept in the
+# same place, for the same reason, and refused the same way.
 #
 # Every site is listed here once, read through ``getattr`` so a caller can
 # hand in the stored entry, a view of it with the call's updates laid over
@@ -122,21 +124,52 @@ def velocity_keyframe_refusals(kf, what: str) -> list[str]:
     return out
 
 
-def static_op_refusals(op, what: str) -> list[str]:
-    """A STATIC object's operation: a Spin's axis against its angular velocity."""
-    if op.op_type != "SPIN":
-        return []
-    refusal = pair_refusal(
-        what, "spin_axis", op.spin_axis,
-        "spin_angular_velocity", op.spin_angular_velocity,
+def window_refusal(op, what: str) -> str | None:
+    """Why an entry's frame window cannot be solved, or None.
+
+    A window covers no time unless its End frame is after its Start frame,
+    and Transfer refuses it by name (``check_frame_window``). The panel stores
+    it while the artist types one bound after the other; an MCP call sets a
+    whole window at once, so a call, a paste or a profile load that would
+    leave one is refused, with the window it would have left.
+    """
+    if getattr(op, "op_type", None) == "EMBEDDED_MOVE":
+        return None
+    start, end = int(op.frame_start), int(op.frame_end)
+    if end > start:
+        return None
+    return (
+        f"{what}: its window runs from frame {start} to frame {end}, which "
+        f"covers no time. Give frame_end a frame after frame_start ({start}), "
+        "both in one call to move a window past its other end."
     )
-    return [refusal] if refusal else []
+
+
+def static_op_refusals(op, what: str) -> list[str]:
+    """A STATIC object's operation: its window, and a Spin's axis against its
+    angular velocity."""
+    out = []
+    refusal = window_refusal(op, what)
+    if refusal:
+        out.append(refusal)
+    if op.op_type == "SPIN":
+        refusal = pair_refusal(
+            what, "spin_axis", op.spin_axis,
+            "spin_angular_velocity", op.spin_angular_velocity,
+        )
+        if refusal:
+            out.append(refusal)
+    return out
 
 
 def pin_op_refusals(op, what: str) -> list[str]:
-    """A pin operation: a Spin's axis against its angular velocity, and the
-    direction a Max Towards center of a Spin or a Scale reads."""
+    """A pin operation: its window, a Spin's axis against its angular
+    velocity, and the direction a Max Towards center of a Spin or a Scale
+    reads."""
     out = []
+    refusal = window_refusal(op, what)
+    if refusal:
+        out.append(refusal)
     if op.op_type == "SPIN":
         refusal = pair_refusal(
             what, "spin_axis", op.spin_axis,
@@ -214,6 +247,13 @@ def scene_refusals(scene) -> list[str]:
             for i, op in enumerate(assigned.static_ops):
                 out.extend(static_op_refusals(
                     op, f"Static operation {i} of '{name}'"))
+            # Read only while the group's windows are on, as the encoder does.
+            if group.use_collision_windows:
+                for i, window in enumerate(assigned.collision_windows):
+                    refusal = window_refusal(
+                        window, f"Collision window {i} of '{name}'")
+                    if refusal:
+                        out.append(refusal)
         for pin in group.pin_vertex_groups:
             for i, op in enumerate(pin.operations):
                 out.extend(pin_op_refusals(

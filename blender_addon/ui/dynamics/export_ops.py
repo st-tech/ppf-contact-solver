@@ -140,6 +140,19 @@ def _exportable_meshes(context):
     return out
 
 
+def _meshes_without_cache(context, exportable):
+    """Names of the MESH objects in the view layer that carry a
+    ContactSolverCache modifier and are not among *exportable* (``[(obj,
+    n_frames), ...]``): the cache file is gone or records no frame, so the
+    export has nothing of theirs to sample and leaves them out."""
+    taken = {obj.name for obj, _n in exportable}
+    return [
+        obj.name for obj in context.view_layer.objects
+        if obj.type == "MESH" and obj.modifiers.get(MODIFIER_NAME) is not None
+        and obj.name not in taken
+    ]
+
+
 def _excluded_sim_curves(context):
     """Names of CURVE (rod) and Hair Curves objects in the view layer that
     carry a solver cache.
@@ -234,6 +247,7 @@ class _ExportSimCacheBase(ExportHelper):
         counts = [n for _, n in pairs]
         max_n = max(counts)
         excluded_curves = _excluded_sim_curves(context)
+        cacheless = _meshes_without_cache(context, pairs)
 
         scene = context.scene
         vl = context.view_layer
@@ -350,6 +364,7 @@ class _ExportSimCacheBase(ExportHelper):
         last_export = {
             "exported": [o.name for o in objs if o.name not in invisible],
             "hidden_not_exported": list(invisible),
+            "no_cache_not_exported": list(cacheless),
             "frame_start": export_start,
             "frame_end": export_end,
             "shorter_caches_hold_final_pose": len(set(counts)) > 1,
@@ -369,6 +384,15 @@ class _ExportSimCacheBase(ExportHelper):
                     "{count} object(s) hidden in the viewport were not "
                     "exported: {names}"
                 ).format(count=len(invisible), names=', '.join(invisible)),
+            )
+        if cacheless:
+            self.report(
+                {"WARNING"},
+                iface_(
+                    "{count} mesh(es) with a solver cache modifier were not "
+                    "exported, since the cache file is missing or holds no "
+                    "frame: {names}"
+                ).format(count=len(cacheless), names=', '.join(cacheless)),
             )
         if excluded_curves:
             self.report(

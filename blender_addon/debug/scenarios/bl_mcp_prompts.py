@@ -55,6 +55,11 @@
 #      names get_scene_info, create_group, add_objects_to_group,
 #      list_vertex_groups, create_vertex_group and add_pin_vertex_group in
 #      that order: a pin needs a group before it can be added.
+#   N. ``each_intent_names_the_tools_that_serve_it`` -- the pin_and_constrain
+#      prompt renders a different text for each of hold, drive, stitch and
+#      collide, and each names the tools of its own intent (a merge pair for
+#      stitch, an invisible collider for collide), so the argument changes
+#      what the prompt says and not only the line that echoes it.
 #   K. ``blank_argument_is_unfilled`` -- a value of only spaces is an argument
 #      left unfilled, as an empty one is: a required one is refused by name
 #      instead of rendering "for the goal:   .", an optional one renders as
@@ -518,6 +523,30 @@ try:
         result, "M_pin_prompt_names_its_steps_in_order",
         all(i >= 0 for i in at) and at == sorted(at),
         {"positions": dict(zip(order, at))},
+    )
+
+    # The intent changes what the prompt tells a model to call.
+    SERVING = {
+        "hold": ["add_pin_vertex_group", "set_pin_settings"],
+        "drive": ["add_pin_operation", "add_pin_keyframe"],
+        "stitch": ["snap_to_vertices", "add_merge_pair", "resnap_merge_pair"],
+        "collide": ["add_invisible_wall", "add_invisible_sphere"],
+    }
+    tails = {}
+    for intent_name, wanted in SERVING.items():
+        env, _ = mcp_call(pkg, url, "prompts/get",
+                          {"name": "pin_and_constrain",
+                           "arguments": {"object_name": "Cloth", "intent": intent_name}},
+                          request_id=992)
+        text = " ".join(m.get("content", {}).get("text", "")
+                        for m in (env.get("result") or {}).get("messages", []))
+        tails[intent_name] = text.split("\n\n")[-1]
+    mcp_check(
+        result, "N_each_intent_names_the_tools_that_serve_it",
+        all(all(tool in tails[name] for tool in wanted)
+            for name, wanted in SERVING.items())
+        and len(set(tails.values())) == len(SERVING),
+        {"tails": {k: v[:80] for k, v in tails.items()}},
     )
 
     mcp_mod.stop_mcp_server()

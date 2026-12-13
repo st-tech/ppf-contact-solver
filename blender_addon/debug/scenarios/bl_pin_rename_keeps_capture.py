@@ -12,6 +12,8 @@
 #   C. blender_rename_keeps_motion: a group renamed outside the add-on.
 #   D. new_pin_takes_no_leftover: a removed pin's file is not the next one's.
 #   E. names_sharing_a_file_refused: "a b" and "a_b".
+#   F. case_variants_share_a_file_where_the_file_system_folds_case: "c" and
+#      "C" on Windows and macOS (a Windows leg run).
 #
 # Encode only: no server, no solver.
 
@@ -122,6 +124,13 @@ try:
     clash = rename.rename_target_refusal(plane, "c", "a_b")
     check("E_names_sharing_a_file_refused",
           refusal == "" and "same file" in clash, {"clean": refusal, "clash": clash[:200]})
+    # Windows and macOS hold one file under names that differ only in case.
+    import sys
+    case_clash = rename.rename_target_refusal(plane, "a b", "C")
+    folds = sys.platform in ("win32", "darwin")
+    check("F_case_variants_share_a_file_where_the_file_system_folds_case",
+          ("same file" in case_clash) == folds,
+          {"platform": sys.platform, "answer": case_clash[:200]})
 except Exception as exc:
     result["errors"].append(type(exc).__name__ + ": " + str(exc))
     result["errors"].append(traceback.format_exc())

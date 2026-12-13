@@ -21,6 +21,8 @@ DROPPED_BY_A_LOAD = {
     # A dialog about the file that was open.
     ("ui/geometry_cleanup_ops.py", "_open"),
     ("core/pc2.py", "_popup"),
+    # Resume's checkpoint dialog, about the file that was open.
+    ("ui/solver.py", "_open"),
     # The Info log report of a profile refusal about the file that was open;
     # the refusal was already printed and drawn under its row.
     ("ui/profile_selection.py", "start"),
@@ -28,6 +30,9 @@ DROPPED_BY_A_LOAD = {
     ("ui/dynamics/group_ops.py", "_apply_cleanup"),
     # The load_post handler ends the Debug Render this advances.
     ("ui/debug_ops.py", "_render_anim_tick"),
+    # The load_post handler forgets the reads it was making; the next draw
+    # registers it again.
+    ("ui/dynamics/overlay_geometry/pins.py", "_read_members_tick"),
 }
 
 

@@ -70,10 +70,9 @@ def _refuse_greyed_scene_fields(scene, state, param_map: dict) -> None:
         # get_scene_parameters reports a field the panel greys out beside the
         # rest, so a client that writes the report back names every one of
         # them. The value a field holds is not a change to it.
-        held = getattr(state, field)
-        if field in ("gravity_3d", "wind_direction"):
-            return tuple(param_map[field]) == tuple(held)
-        return param_map[field] == held
+        from ..rna_bindings import stored_equal
+
+        return stored_equal(state, field, param_map[field])
 
     for field, switch, offered_at, shown in _SWITCHED_SCENE_FIELDS:
         if param_map.get(field) is None or unchanged(field):

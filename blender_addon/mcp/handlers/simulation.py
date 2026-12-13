@@ -82,7 +82,7 @@ _NEEDS_CHECKPOINT = [
 
 
 def poll_cause(op_cls, statuses=(), needs=(), needs_server=True,
-               run_ok=False) -> str:
+               run_ok=False, connected=True) -> str:
     """The cause of a greyed solver or debug button, in words a client can act
     on, or "" when none of the conditions the polls share names it.
 
@@ -93,6 +93,9 @@ def poll_cause(op_cls, statuses=(), needs=(), needs_server=True,
     a status the action does not accept (*statuses*), and last the operator's
     own conditions *needs*, each a ``(still_true, message)`` pair. *run_ok*
     leaves out the run-going cause, for the action that needs one.
+    *connected* False is for a button whose poll never looks at the server
+    (Clear Local Animation): only the operator's own message and *needs* are
+    asked, so a disconnected add-on is not named as why it is greyed.
     """
     from ...core.derived import is_server_busy_from_response as is_running
     from ...core.client import RemoteStatus
@@ -108,6 +111,11 @@ def poll_cause(op_cls, statuses=(), needs=(), needs_server=True,
             del op_cls.poll_message_set
     if heard:
         return heard[-1]
+    if not connected:
+        for still_true, message in needs:
+            if not still_true():
+                return message
+        return ""
     status = com.info.status
     if not com.is_connected():
         return (
@@ -168,7 +176,8 @@ def poll_cause(op_cls, statuses=(), needs=(), needs_server=True,
 
 
 def _require_operator_poll(op_cls, action: str, also=(), statuses=(),
-                           needs=(), needs_server=True, run_ok=False) -> None:
+                           needs=(), needs_server=True, run_ok=False,
+                           connected=True) -> None:
     """Validate the exact Blender operator poll used by the UI operator.
 
     *also* names further reasons the panel gives for the button being greyed,
@@ -181,7 +190,8 @@ def _require_operator_poll(op_cls, action: str, also=(), statuses=(),
             f"Cannot {action}: operator poll failed ({type(exc).__name__}: {exc})"
         ) from exc
     if not allowed:
-        cause = poll_cause(op_cls, statuses, needs, needs_server, run_ok)
+        cause = poll_cause(op_cls, statuses, needs, needs_server, run_ok,
+                           connected)
         detail = ", ".join([_status_detail(advice=not cause), *also])
         if cause:
             raise MCPError(f"Cannot {action}: {cause} ({detail})")
@@ -553,7 +563,7 @@ def clear_local_animation():
     if reason:
         raise MCPError(f"Cannot clear animation: {reason}")
     _require_operator_poll(
-        SOLVER_OT_ClearAnimation, "clear animation",
+        SOLVER_OT_ClearAnimation, "clear animation", connected=False,
         needs=[(lambda: local_animation_blocks_run(bpy.context),
                 "the scene holds no solved animation to clear")])
     # Use bpy.ops since the operator contains complex clear logic
@@ -736,11 +746,19 @@ def _export_sim_cache(op, filepath: str, kind: str, suffixes: tuple) -> dict:
     result["frame_start"] = done["frame_start"]
     result["frame_end"] = done["frame_end"]
     result["hidden_not_exported"] = done["hidden_not_exported"]
+    result["no_cache_not_exported"] = done["no_cache_not_exported"]
     if done["hidden_not_exported"]:
         result["message"] += (
             f". {len(done['hidden_not_exported'])} object(s) hidden in the "
             "viewport (by their collection) were not exported: "
             + ", ".join(done["hidden_not_exported"])
+        )
+    if done["no_cache_not_exported"]:
+        result["message"] += (
+            f". {len(done['no_cache_not_exported'])} mesh(es) with a solver "
+            "cache modifier were not exported, since the cache file is "
+            "missing or holds no frame: "
+            + ", ".join(done["no_cache_not_exported"])
         )
     if excluded_curves:
         result["excluded_curves"] = excluded_curves
@@ -765,8 +783,10 @@ def export_usd(filepath: str):
     `exported` names the objects, `frame_start` and `frame_end` the frames
     written, `hidden_not_exported` the objects left out because their
     collection is disabled in the viewport (an object's own hide flags are
-    lifted for the export, a collection's cannot be), and `excluded_curves`
-    the rod and curve objects the format does not carry.
+    lifted for the export, a collection's cannot be), `no_cache_not_exported`
+    the meshes that carry a solver cache modifier but whose cache file is
+    missing or holds no frame, and `excluded_curves` the rod and curve
+    objects the format does not carry.
 
     Args:
         filepath: Destination path, used as given once a leading "//"
@@ -798,8 +818,10 @@ def export_alembic(filepath: str):
     `exported` names the objects, `frame_start` and `frame_end` the frames
     written, `hidden_not_exported` the objects left out because their
     collection is disabled in the viewport (an object's own hide flags are
-    lifted for the export, a collection's cannot be), and `excluded_curves`
-    the rod and curve objects the format does not carry.
+    lifted for the export, a collection's cannot be), `no_cache_not_exported`
+    the meshes that carry a solver cache modifier but whose cache file is
+    missing or holds no frame, and `excluded_curves` the rod and curve
+    objects the format does not carry.
 
     Args:
         filepath: Destination .abc path, used as given once a leading "//"
@@ -1180,6 +1202,9 @@ def get_modal_job_status():
     collider deformation capture, the pin deformation capture, and the Resolve
     All Intersections run the panel's button starts. This reports all four in
     one call, each with how far it is and the tool that stops it.
+
+    ``running_jobs`` names the jobs running now (an empty list when none) and
+    ``any_running`` is true when it holds one.
 
     ``jobs`` carries one entry per job. ``bake`` is started by
     bake_group_animation or bake_all_animation and stopped by abort_bake.

@@ -171,6 +171,15 @@ BUDGET = ("vertices",
           1_000_000)
 
 
+def check(sphere_velocity: float, **_):
+    """Refuse, before anything is built or cleared, a sphere speed the
+    sphere's initial velocity would turn down part way: its direction is
+    fixed along +X here, so a speed is zero or greater."""
+    if not sphere_velocity >= 0.0:
+        raise ValueError(
+            f"sphere_velocity must be zero or greater, got {sphere_velocity!r}")
+
+
 def build(mesh_res: int = 8, n_stack: int = 8, card_height: float = 0.25,
           gap: float = 1e-3, angle_deg: float = 25.0,
           sphere_radius: float = 0.15, sphere_subdiv: int = 3,

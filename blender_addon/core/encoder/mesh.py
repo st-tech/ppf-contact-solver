@@ -8,15 +8,23 @@ from contextlib import contextmanager
 import numpy as np
 from mathutils import Vector  # pyright: ignore
 
+from ..stepped import drain, in_thread
 from ...models.groups import decode_vertex_group_identifier, get_addon_data, iterate_object_groups
+from ..numpy_mesh_utils import (
+    edge_vertex_indices,
+    loop_edge_indices,
+    loop_vertex_indices,
+)
 from ..utils import (
     _may_move,
     eval_deform_local_positions,
     get_vertices_in_group,
+    group_pins,
     has_deforming_modifier_stack,
     has_transform_fcurves,
-    sample_transform_animation,
+    transform_animation_steps,
     static_mesh_deforms,
+    vertex_group_reads,
     world_matrix,
 )
 from . import (
@@ -27,6 +35,8 @@ from . import (
     resolve_start_frame,
 )
 from .pin import pin_vertex_indices
+from ..frame_mark import frame_mark
+from .steps import drain, restore_frame
 from ...i18n.text import iface_, join
 
 # Minimal diagonal used for an object with no usable extent: one that does
@@ -55,12 +65,12 @@ def evaluate_at_start_frame(context, state):
     changed since the last transfer" on Run / Resume.
     """
     scene = context.scene
-    saved = scene.frame_current
+    saved = frame_mark(scene)
     try:
         scene.frame_set(resolve_start_frame(state))
         yield
     finally:
-        scene.frame_set(saved)
+        restore_frame(scene, *saved)
 
 
 def _start_frame_eval_local_verts(obj, context, state, object_type):
@@ -108,9 +118,8 @@ def _shipped_local_verts(obj, context, state, group, rest_verts):
         return eval_verts
     from ..uuid_registry import get_or_create_object_uuid
     obj_uuid = get_or_create_object_uuid(obj)
-    for pin_item in group.pin_vertex_groups:
-        if (pin_item.object_uuid == obj_uuid
-                and getattr(pin_item, "has_captured_anim", False)):
+    for pin_item in group_pins(group).get(obj_uuid, ()):
+        if getattr(pin_item, "has_captured_anim", False):
             raise ValueError(
                 iface_(
                     "Object '{object}' in group '{group}' has a pin with a "
@@ -126,8 +135,16 @@ def _shipped_local_verts(obj, context, state, group, rest_verts):
     return rest_verts
 
 
+@vertex_group_reads()
 def compute_mesh_hash(context):
-    """Compute a fast hash of mesh topology for validation.
+    """Compute a fast hash of mesh topology for validation
+    (:func:`mesh_hash_steps` run to its end)."""
+    return drain(mesh_hash_steps(context))
+
+
+def mesh_hash_steps(context):
+    """Compute a fast hash of mesh topology for validation, one object per
+    step (``steps.drain``).
 
     Returns a dictionary with hash per group type containing:
     - vertex_count: total vertices across all objects in group
@@ -156,6 +173,7 @@ def compute_mesh_hash(context):
         for assigned in group.assigned_objects:
             if not assigned.included:
                 continue
+            yield
             from ..uuid_registry import resolve_assigned
             obj = resolve_assigned(assigned)
             if obj is None or obj.type not in ("MESH", "CURVE", "CURVES"):
@@ -219,6 +237,7 @@ def compute_mesh_hash(context):
         # Include pin vertex group information
         from ..uuid_registry import resolve_pin as _resolve_pin
         for pin_item in group.pin_vertex_groups:
+            yield
             obj = _resolve_pin(pin_item)
             if obj is None or obj.type != "MESH":
                 continue
@@ -274,20 +293,43 @@ def compute_object_bounding_box_diagonal(obj):
         extent = world.max(axis=0) - world.min(axis=0)
         return max(float(np.linalg.norm(extent)), MIN_OBJECT_DIAGONAL)
     if obj.type == "CURVE":
-        points = [world_mat @ Vector(corner) for corner in obj.bound_box]
+        points = np.array(
+            [world_mat @ Vector(corner) for corner in obj.bound_box],
+            dtype=np.float32,
+        )
     else:
-        points = [world_mat @ vert.co for vert in obj.data.vertices]
-    if not points:
+        points = _world_vertex_positions(obj.data, world_mat)
+    if len(points) == 0:
         return MIN_OBJECT_DIAGONAL
 
-    min_coord = points[0].copy()
-    max_coord = points[0].copy()
-    for world_pos in points[1:]:
-        for i in range(3):
-            min_coord[i] = min(min_coord[i], world_pos[i])
-            max_coord[i] = max(max_coord[i], world_pos[i])
+    # The box is what comparing the points one by one gives: a point replaces
+    # the bound only when it is strictly beyond it, so a coordinate that is
+    # not a number is ignored unless it is the first one, which then stays.
+    first = points[0]
+    low = np.where(np.isnan(first), first, np.fmin.reduce(points, axis=0))
+    high = np.where(np.isnan(first), first, np.fmax.reduce(points, axis=0))
+    return max(Vector(high - low).length, MIN_OBJECT_DIAGONAL)
 
-    return max((max_coord - min_coord).length, MIN_OBJECT_DIAGONAL)
+
+def _world_vertex_positions(mesh, world_mat):
+    """Every vertex of *mesh* in world space, as ``world_mat @ vertex.co``
+    computes it (products in single precision, summed in double, rounded
+    once), read in bulk: this runs for each object on every encode and on
+    every frame a fetch closes stitches on.
+    """
+    count = len(mesh.vertices)
+    co = np.empty(count * 3, dtype=np.float32)
+    mesh.vertices.foreach_get("co", co)
+    co = co.reshape(count, 3)
+    matrix = np.array(world_mat, dtype=np.float32)
+    world = np.empty((count, 3), dtype=np.float32)
+    for row in range(3):
+        total = (co[:, 0] * matrix[row, 0]).astype(np.float64)
+        total += co[:, 1] * matrix[row, 1]
+        total += co[:, 2] * matrix[row, 2]
+        total += float(matrix[row, 3])
+        world[:, row] = total
+    return world
 
 
 def detect_stitch_edges(mesh):
@@ -307,26 +349,21 @@ def detect_stitch_edges(mesh):
     # A stitch (sewing) edge is a pure edge element used by no face. Every
     # face-boundary edge is referenced by at least one mesh loop via its
     # ``edge_index``; an edge no loop references is therefore loose. Reading
-    # the loop->edge map and the edge vertices through ``foreach_get`` keeps
+    # the loop->edge map and the edge vertices in bulk keeps
     # this O(loops + edges) in C instead of a per-edge / per-poly Python scan
     # (the prior set-based form dominated ``compute_mesh_hash`` on scenes
     # with many objects). The result is byte-identical: edges stay in
     # ascending index order and each pair is sorted ascending, matching the
     # old ``tuple(sorted(...))`` per edge.
     used = np.zeros(n_edges, dtype=bool)
-    n_loops = len(mesh.loops)
-    if n_loops:
-        loop_edges = np.empty(n_loops, dtype=np.int32)
-        mesh.loops.foreach_get("edge_index", loop_edges)
-        used[loop_edges] = True
+    if len(mesh.loops):
+        used[loop_edge_indices(mesh)] = True
 
     stitch_idx = np.nonzero(~used)[0]
     if stitch_idx.size == 0:
         return None
 
-    edge_verts = np.empty(n_edges * 2, dtype=np.int32)
-    mesh.edges.foreach_get("vertices", edge_verts)
-    edge_verts = edge_verts.reshape(n_edges, 2)
+    edge_verts = edge_vertex_indices(mesh)
     se = np.sort(edge_verts[stitch_idx], axis=1)  # each pair ascending
 
     n = se.shape[0]
@@ -343,6 +380,10 @@ def detect_stitch_edges(mesh):
 # Credit: recappingdude-code reported a sewing scene that stopped silently on
 # a vertex midway along a seam (GitHub issue #72).
 def detect_hanging_stitch_vertices(mesh, pinned=None):
+    return drain(hanging_stitch_steps(mesh, pinned))
+
+
+def hanging_stitch_steps(mesh, pinned=None):
     """Return vertices that sit midway along a stitch (loose) edge with no face.
 
     A stitch edge is a pure edge element (an edge shared by no polygon);
@@ -387,8 +428,15 @@ def detect_hanging_stitch_vertices(mesh, pinned=None):
     totals = np.empty(n_polys, dtype=np.int32)
     mesh.polygons.foreach_get("loop_start", starts)
     mesh.polygons.foreach_get("loop_total", totals)
-    loop_verts = np.empty(len(mesh.loops), dtype=np.int32)
-    mesh.loops.foreach_get("vertex_index", loop_verts)
+    loop_verts = loop_vertex_indices(mesh)
+    edge_verts = edge_vertex_indices(mesh)
+    yield
+    return (yield from in_thread(lambda: _hanging_ends(
+        starts, totals, loop_verts, edge_verts, pinned), len(loop_verts)))
+
+
+def _hanging_ends(starts, totals, loop_verts, edge_verts, pinned) -> list:
+    """:func:`hanging_stitch_steps` over the mesh's arrays."""
     starts = starts.astype(np.int64)
     totals = totals.astype(np.int64)
     poly_start = np.repeat(starts, totals)
@@ -402,9 +450,7 @@ def detect_hanging_stitch_vertices(mesh, pinned=None):
     # so (low << 32) | high is distinct for distinct pairs.
     face_sides = (np.minimum(v1, v2) << 32) | np.maximum(v1, v2)
 
-    edge_verts = np.empty(n_edges * 2, dtype=np.int32)
-    mesh.edges.foreach_get("vertices", edge_verts)
-    edge_verts = edge_verts.astype(np.int64).reshape(n_edges, 2)
+    edge_verts = edge_verts.astype(np.int64)
     e1, e2 = edge_verts[:, 0], edge_verts[:, 1]
     loose = ~np.isin((np.minimum(e1, e2) << 32) | np.maximum(e1, e2), face_sides)
     ends = np.concatenate((e1[loose], e2[loose]))
@@ -412,36 +458,52 @@ def detect_hanging_stitch_vertices(mesh, pinned=None):
     return sorted({v for v in ends.tolist() if v not in pinned})
 
 
-def _group_pinned_vertex_indices(group, obj):
+def _group_pinned_vertex_indices(group, obj, strict=False):
     """Vertex indices of ``obj`` held fixed by any of ``group``'s pin groups.
 
     Resolves each pin item to its object (syncing object/vertex-group
     renames) and, when it targets ``obj``, collects the pinned vertices.
     Used to exempt pinned vertices from the hanging-stitch rejection: a
     pinned vertex is a fixed Dirichlet point and never goes singular.
+
+    ``strict``: a malformed pin raises instead of being skipped. The mesh
+    repairs ask for it: a pin skipped there would leave its vertices looking
+    stray, and the repair would delete them.
     """
     from ...models.groups import decode_vertex_group_identifier
-    from ..uuid_registry import resolve_pin
-    from ..utils import get_vertices_in_group
+    from ..uuid_registry import get_object_by_uuid, get_object_uuid, resolve_pin
 
-    pinned = set()
-    for pin_item in group.pin_vertex_groups:
-        # A malformed pin (e.g. empty object_uuid) makes resolve_pin raise;
-        # skip it here rather than fail the obj-encode path. The genuine
-        # pin-encode path still surfaces the error.
-        try:
-            pin_obj = resolve_pin(pin_item)
-        except Exception:
-            continue
+    wanted = set()
+    index = group_pins(group)
+    # A malformed pin (empty object_uuid) names no object and is skipped here
+    # rather than fail the obj-encode path. The genuine pin-encode path still
+    # surfaces the error, and ``strict`` asks ``resolve_pin`` for it.
+    if strict:
+        for pin_item in index.get("", ()):
+            resolve_pin(pin_item)
+    uid = get_object_uuid(obj)
+    pins = index.get(uid, ()) if uid else ()
+    if pins:
+        pin_obj = get_object_by_uuid(uid)
         if pin_obj is None or pin_obj.name != obj.name:
-            continue
+            pins = ()
+    for pin_item in pins:
         _, vg_name = decode_vertex_group_identifier(pin_item.name)
         if not vg_name:
             continue
         vg = obj.vertex_groups.get(vg_name)
         if vg is None:
             continue
-        pinned.update(get_vertices_in_group(obj, vg))
+        wanted.add(vg.index)
+    # One walk over the vertices for every pin: a walk per pin made this grow
+    # with pins times vertices.
+    pinned = set()
+    if wanted and hasattr(obj.data, "vertices"):
+        for v in obj.data.vertices:
+            for g in v.groups:
+                if g.group in wanted:
+                    pinned.add(v.index)
+                    break
     return pinned
 
 
@@ -677,14 +739,15 @@ def _encode_bend_reference_anim(group, assigned, source_obj, context, state):
     scene = context.scene
     start = resolve_start_frame(state)
     count = max(1, int(state.frame_count))
-    saved = scene.frame_current
+    saved = frame_mark(scene)
     frames = []
     try:
         for k in range(count):
             scene.frame_set(start + k)
             frames.append(shape_key_mix_local_positions(source_obj))
+            yield
     finally:
-        scene.frame_set(saved)
+        restore_frame(scene, *saved)
     if all(np.array_equal(f, frames[0]) for f in frames[1:]):
         return None
 
@@ -782,14 +845,15 @@ def _encode_rest_shape_anim(group, assigned, source_obj, context, state):
     scene = context.scene
     start = resolve_start_frame(state)
     count = max(1, int(state.frame_count))
-    saved = scene.frame_current
+    saved = frame_mark(scene)
     frames = []
     try:
         for k in range(count):
             scene.frame_set(start + k)
             frames.append(shape_key_mix_local_positions(source_obj))
+            yield
     finally:
-        scene.frame_set(saved)
+        restore_frame(scene, *saved)
     keep = [
         k for k in range(count)
         if k in (0, count - 1)
@@ -804,7 +868,14 @@ def _encode_rest_shape_anim(group, assigned, source_obj, context, state):
     }
 
 
+@vertex_group_reads()
 def _build_obj_data(context, *, persist_topology_hash: bool) -> list:
+    """:func:`_obj_data_steps` run to its end."""
+    return drain(_obj_data_steps(
+        context, persist_topology_hash=persist_topology_hash))
+
+
+def _obj_data_steps(context, *, persist_topology_hash: bool):
     """Construct the list-of-group dicts that ``encode_obj`` serializes to CBOR.
 
     Factored so ``compute_data_hash`` can fingerprint the same source
@@ -854,6 +925,30 @@ def _build_obj_data(context, *, persist_topology_hash: bool) -> list:
                     )
                 )
             seen[uid] = group.name
+            if obj is None:
+                # Transfer's pre-checks skip a member that resolves to no
+                # object (deleted, or its UUID property removed), so say so
+                # here as a refusal instead of failing an assertion later.
+                raise ValueError(
+                    iface_(
+                        "Object '{object}' in group '{group}' cannot be found: "
+                        "it was deleted, or its UUID property was removed. "
+                        "Remove it from the group."
+                    ).format(object=assigned.name, group=group.name)
+                )
+            from ..utils import accepts_object_type
+            if not accepts_object_type(obj, group.object_type):
+                # A group retyped after its objects were added (a curve left
+                # in a group made STATIC) holds what its type cannot encode.
+                raise ValueError(
+                    iface_(
+                        "Object '{object}' is a {kind} and group '{group}' is "
+                        "{group_type}, which does not take it. Remove the "
+                        "object from the group or change the group type back."
+                    ).format(object=obj.name, kind=obj.type, group=group.name,
+                             group_type=group.object_type)
+                )
+            yield
             if obj is not None:
                 siblings = find_linked_duplicate_siblings(obj)
                 if siblings:
@@ -876,6 +971,7 @@ def _build_obj_data(context, *, persist_topology_hash: bool) -> list:
                     0 if group.object_type == "SAND"
                     else count_duplicate_faces(obj)
                 )
+                yield
                 # Credit: SuvrangshuBarua reported the bare solver panic that
                 # duplicate faces caused (GitHub issue #64).
                 if dup_count > 0:
@@ -977,11 +1073,11 @@ def _build_obj_data(context, *, persist_topology_hash: bool) -> list:
     # transferred even when the Transfer went on to fail in the parameter
     # stage, and the stale-topology warning would then never fire.
     if persist_topology_hash:
-        state.set_pending_mesh_hash(compute_mesh_hash(context))
+        state.set_pending_mesh_hash((yield from mesh_hash_steps(context)))
 
     data = []
     with evaluate_at_start_frame(context, state):
-        tree = _encode_obj_inner(context, scene, state, data)
+        tree = yield from _encode_obj_inner(context, scene, state, data)
         # Held, like the topology summary, until the upload is accepted.
         if persist_topology_hash:
             state.set_pending_transfer_world(_transfer_world_matrices(scene))
@@ -1041,6 +1137,7 @@ def _refuse_degenerate_tessellation(context, scene, state):
             obj = resolve_assigned(assigned)
             if obj is None or obj.type != "MESH":
                 continue
+            yield
             # A near-collinear rest triangle carries an inverse the elastic
             # Hessian squares into a NaN. The solver refuses it too, either at
             # scene build ("degenerate face N: area is zero") or in
@@ -1158,7 +1255,7 @@ def _refuse_degenerate_tessellation(context, scene, state):
 def _encode_obj_inner(context, scene, state, data):
     # The starting-frame block is already open here, which is the whole reason
     # this gate runs at this point rather than with the other validators.
-    _refuse_degenerate_tessellation(context, scene, state)
+    yield from _refuse_degenerate_tessellation(context, scene, state)
 
     # The DATA payload is deliberately timing-free: every animation channel
     # below ships FRAME OFFSETS relative to the resolved start frame, and
@@ -1187,7 +1284,7 @@ def _encode_obj_inner(context, scene, state, data):
                 continue
             if _may_move(_obj):
                 _moving_statics.append(_obj)
-    static_motion = sample_transform_animation(
+    static_motion = yield from transform_animation_steps(
         _moving_statics, context, start_frame, state.frame_count,
     )
 
@@ -1202,9 +1299,14 @@ def _encode_obj_inner(context, scene, state, data):
 
     for group in [group for group in iterate_object_groups(scene) if group.active]:
         objects_info = []
+        assigned_by_uuid = {}
+        if group.object_type == "STATIC":
+            for a in group.assigned_objects:
+                assigned_by_uuid.setdefault(a.uuid, a)
         for assigned in group.assigned_objects:
             if not assigned.included:
                 continue
+            yield
             from ..uuid_registry import resolve_assigned
             obj = resolve_assigned(assigned)
             assert obj is not None, f"Object {assigned.name} not found."
@@ -1293,10 +1395,11 @@ def _encode_obj_inner(context, scene, state, data):
                     vert = _shipped_local_verts(
                         obj, context, state, group, mesh_vertex_positions(mesh),
                     )
-                    edges = []
-                    for edge in mesh.edges:
-                        edges.append(list(edge.vertices))
-                    edges_array = np.array(edges, dtype=np.uint32)
+                    # A mesh with no edge ships an empty 1-D array.
+                    edges_array = (
+                        edge_vertex_indices(mesh).astype(np.uint32)
+                        if len(mesh.edges) else np.array([], dtype=np.uint32)
+                    )
                     stitch_data = None
                     uv = []
                 elif group.object_type == "SAND":
@@ -1354,6 +1457,7 @@ def _encode_obj_inner(context, scene, state, data):
                     content_hash, local_verts, mesh_tri, mesh_uv = (
                         _local_mesh_hash(obj)
                     )
+                    yield
                     dedup_key = (group.object_type, content_hash)
                     if dedup_key in canonical_meshes and _dedup_ok:
                         # Duplicate: reference the canonical mesh, send only transform
@@ -1378,6 +1482,7 @@ def _encode_obj_inner(context, scene, state, data):
                         vert = _shipped_local_verts(
                             obj, context, state, group, local_verts,
                         )
+                        yield
                         stitch_data = detect_stitch_edges(mesh)
 
             info = {}
@@ -1479,11 +1584,7 @@ def _encode_obj_inner(context, scene, state, data):
                 # validator at decode time).
                 from ..uuid_registry import get_or_create_object_uuid as _get_uuid_static
                 _obj_uuid_static = _get_uuid_static(obj)
-                _assigned_static = None
-                for _a in group.assigned_objects:
-                    if _a.uuid == _obj_uuid_static:
-                        _assigned_static = _a
-                        break
+                _assigned_static = assigned_by_uuid.get(_obj_uuid_static)
                 if (
                     _assigned_static is not None
                     and len(_assigned_static.static_ops) > 0
@@ -1584,10 +1685,10 @@ def _encode_obj_inner(context, scene, state, data):
                 pin_indices = []
                 from ..uuid_registry import resolve_pin, get_or_create_object_uuid as _get_uuid
                 obj_uuid = _get_uuid(obj)
-                for pin_item in group.pin_vertex_groups:
-                    resolve_pin(pin_item)
-                    if pin_item.object_uuid != obj_uuid:
-                        continue
+                pins = group_pins(group)
+                if "" in pins:
+                    resolve_pin(pins[""][0])  # refuses a pin naming no object
+                for pin_item in pins.get(obj_uuid, ()):
                     _, vg_name = decode_vertex_group_identifier(pin_item.name)
                     # A pin whose group is gone or empty is refused by name:
                     # skipping it would transfer the object unpinned.
@@ -1661,7 +1762,7 @@ def _encode_obj_inner(context, scene, state, data):
                         )
                     )
                 info["bend_rest_vert"] = bend_ref_verts
-                bend_ref_anim = _encode_bend_reference_anim(
+                bend_ref_anim = yield from _encode_bend_reference_anim(
                     group, assigned, obj, context, state,
                 )
                 if bend_ref_anim is not None:
@@ -1669,7 +1770,7 @@ def _encode_obj_inner(context, scene, state, data):
 
             # Per-object animated rest shape (SHELL): the shape-key mix over
             # the solve, which the elastic rest shape follows with no pin.
-            rest_anim = _encode_rest_shape_anim(
+            rest_anim = yield from _encode_rest_shape_anim(
                 group, assigned, obj, context, state,
             )
             if rest_anim is not None:
@@ -1745,10 +1846,20 @@ def encode_obj_with_hash(context) -> tuple[bytes, str]:
     because ``_build_obj_data`` produces a fixed dict-insertion order
     and ``cbor2.dumps`` preserves that order.
     """
-    from .cbor_encode import dumps_envelope, payload_digest
-    tree = _build_obj_data(context, persist_topology_hash=True)
-    encoded = dumps_envelope("Scene", tree)
-    return encoded, payload_digest(encoded)
+    with vertex_group_reads():
+        return drain(encode_obj_steps(context))
+
+
+def encode_obj_steps(context, *, persist_topology_hash: bool = True):
+    """``(encoded, hash)`` of the scene data, in steps (``steps.drain``). Run
+    inside ``vertex_group_reads``, or a slice at a time by the staged
+    operators, which hold the reads only while a slice runs."""
+    from .cbor_encode import dumps_envelope_steps, payload_digest_steps
+    tree = yield from _obj_data_steps(
+        context, persist_topology_hash=persist_topology_hash)
+    encoded = yield from dumps_envelope_steps("Scene", tree)
+    digest = yield from payload_digest_steps(encoded)
+    return encoded, digest
 
 
 def compute_data_hash(context) -> str:
@@ -1760,6 +1871,5 @@ def compute_data_hash(context) -> str:
     upload path should do that). Raises ``ValueError`` for the same
     duplicate-assignment / encoding errors ``encode_obj`` raises.
     """
-    from .cbor_encode import dumps_envelope, payload_digest
-    tree = _build_obj_data(context, persist_topology_hash=False)
-    return payload_digest(dumps_envelope("Scene", tree))
+    with vertex_group_reads():
+        return drain(encode_obj_steps(context, persist_topology_hash=False))[1]

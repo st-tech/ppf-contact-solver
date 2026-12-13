@@ -1746,6 +1746,14 @@ class State(PropertyGroup):
         return stored_json_record(self.mesh_hash_json, "mesh_hash_json")
 
     def validate_mesh_hash(self, context) -> str:
+        """:meth:`validate_mesh_hash_steps` run to its end."""
+        from ..core.encoder.steps import drain
+        from ..core.utils import vertex_group_reads
+
+        with vertex_group_reads():
+            return drain(self.validate_mesh_hash_steps(context))
+
+    def validate_mesh_hash_steps(self, context):
         """Compare the stored hash from the last transfer against a fresh
         snapshot of the current scene. Returns a user-facing warning
         message if the topology has diverged (vertex count / triangle
@@ -1754,8 +1762,8 @@ class State(PropertyGroup):
         stored = self.get_mesh_hash()
         if not stored:
             return ""
-        from ..core.encoder.mesh import compute_mesh_hash
-        current = compute_mesh_hash(context)
+        from ..core.encoder.mesh import mesh_hash_steps
+        current = yield from mesh_hash_steps(context)
         if current == stored:
             return ""
         diverged = []

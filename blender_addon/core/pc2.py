@@ -203,9 +203,19 @@ def append_pc2_frame(filepath, positions, n_verts):
     f = cache_files.writer(filepath)
     f.seek(PC2_FRAMECOUNT_OFFSET)
     frame_tot = struct.unpack("<i", f.read(4))[0]
-    # Data first: append to EOF and hand it to the operating system.
-    f.seek(0, 2)
+    # Data first, handed to the operating system. It goes where the count says
+    # the next frame is, not to the end of the file: a write that was cut
+    # short (disk full, an exception between the data and the count) leaves
+    # bytes past the last counted frame, and a retry of the same frame
+    # appended after them, shifting every later frame.
+    f.seek(PC2_HEADER_SIZE + frame_tot * n_verts * 12)
     f.write(numpy.asarray(positions, dtype="<f").tobytes())
+    # Cut off what a cut-short write left past this frame. Only then:
+    # truncating a file to the length it already has costs about a
+    # millisecond per object per frame on ext4 and XFS.
+    end = f.tell()
+    if f.seek(0, os.SEEK_END) > end:
+        f.truncate(end)
     f.flush()
     # Header update publishes the new frame to readers.
     f.seek(PC2_FRAMECOUNT_OFFSET)
@@ -334,14 +344,17 @@ def fill_gap_frames(filepath, from_frame_idx, to_frame_idx, n_verts, obj_key=Non
     src_data = read_pc2_frame(filepath, src_idx, n_verts)
     src_bytes = numpy.asarray(src_data, dtype="<f").tobytes()
     f = cache_files.writer(filepath)
-    # Append gap frames at end of file
-    f.seek(0, 2)
-    for _ in range(from_frame_idx + 1, to_frame_idx):
-        f.write(src_bytes)
-    f.flush()
-    # Update frame_tot
     f.seek(PC2_FRAMECOUNT_OFFSET)
     old_tot = struct.unpack("<i", f.read(4))[0]
+    # Append the gap frames after the last counted frame, not after whatever
+    # a cut-short write left at the end of the file.
+    f.seek(PC2_HEADER_SIZE + old_tot * n_verts * 12)
+    for _ in range(from_frame_idx + 1, to_frame_idx):
+        f.write(src_bytes)
+    if old_tot <= to_frame_idx:
+        f.truncate()
+    f.flush()
+    # Update frame_tot
     new_tot = max(old_tot, to_frame_idx)
     f.seek(PC2_FRAMECOUNT_OFFSET)
     f.write(struct.pack("<i", new_tot))
@@ -709,10 +722,6 @@ def setup_mesh_cache_modifier(obj, pc2_path, frame_start=0.0,
                               place_after_deformers=False):
     """Add or update a MESH_CACHE modifier on *obj* pointing to *pc2_path*.
 
-    Also stamps the current session id on the object as ``_solver_session``
-    so reconcile-on-reconnect can tell whether the modifier's cached data
-    was produced by the currently-connected run.
-
     ``place_after_deformers``: when True, position the new modifier so it
     sits AFTER all position-preserving deformers (Armature, Lattice,
     Hook, Shape Keys, ...) and BEFORE the first topology-changing
@@ -753,15 +762,6 @@ def setup_mesh_cache_modifier(obj, pc2_path, frame_start=0.0,
     mod.factor = 1.0
     mod.forward_axis = "POS_Y"
     mod.up_axis = "POS_Z"
-    # Session stamp: record which connected run bound this cache so
-    # a later reopen can detect stale bindings.
-    try:
-        from .facade import communicator as _com
-        sid = _com.session_id or ""
-        if sid:
-            obj["_solver_session"] = sid
-    except Exception:
-        pass
     return mod
 
 
@@ -800,16 +800,11 @@ def suspend_mesh_cache_display(obj):
     if mod is None:
         return None
     prior = bool(mod.show_viewport)
-    try:
-        mod.show_viewport = False
-        if prior:
-            obj[HIDDEN_CACHE_MARK] = True
-    except (AttributeError, RuntimeError):
-        # Restricted context (e.g. a UI draw() handler): Blender forbids
-        # writing to ID data. Callers that might run there gate the heavy
-        # path off separately; returning None here means "nothing to
-        # restore" so a stray call can't crash.
-        return None
+    # A write Blender refuses raises: a capture that went on with the cache
+    # still showing would record the solver's last output as the deformer's.
+    mod.show_viewport = False
+    if prior:
+        obj[HIDDEN_CACHE_MARK] = True
     return prior
 
 
@@ -1454,23 +1449,30 @@ def _apply_curve_cvs(obj, frame_idx, key=None):
             snapshot.append(per_spline)
         _saved_handle_types[key] = snapshot
         _handles_freed.add(key)
+    # Each spline's points are written in one block: a property write per
+    # point cost about 6 us, over 100 ms per frame change for 20,000 points.
     cv_i = 0
     for spline in obj.data.splines:
         if spline.type == "BEZIER":
-            for bp in spline.bezier_points:
-                bp.handle_left = cv_data[cv_i]
-                cv_i += 1
-                bp.co = cv_data[cv_i]
-                cv_i += 1
-                bp.handle_right = cv_data[cv_i]
-                cv_i += 1
+            points = spline.bezier_points
+            count = len(points)
+            block = numpy.ascontiguousarray(
+                cv_data[cv_i:cv_i + 3 * count], dtype=numpy.float32,
+            ).reshape(count, 3, 3)
+            for column, prop in enumerate(("handle_left", "co", "handle_right")):
+                points.foreach_set(prop, block[:, column].ravel())
+            cv_i += 3 * count
         else:
-            for pt in spline.points:
-                c = cv_data[cv_i]
-                pt.co[0] = c[0]
-                pt.co[1] = c[1]
-                pt.co[2] = c[2]
-                cv_i += 1
+            # A poly or NURBS point is (x, y, z, weight); the weight stays.
+            points = spline.points
+            count = len(points)
+            co = numpy.empty(count * 4, dtype=numpy.float32)
+            points.foreach_get("co", co)
+            co.reshape(count, 4)[:, :3] = cv_data[cv_i:cv_i + count]
+            points.foreach_set("co", co)
+            cv_i += count
+    # A bulk write sends no update of its own.
+    obj.data.update_tag()
 
 
 def _apply_hair_points(obj, frame_idx, key):
@@ -1919,19 +1921,34 @@ def has_static_deform_animation(obj):
     """True if *obj* has a static-deform PC2 (in memory or on disk)."""
     if obj is None or getattr(obj, "type", None) != "MESH":
         return False
-    key = static_deform_pc2_key(obj)
+    key = _static_deform_key_readonly(obj)
+    if not key:
+        return False
     if key in _static_deform_cache:
         return True
     return os.path.exists(get_pc2_path(key))
+
+
+def _static_deform_key_readonly(obj) -> str:
+    """The static-deform key of *obj*, or "" for an object with no UUID.
+
+    A read must not stamp a UUID: only the capture path writes a cache, and it
+    assigns one first, so an object without one has no capture.
+    """
+    uid = object_pc2_key_readonly(obj)
+    return uid + STATIC_DEFORM_SUFFIX if uid else ""
 
 
 def get_static_deform_cache(obj):
     """Return the cached ``(n_frames, n_verts, 3)`` array for *obj*.
 
     Lazy-loads from the PC2 file on disk (file reopen / addon reload).
-    Returns ``None`` when the object has no static-deform cache.
+    Returns ``None`` when the object has no static-deform cache. A read: it
+    assigns no UUID to an object that has none (scan_meshes calls it).
     """
-    key = static_deform_pc2_key(obj)
+    key = _static_deform_key_readonly(obj)
+    if not key:
+        return None
     if key not in _static_deform_cache:
         load_static_deform_cache(key)
     return _static_deform_cache.get(key)
@@ -1941,7 +1958,8 @@ def get_static_deform_record(obj):
     """The record of *obj*'s static-deform capture (see ``_capture_records``),
     loading the capture first; ``None`` also when there is no capture."""
     get_static_deform_cache(obj)
-    return capture_record(static_deform_pc2_key(obj))
+    key = _static_deform_key_readonly(obj)
+    return capture_record(key) if key else None
 
 
 def _discard_file(path):
@@ -2080,6 +2098,9 @@ def pin_anim_pc2_key(obj, vg_name: str) -> str:
             f"{_safe_vg_for_key(vg_name)}{PIN_DEFORM_SUFFIX}")
 
 
+from .capture_names import pin_anim_name_refusal, same_capture_file  # noqa: E402,F401
+
+
 def pin_anim_key_clash(obj, vg_name: str, renaming: str = "") -> str:
     """Name of another pin on *obj* whose capture would share *vg_name*'s file,
     or "". *renaming* is the pin that is about to take the name."""
@@ -2089,7 +2110,6 @@ def pin_anim_key_clash(obj, vg_name: str, renaming: str = "") -> str:
     )
     from .uuid_registry import get_or_create_object_uuid
     uid = get_or_create_object_uuid(obj)
-    wanted = _safe_vg_for_key(vg_name)
     for scene in bpy.data.scenes:
         for group in iterate_active_object_groups(scene):
             for pin_item in group.pin_vertex_groups:
@@ -2097,7 +2117,7 @@ def pin_anim_key_clash(obj, vg_name: str, renaming: str = "") -> str:
                     continue
                 _, name = decode_vertex_group_identifier(pin_item.name)
                 if (name and name not in (vg_name, renaming)
-                        and _safe_vg_for_key(name) == wanted):
+                        and same_capture_file(name, vg_name)):
                     return name
     return ""
 
@@ -2240,17 +2260,33 @@ def migrate_pc2_on_save(*_args):
     migrate_statistics_on_save()
     target_dir = get_pc2_dir()
     tmp_dir = os.path.realpath(os.path.join(tempfile.gettempdir(), "data"))
+    # The pin-deform files of the temp folder, keyed by every "<uuid>__" they
+    # can start with. The folder is listed once, on the first object that
+    # asks: a listing per object made a save grow with objects times files.
+    pin_files = None
+
+    def list_pin_files() -> dict:
+        found: dict = {}
+        if os.path.isdir(tmp_dir):
+            for fname in os.listdir(tmp_dir):
+                if not fname.endswith(PIN_DEFORM_SUFFIX + ".pc2"):
+                    continue
+                cut = fname.find("__")
+                while cut >= 0:
+                    found.setdefault(fname[:cut], []).append(fname)
+                    cut = fname.find("__", cut + 1)
+        return found
+
     def migrate_pin_deform(obj):
         # Pin-deform PC2: per-pin caches share the object's UUID prefix and
         # end with ``__pindeform.pc2``. Migrate every match for this object.
+        nonlocal pin_files
         uid = get_object_uuid(obj)
-        if not uid or not os.path.isdir(tmp_dir):
+        if not uid:
             return
-        prefix = f"{uid}__"
-        for fname in os.listdir(tmp_dir):
-            if (not fname.startswith(prefix)
-                    or not fname.endswith(PIN_DEFORM_SUFFIX + ".pc2")):
-                continue
+        if pin_files is None:
+            pin_files = list_pin_files()
+        for fname in pin_files.get(uid, ()):
             pd_old = os.path.realpath(os.path.join(tmp_dir, fname))
             if not os.path.exists(pd_old):
                 continue
@@ -2308,6 +2344,8 @@ def migrate_pc2_on_save(*_args):
             os.makedirs(target_dir, exist_ok=True)
             new_path = os.path.join(target_dir, curve_name)
             shutil.move(old_path, new_path)
+            # A queued job's path follows the file, as the mesh caches' does.
+            note_moved_cache_file(old_path, new_path)
             # Reload cache from new location
             if obj.type == "CURVES":
                 load_hair_cache(key)
@@ -2508,6 +2546,13 @@ def warn_missing_frames_on_render(scene, *_args):
         from .derived import is_server_busy_from_response as is_running
         from ..models.groups import get_addon_data
 
+        # The answer is of the connection's project; the record counted
+        # against it is of the scene being rendered. Another scene's project
+        # has its own frames, and comparing them gave a count of frames that
+        # are not missing, or hid ones that are.
+        if (get_addon_data(scene).state.project_name or "").strip() != (com.project_name or ""):
+            _render_job["warned"] = True
+            return
         response = com.info.response
         remote_frames = int(response.get("frame", 0)) if response else 0
         if remote_frames <= 0 or is_running(response):

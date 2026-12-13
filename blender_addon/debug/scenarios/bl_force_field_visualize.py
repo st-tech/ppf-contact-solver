@@ -150,14 +150,12 @@ try:
     key1 = viz.force_field_key(scene, state)
     dh.record("E_key_follows_a_moved_field", key0 != key1, {})
 
-    from mathutils import Vector
-
     def head_length(length, thickness):
-        tris = viz._field_arrow(Vector((0.0, 0.0, 0.0)), Vector((length, 0.0, 0.0)),
-                                thickness)
+        tris = viz._field_arrows(
+            [(0.0, 0.0, 0.0)], [(length, 0.0, 0.0)], thickness)
         # The head's ring sits where the shaft ends: the smallest x among the
         # cone's vertices, which are the last 18 (6 triangles of 3).
-        return length - min(v.x for v in tris[-18:])
+        return length - float(tris[-18:, 0].min())
 
     short = head_length(0.02, 0.002)
     long_ = head_length(1.0, 0.002)

@@ -47,8 +47,33 @@ _pool = None
 _READERS = 8
 
 
-def _key(path: str) -> str:
-    return os.path.normcase(os.path.abspath(path))
+# The spelling each held file was opened under, by key: a file that is gone
+# can no longer be asked who it is, so its handle is found by this.
+_names: dict = {}
+
+
+def _spelling(path: str) -> str:
+    return os.path.normcase(os.path.realpath(path))
+
+
+def _key(path: str):
+    """What names the file at *path* in the table of held files.
+
+    The file itself where it is there (device and index, which is what
+    ``os.path.samefile`` compares): two spellings of one file are then one
+    key, whatever made them two. ``normcase`` folds case on Windows only, so
+    a macOS volume that ignores case, a symlink, a Windows junction or an 8.3
+    short name each named the file twice, and a ``release`` before a delete
+    or a rename in one spelling left the handle the other spelling opened
+    holding the file. A path that is not there is its resolved spelling.
+    """
+    try:
+        info = os.stat(path)
+    except OSError:
+        return _spelling(path)
+    if not info.st_ino:
+        return _spelling(path)
+    return (info.st_dev, info.st_ino)
 
 
 def writer(path: str):
@@ -68,6 +93,7 @@ def writer(path: str):
     if file is None or file.closed:
         file = open(path, "r+b")
         _open[key] = file
+        _names[key] = _spelling(path)
     return file
 
 
@@ -134,18 +160,24 @@ def release(path: str) -> None:
     # A worker reading the file would hold it open as well.
     wait_read()
     _unread.discard(path)
-    file = _open.pop(_key(path), None)
-    if file is not None:
-        try:
-            file.close()
-        except OSError:
-            pass
+    spelled = _spelling(path)
+    keys = {_key(path)}
+    keys.update(k for k, name in _names.items() if name == spelled)
+    for key in keys:
+        _names.pop(key, None)
+        file = _open.pop(key, None)
+        if file is not None:
+            try:
+                file.close()
+            except OSError:
+                pass
 
 
 def release_all() -> None:
     """Close every file held open."""
     wait_read()
     _unread.clear()
+    _names.clear()
     for key in list(_open):
         file = _open.pop(key, None)
         if file is not None:

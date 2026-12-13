@@ -126,6 +126,7 @@ def _script(key):
     only numpy."""
     if key not in _BUILDERS:
         sys.modules.setdefault("bpy", types.ModuleType("bpy"))
+        sys.modules.setdefault("mathutils", types.ModuleType("mathutils"))
         spec = importlib.util.spec_from_file_location(
             "ppf_ex_" + key.replace("-", "_"), EXAMPLES / f"{key}.py")
         module = importlib.util.module_from_spec(spec)
@@ -259,3 +260,135 @@ def test_the_builders_make_something_at_the_lowest_of_every_limit():
             assert "sides" in str(exc)
         else:
             assert ny >= 3 and len(faces) == ny * n
+
+
+def _sized(expression, most, limits=(), title="X"):
+    return catalog.Example("x", "x.py", title, "", (), limits=limits,
+                           budget=catalog.Budget("things", expression, most))
+
+
+def test_a_cost_exactly_at_the_budget_is_taken_and_one_more_is_refused():
+    e = _sized("a", 10.0)
+    assert catalog.limit_refusal(e, {"a": 9}) is None
+    assert catalog.limit_refusal(e, {"a": 10}) is None
+    assert catalog.limit_refusal(e, {"a": 10.0}) is None
+    refusal = catalog.limit_refusal(e, {"a": 11})
+    assert refusal and "would build about 11 things" in refusal
+    assert "more than the 10 it allows; lower a" in refusal
+    assert catalog.limit_refusal(e, {"a": 10.001})
+    assert catalog.limit_refusal(e, {"a": 0}) is None
+    assert catalog.limit_refusal(e, {"a": -5}) is None
+
+
+def test_a_limit_is_not_read_on_a_switch_or_an_absent_value():
+    e = _sized("1", 10.0, limits=(("n", 5, 10),))
+    assert catalog.limit_refusal(e, {"n": True}) is None
+    assert catalog.limit_refusal(e, {"n": False}) is None
+    assert catalog.limit_refusal(e, {"n": None}) is None
+    assert catalog.limit_refusal(e, {}) is None
+    assert catalog.limit_refusal(e, {"n": 5}) is None
+    assert catalog.limit_refusal(e, {"n": 10}) is None
+    assert "must be from 5 to 10, got 4" in catalog.limit_refusal(e, {"n": 4})
+    assert "must be from 5 to 10, got 11" in catalog.limit_refusal(e, {"n": 11})
+    assert catalog.limit_refusal(e, {"n": 0})
+
+
+def test_an_expression_that_fails_to_compute_is_a_refusal_of_either_kind():
+    for expression, values in (("1/a", {"a": 0}), ("a//b", {"a": 1, "b": 0}),
+                               ("a**b", {"a": 10.0, "b": 10000}),
+                               ("abs()", {}), ("a*b", {"a": 1, "b": None})):
+        refusal = catalog.limit_refusal(_sized(expression, 10.0), values)
+        assert refusal and "cannot be sized" in refusal, expression
+    refusal = catalog.limit_refusal(_sized("abs()", 10.0), {})
+    assert "TypeError" in refusal
+    assert "ZeroDivisionError" in catalog.limit_refusal(
+        _sized("1/a", 10.0), {"a": 0})
+
+
+def test_the_budget_evaluator_computes_each_operator_as_written():
+    cost = lambda text, **v: catalog.budget_cost(catalog.Budget("t", text, 1), v)
+    assert cost("7/2") == 3.5
+    assert cost("7//2") == 3
+    assert cost("7-2") == 5
+    assert cost("2**10") == 1024
+    assert cost("-a", a=3) == -3
+    assert cost("--a", a=3) == 3
+    assert cost("pi") == __import__("math").pi
+    assert cost("abs(a)", a=-4) == 4
+    assert cost("min(a, 2)", a=5) == 2
+    assert cost("int(a)", a=2.9) == 2
+    assert isinstance(cost("2"), float)
+
+
+def test_the_budget_evaluator_reads_nothing_beyond_its_grammar():
+    for text in ("+a", "~a", "not a", "'x'", "None", "1j", "max", "int",
+                 "max(a, key=1)", "a % 2", "a << 1", "a < 2", "(a, b)",
+                 "a and b", "pi()", "z"):
+        budget = catalog.Budget("t", text, 1.0)
+        with pytest.raises(ValueError):
+            catalog.budget_cost(budget, {"a": 1, "b": 2})
+
+
+def test_a_budget_names_each_parameter_once_in_order_and_not_the_constants():
+    budget = catalog.Budget("t", "b * a + max(b, pi) * int(c) + abs(a)", 1.0)
+    assert budget.names == ("b", "a", "c")
+    assert catalog.Budget("t", "2", 1.0).names == ()
+
+
+# What each script's own check() turns down, found by populating every example
+# with each parameter at 0, -1, 1e9 and a blank name (the build stopped part
+# way, after the scene's solver setup was cleared, with the first three of
+# these as its error). Each row is (example, values that replace the defaults).
+_CHECK_REFUSES = (
+    ("cards", {"sphere_velocity": -1.0}),
+    ("five-twist", {"density": 0.0}),
+    ("five-twist", {"group_name": " "}),
+    ("five-twist", {"rng_seed": -1}),
+    ("five-twist", {"t_wait": 1e9}),
+    ("five-twist", {"t_move_end": 1e9}),
+    ("five-twist", {"t_spin2_end": 1e9}),
+    ("five-twist", {"fps": 2 ** 31 - 1}),
+    ("noodle", {"bowl_radius": 0.0}),
+    ("noodle", {"bowl_radius": -1.0}),
+    ("noodle", {"group_name": " "}),
+    ("noodle", {"rng_seed": -1}),
+    ("woven", {"group_name": " "}),
+    ("woven", {"motion_frame_start": 5, "motion_frame_end": 5}),
+    ("woven", {"motion_frame_start": 100000}),
+    ("woven", {"motion_frame_end": 0}),
+    ("woven", {"motion_frame_start": 0, "motion_frame_end": 1}),
+    ("yarn", {"group_name": " "}),
+    ("yarn", {"motion_frame_start": 100000}),
+    ("yarn", {"motion_frame_end": -1}),
+)
+
+# What the same check() takes: the edge beside each refusal, and the values a
+# switch turns off (no pins, no motion) so that they are never read.
+_CHECK_ACCEPTS = (
+    ("cards", {"sphere_velocity": 0.0}),
+    ("five-twist", {"density": 1e-9}),
+    ("five-twist", {"rng_seed": 0, "t_wait": 0.0, "t_move_end": 0.0, "t_spin2_end": 0.0}),
+    ("five-twist", {"t_wait": 1e7, "t_move_end": 1e7, "t_spin2_end": 1e7}),
+    ("noodle", {"bowl_radius": 1e-9}),
+    ("woven", {"motion_frame_start": 1, "motion_frame_end": 2}),
+    ("woven", {"motion_frame_start": -5, "motion_frame_end": 2}),
+    ("woven", {"motion_frame_start": 5, "motion_frame_end": 6}),
+    ("woven", {"pin": False, "group_name": " ", "motion_frame_end": 0}),
+    ("woven", {"motion": False, "motion_frame_end": 0}),
+    ("yarn", {"pin": False, "group_name": " ", "motion_frame_end": 0}),
+    ("yarn", {"motion": False, "motion_frame_start": 9, "motion_frame_end": 9}),
+)
+
+
+def test_each_scripts_check_takes_the_defaults_and_refuses_what_stops_the_build():
+    found = _by_key()
+    for key, values in _CHECK_REFUSES:
+        module = _script(key)
+        with pytest.raises(ValueError):
+            module.check(**{**_defaults(found[key]), **values})
+    for key, values in _CHECK_ACCEPTS:
+        _script(key).check(**{**_defaults(found[key]), **values})
+    for example in found.values():
+        check = getattr(_script(example.key), "check", None)
+        if check is not None:
+            check(**_defaults(example))

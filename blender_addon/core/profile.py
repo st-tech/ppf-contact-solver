@@ -10,6 +10,7 @@ import os
 import sys
 import tomllib
 
+from .float_text import decimal_floats
 from .replace_file import replacing
 from ..i18n.text import iface_
 
@@ -348,12 +349,18 @@ def apply_material_profile(profile: dict, object_group) -> list[str]:
 
     Returns the embedded pins left alone (apply_pin_profiles).
     """
+    from ..models.intersection_allowances import unoffered_switch_refuses_value
     from ..models.material_locks import locked_props
 
     locked = locked_props(object_group)
     for toml_key, prop_name in _MATERIAL_PARAM_FIELDS.items():
         if toml_key in profile and prop_name not in locked:
             value = profile[toml_key]
+            # The Type is written before the switches (dict order), so this
+            # reads the Type the entry leaves the group with. A switch a SAND
+            # group is never offered stays as it is, as in a paste.
+            if unoffered_switch_refuses_value(object_group, prop_name, value):
+                continue
             if prop_name in _VECTOR_PROPERTIES and isinstance(value, list):
                 value = tuple(value)
             setattr(object_group, prop_name, value)
@@ -427,7 +434,9 @@ def _toml_value(val) -> str:
         )
         return f"{{{items}}}"
     elif isinstance(val, float):
-        return str(val)
+        # The decimal a float property was written with, not the double its
+        # C float widens to (0.002, not 0.0020000000949949026).
+        return str(decimal_floats(val))
     elif isinstance(val, int):
         return str(val)
     elif isinstance(val, str):

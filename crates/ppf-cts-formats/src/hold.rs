@@ -34,6 +34,8 @@ use std::path::{Path, PathBuf};
 
 use crate::files::{HELD, HOLD_AT_FRAME};
 
+static NEXT_TMP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// Ask the solver to hold once it has written `frame`, waiting there at most
 /// `timeout` seconds, by writing `<output_dir>/hold_at_frame`. Returns the
 /// path written.
@@ -43,9 +45,29 @@ use crate::files::{HELD, HOLD_AT_FRAME};
 pub fn write_hold_at_frame(output_dir: &Path, frame: i64, timeout: f64) -> std::io::Result<PathBuf> {
     ppf_cts_disk::create_dir_all(output_dir)?;
     let path = output_dir.join(HOLD_AT_FRAME);
-    let tmp = output_dir.join(format!("{HOLD_AT_FRAME}.tmp"));
-    ppf_cts_disk::write(&tmp, format!("{frame} {timeout}\n"))?;
-    ppf_cts_disk::rename(&tmp, &path)?;
+    // A name of its own: two writers at once (two frontend threads or
+    // processes) shared one, each truncated and wrote it, and the rename of
+    // the first left the second nothing to rename, or published both writers'
+    // bytes under one request.
+    let tmp = output_dir.join(format!(
+        "{HOLD_AT_FRAME}.tmp.{}.{}",
+        std::process::id(),
+        NEXT_TMP.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    // A request that is not published leaves nothing behind: a resume keeps
+    // the session output, so these files, one per failed write, stayed there.
+    let published = ppf_cts_disk::write(&tmp, format!("{frame} {timeout}\n"))
+        .and_then(|()| ppf_cts_disk::rename(&tmp, &path));
+    if let Err(e) = published {
+        return Err(match ppf_cts_disk::remove_file(&tmp) {
+            Ok(()) => e,
+            Err(r) if r.kind() == ErrorKind::NotFound => e,
+            Err(r) => std::io::Error::new(
+                e.kind(),
+                format!("{e}; the unwritten request {} could not be removed: {r}", tmp.display()),
+            ),
+        });
+    }
     Ok(path)
 }
 
@@ -79,6 +101,43 @@ pub fn read_held_frame(output_dir: &Path) -> std::io::Result<Option<i64>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // A hold request that cannot be published leaves nothing behind.
+    #[test]
+    fn a_hold_request_that_fails_leaves_no_temporary_file() {
+        let dir = tempfile::tempdir().unwrap();
+        // The request's own name is a directory: the rename over it fails.
+        ppf_cts_disk::create_dir_all(dir.path().join(HOLD_AT_FRAME).join("x")).unwrap();
+        assert!(write_hold_at_frame(dir.path(), 3, 1.0).is_err());
+        let left: Vec<_> = ppf_cts_disk::read_dir(dir.path()).unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n.contains(".tmp."))
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
+    }
+
+    // Two writers at once shared one temporary file: the rename of the first
+    // left the second nothing to rename, or published both writers' bytes.
+    #[test]
+    fn concurrent_hold_requests_all_land() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("output");
+        let handles: Vec<_> = (0..4)
+            .map(|t| {
+                let output = output.clone();
+                std::thread::spawn(move || {
+                    for i in 0..100 {
+                        write_hold_at_frame(&output, t * 1000 + i, 1.0).unwrap();
+                    }
+                })
+            })
+            .collect();
+        for h in handles {
+            h.join().unwrap();
+        }
+        let text = ppf_cts_disk::read_to_string(output.join(HOLD_AT_FRAME)).unwrap();
+        assert_eq!(text.lines().count(), 1, "{text:?}");
+    }
 
     #[test]
     fn hold_request_is_one_line_the_solver_parses() {

@@ -218,6 +218,11 @@ class _RunningJob(threading.local):
     gen: "int | None" = None
 
 
+class _PortInUseError(ConnectionError):
+    """A remote launch whose server could not bind its port, another process
+    holding it. Not the launch's own server to end."""
+
+
 class EffectRunner:
     """Execute ``Effect`` objects, dispatching result events to the engine.
 
@@ -579,6 +584,11 @@ class EffectRunner:
                     self._anim_epoch += 1
                     self._live_fetch_waiting = None
                     self._anim_frames.clear()
+                    # The first live frame carries the statistics' rest
+                    # values; cleared before it was applied, they are gone,
+                    # and the generation that says they were sent must go
+                    # with them or no later fetch sends them again.
+                    self._anim_statistics_zero_generation = None
                     self._anim_total = 0
                     self._anim_applied = 0
 
@@ -717,6 +727,8 @@ class EffectRunner:
             self._anim_epoch += 1
             self._live_fetch_waiting = None
             self._anim_frames.clear()
+            # As DoClearAnimation: a dropped first frame took the rest values.
+            self._anim_statistics_zero_generation = None
             self._anim_total = 0
             self._anim_applied = 0
             return dropped
@@ -1520,21 +1532,26 @@ class EffectRunner:
         # close takes it under: each backend has one closer.
         with self._connect_lock:
             backend, self._backend = self._backend, None
-        if backend is not None:
-            backend.disconnect()
-        self._forget_project_data()
-        # The last command ran on the host being left; kept, it was read as
-        # the answer of the next connection's host.
-        with self._data_lock:
-            self._exec_output = None
-        # Likewise what a stop found there: the report names no host, so the
-        # next connection's status would give it as its own.
-        self.last_kill_report = None
-        # The project_name is bound to the connection, not to the
-        # Blender scene; clearing it here makes load-time disconnect
-        # truly idempotent so a new scene's first ``set_project_name``
-        # is always the one that sticks.
-        self._project_name = None
+        # The rest is the connection's data, forgotten whether or not its
+        # transport closed cleanly: a close that raised (SSH lets it) left the
+        # old connection's maps, project name and last answers to the next.
+        try:
+            if backend is not None:
+                backend.disconnect()
+        finally:
+            self._forget_project_data()
+            # The last command ran on the host being left; kept, it was read
+            # as the answer of the next connection's host.
+            with self._data_lock:
+                self._exec_output = None
+            # Likewise what a stop found there: the report names no host, so
+            # the next connection's status would give it as its own.
+            self.last_kill_report = None
+            # The project_name is bound to the connection, not to the
+            # Blender scene; clearing it here makes load-time disconnect
+            # truly idempotent so a new scene's first ``set_project_name``
+            # is always the one that sticks.
+            self._project_name = None
 
     def switch_project(self, name: str) -> bool:
         """Point the open connection at another project on the same server.
@@ -1971,73 +1988,111 @@ class EffectRunner:
         # Start Server button would silently flip from "Server Starting..."
         # to a greyed-out "Start Server on Remote" (because is_server_running
         # is True) while the connection was actually broken.
-        max_wait = 16
-        start = time.time()
-        last_lines = 0
-        ready_marker_seen = False
-        while True:
-            elapsed = time.time() - start
-            result = backend.exec_command(
-                remote_shell.read_file(progress_file), shell=True,
-            )
-            lines = result.get("stdout", [])
-            if len(lines) > last_lines:
-                last_lines = len(lines)
-                for line in lines:
-                    if "ERROR" in line.upper() or "FAILED" in line.upper():
-                        raise RuntimeError(f"Server startup failed: {line}")
-                if lines and "SERVER_READY" in lines[-1]:
-                    ready_marker_seen = True
-
-            # A failed bind (port already taken) is written to server.log,
-            # not progress.log, so SERVER_READY never appears and the loop
-            # would otherwise burn the full max_wait and report a generic
-            # timeout that leaves the user guessing. Detect the "port in
-            # use" case and fail fast, naming the port: on a shared host the
-            # holder is usually a stale ppf-cts-server or a Docker container
-            # publishing the same port (`-p PORT:PORT`, whose docker-proxy
-            # binds the host port even with nothing live inside).
-            if not ready_marker_seen:
-                log_tail = backend.exec_command(
-                    remote_shell.tail_file(server_log), shell=True,
+        # The server is running from here on. A wait that ends in an error
+        # (the port is taken by another, the client cannot reach it, the
+        # startup log names a failure) leaves it running with nothing in the
+        # panel to say so, and the next Start Server then dies on its port.
+        # The native launch ends what it started; so does this one, for the
+        # connection the launch was for (a Disconnect and a new Connect in
+        # the wait attach to the port, and ending it ends their server).
+        launch_gen = self._running_job.gen
+        try:
+            max_wait = 16
+            start = time.time()
+            last_lines = 0
+            ready_marker_seen = False
+            while True:
+                elapsed = time.time() - start
+                result = backend.exec_command(
+                    remote_shell.read_file(progress_file), shell=True,
                 )
-                tail_text = "\n".join(log_tail.get("stdout", []))
-                if "Address already in use" in tail_text or "os error 98" in tail_text:
-                    raise ConnectionError(
-                        f"Server port {port} is already in use on the remote "
-                        "host, so ppf-cts-server could not bind it. Press Kill "
-                        "Process to end a stale ppf-cts-server there, stop "
-                        "whatever else holds the port (a Docker container "
-                        f"publishing it with `-p {port}:{port}`), or choose a "
-                        f"different server port.\n{tail_text}"
+                lines = result.get("stdout", [])
+                if len(lines) > last_lines:
+                    last_lines = len(lines)
+                    for line in lines:
+                        if "ERROR" in line.upper() or "FAILED" in line.upper():
+                            raise RuntimeError(f"Server startup failed: {line}")
+                    if lines and "SERVER_READY" in lines[-1]:
+                        ready_marker_seen = True
+
+                # A failed bind (port already taken) is written to server.log,
+                # not progress.log, so SERVER_READY never appears and the loop
+                # would otherwise burn the full max_wait and report a generic
+                # timeout that leaves the user guessing. Detect the "port in
+                # use" case and fail fast, naming the port: on a shared host the
+                # holder is usually a stale ppf-cts-server or a Docker container
+                # publishing the same port (`-p PORT:PORT`, whose docker-proxy
+                # binds the host port even with nothing live inside).
+                if not ready_marker_seen:
+                    log_tail = backend.exec_command(
+                        remote_shell.tail_file(server_log), shell=True,
                     )
+                    tail_text = "\n".join(log_tail.get("stdout", []))
+                    if "Address already in use" in tail_text or "os error 98" in tail_text:
+                        raise _PortInUseError(
+                            f"Server port {port} is already in use on the remote "
+                            "host, so ppf-cts-server could not bind it. Press Kill "
+                            "Process to end a stale ppf-cts-server there, stop "
+                            "whatever else holds the port (a Docker container "
+                            f"publishing it with `-p {port}:{port}`), or choose a "
+                            f"different server port.\n{tail_text}"
+                        )
 
-            if elapsed > max_wait:
-                log_result = backend.exec_command(
-                    remote_shell.tail_file(server_log, quiet=False), shell=True,
-                )
-                details = "\n".join(log_result.get("stdout", []))
-                if ready_marker_seen:
-                    raise ConnectionError(
-                        "Server reached SERVER_READY but the client cannot "
-                        "reach it. Check that the server port is forwarded "
-                        f"to the client (e.g. `docker run -p {port}:{port}`).\n"
-                        f"{details}"
+                if elapsed > max_wait:
+                    log_result = backend.exec_command(
+                        remote_shell.tail_file(server_log, quiet=False), shell=True,
                     )
-                raise TimeoutError(f"Server startup timed out.\n{details}")
+                    details = "\n".join(log_result.get("stdout", []))
+                    if ready_marker_seen:
+                        raise ConnectionError(
+                            "Server reached SERVER_READY but the client cannot "
+                            "reach it. Check that the server port is forwarded "
+                            f"to the client (e.g. `docker run -p {port}:{port}`).\n"
+                            f"{details}"
+                        )
+                    raise TimeoutError(f"Server startup timed out.\n{details}")
 
-            # Only try querying after SERVER_READY — before that the
-            # listener isn't up yet and every query is guaranteed to fail.
-            if ready_marker_seen and self._project_name:
-                response, alive = backend.query(
-                    {}, self._project_name, self._chunk_size,
-                )
-                if alive:
-                    break
+                # Only try querying after SERVER_READY — before that the
+                # listener isn't up yet and every query is guaranteed to fail.
+                if ready_marker_seen and self._project_name:
+                    response, alive = backend.query(
+                        {}, self._project_name, self._chunk_size,
+                    )
+                    if alive:
+                        break
 
-            time.sleep(1)
+                time.sleep(1)
+        except _PortInUseError:
+            # The port's holder is not the server this launch started (that
+            # one failed to bind and ended): ending "the server on the port"
+            # here ended another's, a healthy one that may be mid-run. The
+            # error says to press Kill Process if that is what is wanted.
+            raise
+        except BaseException:
+            self._end_failed_remote_launch(backend, launch_gen, port, in_container)
+            raise
 
         self._report(ServerLaunched())
+
+    def _end_failed_remote_launch(self, backend, launch_gen, port, in_container) -> None:
+        """End the server a remote launch started when its startup wait failed,
+        for the connection the launch was for only: a Disconnect and a new
+        Connect in the wait attach to the port, and ending it ends their
+        server. Its own failure is written to the console; the launch's error
+        is the one raised."""
+        with self._io_lock:
+            still_ours = (launch_gen == self._conn_gen
+                          and self._backend is backend)
+        if not still_ours:
+            return
+        try:
+            kill_remote_server(
+                backend.exec_command,
+                where="the container" if in_container else "the solver host",
+                port=port,
+            )
+        except Exception as cleanup_error:  # noqa: BLE001 - the launch's own error is the one raised
+            console.write(f"Cleanup of the failed launch also failed: {cleanup_error}")
 
     def _launch_native_server(
         self,
@@ -2072,7 +2127,14 @@ class EffectRunner:
             self._wait_for_native_server(backend, label)
         except Exception as e:
             cleanup_error = None
-            if launched:
+            # Only the connection this launch was for is cleaned up after: a
+            # Disconnect and a new Connect in the wait attach to the port, and
+            # the stop of the old backend ends whatever listens on it, which
+            # is then the new connection's server.
+            with self._io_lock:
+                still_ours = (self._running_job.gen == self._conn_gen
+                              and self._backend is backend)
+            if launched and still_ours:
                 try:
                     backend.stop_server()
                 except Exception as stop_error:
@@ -2214,6 +2276,12 @@ class EffectRunner:
             port=backend.server_port,
         )
         self._keep_kill_report(report)
+        if report is not None and not report.checked and not backend.is_alive():
+            # The transport itself is gone: the kill never reached the host,
+            # and an error that ended the stop left the panel connected over
+            # a closed link with nothing polling. The worker takes a raise
+            # over a dead transport as the connection lost.
+            raise ConnectionError(f"Stop Server: {report.describe()}")
         if self._report_failed_kill(report):
             # An unanswered query is no proof the server died: the link may
             # be what failed.
@@ -2320,45 +2388,48 @@ class EffectRunner:
         """
         if not self._backend or not self._project_name:
             return 0
-        try:
-            # The native backends read the output directory off THIS machine,
-            # so glob it rather than shelling out. On Windows the shell-out
-            # below is not merely slower but wrong: cmd.exe has no `ls`, so it
-            # exits non-zero and this returns 0 frames, which the caller cannot
-            # tell apart from a solve that produced none. The fetch then
-            # applies nothing, no mesh cache is attached, and the failure
-            # surfaces far from its cause. Globbing is also the cheaper of the
-            # two on POSIX, where it is what the shell would have done anyway,
-            # which is why the other two natives take this branch as well.
-            if self._backend.backend_type in NATIVE_BACKENDS:
-                import glob
-                output_dir = os.path.join(root, "session", "output")
-                names = [
-                    os.path.basename(p)
-                    for p in glob.glob(os.path.join(output_dir, "vert_*.bin"))
-                ]
-            else:
-                output_dir = posixpath.join(root, "session", "output")
-                result = self._backend.exec_command(
-                    remote_shell.list_frames(output_dir),
-                    shell=True,
+        # The native backends read the output directory off THIS machine,
+        # so glob it rather than shelling out. On Windows the shell-out
+        # below is not merely slower but wrong: cmd.exe has no `ls`, so it
+        # exits non-zero and this returns 0 frames, which the caller cannot
+        # tell apart from a solve that produced none. The fetch then
+        # applies nothing, no mesh cache is attached, and the failure
+        # surfaces far from its cause. Globbing is also the cheaper of the
+        # two on POSIX, where it is what the shell would have done anyway,
+        # which is why the other two natives take this branch as well.
+        if self._backend.backend_type in NATIVE_BACKENDS:
+            import glob
+            output_dir = os.path.join(root, "session", "output")
+            names = [
+                os.path.basename(p)
+                for p in glob.glob(os.path.join(output_dir, "vert_*.bin"))
+            ]
+        else:
+            output_dir = posixpath.join(root, "session", "output")
+            result = self._backend.exec_command(
+                remote_shell.list_frames(output_dir),
+                shell=True,
+            )
+            if result["exit_code"] != 0:
+                # Not "no frames": the listing itself failed (the channel,
+                # the shell). Read as none, a Fetch All completed with
+                # zero frames.
+                raise RuntimeError(
+                    f"listing the frames of {output_dir} failed "
+                    f"(exit {result['exit_code']}): "
+                    + " ".join(result["stderr"]).strip()
                 )
-                if result.get("exit_code", 1) != 0 or not result.get("stdout"):
-                    return 0
-                names = [line.strip().rsplit("/", 1)[-1] for line in result["stdout"]]
-            max_frame = 0
-            for name in names:
-                if name.startswith("vert_") and name.endswith(".bin"):
-                    try:
-                        idx = int(name[5:-4])
-                        if idx > max_frame:
-                            max_frame = idx
-                    except ValueError:
-                        continue
-            return max_frame
-        except Exception as e:
-            console.write(f"[count_remote_frames] {e}")
-        return 0
+            names = [line.strip().rsplit("/", 1)[-1] for line in result["stdout"]]
+        max_frame = 0
+        for name in names:
+            if name.startswith("vert_") and name.endswith(".bin"):
+                try:
+                    idx = int(name[5:-4])
+                    if idx > max_frame:
+                        max_frame = idx
+                except ValueError:
+                    continue
+        return max_frame
 
     def _drop_stale_session_artifacts(self, epoch: int | None = None) -> int | None:
         """Drop the cached session artifacts when they describe an earlier upload.

@@ -337,6 +337,8 @@ try:
     )
 
     # ----- H. types and values -----
+    import struct
+
     root = __import__(pkg + ".models.groups", fromlist=["x"]).get_addon_data(
         bpy.context.scene)
     state = root.state
@@ -357,7 +359,9 @@ try:
         group_color.get("type") == "color" and len(group_color.get("value")) == 4
         and group_kind.get("type") == "enum" and group_kind.get("value") == "SOLID"
         and gravity.get("type") == "float_vector"
-        and gravity.get("value") == list(state.gravity_3d)
+        # The decimal the C float was written with (-9.8), the same float.
+        and [struct.unpack("f", struct.pack("f", v))[0]
+             for v in gravity.get("value")] == list(state.gravity_3d)
         and pointer.get("type") == "pointer" and pointer.get("value") is None,
         {"color": group_color, "kind": group_kind, "gravity": gravity,
          "pointer": pointer},

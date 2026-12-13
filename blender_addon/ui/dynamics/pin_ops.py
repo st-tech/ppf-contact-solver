@@ -13,12 +13,14 @@ from bpy.types import Operator  # pyright: ignore
 
 from ...i18n.text import iface_
 
+from ...core.edit_modes import objects_sharing_mode, reenter_mode
 from ...core.utils import get_vertices_in_group, redraw_all_areas
 from ...models.collection_utils import safe_update_index
 from ...models.enum_props import EnumProperty
 from ..state import iterate_active_object_groups
-from .utils import get_group_from_index
+from .utils import get_group_from_index, unregister_classes
 from ...core.availability import refuse_when_unavailable
+from ...core.stepped_op import SteppedOperator
 from ...core.linked_data import linked_data_refusal
 
 
@@ -216,7 +218,9 @@ class OBJECT_OT_CreatePinVertexGroup(Operator):
             self.report({"ERROR"}, iface_("No vertices selected"))
             return {"CANCELLED"}
 
-        # Switch to object mode
+        # Switch to object mode, which takes every object of the Edit Mode
+        # session out of it; every one goes back below.
+        sharing = objects_sharing_mode(obj)
         bpy.ops.object.mode_set(mode="OBJECT")
 
         if obj.type == "MESH":
@@ -250,7 +254,7 @@ class OBJECT_OT_CreatePinVertexGroup(Operator):
                     hair_mask[selected] = True
                     store_pin(obj, name, hair_mask)
             except ValueError as e:
-                bpy.ops.object.mode_set(mode="EDIT")
+                reenter_mode(sharing, "EDIT")
                 self.report({"ERROR"}, str(e))
                 return {"CANCELLED"}
 
@@ -259,6 +263,7 @@ class OBJECT_OT_CreatePinVertexGroup(Operator):
         from ...models.groups import encode_vertex_group_identifier
         obj_uuid = get_or_create_object_uuid(obj)
         if not obj_uuid:
+            reenter_mode(sharing, "EDIT")
             self.report({"ERROR"}, iface_("'{name}' is not writable (library-linked)").format(name=obj.name))
             return {"CANCELLED"}
         new_hash = str(compute_vg_hash(obj, name))
@@ -272,7 +277,7 @@ class OBJECT_OT_CreatePinVertexGroup(Operator):
             item.vg_hash = new_hash
         refresh_pin_hashes(obj, name)
 
-        bpy.ops.object.mode_set(mode="EDIT")
+        reenter_mode(sharing, "EDIT")
         apply_object_overlays()
         self.report({"INFO"}, iface_("Created pin '{name}' with {count} points").format(name=name, count=len(selected)))
         return {"FINISHED"}
@@ -639,7 +644,7 @@ class OBJECT_OT_DeselectPinVertices(Operator):
 
 
 @refuse_when_unavailable
-class OBJECT_OT_MakePinKeyframe(Operator):
+class OBJECT_OT_MakePinKeyframe(SteppedOperator, Operator):
     """Insert a positional keyframe for vertices in the selected pin vertex group"""
 
     bl_idname = "object.make_pin_keyframe"
@@ -657,7 +662,7 @@ class OBJECT_OT_MakePinKeyframe(Operator):
 
         return poll_timeline_idle(cls)
 
-    def execute(self, context):
+    def steps(self, context, job):
         from ...models.groups import decode_vertex_group_identifier
 
         scene = context.scene
@@ -730,10 +735,10 @@ class OBJECT_OT_MakePinKeyframe(Operator):
             return {"CANCELLED"}
 
         # Flush edit-mode edits to mesh data before sampling positions.
-        was_edit = False
+        sharing = []
         if context.active_object and context.active_object.mode == "EDIT":
+            sharing = objects_sharing_mode(context.active_object)
             bpy.ops.object.mode_set(mode="OBJECT")
-            was_edit = True
 
         # Pin keyframes are stored as native vertex-co fcurves on the
         # mesh's action. The DopeSheet / Graph Editor surface them as
@@ -758,23 +763,39 @@ class OBJECT_OT_MakePinKeyframe(Operator):
         # weight here would silently drop those boundary vertices from
         # the keyframed animation while the encoder still pins them.
         pin_indices = sorted(get_vertices_in_group(obj, vg))
+        # A run canceled or failed here puts the mesh's animation back: a pin
+        # keyed on some of its vertices would move only those.
         inserted = 0
-        for vi in pin_indices:
-            if obj.data.vertices[vi].keyframe_insert(data_path="co"):
-                inserted += 1
-        # Linear interpolation matches the solver's piecewise-linear
-        # treatment of sparse pin_anim samples, and avoids the Bezier
-        # default overshooting at the brackets.
-        _set_pin_fcurves_linear(obj)
-        # The encoder treats an ``EMBEDDED_MOVE`` op at index N as the
-        # signal "this pin has keyframe animation; splice the per-
-        # vertex pin_anim track in at index N". Ensure exactly one
-        # EMBEDDED_MOVE op exists at the head so embedded_move_index
-        # comes out as 0.
-        _ensure_embedded_move_op(pin_item)
-
-        if was_edit:
-            bpy.ops.object.mode_set(mode="EDIT")
+        kept = False
+        before = AnimationBackup(obj.data)
+        try:
+            for i, vi in enumerate(pin_indices):
+                if not i % _KEYS:
+                    job.progress = i / len(pin_indices)
+                    yield
+                if obj.data.vertices[vi].keyframe_insert(data_path="co"):
+                    inserted += 1
+            job.progress = 0.99
+            yield
+            # Linear interpolation matches the solver's piecewise-linear
+            # treatment of sparse pin_anim samples, and avoids the Bezier
+            # default overshooting at the brackets.
+            yield from _linear_fcurve_steps(obj)
+            # The encoder treats an ``EMBEDDED_MOVE`` op at index N as the
+            # signal "this pin has keyframe animation; splice the per-
+            # vertex pin_anim track in at index N". Ensure exactly one
+            # EMBEDDED_MOVE op exists at the head so embedded_move_index
+            # comes out as 0.
+            _ensure_embedded_move_op(pin_item)
+            kept = job.wrote = True
+        finally:
+            if not job.stale:
+                if kept:
+                    before.discard()
+                else:
+                    before.restore()
+                if sharing:
+                    reenter_mode(sharing, "EDIT")
 
         self.report(
             {"INFO"},
@@ -788,7 +809,7 @@ class OBJECT_OT_MakePinKeyframe(Operator):
         return {"FINISHED"}
 
 
-class OBJECT_OT_DeletePinKeyframes(Operator):
+class OBJECT_OT_DeletePinKeyframes(SteppedOperator, Operator):
     """Delete all positional keyframes for vertices in the selected pin vertex group"""
 
     bl_idname = "object.delete_pin_keyframes"
@@ -797,7 +818,7 @@ class OBJECT_OT_DeletePinKeyframes(Operator):
 
     group_index: bpy.props.IntProperty(options={'HIDDEN'})  # pyright: ignore
 
-    def execute(self, context):
+    def steps(self, context, job):
         from ...models.groups import decode_vertex_group_identifier
 
         scene = context.scene
@@ -851,16 +872,31 @@ class OBJECT_OT_DeletePinKeyframes(Operator):
         # own vertices there: those stay, with that pin's keyframed row. A key
         # on a vertex no keyframed pin holds any more (a vertex taken out of
         # the group after it was keyed) goes too, as nothing reads it.
-        removed = _remove_pin_vertex_co_fcurves(obj, pin_item, vg_name)
-        # Drop every EMBEDDED_MOVE op too. That op is the encoder's
-        # "this pin has keyframe animation" sentinel; clearing the
-        # fcurves without clearing it would leave the pin claiming
-        # animation it no longer has.
-        ops_removed = _remove_embedded_move_ops(pin_item)
-        # A vertex this pin shares with another keyed pin lost its keys with
-        # this one, so another pin can be left with no key at all; its row
-        # goes as well, which frees it to take operations again.
-        _drop_unkeyed_markers(obj)
+        # A run canceled or failed here puts the mesh's animation back: a
+        # pin left with some of its vertex keys would move only those.
+        kept = False
+        before = AnimationBackup(obj.data)
+        try:
+            yield
+            removed = yield from _remove_pin_vertex_co_fcurve_steps(
+                obj, pin_item, vg_name)
+            yield
+            # Drop every EMBEDDED_MOVE op too. That op is the encoder's
+            # "this pin has keyframe animation" sentinel; clearing the
+            # fcurves without clearing it would leave the pin claiming
+            # animation it no longer has.
+            ops_removed = _remove_embedded_move_ops(pin_item)
+            # A vertex this pin shares with another keyed pin lost its keys
+            # with this one, so another pin can be left with no key at all;
+            # its row goes as well, which frees it to take operations again.
+            _drop_unkeyed_markers(obj)
+            kept = job.wrote = True
+        finally:
+            if not job.stale:
+                if kept:
+                    before.discard()
+                else:
+                    before.restore()
 
         self.report({"INFO"},
                     iface_("Removed {removed} pin-vertex fcurves, "
@@ -919,7 +955,47 @@ def _remove_embedded_move_ops(pin_item) -> int:
     return len(embedded_positions)
 
 
-def _set_pin_fcurves_linear(obj) -> None:
+# Vertices keyed between two yields.
+_KEYS = 100
+
+
+class AnimationBackup:
+    """*mesh*'s animation as it was, to put back a run that did not finish.
+
+    The action is copied before anything is written to it; ``restore`` puts
+    the copy in its place for every user, under its name, and ``discard``
+    drops it.
+    """
+
+    def __init__(self, mesh):
+        ad = mesh.animation_data
+        self._mesh = mesh
+        self._had_data = ad is not None
+        self._action = ad.action if ad is not None else None
+        self._saved = self._action.copy() if self._action is not None else None
+
+    def restore(self) -> None:
+        if self._action is None:
+            ad = self._mesh.animation_data
+            made = ad.action if ad is not None else None
+            if not self._had_data:
+                self._mesh.animation_data_clear()
+            elif ad is not None:
+                ad.action = None
+            if made is not None and made.users == 0:
+                bpy.data.actions.remove(made)
+            return
+        name = self._action.name
+        self._action.user_remap(self._saved)
+        bpy.data.actions.remove(self._action)
+        self._saved.name = name
+
+    def discard(self) -> None:
+        if self._saved is not None:
+            bpy.data.actions.remove(self._saved)
+
+
+def _linear_fcurve_steps(obj):
     """Set LINEAR interpolation on every vertex-co fcurve that animates
     *obj*'s mesh. The solver treats pin_anim samples as piecewise-linear, so
     matching that here keeps the viewport playback consistent with the
@@ -932,7 +1008,9 @@ def _set_pin_fcurves_linear(obj) -> None:
     from ...core.utils import get_id_fcurves
 
     rgx = re.compile(r"vertices\[\d+\]\.co$")
-    for fc in get_id_fcurves(obj.data):
+    for i, fc in enumerate(get_id_fcurves(obj.data)):
+        if not i % (3 * _KEYS):
+            yield
         if rgx.match(fc.data_path) is None:
             continue
         for kp in fc.keyframe_points:
@@ -965,7 +1043,7 @@ def _keyed_pins_of_mesh(obj):
     return found
 
 
-def _remove_pin_vertex_co_fcurves(obj, pin_item, vg_name) -> int:
+def _remove_pin_vertex_co_fcurve_steps(obj, pin_item, vg_name):
     """Remove the vertex position curves of *pin_item*'s track from *obj*'s
     mesh and return how many went.
 
@@ -976,7 +1054,7 @@ def _remove_pin_vertex_co_fcurves(obj, pin_item, vg_name) -> int:
     only another keyed pin holds is that pin's track and stays.
     """
     from ...core.encoder.pin import _get_pin_indices
-    from ...core.utils import remove_id_fcurves
+    from ...core.utils import remove_id_fcurve_steps
 
     mesh = obj.data
     ad = mesh.animation_data
@@ -996,7 +1074,7 @@ def _remove_pin_vertex_co_fcurves(obj, pin_item, vg_name) -> int:
         vertex = int(m.group(1))
         return vertex in own or vertex not in others
 
-    return remove_id_fcurves(mesh, doomed)
+    return (yield from remove_id_fcurve_steps(mesh, doomed))
 
 
 def _drop_unkeyed_markers(obj) -> int:
@@ -1168,9 +1246,10 @@ class OBJECT_OT_PickCenterFromSelected(Operator):
         import numpy as np
 
         obj = context.active_object
+        sharing = objects_sharing_mode(obj)
         bpy.ops.object.mode_set(mode="OBJECT")
         selected = [v for v in obj.data.vertices if v.select]
-        bpy.ops.object.mode_set(mode="EDIT")
+        reenter_mode(sharing, "EDIT")
 
         if not selected:
             self.report({"WARNING"}, iface_("No vertices selected"))
@@ -1223,9 +1302,10 @@ class OBJECT_OT_PickVertexCenter(Operator):
 
     def execute(self, context):
         obj = context.active_object
+        sharing = objects_sharing_mode(obj)
         bpy.ops.object.mode_set(mode="OBJECT")
         selected = [v for v in obj.data.vertices if v.select]
-        bpy.ops.object.mode_set(mode="EDIT")
+        reenter_mode(sharing, "EDIT")
 
         if len(selected) != 1:
             self.report({"WARNING"}, iface_("Select exactly one vertex"))
@@ -1289,5 +1369,6 @@ def register():
 
 
 def unregister():
-    for cls in reversed(classes):
-        bpy.utils.unregister_class(cls)
+    # Ends a run in slices first: Blender frees a modal operator of an
+    # unregistered class without calling its cancel().
+    unregister_classes(classes)

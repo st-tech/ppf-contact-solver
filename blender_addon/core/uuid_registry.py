@@ -8,6 +8,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import functools
 import hashlib
 import struct
 import uuid as _uuid
@@ -341,7 +343,10 @@ def get_or_create_object_uuid(obj: bpy.types.Object) -> str:
         # common encode case (this is called several times per object) from
         # O(objects^2) into O(objects). The authoritative scan still runs
         # on a cold/miss cache, so correctness is unchanged.
-        if _cache.get(uid) == obj.name and bpy.data.objects.get(obj.name) is obj:
+        # An object of this file (writable, not an evaluated copy) is the one
+        # its name resolves to: local names are unique and come first.
+        # Asking ``bpy.data.objects.get`` instead walks the object list.
+        if _cache.get(uid) == obj.name and not obj.is_evaluated:
             return uid
         # Gather every object currently carrying this UUID. A duplicate
         # (e.g. produced by duplicate-obj) copies the custom property, so
@@ -379,6 +384,8 @@ def get_or_create_object_uuid(obj: bpy.types.Object) -> str:
         return ""
     uid = str(_uuid.uuid4())
     obj[_OBJ_UUID_KEY] = uid
+    if not obj.is_evaluated:
+        _cache[uid] = obj.name
     return uid
 
 
@@ -391,10 +398,98 @@ def get_object_uuid(obj: bpy.types.Object) -> str:
 _cache: dict[str, str] = {}  # uuid -> object name (lazy, warm)
 
 
+# Marks a UUID several objects of this file carry: asked the slow way.
+_SHARED = object()
+class _ObjectIndex:
+    """What the open ``object_index`` blocks share. Empty outside them, so
+    there is nothing of a file here for a load to forget."""
+
+    def __init__(self):
+        self.depth = 0  # nested blocks open
+        self.objects: "dict | None" = None  # UUID -> object, once asked
+        self.memo: dict = {}  # what ``index_memo`` built
+
+
+_index = _ObjectIndex()
+
+
+@contextlib.contextmanager
+def object_index():
+    """Answer ``get_object_by_uuid`` from one walk of the file while the body
+    runs.
+
+    ``bpy.data.objects.get`` walks the object list, so a loop of lookups grows
+    with the square of the file. Only for code that adds, removes, renames or
+    re-identifies no object: a panel draw, a viewport draw, an enum items
+    callback.
+    """
+    _index.depth += 1
+    try:
+        yield
+    finally:
+        _index.depth -= 1
+        if not _index.depth:
+            _index.objects = None
+            _index.memo.clear()
+
+
+def index_memo(key, build):
+    """``build()``, built once per *key* while an ``object_index`` block is
+    open. Outside one it builds every time.
+
+    A panel draw asks a dropdown for its items several times, and each
+    dropdown of a group lists the same objects.
+    """
+    if not _index.depth:
+        return build()
+    found = _index.memo.get(key)
+    if found is None:
+        found = _index.memo[key] = build()
+    return found
+
+
+def with_object_index(fn):
+    """Run *fn*, a function taking the arguments it is given, inside
+    ``object_index``. For draw methods and poll functions."""
+    @functools.wraps(fn)
+    def wrapper(self, context):
+        with object_index():
+            return fn(self, context)
+
+    return wrapper
+
+
+def _indexed_objects() -> dict:
+    found = _index.objects
+    if found is None:
+        found = {}
+        for obj in bpy.data.objects:
+            uid = obj.get(_OBJ_UUID_KEY)
+            if not uid:
+                continue
+            uid = str(uid)
+            held = found.get(uid)
+            if held is None:
+                found[uid] = obj
+            elif held is not _SHARED:
+                # An object of this file before a linked one, as below.
+                if held.library is not None:
+                    if obj.library is None:
+                        found[uid] = obj
+                elif obj.library is None:
+                    found[uid] = _SHARED
+        _index.objects = found
+    return found
+
+
 def get_object_by_uuid(uid: str) -> "bpy.types.Object | None":
-    """Find a Blender object by its UUID. O(1) when cached."""
+    """Find a Blender object by its UUID. O(1) inside ``object_index``."""
     if not uid:
         raise ValueError("get_object_by_uuid called with empty/None UUID")
+    if _index.depth:
+        obj = _indexed_objects().get(uid)
+        if obj is not _SHARED:
+            return obj
     # Try cache
     name = _cache.get(uid)
     if name:
@@ -442,7 +537,17 @@ def resolve_assigned(assigned) -> "bpy.types.Object | None":
 
 
 def _sync_all_names(uid: str, new_name: str):
-    """Sync every stored display name that references *uid* across the addon.
+    """:func:`_sync_names` for one UUID."""
+    _sync_names({uid: new_name})
+
+
+def _sync_names(names: "dict[str, str]"):
+    """Sync every stored display name that references a UUID of *names*
+    (UUID -> the object's current name) across the addon.
+
+    One walk for every UUID of a pass: the first update of every object after
+    a file is opened (or of many objects added at once) syncs them all, and a
+    walk per object made that grow with the square of the object count.
 
     Identity-carrying strings that get reconciled:
       - AssignedObject.name                  (group membership display)
@@ -453,6 +558,8 @@ def _sync_all_names(uid: str, new_name: str):
     name; ``resolve_pin`` handles VG-rename reconciliation via content hash.
     cross_stitch_json is UUID-only since the latest migration.
     """
+    if not names:
+        return
     try:
         from ..models.groups import (
             decode_vertex_group_identifier,
@@ -465,19 +572,24 @@ def _sync_all_names(uid: str, new_name: str):
             return
         for group in iterate_active_object_groups(scene):
             for assigned in group.assigned_objects:
-                if assigned.uuid == uid and assigned.name != new_name:
+                new_name = names.get(assigned.uuid)
+                if new_name is not None and assigned.name != new_name:
                     assigned.name = new_name
             for pin_item in group.pin_vertex_groups:
-                if pin_item.object_uuid == uid:
-                    obj_name, vg_name = decode_vertex_group_identifier(pin_item.name)
-                    if obj_name and obj_name != new_name:
-                        pin_item.name = encode_vertex_group_identifier(new_name, vg_name)
+                new_name = names.get(pin_item.object_uuid)
+                if new_name is None:
+                    continue
+                obj_name, vg_name = decode_vertex_group_identifier(pin_item.name)
+                if obj_name and obj_name != new_name:
+                    pin_item.name = encode_vertex_group_identifier(new_name, vg_name)
         root = get_addon_data(scene)
         if hasattr(root, "state"):
             for pair in root.state.merge_pairs:
-                if pair.object_a_uuid == uid and pair.object_a != new_name:
+                new_name = names.get(pair.object_a_uuid)
+                if new_name is not None and pair.object_a != new_name:
                     pair.object_a = new_name
-                if pair.object_b_uuid == uid and pair.object_b != new_name:
+                new_name = names.get(pair.object_b_uuid)
+                if new_name is not None and pair.object_b != new_name:
                     pair.object_b = new_name
     except Exception:
         pass
@@ -510,13 +622,29 @@ def resolve_pin(pin_item) -> "bpy.types.Object | None":
                     updated_obj = True  # force name update
             if updated_obj:
                 from ..models.groups import encode_vertex_group_identifier
-                pin_item.name = encode_vertex_group_identifier(obj.name, vg_name)
                 # VG rename: carry the captured cache, which is keyed by the
-                # vertex-group name, and the curve pin custom property.
+                # vertex-group name, FIRST. A move that fails (a file held
+                # open, a closed folder) leaves the pin on the old name, so
+                # the next resolve retries it, instead of a pin that names
+                # the new group with its capture left under the old one.
                 if old_vg_name != vg_name:
                     if obj.type in ("MESH", "CURVES"):
                         from .pc2 import move_pin_anim_pc2
-                        move_pin_anim_pc2(obj, old_vg_name, vg_name)
+                        try:
+                            move_pin_anim_pc2(obj, old_vg_name, vg_name)
+                        except OSError as exc:
+                            from .timer_failures import report_timer_failure
+                            report_timer_failure(
+                                "pin capture file rename",
+                                OSError(
+                                    f"the capture of pin '{old_vg_name}' of "
+                                    f"'{obj.name}' could not follow its "
+                                    f"vertex group to '{vg_name}': {exc}"
+                                ),
+                            )
+                            return obj
+                pin_item.name = encode_vertex_group_identifier(obj.name, vg_name)
+                if old_vg_name != vg_name:
                     old_key = f"_pin_{old_vg_name}"
                     new_key = f"_pin_{vg_name}"
                     if old_key in obj and new_key not in obj:
@@ -596,8 +724,18 @@ def compute_vg_hash(obj: bpy.types.Object, vg_name: str) -> int:
 def _iter_vg_candidates(obj: bpy.types.Object):
     """Yield (name, hash) for all vertex group / curve pin slots on obj."""
     if obj.type == "MESH":
+        # One walk over the vertices for every group: a walk per group made a
+        # rename scan grow with groups times vertices.
+        members: dict[int, list[int]] = {}
+        if len(obj.vertex_groups):
+            for v in obj.data.vertices:
+                index = v.index
+                for g in v.groups:
+                    found = members.setdefault(g.group, [])
+                    if not found or found[-1] != index:
+                        found.append(index)
         for vg in obj.vertex_groups:
-            yield vg.name, _hash_indices(_get_vg_indices(obj, vg.name))
+            yield vg.name, _hash_indices(members.get(vg.index, []))
     elif obj.type == "CURVE":
         for key in obj.keys():
             if key.startswith("_pin_"):
@@ -633,9 +771,8 @@ def resolve_vg_name(obj: bpy.types.Object, stored_name: str, stored_hash: int) -
     still present this returns it immediately, hashing nothing.
 
     That order matters because the scan is expensive and must stay off the
-    common path. ``_iter_vg_candidates`` calls ``_get_vg_indices`` once per
-    vertex group, and each call walks every vertex and its group memberships,
-    so a rigged character (70 vertex groups over 6.4k vertices) costs ~450k
+    common path. ``_iter_vg_candidates`` walks every vertex and its group
+    memberships in Python, so a large mesh costs hundreds of thousands of
     iterations per scan. ``resolve_pin`` reaches this function, and the Groups
     panel calls ``resolve_pin`` several times per redraw, so a scan on the
     common path is a per-redraw cost measured in hundreds of milliseconds.
@@ -725,6 +862,10 @@ def _split_shared_uuids() -> "dict[str, bpy.types.Object]":
     for uid, objs in by_uuid.items():
         if len(objs) == 1:
             uuid_index[uid] = objs[0]
+            # Warm the lookup cache: after a file is opened it is empty, and
+            # get_or_create_object_uuid would otherwise scan every object for
+            # each object it is asked about.
+            _cache[uid] = objs[0].name
             continue
         # Resolve the original via the shared policy: prefer the object
         # tracked under this UUID in the previous tick (_prev_names), else
@@ -851,6 +992,7 @@ def _on_depsgraph_update(scene, depsgraph):
         _cache.pop(u, None)
 
     renamed = False
+    to_sync: dict[str, str] = {}
     for update in depsgraph.updates:
         if not isinstance(update.id, bpy.types.Object):
             continue
@@ -879,11 +1021,12 @@ def _on_depsgraph_update(scene, depsgraph):
         prev = _prev_names.get(uid)
         if prev != obj.name:
             _cache[uid] = obj.name
-            _sync_all_names(uid, obj.name)
+            to_sync[uid] = obj.name
             if prev is not None:
                 renamed = True
         _prev_names[uid] = obj.name
 
+    _sync_names(to_sync)
     if _duplicate_detected[0]:
         _finish_duplicates()
     elif renamed:

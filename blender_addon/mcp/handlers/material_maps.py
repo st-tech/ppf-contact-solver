@@ -142,9 +142,11 @@ def _check_target(group, parameter: str, target_value) -> float:
             "point between the group's own value and the map target."
         )
     prop_name = base_property(parameter, group.object_type)
+    from ..rna_bindings import float32_decimal
+
     prop = group.bl_rna.properties[prop_name]
-    floor = float(prop.hard_min)
-    ceiling = float(prop.hard_max)
+    floor = float32_decimal(float(prop.hard_min))
+    ceiling = float32_decimal(float(prop.hard_max))
     if value < floor:
         raise MCPError(
             f"target_value {value} is below the {floor} minimum the "

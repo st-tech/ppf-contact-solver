@@ -5,6 +5,7 @@
 import bpy  # pyright: ignore
 
 from ..transform import _normalize_and_scale, _swap_axes, _to_solver
+from ..utils import vertex_group_reads
 from ...i18n.text import iface_
 
 
@@ -325,6 +326,7 @@ __all__ = [
 ]
 
 
+@vertex_group_reads()
 def prepare_upload(
     context,
     *,

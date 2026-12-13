@@ -74,7 +74,7 @@ def _writes(cls) -> list:
     found = []
     for method in cls.body:
         if not (isinstance(method, ast.FunctionDef)
-                and method.name in ("execute", "invoke", "modal")):
+                and method.name in ("execute", "invoke", "modal", "steps")):
             continue
         for node in ast.walk(method):
             targets = []

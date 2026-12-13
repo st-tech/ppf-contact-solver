@@ -166,14 +166,10 @@ try:
     def _raise_missing(*a, **kw):
         raise Cbor2NotInstalledError(MESSAGE)
 
-    saved["encode_obj_with_hash"] = solver_ui.encode_obj_with_hash
-    saved["encode_param_with_hash"] = solver_ui.encode_param_with_hash
-    saved["compute_data_hash"] = solver_ui.compute_data_hash
-    saved["compute_param_hash"] = solver_ui.compute_param_hash
-    solver_ui.encode_obj_with_hash = _raise_missing
-    solver_ui.encode_param_with_hash = _raise_missing
-    solver_ui.compute_data_hash = _raise_missing
-    solver_ui.compute_param_hash = _raise_missing
+    for name in ("encode_obj_steps", "encode_param_steps", "data_hash_steps",
+                 "param_hash_steps", "compute_data_hash", "compute_param_hash"):
+        saved[name] = getattr(solver_ui, name)
+        setattr(solver_ui, name, _raise_missing)
 
     StageAbort = __import__(pkg + ".core.async_op",
                             fromlist=["StageAbort"]).StageAbort
@@ -190,6 +186,12 @@ try:
         def __init__(self):
             self._payload = {}
 
+    def run_stage(work):
+        # An encode stage is steps (core/encoder/steps.py), run here to the end.
+        if work is not None:
+            __import__(pkg + ".core.encoder.steps",
+                       fromlist=["drain"]).drain(work)
+
     def _stage_reports(cls, method_name, label):
         """Run one staged encode step and report how it failed.
 
@@ -203,7 +205,7 @@ try:
         op = _OperatorSelf()
         aborted = None
         try:
-            getattr(cls, method_name)(op, bpy.context)
+            run_stage(getattr(cls, method_name)(op, bpy.context))
         except StageAbort as exc:
             aborted = exc
         except BaseException as exc:

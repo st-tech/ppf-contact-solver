@@ -11,6 +11,13 @@
 #   B. create_vertex_group on an object left in Edit Mode while another object
 #      is active (or none is) takes the object out of Edit Mode, writes the
 #      group, puts it back in Edit Mode and gives the active object back.
+#   C. A tool that takes an object out of Edit Mode for a moment puts back
+#      every object of the same Edit Mode session, not only the one it was
+#      asked about: three meshes edited together, two of them unselected (one
+#      of those the active object), stay in Edit Mode through an accepted and
+#      a refused call of create_vertex_group, an accepted mesh-cleaning tool
+#      and a refused triangulate_degenerate_faces, and the selection and the
+#      active object are as they were.
 
 from __future__ import annotations
 
@@ -35,6 +42,11 @@ _CHECKS = (
     "B_edit_mode_with_other_active",
     "B_edit_mode_with_no_active",
     "B_edit_mode_refused_write_keeps_mode",
+    "C_vertex_group_refused_keeps_the_whole_edit_session",
+    "C_vertex_group_written_keeps_the_whole_edit_session",
+    "C_cleaning_tool_keeps_the_whole_edit_session",
+    "C_refused_repair_keeps_the_whole_edit_session",
+    "C_object_mode_call_leaves_other_objects_alone",
 )
 
 _DRIVER_BODY = r"""
@@ -128,6 +140,85 @@ try:
           reply.get("status") == "error" and a.mode == "EDIT"
           and not a.vertex_groups and bpy.context.view_layer.objects.active is other,
           {"reply": reply, "mode": a.mode})
+
+    # C
+    def three():
+        if bpy.context.mode != "OBJECT":
+            bpy.ops.object.mode_set(mode="OBJECT")
+        for stale in list(bpy.data.objects):
+            bpy.data.objects.remove(stale)
+        made = []
+        for k, name in enumerate(("S", "A", "O", "X")):
+            mesh = bpy.data.meshes.new(name)
+            mesh.from_pydata(
+                [(x + 3 * k, y, z) for x in (0, 1) for y in (0, 1) for z in (0, 1)], [],
+                [(0, 1, 3, 2), (4, 6, 7, 5), (0, 4, 5, 1), (2, 3, 7, 6),
+                 (0, 2, 6, 4), (1, 5, 7, 3)])
+            ob = bpy.data.objects.new(name, mesh)
+            bpy.context.scene.collection.objects.link(ob)
+            made.append(ob)
+        return made
+
+    def session():
+        # S, A and X are edited together; S (the active one) and X are then
+        # deselected but stay in Edit Mode.
+        s, a, o, x = three()
+        bpy.context.view_layer.update()
+        bpy.ops.object.select_all(action="DESELECT")
+        for ob in (s, a, x):
+            ob.select_set(True)
+        bpy.context.view_layer.objects.active = s
+        bpy.ops.object.mode_set(mode="EDIT")
+        s.select_set(False)
+        x.select_set(False)
+        return s, a, o, x
+
+    def state(s, a, o, x):
+        return {"modes": [s.mode, a.mode, o.mode, x.mode], "context": bpy.context.mode,
+                "selected": [s.select_get(), a.select_get(), o.select_get(), x.select_get()],
+                "active": getattr(bpy.context.view_layer.objects.active, "name", None)}
+
+    kept = {"modes": ["EDIT", "EDIT", "OBJECT", "EDIT"], "context": "EDIT_MESH",
+            "selected": [False, True, False, False], "active": "S"}
+
+    s, a, o, x = session()
+    before = state(s, a, o, x)
+    reply = tool("create_vertex_group", {"object_name": "A", "name": "g", "indices": [99]})
+    after = state(s, a, o, x)
+    check("C_vertex_group_refused_keeps_the_whole_edit_session",
+          reply.get("status") == "error" and before == kept and after == kept,
+          {"reply": reply, "before": before, "after": after})
+
+    s, a, o, x = session()
+    reply = tool("create_vertex_group", {"object_name": "A", "name": "g", "indices": [0, 1]})
+    after = state(s, a, o, x)
+    check("C_vertex_group_written_keeps_the_whole_edit_session",
+          reply.get("status") == "success" and a.vertex_groups.get("g") is not None
+          and after == kept,
+          {"reply": reply, "after": after})
+
+    s, a, o, x = session()
+    reply = tool("recalculate_normals_outside", {"object_names": ["A"]})
+    after = state(s, a, o, x)
+    check("C_cleaning_tool_keeps_the_whole_edit_session",
+          reply.get("status") == "success" and after == kept,
+          {"reply": reply, "after": after})
+
+    s, a, o, x = session()
+    reply = tool("triangulate_degenerate_faces", {})
+    after = state(s, a, o, x)
+    check("C_refused_repair_keeps_the_whole_edit_session",
+          reply.get("status") == "error" and "Nothing to repair" in str(reply.get("message"))
+          and after == kept,
+          {"reply": reply, "after": after})
+
+    # A call on an object that is not in Edit Mode takes nobody out of it.
+    s, a, o, x = session()
+    reply = tool("create_vertex_group", {"object_name": "O", "name": "g", "indices": [0]})
+    after = state(s, a, o, x)
+    check("C_object_mode_call_leaves_other_objects_alone",
+          reply.get("status") == "success" and after == kept,
+          {"reply": reply, "after": after})
 except Exception as exc:
     result["errors"].append(type(exc).__name__ + ": " + str(exc))
     result["errors"].append(traceback.format_exc())

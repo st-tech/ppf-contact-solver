@@ -38,6 +38,28 @@ pub fn parse(line: &str) -> Args {
     args
 }
 
+/// [`parse`], refusing a `--key` that has no value: read as absent, a
+/// `--request` with nothing after it answered as a status ping, and a
+/// `--resume_from` as a resume from the latest checkpoint, each of them a
+/// different request than the one asked. The first such key is named.
+pub fn parse_checked(line: &str) -> Result<Args, String> {
+    let mut args: Args = HashMap::new();
+    let mut current_key: Option<String> = None;
+    for token in line.split_whitespace() {
+        if let Some(stripped) = token.strip_prefix("--") {
+            if let Some(key) = current_key.replace(stripped.to_string()) {
+                return Err(key);
+            }
+        } else if let Some(key) = current_key.take() {
+            args.insert(key, token.to_string());
+        }
+    }
+    match current_key {
+        Some(key) => Err(key),
+        None => Ok(args),
+    }
+}
+
 /// Convenience accessor matching the previous API.
 pub fn get<'a>(args: &'a Args, key: &str) -> Option<&'a str> {
     args.get(key).map(String::as_str)
@@ -68,6 +90,15 @@ mod tests {
         // sentinel through the map.
         let a = parse("--verbose");
         assert!(a.get("verbose").is_none());
+    }
+
+    #[test]
+    fn a_key_with_no_value_is_refused_by_name() {
+        assert_eq!(parse_checked("--request --name p"), Err("request".to_string()));
+        assert_eq!(parse_checked("--name p --resume_from"), Err("resume_from".to_string()));
+        let a = parse_checked("--request build --name p").unwrap();
+        assert_eq!(get(&a, "request"), Some("build"));
+        assert!(parse_checked("").unwrap().is_empty());
     }
 
     #[test]

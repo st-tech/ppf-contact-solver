@@ -206,6 +206,7 @@ OPERATOR_EXCLUDED = {
     "wm.open_github_link": "opens a web browser on the project page",
     "solver.open_session_folder": "opens a desktop file browser; get_remote_status reports the folder as session_folder",
     "examples.reset_params": "resets the panel's parameter fields; populate_example takes the parameters per call and an omitted one takes the script's default",
+    "solver.encode_cancel": "cancels the panel's own staged encode; an MCP call runs its encode within the call, so a client never has one to cancel",
     "ssh.degenerate_tessellation_dialog": "the dialog a refused Transfer opens; its repair is triangulate_degenerate_faces",
     "ppf.frame_pump": "internal modal that drains fetched frames; no panel draws it",
     "ppf.report_refusal": "internal modal that carries a profile dropdown's refusal to the Info log; MCP load_profile returns the same refusal as its error",

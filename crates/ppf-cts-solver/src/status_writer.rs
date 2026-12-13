@@ -111,7 +111,18 @@ fn writer_lock() -> MutexGuard<'static, Option<Inner>> {
 /// that is not there needs nothing done; one that cannot be removed refuses
 /// the start, since this run would be reported with it.
 fn scrub_earlier_run(dir: &std::path::Path) -> Result<(), String> {
-    for name in [files::STATUS_RECORD, files::TERMINATE_REQUEST, files::INTERSECTION_RECORDS_JSON] {
+    // The hold the earlier run reached (`held`) and the frontend's request to
+    // reload inputs made at it (`inputs_updated`) go too: kept by a run
+    // started outside the server, a frame-step caller read the earlier run's
+    // hold as this run's, and read the frame's output before it was written.
+    // (`hold_at_frame` is a request for this run and stays.)
+    for name in [
+        files::STATUS_RECORD,
+        files::TERMINATE_REQUEST,
+        files::INTERSECTION_RECORDS_JSON,
+        files::HELD,
+        files::INPUTS_UPDATED,
+    ] {
         let path = dir.join(name);
         match ppf_cts_disk::remove_file(&path) {
             Ok(()) => {}
@@ -655,7 +666,13 @@ mod tests {
         let records = dir.path().join(files::INTERSECTION_RECORDS_JSON);
         ppf_cts_disk::write(&records, "[]").unwrap();
         ppf_cts_disk::write(dir.path().join(files::STATUS_RECORD), "x").unwrap();
+        ppf_cts_disk::write(dir.path().join(files::HELD), "5").unwrap();
+        ppf_cts_disk::write(dir.path().join(files::INPUTS_UPDATED), "").unwrap();
+        ppf_cts_disk::write(dir.path().join(files::HOLD_AT_FRAME), "9").unwrap();
         scrub_earlier_run(dir.path()).unwrap();
+        assert!(!dir.path().join(files::HELD).disk_exists());
+        assert!(!dir.path().join(files::INPUTS_UPDATED).disk_exists());
+        assert!(dir.path().join(files::HOLD_AT_FRAME).disk_exists(), "a request for this run was scrubbed");
         assert!(!records.disk_exists());
         assert!(!dir.path().join(files::STATUS_RECORD).disk_exists());
     }

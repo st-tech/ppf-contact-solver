@@ -26,7 +26,7 @@ import numpy as np
 from bpy.types import Operator  # pyright: ignore
 from ...i18n.text import iface_
 
-from ...core import encode_progress
+from ...core import encode_progress, stepped
 from ...core.pc2 import (
     CAPTURE_SAMPLED,
     capture_record_for,
@@ -70,6 +70,7 @@ _capture_job: dict = {
     "total_frames_processed": 0,
     "total_frames": 0,
     "saved_frame": 1,
+    "saved_subframe": 0.0,
     # session_uid of the scene the job started on (see job_scene).
     "scene_uid": 0,
     "status": "",
@@ -89,6 +90,7 @@ def _reset_job() -> None:
         "total_frames_processed": 0,
         "total_frames": 0,
         "saved_frame": 1,
+        "saved_subframe": 0.0,
         "scene_uid": 0,
         "status": "",
         "error": "",
@@ -139,6 +141,10 @@ def capture_refusal(kind: str) -> str:
     pin_running = is_pin_capture_running()
     if kind not in ("STATIC", "PIN", "BAKE", "OTHER"):
         raise ValueError(f"capture_refusal: unknown job kind {kind!r}")
+    # An operator running in slices reads or writes the meshes between ticks.
+    refusal = stepped.refusal()
+    if refusal:
+        return refusal
     if kind == "BAKE":
         if is_bake_running():
             return iface_("Another bake job is in progress")
@@ -191,9 +197,10 @@ def scene_job_refusal() -> str:
     neither the scene before it nor the one after. Render Animation steps the
     frame the encode reads the poses at, between its stages. Transfer,
     Transfer without Build and Update Params read this, in their polls and in
-    their MCP tools. So does another encode, which uploads in its place.
+    their MCP tools. So does another encode, which uploads in its place. An
+    operator running in slices may be between two objects it rewrites.
     """
-    refusal = _scene_readers_refusal()
+    refusal = stepped.refusal() or _scene_readers_refusal()
     if refusal:
         return refusal
     if encode_progress.is_active():
@@ -651,6 +658,7 @@ def _start_job(context, entries: list) -> tuple[bool, str]:
         "total_frames_processed": 0,
         "total_frames": total,
         "saved_frame": int(scene.frame_current),
+        "saved_subframe": float(scene.frame_subframe),
         "scene_uid": scene.session_uid,
         "status": iface_("Capturing..."),
         "error": "",
@@ -773,7 +781,7 @@ def _restore_frame(context) -> None:
     # active one when the capture stopped for a scene change.
     scene = job_scene.scene_with_uid(_capture_job.get("scene_uid"))
     if saved is not None and scene is not None:
-        scene.frame_set(int(saved))
+        scene.frame_set(int(saved), subframe=float(_capture_job["saved_subframe"]))
 
 
 def _cleanup_after_job(context) -> None:

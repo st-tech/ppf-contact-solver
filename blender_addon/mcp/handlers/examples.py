@@ -145,9 +145,11 @@ def populate_example(
         parameters: Values for build()'s parameters by name, as list_examples
             gives them; one left out takes the script's default, and null
             passes the script its own choice where the parameter is optional.
-            A value outside the parameter's minimum and maximum, or a set of
-            values asking for more than the example's budget, is refused
-            before anything is built
+            A value outside the parameter's minimum and maximum, a set of
+            values asking for more than the example's budget, or values the
+            script says it cannot build (a fabric with no yarn in it, an
+            empty object_name, a friction_mode the solver has no name for)
+            is refused before anything is built
     """
     from ...ui.examples import populate_example as populate
 
@@ -170,13 +172,15 @@ def populate_example(
                 f"{entry.title} has no parameter {name!r}; its parameters are: {known}"
             )
         kwargs[name] = _check_value(param, value)
-    refusal = catalog.limit_refusal(
+    from ...ui.examples import build_refusal
+
+    refusal = build_refusal(
         entry, {p.name: p.default for p in entry.params} | kwargs)
     if refusal:
         raise MCPError(f"{entry.title} was not populated: {refusal}")
-    from ...mesh_ops.cleaning_ops import mesh_edit_refusal
+    from ...ui.examples import populate_refusal
 
-    refusal = mesh_edit_refusal()
+    refusal = populate_refusal()
     if refusal:
         raise MCPError(f"{entry.title} was not populated: {refusal}")
     # A build that fails part way keeps what it replaced and, in this scene,

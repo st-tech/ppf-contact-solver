@@ -60,6 +60,11 @@ def _write_failure(path: str, folder: bool) -> str:
                 pass
     except OSError as e:
         failure = e.strerror or str(e)
+    # A verdict older than the window is never read again: drop them, or a
+    # client that names a new path each call grows the table for good.
+    for key in [k for k, (at, _) in _windows_probes.items()
+                if now - at >= _WINDOWS_PROBE_SECONDS]:
+        del _windows_probes[key]
     _windows_probes[(path, folder)] = (now, failure)
     return failure
 

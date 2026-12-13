@@ -179,13 +179,20 @@ def add_merge_pair(object_a: str, object_b: str):
     ``problem``.
 
     Two objects whose group types cannot be stitched (a SAND or PDRD object,
-    two STATIC ones) are refused, as the Snap button refuses them. An object
-    in no group yet is taken.
+    two STATIC ones) are refused, as the Snap button refuses them, and so is
+    an object the Snap pulldowns never list: anything but a mesh, or the
+    curve of a ROD group. An object in no group yet is taken.
 
     Args:
         object_a: Name of the source object.
         object_b: Name of the target object.
     """
+    # A camera, an empty or a light can never carry a stitch, and the Snap
+    # pulldowns that make a pair list none of them. Refused before either is
+    # given an identity, as snap_to_vertices does.
+    if object_a != object_b:
+        _call(mutation.refuse_unsnappable, object_a, "stitched")
+        _call(mutation.refuse_unsnappable, object_b, "stitched")
     name_a, uuid_a = _resolve_name_to_uuid(object_a)
     name_b, uuid_b = _resolve_name_to_uuid(object_b)
     added = _call(mutation.add_merge_pair, name_a, name_b)["added"]
@@ -316,14 +323,18 @@ def snap_to_vertices(object_a: str, object_b: str):
 
 
 def _refuse_nothing_to_bake() -> None:
-    """Say that there is nothing to bake, where the button is only greyed and
-    the operator's poll would answer with no reason. A running job is left to
-    the poll, which names it."""
+    """Say why nothing can be baked, where the button is only greyed: a job
+    in the way, or no object with simulated animation."""
     from ...ui.dynamics.bake_ops import _bake_refusal, _has_animated_objects
 
-    # The button is greyed by a fetch or a run as well (``_bake_refusal``),
-    # which "nothing to bake" used to stand in for.
-    if not _bake_refusal() and not _has_animated_objects(bpy.context):
+    # The button is greyed by a running job, a fetch or a run
+    # (``_bake_refusal``), which "nothing to bake" used to stand in for. The
+    # reason is said here: left to the poll, bpy.ops answered with its own
+    # text, "Operator bpy.ops.solver.bake_all_animation.poll() ...".
+    refusal = _bake_refusal()
+    if refusal:
+        raise MCPError(refusal)
+    if not _has_animated_objects(bpy.context):
         raise MCPError(
             "Nothing was baked: no object in an active group carries simulated "
             "animation that can be baked (a Hair Curves object keeps its "

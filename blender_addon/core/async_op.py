@@ -2,14 +2,29 @@
 # Code: Claude Code and Codex
 # Review: Ryoichi Ando (ryoichi.ando@zozo.com)
 # License: GPL-3.0-or-later
+import inspect
 import time
 
+import bpy  # pyright: ignore
 from bpy.types import Operator  # pyright: ignore
 from ..i18n.text import iface_
 
 from . import encode_progress
+from .sliced_run import SLICE_SECONDS, SceneWatch, SlicedRun
 from .timer_failures import report_timer_failure
-from .utils import attach_modal, get_timer_wait_time, redraw_all_areas
+from .utils import (
+    attach_modal,
+    get_timer_wait_time,
+    redraw_all_areas,
+    redraw_panels,
+)
+
+
+# The event timer while stages run: the slices follow each other with only the
+# event loop's own work between them.
+_SLICE_TIMER_SECONDS = 0.01
+# How often the progress bar is redrawn between slices.
+_PROGRESS_REDRAW_SECONDS = 0.25
 
 
 def _history_moves() -> int:
@@ -30,13 +45,16 @@ class StageAbort(Exception):
 
 def _group_membership(scene) -> tuple:
     """What ties the geometry a staged encode sends to its parameters: every
-    active group of *scene*, its type, and the objects it ships."""
-    from ..models.groups import iterate_active_object_groups
+    group of *scene*, its type, the objects it ships and its pins. A slice
+    suspended across a change to one of these lists would hold entries that
+    are gone."""
+    from ..models.groups import iterate_object_groups
 
-    return tuple(
-        (group.uuid, group.object_type,
-         tuple((a.uuid, bool(a.included)) for a in group.assigned_objects))
-        for group in iterate_active_object_groups(scene)
+    return (len(bpy.data.objects),) + tuple(
+        (group.uuid, bool(group.active), group.object_type,
+         tuple((a.uuid, bool(a.included)) for a in group.assigned_objects),
+         tuple(p.object_uuid for p in group.pin_vertex_groups))
+        for group in iterate_object_groups(scene)
     )
 
 
@@ -64,12 +82,28 @@ class AsyncOperator(Operator):
     auto_redraw: bool = False
     _stages = None
     _stage_index: int = 0
+    # The current stage's SlicedRun, while it is a generator not yet at its end.
+    _run = None
+    _watch = None
+    _slice_ended = 0.0
+    _drawn = 0.0
+    _at_once = False
+    # The event timer's interval while stages run; None for the wait after them.
+    _modal_interval = None
+    # What the report says when the artist cancels between two slices.
+    cancel_message: str = "Canceled before the scene was uploaded."
 
     def is_complete(self) -> bool:
         raise NotImplementedError
 
     def is_cancelled(self) -> bool:
         return False
+
+    def on_stages_done(self, context):
+        """Called once every stage of :meth:`start_stages` has run from the
+        timer. A modal result ends the operator with it; None goes on to the
+        completion wait."""
+        return None
 
     def on_complete(self, context):
         pass
@@ -79,16 +113,20 @@ class AsyncOperator(Operator):
 
     def setup_modal(self, context):
         self._start_time = time.time()
-        self._timer = attach_modal(self, context, get_timer_wait_time())
+        self._timer = attach_modal(
+            self, context, self._modal_interval or get_timer_wait_time())
 
     def start_stages(self, context, stages, at_once=False):
-        """Begin a staged modal: run each ``(label, fn)`` in *stages* one per
-        timer tick, publishing an ``encode_progress`` snapshot between them so
-        the panel paints a labeled bar from the moment the operator returns
-        ``RUNNING_MODAL``. ``fn(context)`` does one chunk of blocking work and
-        may raise :class:`StageAbort` to cancel with a message. The final
-        stage typically dispatches the async request; once every stage has
-        run, the modal proceeds to the normal ``is_complete()`` wait.
+        """Begin a staged modal: run the *stages* from a timer, publishing an
+        ``encode_progress`` snapshot so the panel paints a labeled bar from the
+        moment the operator returns ``RUNNING_MODAL``. A stage is
+        ``(label, fn)`` or ``(label, fn, units)``. ``fn(context)`` does one
+        chunk of work and may raise :class:`StageAbort` to cancel with a
+        message; one that is a generator is run a slice per tick
+        (``sliced_run.SlicedRun``), and ``units``, about how many times it
+        yields, moves the bar within the stage. The final stage typically
+        dispatches the async request; once every stage has run, the modal
+        proceeds to the normal ``is_complete()`` wait.
 
         With ``at_once`` every stage runs inside this call, for a caller that
         has no panel to paint and needs the answer: a stage that refuses
@@ -101,6 +139,12 @@ class AsyncOperator(Operator):
         """
         self._stages = list(stages)
         self._stage_index = 0
+        self._at_once = at_once
+        self._run = None
+        # Playback moves the frame between two slices of an encode.
+        screen = getattr(context, "screen", None)
+        if not at_once and screen is not None and screen.is_animation_playing:
+            bpy.ops.screen.animation_cancel(restore_frame=False)
         self._stage_scene = context.scene.session_uid
         self._stage_groups = None
         self._stage_history = _history_moves()
@@ -125,6 +169,7 @@ class AsyncOperator(Operator):
         # the first (blocking) stage runs rather than appearing only after it.
         redraw_all_areas(context)
         try:
+            self._modal_interval = _SLICE_TIMER_SECONDS
             self.setup_modal(context)
         except BaseException:
             # No window to attach to: the operator is never run again and has no
@@ -143,13 +188,34 @@ class AsyncOperator(Operator):
             encode_progress.end()
         self._stages = None
         self._stage_index = 0
+        run, self._run = self._run, None
+        if run is not None:
+            run.end()
+        watch, self._watch = self._watch, None
+        if watch is not None:
+            watch.close()
+
+    def _set_timer(self, context, interval):
+        """Replace the modal's event timer by one of *interval* seconds."""
+        wm = context.window_manager
+        window = context.window or wm.windows[0]
+        wm.event_timer_remove(self._timer)
+        self._timer = wm.event_timer_add(interval, window=window)
 
     def _run_stage_tick(self, context):
-        """Run the current stage. Returns a modal result dict to return now,
-        or ``None`` when every stage has finished (fall through to the
-        completion poll)."""
-        _label, fn = self._stages[self._stage_index]
+        """Run the current stage, or its next slice. Returns a modal result
+        dict to return now, or ``None`` when every stage has finished (fall
+        through to the completion poll)."""
+        fn = self._stages[self._stage_index][1]
+        # A slice outlasts the timer's interval, so the events that came due
+        # during it arrive together. Working on each would run slices back to
+        # back with no redraw between them.
+        if (not self._at_once
+                and time.monotonic() - self._slice_ended < _SLICE_TIMER_SECONDS):
+            return {"PASS_THROUGH"}
         try:
+            if encode_progress.cancel_requested():
+                raise StageAbort(iface_(self.cancel_message), "INFO")
             # The stages read the shown scene: one switched between two of
             # them would send one scene's geometry with another's parameters.
             if context.scene.session_uid != self._stage_scene:
@@ -172,7 +238,37 @@ class AsyncOperator(Operator):
             elif groups != self._stage_groups:
                 raise StageAbort(iface_(
                     "The groups changed while preparing; run it again"))
-            fn(context)
+            # Nothing can come between the stages of an operator that runs
+            # them all inside its execute.
+            watch = self._watch
+            if watch is None:
+                watch = self._watch = SceneWatch(context)
+            elif not self._at_once:
+                if watch.stale == "save":
+                    raise StageAbort(iface_(
+                        "The file was saved while preparing; run it again"))
+                if watch.stale or watch.moved():
+                    raise StageAbort(iface_(
+                        "The scene was edited while preparing; run it again"))
+            run = self._run
+            if run is None:
+                work = fn(context)
+                if inspect.isgenerator(work):
+                    run = self._run = SlicedRun(watch, work)
+            if run is not None:
+                done = run.advance(None if self._at_once else SLICE_SECONDS)
+                self._slice_ended = time.monotonic()
+                if not done:
+                    units = self._stages[self._stage_index][2:]
+                    if units:
+                        encode_progress.advance(
+                            min(0.95, run.count / max(1, units[0])))
+                    # Each redraw draws the window again, scene and all.
+                    if self._slice_ended - self._drawn >= _PROGRESS_REDRAW_SECONDS:
+                        self._drawn = self._slice_ended
+                        redraw_panels(context)
+                    return {"PASS_THROUGH"}
+                self._run = None
         except StageAbort as exc:
             self._end_stages()
             self.cleanup_modal(context)
@@ -199,8 +295,12 @@ class AsyncOperator(Operator):
             # server status, so let the completion poll take over this tick.
             # The timeout is for that wait, not for the encode before it.
             self._end_stages()
+            # Back from the slice timer, where the modal was given one (never
+            # where it was not attached to a window).
+            if self._modal_interval is not None and self._timer is not None:
+                self._set_timer(context, get_timer_wait_time())
             self._start_time = time.time()
-            return None
+            return None if self._at_once else self.on_stages_done(context)
         # Publish the next (now-current) stage so the upcoming redraw shows
         # its label and an advanced bar before it blocks the main thread.
         encode_progress.update(
@@ -244,6 +344,10 @@ class AsyncOperator(Operator):
         return current is not None and current is not self.__class__
 
     def modal(self, context, event):
+        if event.type == "ESC" and event.value == "PRESS" and self._stages is not None:
+            # Taken at the next tick, as the panel's Cancel button is.
+            encode_progress.request_cancel()
+            return {"RUNNING_MODAL"}
         if event.type != "TIMER":
             return {"PASS_THROUGH"}
         # If the addon was reloaded while this modal was alive, our
@@ -298,13 +402,16 @@ class AsyncOperator(Operator):
             staged = self._run_stage_tick(context)
             if staged is not None:
                 return staged
+        # Complete is looked at first: a job that finished while the main
+        # thread was held past the timeout (a long apply or encode) is a
+        # finished job, not a timed-out one.
+        if self.is_complete():
+            self.cleanup_modal(context)
+            self.on_complete(context)
+            return {"FINISHED"}
         if time.time() - self._start_time > self.timeout:
             self.cleanup_modal(context)
             self.on_timeout(context)
             redraw_all_areas(context)
             return {"CANCELLED"}
-        if self.is_complete():
-            self.cleanup_modal(context)
-            self.on_complete(context)
-            return {"FINISHED"}
         return {"PASS_THROUGH"}

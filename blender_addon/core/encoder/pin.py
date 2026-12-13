@@ -10,6 +10,7 @@ from mathutils import Vector  # pyright: ignore
 
 from ...models.groups import decode_vertex_group_identifier, pin_is_plain
 from ...models.material_maps import pin_tracks_rest_shape
+from ..frame_mark import frame_mark, restore_mark
 from ..utils import (
     get_id_fcurves,
     get_vertices_in_group,
@@ -209,7 +210,7 @@ def _max_towards_center(obj, vg_name, state, direction, frame=None, eps=1e-3):
             ).format(vg_name=vg_name, object=obj.name)
         )
     d = d / d_norm
-    saved_frame = bpy.context.scene.frame_current
+    saved_frame = frame_mark(bpy.context.scene)
     if frame is not None:
         bpy.context.scene.frame_set(frame)
     # Select vertices in Blender world space (direction is Blender space)
@@ -225,7 +226,7 @@ def _max_towards_center(obj, vg_name, state, direction, frame=None, eps=1e-3):
     solver_positions = np.array([list(solver_mat @ _get_point_co(obj, i)) for i in selected_indices])
     centroid = solver_positions.mean(axis=0)
     if frame is not None:
-        bpy.context.scene.frame_set(saved_frame)
+        restore_mark(bpy.context.scene, saved_frame)
     return centroid.tolist()
 
 

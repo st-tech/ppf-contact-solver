@@ -72,7 +72,20 @@ pub fn transition(state: ServerState, event: Event) -> (ServerState, Vec<Effect>
                 // removed. Taken up, as a selection of the project from
                 // another reads it; left, the project read as unbuilt for as
                 // long as it stayed selected.
-                let built_outside = state.build == Build::None && has_app && data == Data::Uploaded;
+                // So is the build a refused build left in place, once its
+                // verdict is dismissed: a Build or an Update Params the worker
+                // turned away before it cleared anything (a run exiting, one
+                // started outside the server) ends Failed with the earlier
+                // build's marker still on disk, and a Terminate that clears
+                // the refusal left the project answering NO_BUILD over it. A
+                // build that fails after it began has removed its marker, and
+                // a verdict still shown is held until something replaces it.
+                let unbuilt = match state.build {
+                    Build::None => true,
+                    Build::Failed => state.error.is_empty(),
+                    _ => false,
+                };
+                let built_outside = unbuilt && has_app && data == Data::Uploaded;
                 let mut new = ServerState {
                     root,
                     data,

@@ -10,7 +10,8 @@ import bpy  # pyright: ignore
 
 from .linked_data import linked_data_refusal
 from ..i18n.text import iface_
-from .pc2 import pin_anim_key_clash
+from .capture_names import rename_name_refusal
+from .pc2 import has_pin_anim_pc2, pin_anim_key_clash
 
 
 def rename_target_refusal(obj, vg_name: str, new_name: str) -> str:
@@ -102,6 +103,10 @@ def rename_target_refusal(obj, vg_name: str, new_name: str) -> str:
             "group, a curve control-point set or a Hair Curves point "
             "attribute, so there is nothing to rename on this object.").format(obj_name=obj.name, obj_type=obj.type)
         )
+    bad_name = rename_name_refusal(new_name, has_pin_anim_pc2(obj, vg_name))
+    if bad_name:
+        return iface_("Cannot rename to '{new_name}': {why}").format(
+            new_name=new_name, why=bad_name)
     other = pin_anim_key_clash(obj, new_name, renaming=vg_name)
     if other:
         return (

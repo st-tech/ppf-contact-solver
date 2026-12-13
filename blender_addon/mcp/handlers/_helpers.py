@@ -98,10 +98,9 @@ def holds(owner, name: str, value) -> bool:
     exists for a hidden or greyed field leaves it out: the field stays as it
     is and the call asks for nothing the panel withholds.
     """
-    held = getattr(owner, name)
-    if isinstance(value, list | tuple):
-        return tuple(held) == tuple(value)
-    return held == value
+    from ..rna_bindings import stored_equal
+
+    return stored_equal(owner, name, value)
 
 
 def refuse_zero_directions(refusals) -> None:

@@ -83,7 +83,7 @@ def _coerce_curve_points(points: list[list[float]]) -> list[tuple[float, float, 
     for index, point in enumerate(points):
         if len(point) != 3:
             raise ValidationError(
-                f"points[{index}] must contain exactly 3 coordinates"
+                f"points[{index}] must contain exactly 3 coordinates; got {len(point)}"
             )
         try:
             coerced.append((float(point[0]), float(point[1]), float(point[2])))
@@ -107,6 +107,10 @@ def run_python_script(code: str):
 
     Args:
         code: Python code to execute in Blender context
+
+    Returns `output` (everything the code printed, an empty string when it
+    printed nothing) and `has_output` (false for a script that printed nothing,
+    so a script printing the words "No output" is told apart from a silent one).
     """
     # Compiled before anything runs: code that does not parse is refused, and
     # a refused call leaves no undo step.
@@ -139,7 +143,8 @@ def run_python_script(code: str):
 
         return {
             "message": "Python script executed successfully",
-            "output": output if output else "No output",
+            "output": output,
+            "has_output": bool(output),
             "success": True,
         }
 
@@ -295,6 +300,11 @@ def capture_viewport_image(filepath: str, max_size: int = 800):
 # ============================================================================
 
 
+# The widest tube radius create_curve takes, in scene units: the top of the
+# slider Blender gives Curve.bevel_depth.
+MAX_BEVEL_DEPTH = 100.0
+
+
 @mcp_handler
 def create_curve(
     name: str,
@@ -308,12 +318,14 @@ def create_curve(
 
     Args:
         name: Object name for the curve to be finalized later
-        bevel_depth: Tube radius for viewport visualization
+        bevel_depth: Tube radius for viewport visualization, from 0 to 100
         bevel_resolution: Tube cross-section subdivisions
         resolution_u: Spline interpolation resolution
         dimensions: Curve dimensions ("3D" or "2D")
-        clear_existing: Remove an existing same-name object now, before the
-            new curve is built
+        clear_existing: Remove an existing same-name curve now, before the
+            new curve is built. A same-name object that is not a curve, or a
+            curve a simulation group holds, is refused and left as it is:
+            rename or delete it first
     """
     from ..ops.api.curve import _CurveBuilder
 
@@ -322,14 +334,26 @@ def create_curve(
         raise ValidationError("name cannot be empty")
     refuse_unreadable_name("name", name)
     refuse_long_name("name", name, "ID")
-    builder = _CurveBuilder(
-        name,
-        bevel_depth=float(bevel_depth),
-        bevel_resolution=int(bevel_resolution),
-        resolution_u=int(resolution_u),
-        dimensions=str(dimensions),
-        clear_existing=bool(clear_existing),
-    )
+    # Blender stores a negative radius, which inverts the tube, and a radius of
+    # kilometres without complaint, so the range is stated here.
+    if not (isinstance(bevel_depth, (int, float))
+            and not isinstance(bevel_depth, bool)
+            and 0.0 <= bevel_depth <= MAX_BEVEL_DEPTH):
+        raise ValidationError(
+            f"bevel_depth must be within [0, {MAX_BEVEL_DEPTH:g}], "
+            f"got {bevel_depth!r}"
+        )
+    try:
+        builder = _CurveBuilder(
+            name,
+            bevel_depth=float(bevel_depth),
+            bevel_resolution=int(bevel_resolution),
+            resolution_u=int(resolution_u),
+            dimensions=str(dimensions),
+            clear_existing=bool(clear_existing),
+        )
+    except ValueError as exc:
+        raise ValidationError(str(exc)) from exc
     replaced = _PENDING_CURVE_BUILDERS.get(name)
     if replaced is not None:
         # The builder this one replaces holds a curve no object ever used;
@@ -357,13 +381,23 @@ def create_curve(
 def add_curve_spline(name: str, points: list[list[float]], closed: bool = False):
     """Append a Bezier spline to a pending curve builder.
 
+    The spline takes at least two control points, each exactly [x, y, z]
+    (a shorter list is refused, naming how many it held). Returns
+    `spline_index` (the new spline's zero-based place on the curve, which
+    set_curve_material takes), `point_count` and `closed`.
+
     Args:
         name: Curve builder name passed to create_curve
-        points: List of [x, y, z] control-point coordinates
+        points: List of [x, y, z] control-point coordinates, at least two
         closed: Whether to make the spline cyclic
     """
     builder = _require_curve_builder(name)
     coerced_points = _coerce_curve_points(points)
+    if len(coerced_points) < 2:
+        raise ValidationError(
+            "add_curve_spline needs at least 2 control points in points; "
+            f"got {len(coerced_points)}"
+        )
     try:
         spline_index = builder.add_spline(coerced_points, closed=bool(closed))
     except ValueError as exc:
@@ -862,15 +896,19 @@ def get_average_edge_length(object_name: str):
             "message": "Object has no edges",
         }
 
-    # Calculate edge lengths in world space
-    world_mat = obj.matrix_world
-    total_edge_length = 0.0
+    # Edge lengths in world space, read in bulk: a Python loop over the edges
+    # held Blender's main thread for seconds on a mesh of a million vertices.
+    import numpy as np
 
-    for edge in mesh.edges:
-        v1_world = world_mat @ mesh.vertices[edge.vertices[0]].co
-        v2_world = world_mat @ mesh.vertices[edge.vertices[1]].co
-        edge_length = (v2_world - v1_world).length
-        total_edge_length += edge_length
+    matrix = np.array(obj.matrix_world, dtype=np.float64)
+    local = np.empty(len(mesh.vertices) * 3, dtype=np.float32)
+    mesh.vertices.foreach_get("co", local)
+    world = local.reshape(-1, 3).astype(np.float64) @ matrix[:3, :3].T
+    ends = np.empty(len(mesh.edges) * 2, dtype=np.int32)
+    mesh.edges.foreach_get("vertices", ends)
+    ends = ends.reshape(-1, 2)
+    total_edge_length = float(
+        np.linalg.norm(world[ends[:, 1]] - world[ends[:, 0]], axis=1).sum())
 
     average_length = total_edge_length / len(mesh.edges)
 

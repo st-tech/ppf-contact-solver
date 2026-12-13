@@ -75,6 +75,7 @@ _capture_job: dict = {
     "total_frames_processed": 0,
     "total_frames": 0,
     "saved_frame": 1,
+    "saved_subframe": 0.0,
     # session_uid of the scene the job started on (see job_scene).
     "scene_uid": 0,
     "status": "",
@@ -94,6 +95,7 @@ def _reset_job() -> None:
         "total_frames_processed": 0,
         "total_frames": 0,
         "saved_frame": 1,
+        "saved_subframe": 0.0,
         "scene_uid": 0,
         "status": "",
         "error": "",
@@ -234,7 +236,14 @@ def _build_entry(scene, group_index, pin_index, error_collector: list):
             ).format(pin=vg_name, object=obj.name)
         )
         return None
-    from ...core.pc2 import pin_anim_key_clash
+    from ...core.pc2 import pin_anim_key_clash, pin_anim_name_refusal
+    bad_name = pin_anim_name_refusal(vg_name)
+    if bad_name:
+        error_collector.append(
+            iface_("Pin '{pin}' on '{object}': {why}").format(
+                pin=vg_name, object=obj.name, why=bad_name)
+        )
+        return None
     other = pin_anim_key_clash(obj, vg_name)
     if other:
         error_collector.append(
@@ -381,6 +390,7 @@ def _start_job(context, entries: list) -> tuple[bool, str]:
         "total_frames_processed": 0,
         "total_frames": total,
         "saved_frame": int(scene.frame_current),
+        "saved_subframe": float(scene.frame_subframe),
         "scene_uid": scene.session_uid,
         "status": iface_("Capturing pin..."),
         "error": "",
@@ -565,7 +575,7 @@ def _restore_frame(context) -> None:
     # active one when the capture stopped for a scene change.
     scene = job_scene.scene_with_uid(_capture_job.get("scene_uid"))
     if saved is not None and scene is not None:
-        scene.frame_set(int(saved))
+        scene.frame_set(int(saved), subframe=float(_capture_job["saved_subframe"]))
 
 
 def _cleanup_after_job(context) -> None:
@@ -1185,7 +1195,10 @@ def write_pin_animation(group, pin_item, obj, vg_name: str, positions,
     m = (np.array(zup_to_yup(), dtype=np.float64).reshape(4, 4)
          @ np.array(obj.matrix_world, dtype=np.float64).reshape(4, 4))
     world = frames[:, pinned, :] @ m[:3, :3].T + m[:3, 3]
-    from ...core.pc2 import pin_anim_key_clash
+    from ...core.pc2 import pin_anim_key_clash, pin_anim_name_refusal
+    bad_name = pin_anim_name_refusal(vg_name)
+    if bad_name:
+        raise ValueError(f"Pin '{vg_name}' on '{obj.name}': {bad_name}")
     other = pin_anim_key_clash(obj, vg_name)
     if other:
         raise ValueError(

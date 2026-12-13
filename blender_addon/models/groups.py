@@ -377,12 +377,16 @@ def withdrawn_shell_model_refusal(group):
 
 @dynamic_enum_items
 def get_vertex_group_items(self, _):
-    from ..core.uuid_registry import get_object_by_uuid
+    from ..core.uuid_registry import get_object_by_uuid, object_index
 
     items = []
     names_seen = set()
-    for obj_ref in self.assigned_objects:
-        obj = get_object_by_uuid(obj_ref.uuid) if obj_ref.uuid else None
+    with object_index():
+        members = [
+            get_object_by_uuid(obj_ref.uuid) if obj_ref.uuid else None
+            for obj_ref in self.assigned_objects
+        ]
+    for obj in members:
         if obj and obj.type == "MESH":
             for vg in obj.vertex_groups:
                 name = f"[{obj.name}][{vg.name}]"

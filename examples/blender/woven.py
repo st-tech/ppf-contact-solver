@@ -33,6 +33,17 @@ def _resolve_solver():
         )
     return importlib.import_module(f"{name}.ops.api").solver
 
+def _remove_example_curve(name: str) -> None:
+    """Delete the example's own curve object and its curve data, whichever
+    group still lists it, so a second run replaces the first. Done here
+    because ``solver.create_curve`` refuses to replace a curve a group holds."""
+    obj = bpy.data.objects.get(name)
+    if obj is not None:
+        data = obj.data
+        bpy.data.objects.remove(obj, do_unlink=True)
+        if isinstance(data, bpy.types.Curve) and data.users == 0:
+            bpy.data.curves.remove(data)
+
 
 def make_woven_cylinder(n: int, offset: float, scale: float):
     dx, width = 1.0 / (n - 1), 1.25
@@ -89,6 +100,22 @@ BUDGET = ("curve points",
           1_500_000)
 
 
+def check(object_name: str, group_name: str, pin: bool, motion: bool,
+          motion_frame_start: int, motion_frame_end: int, **_):
+    """Refuse, before anything is built or cleared, an object with no name, and
+    for the pins a group with no name and a motion that covers no time (a
+    frame below 1 is frame 1, so the end is after both the start and 1)."""
+    if not object_name:
+        raise ValueError("object_name cannot be empty")
+    if pin:
+        if not group_name.strip():
+            raise ValueError("group_name cannot be blank")
+        if motion and motion_frame_end <= max(motion_frame_start, 1):
+            raise ValueError(
+                f"motion_frame_end {motion_frame_end} must be after "
+                f"motion_frame_start {motion_frame_start} and after frame 1")
+
+
 def build(n: int = 256, offset: float = 4e-3, scale: float = 2.0,
           bevel_depth: float = 3e-3, object_name: str = "WovenCylinder",
           group_name: str = "WovenStrands", colorize: bool = True,
@@ -110,6 +137,7 @@ def build(n: int = 256, offset: float = 4e-3, scale: float = 2.0,
     left_indices, right_indices = [], []
     point_cursor = 0
 
+    _remove_example_curve(object_name)
     curve = solver.create_curve(
         object_name, bevel_depth=bevel_depth,
         bevel_resolution=2, resolution_u=4,

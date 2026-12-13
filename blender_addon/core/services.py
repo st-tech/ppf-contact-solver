@@ -74,7 +74,7 @@ def update_status():
 
 def abort():
     """Abort current operation."""
-    com.abort()
+    _require_taken_up(com.abort())
 
 
 # ---------------------------------------------------------------------------

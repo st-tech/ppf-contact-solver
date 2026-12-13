@@ -76,6 +76,18 @@ def cmd_status(args):
         print(f"MCP server (HTTP): not reachable on port {port}")
 
 
+def summary_line(description: str, limit: int = 100) -> str:
+    """The first sentence of *description* on one line. A docstring wraps one
+    sentence over several lines, so the first line alone stops mid-sentence;
+    a sentence longer than *limit* is cut at a word and marked with "..."."""
+    paragraph = " ".join(description.strip().split("\n\n")[0].split())
+    end = paragraph.find(". ")
+    sentence = paragraph if end < 0 else paragraph[: end + 1]
+    if len(sentence) <= limit:
+        return sentence
+    return sentence[:limit].rsplit(" ", 1)[0].rstrip(",;:") + "..."
+
+
 def cmd_tools(args):
     port = check_mcp(args.mcp_port, args.host)
     tools = mcp_list_tools(port, args.host)
@@ -87,7 +99,7 @@ def cmd_tools(args):
         return
     for t in tools:
         name = t.get("name", "?")
-        desc = t.get("description", "").split("\n")[0][:80]
+        desc = summary_line(t.get("description", ""))
         print(f"  {name:40s} {desc}")
     print(f"\n{len(tools)} tool(s) available.")
 
@@ -149,7 +161,7 @@ def cmd_resources(args):
     for r in resources:
         uri = r.get("uri", "?")
         name = r.get("name", "")
-        desc = (r.get("description", "") or "").split("\n")[0][:80]
+        desc = summary_line(r.get("description", "") or "")
         print(f"  {uri:45s} {name}")
         if desc:
             print(f"    {desc}")

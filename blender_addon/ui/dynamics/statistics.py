@@ -31,7 +31,7 @@ from ...core.statistics_cache import (
 from ...core.utils import get_category_name
 from ...models.enum_props import EnumProperty, dynamic_enum_items
 from ...models.groups import get_addon_data, has_addon_data, iterate_active_object_groups
-from ...core.uuid_registry import get_object_by_uuid
+from ...core.uuid_registry import get_object_by_uuid, object_index, with_object_index
 
 
 @persistent
@@ -41,12 +41,14 @@ def statistics_frame_change_handler(_scene, _depsgraph=None):
     redraw_all_windows("VIEW_3D")
 
 
-def _assigned_objects(scene):
-    for group in iterate_active_object_groups(scene):
-        for assigned in group.assigned_objects:
-            if not assigned.included or not assigned.uuid:
-                continue
-            yield group, assigned, get_object_by_uuid(assigned.uuid)
+def _assigned_objects(scene) -> list:
+    with object_index():
+        return [
+            (group, assigned, get_object_by_uuid(assigned.uuid))
+            for group in iterate_active_object_groups(scene)
+            for assigned in group.assigned_objects
+            if assigned.included and assigned.uuid
+        ]
 
 
 def _format_value(value, channel_id):
@@ -195,7 +197,10 @@ class SCENE_OT_SelectStatisticsObject(Operator):
 @dynamic_enum_items
 def _statistics_channel_items(self, context):
     object_uuid = self.object_uuid or _selected_statistics_uuid(context)
-    obj = manifest_object(object_uuid)
+    try:
+        obj = manifest_object(object_uuid)
+    except StatisticsCacheError as exc:
+        return [("NONE", str(exc), "", "ERROR", 1000)]
     if obj is None:
         return [("NONE", iface_("(No Statistics)"), "", "ERROR", 1000)]
     supported = obj["supported_channels"]
@@ -221,7 +226,7 @@ def _statistics_channel_items(self, context):
 
 def _selected_statistics_uuid(context):
     state = get_addon_data(context.scene).state
-    objects = list(_assigned_objects(context.scene))
+    objects = _assigned_objects(context.scene)
     object_uuids = {assigned.uuid for _group, assigned, _obj in objects}
     if state.statistics_object_uuid in object_uuids:
         return state.statistics_object_uuid
@@ -255,7 +260,12 @@ class SOLVER_OT_ExportStatisticsCSV(Operator, ExportHelper):
     def execute(self, context):
         if not self.object_uuid:
             self.object_uuid = _selected_statistics_uuid(context)
-        if manifest_object(self.object_uuid) is None:
+        try:
+            entry = manifest_object(self.object_uuid)
+        except StatisticsCacheError as exc:
+            self.report({"ERROR"}, iface_("CSV export failed: {error}").format(error=exc))
+            return {"CANCELLED"}
+        if entry is None:
             self.report({"ERROR"}, iface_("Statistics are unavailable for this object"))
             return {"CANCELLED"}
         # A call that names no value gets the property's first identifier,
@@ -288,6 +298,11 @@ class SOLVER_OT_ExportStatisticsCSV(Operator, ExportHelper):
                 for channel in channels
             ]
             lines = []
+            if not rows[0]:
+                # A header with no frame under it reads as an export that
+                # worked: the cache holds no frame of this object yet.
+                self.report({"ERROR"}, iface_("No statistics are recorded for this object yet"))
+                return {"CANCELLED"}
             for entries in zip(*rows, strict=True):
                 solver_frame = entries[0][0]
                 time_seconds = entries[0][1]
@@ -342,12 +357,17 @@ class STATISTICS_PT_Statistics(Panel):
     def poll(cls, context):
         return has_addon_data(context.scene)
 
+    @with_object_index
     def draw(self, context):
         layout = self.layout
         state = get_addon_data(context.scene).state
-        manifest = load_manifest()
+        try:
+            manifest = load_manifest()
+        except StatisticsCacheError as exc:
+            layout.label(text=str(exc), icon="ERROR")
+            return
 
-        objects = list(_assigned_objects(context.scene))
+        objects = _assigned_objects(context.scene)
         if not objects:
             layout.label(text=iface_("No dynamics objects"), icon="INFO")
             return

@@ -56,6 +56,7 @@ from .job_outcomes import (
 )
 from .utils import (
     cleanup_group_references_for_object,
+    cleanup_group_references_for_objects,
     get_group_from_index,
     reset_object_display,
     unregister_classes,
@@ -839,13 +840,18 @@ def left_group_refusal(entries: list) -> str:
     if scene is None:
         return ""
     addon_data = get_addon_data(scene)
+    # Each group's members, read once: searched again for every entry, a tick
+    # of a thousand-object bake spent 120 ms here.
+    members: dict[int, set | None] = {}
     for entry in entries:
-        group = getattr(addon_data, f"object_group_{entry['group_index']}", None)
-        if (
-            not group
-            or not group.active
-            or not any(a.uuid == entry["assigned_uuid"] for a in group.assigned_objects)
-        ):
+        index = entry["group_index"]
+        if index not in members:
+            group = getattr(addon_data, f"object_group_{index}", None)
+            members[index] = (
+                {a.uuid for a in group.assigned_objects}
+                if group and group.active else None
+            )
+        if members[index] is None or entry["assigned_uuid"] not in members[index]:
             return iface_(
                 "'{name}' is no longer in the group it was queued from, so "
                 "the bake was stopped and the animation caches are kept."
@@ -943,12 +949,14 @@ def _finalize_job(context) -> tuple[int, int]:
         group = getattr(addon_data, prop_name, None)
         if group is None:
             continue
+        removed = set()
         i = len(group.assigned_objects) - 1
         while i >= 0:
             if group.assigned_objects[i].uuid in uuids:
-                cleanup_group_references_for_object(group, group.assigned_objects[i].uuid)
+                removed.add(group.assigned_objects[i].uuid)
                 group.assigned_objects.remove(i)
             i -= 1
+        cleanup_group_references_for_objects(group, removed)
         group.assigned_objects_index = safe_update_index(
             group.assigned_objects_index, len(group.assigned_objects)
         )
@@ -1127,6 +1135,25 @@ class _ModalBakeBase:
     def modal(self, context, event):
         if event.type != "TIMER":
             return {"PASS_THROUGH"}
+        # Blender drops a modal that raised without calling cancel(), so the
+        # job flag would stay set and grey every action out. Whatever a tick
+        # raises, the abort of an earlier stop and the finalize included,
+        # ends the job. Nothing is undone here: a finalize that raised has
+        # already removed the caches of the objects it finished, and
+        # undoing the keyframes of those would lose the bake.
+        try:
+            return self._modal_tick(context)
+        except Exception as exc:  # noqa: BLE001 - must end the job
+            try:
+                self._teardown(context)
+            finally:
+                redraw_all_areas(context)
+                report_outcome(
+                    self, BAKE, "ERROR",
+                    iface_("Bake failed: {error}").format(error=exc))
+            return {"CANCELLED"}
+
+    def _modal_tick(self, context):
         if _bake_job["aborted"]:
             undone = _bake_job.get("undone", False)
             error = _bake_job.get("error", "")
@@ -1196,12 +1223,14 @@ class _ModalBakeBase:
         redraw_all_areas(context)
 
     def _teardown(self, context):
-        wm = context.window_manager
-        timer = getattr(self, "_timer", None)
-        if timer is not None:
-            wm.event_timer_remove(timer)
-            self._timer = None
-        _reset_job()
+        try:
+            wm = context.window_manager
+            timer = getattr(self, "_timer", None)
+            if timer is not None:
+                self._timer = None
+                wm.event_timer_remove(timer)
+        finally:
+            _reset_job()
 
 
 # ---------------------------------------------------------------------------
@@ -1530,33 +1559,38 @@ class SOLVER_OT_BakeAllSingleFrame(Operator):
         # place in its group; the others bake.
         failures = []
         for group in iterate_active_object_groups(scene):
-            i = len(group.assigned_objects) - 1
-            while i >= 0:
-                assigned_item = group.assigned_objects[i]
-                obj = _resolve2(assigned_item)
-                uid = assigned_item.uuid
-                if obj and uid and uid in captured:
-                    cap_type, cap_data = captured[uid]
-                    try:
-                        cleanup_mesh_cache(
-                            obj, keep_baked_pose=(cap_type == "CURVE"),
-                            strip_above=(cap_type == "MESH"),
-                        )
-                    except OSError as exc:
-                        failures.append(f"{assigned_item.name}: {exc}")
-                        i -= 1
-                        continue
-                    if cap_type == "MESH":
-                        _write_pose(obj, cap_data)
-                    else:
-                        _apply_curve_pose(obj.data, cap_data)
-                    reset_object_display(obj)
-                    group.assigned_objects.remove(i)
-                    # ``uid``, not ``assigned_item``, which now names the row
-                    # that moved into the removed one's place.
-                    cleanup_group_references_for_object(group, uid)
-                    count += 1
-                i -= 1
+            removed = set()
+            try:
+                i = len(group.assigned_objects) - 1
+                while i >= 0:
+                    assigned_item = group.assigned_objects[i]
+                    obj = _resolve2(assigned_item)
+                    uid = assigned_item.uuid
+                    if obj and uid and uid in captured:
+                        cap_type, cap_data = captured[uid]
+                        try:
+                            cleanup_mesh_cache(
+                                obj, keep_baked_pose=(cap_type == "CURVE"),
+                                strip_above=(cap_type == "MESH"),
+                            )
+                        except OSError as exc:
+                            failures.append(f"{assigned_item.name}: {exc}")
+                            i -= 1
+                            continue
+                        if cap_type == "MESH":
+                            _write_pose(obj, cap_data)
+                        else:
+                            _apply_curve_pose(obj.data, cap_data)
+                        reset_object_display(obj)
+                        group.assigned_objects.remove(i)
+                        # ``uid``, not ``assigned_item``, which now names the row
+                        # that moved into the removed one's place.
+                        removed.add(uid)
+                        count += 1
+                    i -= 1
+            finally:
+                # Also when a later object raises: what was baked has left.
+                cleanup_group_references_for_objects(group, removed)
             group.assigned_objects_index = safe_update_index(
                 group.assigned_objects_index, len(group.assigned_objects)
             )

@@ -16,8 +16,16 @@ from ..state import (
     find_available_group_slot,
     iterate_active_object_groups,
 )
-from .utils import cleanup_group_references_for_object, get_group_from_index, reset_object_display
+from .utils import (
+    assigned_resolver,
+    cleanup_group_references_for_object,
+    cleanup_group_references_for_objects,
+    get_group_from_index,
+    reset_object_display,
+    unregister_classes,
+)
 from ...core.availability import refuse_when_unavailable
+from ...core.stepped_op import SteppedOperator
 
 
 class OBJECT_OT_CreateGroup(Operator):
@@ -258,7 +266,7 @@ def _apply_hair_curves_defaults(group, obj, obj_uuid, is_first_object) -> list:
 
 
 @refuse_when_unavailable
-class OBJECT_OT_AddObjectsToGroup(Operator):
+class OBJECT_OT_AddObjectsToGroup(SteppedOperator, Operator):
     """Add selected objects to the active group"""
 
     bl_idname = "object.add_objects_to_group"
@@ -271,18 +279,30 @@ class OBJECT_OT_AddObjectsToGroup(Operator):
     def poll(cls, context):
         return len(context.selected_objects) > 0
 
-    def execute(self, context):
+    def steps(self, context, job):
         from .overlay import apply_object_overlays
 
         scene = context.scene
         group = get_group_from_index(scene, self.group_index)
-        if group is not None:
-            from ...core.uuid_registry import get_or_create_object_uuid
-            existing_uuids = {a.uuid for a in group.assigned_objects if a.uuid}
-            group_uuid = group.ensure_uuid()
+        if group is None:
+            self.report({"ERROR"}, iface_("Group not found"))
+            return {"CANCELLED"}
 
-            from ...core.utils import accepts_object_type, assignment_refusal
-            for obj in list(context.selected_objects):
+        from ...core.uuid_registry import get_or_create_object_uuid
+        existing_uuids = {a.uuid for a in group.assigned_objects if a.uuid}
+        group_uuid = group.ensure_uuid()
+
+        from ...core.utils import accepts_object_type, assignment_refusal_steps
+        # The members of the other active groups, read once for every
+        # selected object, on the first one that gets that far.
+        other_members = None
+        selected = list(context.selected_objects)
+        # Each object is assigned whole in one step, so a canceled run leaves
+        # the ones before it in the group and the rest as they were.
+        try:
+            for index, obj in enumerate(selected):
+                job.progress = index / len(selected)
+                yield
                 is_acceptable = accepts_object_type(obj, group.object_type)
                 obj_uid = get_or_create_object_uuid(obj)
                 # A linked object keeps nothing written on it (its solve's
@@ -305,7 +325,7 @@ class OBJECT_OT_AddObjectsToGroup(Operator):
                 # geometry (two triangles on the same three vertices) gives
                 # the solver a degenerate bending element it aborts on; the
                 # user merges it rather than having faces silently dropped.
-                refusal = assignment_refusal(obj, group.object_type)
+                refusal = yield from assignment_refusal_steps(obj, group.object_type)
                 if refusal is not None:
                     kind, value = refusal
                     if kind == "not_particle_mesh":
@@ -317,18 +337,19 @@ class OBJECT_OT_AddObjectsToGroup(Operator):
                     self.report({"ERROR"}, msg)
                     continue
 
-                in_other = False
-                for other_group in iterate_active_object_groups(scene):
-                    if other_group.ensure_uuid() != group_uuid:
-                        other_uuids = {a.uuid for a in other_group.assigned_objects if a.uuid}
-                        if obj_uid in other_uuids:
-                            self.report(
-                                {"WARNING"},
-                                iface_("Object '{name}' is already in another group").format(name=obj.name),
-                            )
-                            in_other = True
-                            break
-                if in_other:
+                if other_members is None:
+                    other_members = {
+                        a.uuid
+                        for other_group in iterate_active_object_groups(scene)
+                        if other_group.ensure_uuid() != group_uuid
+                        for a in other_group.assigned_objects
+                        if a.uuid
+                    }
+                if obj_uid in other_members:
+                    self.report(
+                        {"WARNING"},
+                        iface_("Object '{name}' is already in another group").format(name=obj.name),
+                    )
                     continue
 
                 is_first_object = len(group.assigned_objects) == 0
@@ -359,35 +380,38 @@ class OBJECT_OT_AddObjectsToGroup(Operator):
                 # Set object color to group color if overlay is enabled
                 if group.show_overlay_color:
                     obj.color = group.color
+                job.wrote = True
+        finally:
+            # A canceled or failed run shows what it had assigned by then.
+            if not job.stale:
+                apply_object_overlays()
+                _show_group_tint(group)
 
-            apply_object_overlays()
+        return {"FINISHED"}
 
-            # The per-object overlay tint just written above only
-            # renders when the Solid shading sub-mode is OBJECT. The
-            # user signed up for the tint by clicking Add, so flip
-            # every Solid VIEW_3D's color sub-mode to OBJECT as a
-            # one-shot here. We do not touch non-SOLID modes
-            # (Material / Rendered previews use materials anyway),
-            # and we never re-flip on every redraw / undo — that was
-            # the prior bug fixed in overlay.py. See
-            # feedback_narrow_user_owned_state_writes for the rule:
-            # writes to user-owned viewport state are allowed inside
-            # an explicit user-invoked operator's execute().
-            if group.show_overlay_color:
-                for win in bpy.context.window_manager.windows:
-                    for area in win.screen.areas:
-                        if area.type != "VIEW_3D":
-                            continue
-                        for sp in area.spaces:
-                            if sp.type != "VIEW_3D":
-                                continue
-                            if sp.shading.type == "SOLID":
-                                sp.shading.color_type = "OBJECT"
 
-            return {"FINISHED"}
+def _show_group_tint(group) -> None:
+    """Show the per-object tint the group's assignment wrote.
 
-        self.report({"ERROR"}, iface_("Group not found"))
-        return {"CANCELLED"}
+    It only renders when the Solid shading sub-mode is OBJECT. The user signed
+    up for the tint by clicking Add, so flip every Solid VIEW_3D's color
+    sub-mode to OBJECT as a one-shot here. We do not touch non-SOLID modes
+    (Material / Rendered previews use materials anyway), and we never re-flip
+    on every redraw / undo: that was the prior bug fixed in overlay.py. See
+    feedback_narrow_user_owned_state_writes for the rule: writes to user-owned
+    viewport state are allowed inside an explicit user-invoked operator.
+    """
+    if not group.show_overlay_color:
+        return
+    for win in bpy.context.window_manager.windows:
+        for area in win.screen.areas:
+            if area.type != "VIEW_3D":
+                continue
+            for sp in area.spaces:
+                if sp.type != "VIEW_3D":
+                    continue
+                if sp.shading.type == "SOLID":
+                    sp.shading.color_type = "OBJECT"
 
 
 def group_removal_refusal() -> str:
@@ -494,29 +518,30 @@ def _apply_cleanup():
     _cleanup_scheduled = False
 
     from .overlay import apply_object_overlays
-    from ...core.uuid_registry import resolve_assigned
 
     scene = bpy.context.scene
     if scene is None:
         return None
     changed = False
+    resolve = assigned_resolver()
 
     for group in iterate_active_object_groups(scene):
         indices_to_remove = []
-        for i in range(len(group.assigned_objects)):
-            assigned = group.assigned_objects[i]
+        # Walked in order: indexing a collection property walks to the index.
+        for i, assigned in enumerate(group.assigned_objects):
             # resolve_assigned() also calls _sync_all_names() when
             # assigned.name drifts from obj.name, so every downstream
             # reference (pin_items, merge_pairs, saved keyframes) is kept
             # coherent through the single reconciler in core/uuid_registry.
             # Do NOT write assigned.name directly here: it would skip siblings.
-            if resolve_assigned(assigned) is None:
+            if resolve(assigned) is None:
                 indices_to_remove.append(i)
+        removed = set()
         for i in reversed(indices_to_remove):
-            obj_uuid = group.assigned_objects[i].uuid
+            removed.add(group.assigned_objects[i].uuid)
             group.assigned_objects.remove(i)
-            cleanup_group_references_for_object(group, obj_uuid)
             changed = True
+        cleanup_group_references_for_objects(group, removed)
         if indices_to_remove:
             group.assigned_objects_index = safe_update_index(
                 group.assigned_objects_index, len(group.assigned_objects)
@@ -606,5 +631,6 @@ def unregister():
     for h in list(bpy.app.handlers.load_post):
         if getattr(h, "__name__", "") == "_reset_cleanup_flag_on_load":
             bpy.app.handlers.load_post.remove(h)
-    for cls in reversed(classes):
-        bpy.utils.unregister_class(cls)
+    # Ends a run in slices first: Blender frees a modal operator of an
+    # unregistered class without calling its cancel().
+    unregister_classes(classes)

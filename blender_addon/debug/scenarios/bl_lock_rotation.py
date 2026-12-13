@@ -317,16 +317,12 @@ try:
     moved_key.keyframe_insert(data_path="value", frame=2)
     bpy.context.scene.frame_set(1)
     depsgraph = bpy.context.evaluated_depsgraph_get()
-    center_1 = sum(
-        previews._evaluated_world_vertices(animated_obj, depsgraph),
-        Vector((0.0, 0.0, 0.0)),
-    ) / len(animated_obj.data.vertices)
+    center_1 = Vector(previews._evaluated_world_vertices(
+        animated_obj, depsgraph).mean(axis=0).tolist())
     bpy.context.scene.frame_set(2)
     depsgraph = bpy.context.evaluated_depsgraph_get()
-    center_2 = sum(
-        previews._evaluated_world_vertices(animated_obj, depsgraph),
-        Vector((0.0, 0.0, 0.0)),
-    ) / len(animated_obj.data.vertices)
+    center_2 = Vector(previews._evaluated_world_vertices(
+        animated_obj, depsgraph).mean(axis=0).tolist())
     center_shift = tuple(center_2 - center_1)
     dh.record(
         "I_lock_overlays_follow_evaluated_animation",

@@ -27,6 +27,7 @@ use crate::engine::ServerEngine;
 
 pub(crate) mod build;
 mod session;
+pub(crate) use session::forget_save_request;
 pub(crate) mod solver;
 
 pub use build::{solver_build, SolverBuild};

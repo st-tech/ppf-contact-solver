@@ -84,18 +84,21 @@ def _operators_with_poll_and_execute():
             definers = [c for c in chain if "execute" in _methods(c)]
             if not definers:
                 continue
-            yield name, path, node, definers[0]
+            # The decorator wraps the execute its class inherits, so one on any
+            # class between the operator and the definer guards it.
+            guards = chain[:chain.index(definers[0]) + 1]
+            yield name, path, node, guards
 
 
 def test_every_operator_with_a_poll_rechecks_it_in_execute():
     missing = []
     seen = 0
-    for name, path, node, definer in _operators_with_poll_and_execute():
+    for name, path, node, guards in _operators_with_poll_and_execute():
         seen += 1
         if name in EXEMPT:
             assert EXEMPT[name].strip(), f"{name}: an exemption needs a reason"
             continue
-        if not (_decorated(node) or _decorated(definer)):
+        if not any(map(_decorated, guards)):
             missing.append(f"{path.relative_to(ADDON_ROOT)}: {name}")
     assert seen > 60, "the scan found too few operators; it is not reading the tree"
     assert not missing, (

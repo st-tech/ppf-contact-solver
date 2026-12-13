@@ -86,6 +86,10 @@ WRONG_TYPES = {
     "root_int": dict(root=5),
     "upload_id_none": dict(upload_id=None),
     "info_int": dict(info=4),
+    "saved_states_int": dict(saved_states=3),
+    "saved_states_text": dict(saved_states=[5, "twelve"]),
+    "saved_states_bool": dict(saved_states=[True]),
+    "saved_states_negative": dict(saved_states=[-1]),
 }
 
 
@@ -112,6 +116,8 @@ def test_a_server_answer_of_the_right_types_passes_the_check():
     assert T._answer_shape_error(quiet(progress=0.5, frame=3, info="x",
                                        other_solver_projects=["a"], violations=[])) == ""
     assert T._answer_shape_error(quiet(progress=None)) == ""
+    assert T._answer_shape_error(quiet(saved_states=[5, 12])) == ""
+    assert T._answer_shape_error(quiet(saved_states=[])) == ""
 
 
 def test_an_answer_with_an_error_and_no_status_does_not_end_an_aborts_wait():
@@ -126,3 +132,13 @@ def test_an_answer_with_an_error_and_no_status_does_not_end_an_aborts_wait():
     # An answer that does state the solver ends it.
     state, _ = T.transition(state, E.ServerPolled(response=quiet(status="NO_BUILD")))
     assert state.activity == S.Activity.IDLE
+
+
+@pytest.mark.parametrize("saved", [3, [5, "twelve"], [True], [-1], [2.5], [None]])
+def test_a_checkpoint_list_that_is_not_whole_frames_is_a_protocol_error(saved):
+    # The reader used to drop such an entry, so a checkpoint the server holds
+    # read as one it does not have.
+    assert "saved_states" in T._answer_shape_error(quiet(saved_states=saved))
+    state = online()
+    state, _ = T.transition(state, E.ServerPolled(response=quiet(saved_states=saved)))
+    assert not state.version_ok

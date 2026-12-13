@@ -101,7 +101,7 @@ try:
     short = call("add_curve_spline", {"name": "Strand", "points": [[0, 0, 0]]})
     mcp_check(result, "B_a_spline_needs_two_points",
               short.get("status") == "error"
-              and "at least 2 points" in short.get("message", ""),
+              and "at least 2 control points" in short.get("message", ""),
               {"reply": short})
 
     # ----- C --------------------------------------------------------

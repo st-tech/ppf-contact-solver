@@ -531,6 +531,29 @@ impl ServerEngine {
                 unbuilt.build = Build::None;
                 guard.replace(unbuilt);
             }
+            // The hashes the state names are those of the payload before
+            // the commit. Hash files removed and a data or param file
+            // renamed leave the disk holding another payload, and a client
+            // that compared its own hash with the old one would skip an
+            // upload the server needs. The state says what the disk holds
+            // now (as a restart would read it); a hash that cannot be read
+            // is said and left empty, which no client's hash matches.
+            if guard.state.root == root && guard.state.name == name {
+                let project = std::path::Path::new(root);
+                let read = |what: &str, got: std::io::Result<String>| match got {
+                    Ok(hash) => hash,
+                    Err(err) => {
+                        log::error!("the {what} hash of {root} could not be read after a failed upload: {err}");
+                        String::new()
+                    }
+                };
+                let mut now = guard.state.clone();
+                now.data_hash = read("data", crate::upload::read_data_hash(project));
+                now.param_hash = read("param", crate::upload::read_param_hash(project));
+                if now.data_hash != guard.state.data_hash || now.param_hash != guard.state.param_hash {
+                    guard.replace(now);
+                }
+            }
             return Err(LandRefused::Commit(e));
             }
         };
@@ -986,6 +1009,29 @@ mod tests {
         let refused = engine.land_upload("p", &root, Event::upload_landed("u2"), failure);
         assert!(matches!(refused, Err(LandRefused::Commit(_))), "{refused:?}");
         assert_eq!(engine.state().build, Build::None);
+    }
+
+    // A commit that failed after removing the hash files leaves the disk with
+    // no hash while the state still names the old payload's: a client holding
+    // that hash would be told the server has it, and skip the upload.
+    #[test]
+    fn a_failed_commit_leaves_the_state_naming_the_hashes_the_disk_holds() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_string_lossy().into_owned();
+        let engine = ServerEngine::new(EngineConfig::default());
+        let mut selected = select_project("p", &root);
+        if let Event::ProjectSelected { data_hash, param_hash, .. } = &mut selected {
+            *data_hash = "old-data".into();
+            *param_hash = "old-param".into();
+        }
+        engine.dispatch(selected);
+        assert_eq!(engine.state().data_hash, "old-data");
+        let refused = engine.land_upload("p", &root, Event::upload_landed("u1"), || {
+            Err(std::io::Error::other("rename failed"))
+        });
+        assert!(matches!(refused, Err(LandRefused::Commit(_))), "{refused:?}");
+        let s = engine.state();
+        assert_eq!((s.data_hash.as_str(), s.param_hash.as_str()), ("", ""));
     }
 
     #[test]

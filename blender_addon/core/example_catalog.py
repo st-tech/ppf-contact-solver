@@ -111,9 +111,14 @@ class Budget:
     def names(self) -> tuple[str, ...]:
         """The parameters the expression reads, in the order it names them."""
         found: list[str] = []
-        for node in ast.walk(ast.parse(self.expression, mode="eval")):
-            if (isinstance(node, ast.Name) and node.id not in _BUDGET_NAMES
-                    and node.id not in found):
+        # ast.walk goes level by level, so a name inside a call can come
+        # before one that is written first: sort by where each is written.
+        names = sorted(
+            (node for node in ast.walk(ast.parse(self.expression, mode="eval"))
+             if isinstance(node, ast.Name)),
+            key=lambda node: (node.lineno, node.col_offset))
+        for node in names:
+            if node.id not in _BUDGET_NAMES and node.id not in found:
                 found.append(node.id)
         return tuple(found)
 

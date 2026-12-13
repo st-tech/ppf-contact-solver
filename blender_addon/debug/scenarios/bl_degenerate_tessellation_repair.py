@@ -285,9 +285,10 @@ try:
         for label, cls_name, method in stages:
             solver_mod.com.set_error = recorder(label)
             try:
-                getattr(getattr(solver_mod, cls_name), method)(
-                    _types.SimpleNamespace(), bpy.context
-                )
+                # A stage is steps (core/encoder/steps.py).
+                __import__(pkg + ".core.encoder.steps", fromlist=["drain"]).drain(
+                    getattr(getattr(solver_mod, cls_name), method)(
+                        _types.SimpleNamespace(), bpy.context))
             except Exception:
                 pass
     finally:

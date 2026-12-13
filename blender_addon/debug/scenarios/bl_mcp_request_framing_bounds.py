@@ -15,6 +15,10 @@
 #      read; chunk framing past its total (many extended chunks) is refused.
 #   C. a_long_header_section_is_refused: ninety header fields of a
 #      kilobyte each are answered 431 and run nothing.
+#   E. a_huge_content_length_is_refused_as_too_large: a Content-Length of
+#      thousands of digits is answered 400 "too large", with and without
+#      Expect: 100-continue (it was a 500 internal error, and with Expect a
+#      dropped connection); leading zeros are still the number they spell.
 #   D. refusals_free_their_resources: after all of the above no request
 #      thread, event stream or session entry is left behind.
 #
@@ -125,6 +129,19 @@ try:
               status(wide) == 431 and '"resultType"' not in wide
               and status(narrow) == 200 and '"resultType"' in narrow,
               {"wide": wide[:80], "narrow": narrow[:60]})
+
+    # ----- E ---------------------------------------------------------
+    digits = "9" * 5000
+    huge = raw(head + "Content-Length: %s\r\n\r\n" % digits)
+    huge_expect = raw(head + "Expect: 100-continue\r\nContent-Length: %s\r\n\r\n" % digits)
+    zeros = raw(head + "Content-Length: %s%d\r\n\r\n%s" % (
+        "0" * 5000, len(discover), discover))
+    mcp_check(result, "E_a_huge_content_length_is_refused_as_too_large",
+              status(huge) == 400 and "too large" in huge
+              and status(huge_expect) == 400 and "too large" in huge_expect
+              and "100 Continue" not in huge_expect
+              and status(zeros) == 200 and '"resultType"' in zeros,
+              {"huge": huge[:200], "expect": huge_expect[:200], "zeros": zeros[:60]})
 
     # ----- D ---------------------------------------------------------
     threads = settled()

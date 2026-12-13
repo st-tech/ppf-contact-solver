@@ -29,7 +29,7 @@ def async_op():
     return load_addon_module("core.async_op")
 
 
-def test_a_modal_that_cannot_attach_ends_the_encode_bar(async_op):
+def test_a_modal_that_cannot_attach_ends_the_encode_bar(async_op, monkeypatch):
     cls = [v for v in vars(async_op).values()
            if isinstance(v, type) and hasattr(v, "start_stages")][0]
     op = cls.__new__(cls)
@@ -42,10 +42,12 @@ def test_a_modal_that_cannot_attach_ends_the_encode_bar(async_op):
     op.setup_modal = boom
     op._timer = None
     ended = []
-    async_op.encode_progress.begin = lambda n, label: ended.append("begin")
+    # Restored afterwards: other tests drive the same modules.
+    monkeypatch.setattr(async_op.encode_progress, "begin",
+                        lambda n, label: ended.append("begin"))
     op._end_stages = lambda: ended.append("end")
-    async_op.redraw_all_areas = lambda c: None
-    async_op._history_moves = lambda: 0
+    monkeypatch.setattr(async_op, "redraw_all_areas", lambda c: None)
+    monkeypatch.setattr(async_op, "_history_moves", lambda: 0)
     with pytest.raises(IndexError):
         op.start_stages(ctx, [("a", lambda c: None)])
     assert ended == ["begin", "end"]

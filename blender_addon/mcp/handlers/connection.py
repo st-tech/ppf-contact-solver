@@ -437,7 +437,8 @@ def start_remote_server(device: ComputeDevice = "", gpu_backend: GpuBackend = ""
     # The button refuses a GPU the host lacks and a ping interval longer than
     # the idle stop, after the device choice is already written.
     with _settings_kept_unless_started(
-        props, ("native_device", "native_gpu_backend")
+        props,
+        ("native_device", "native_gpu_backend", "solver_gpu_index", "solver_gpu_uuid"),
     ):
         _apply_device(props, device, gpu_backend)
         # Use bpy.ops for the modal timer loop
@@ -671,7 +672,16 @@ def get_connection_info():
     `listener` the loopback verdict behind it for a local server type
     ("ours", "foreign" or "free"; null for a remote type). Both are null
     while the row is not drawn.
+
+    `mcp_server` describes the server answering this call: `port` and
+    `listening`, the addresses it answers on (127.0.0.1 and, where the host
+    has IPv6, [::1] on the same port, so `localhost` works whichever family a
+    client resolves it to). `ipv6_note` is null when IPv6 is served and
+    otherwise says why only IPv4 is (a client resolving localhost to ::1
+    cannot connect then).
     """
+    from ..mcp_server import get_mcp_server
+
     scene = bpy.context.scene
     ssh_state = get_addon_data(scene).ssh_state
     state = get_addon_data(scene).state
@@ -789,6 +799,11 @@ def get_connection_info():
             "url": notebook_url(bpy.context) or None,
         },
         "force_terminate": force_terminate,
+        "mcp_server": {
+            "port": get_mcp_server().port,
+            "listening": get_mcp_server().listening_on(),
+            "ipv6_note": get_mcp_server().ipv6_note,
+        },
     }
 
 
@@ -867,7 +882,9 @@ def set_solver_gpu(uuid: Optional[str] = None, index: Optional[int] = None):
     prefers. `index` alone selects by CUDA index and is only reliable while
     the host's device set does not change. Passing neither, or index -1
     alone, clears the selection back to automatic, which sets no
-    CUDA_VISIBLE_DEVICES and reports a selected_index of -1.
+    CUDA_VISIBLE_DEVICES and reports a selected_index of -1. A uuid beside
+    index -1 is refused, since the two name opposite things, and spaces around
+    a uuid are not part of it.
 
     The choice is read at Start Server, so it is refused while a server is
     running or starting, as the panel disables the picker then. Picking a
@@ -901,6 +918,17 @@ def set_solver_gpu(uuid: Optional[str] = None, index: Optional[int] = None):
         raise MCPError(
             "uuid is empty; leave both uuid and index out to select automatically"
         )
+    if uuid is not None:
+        # A UUID is matched exactly, at the pick below and at Start Server, so
+        # one stored with the spaces it was typed with would match no device
+        # for ever and be reported as a selection the host cannot satisfy.
+        uuid = uuid.strip()
+        if index == gpu_devices.AUTOMATIC:
+            raise MCPError(
+                "index -1 is automatic and uuid names one device: pass one of "
+                "them (the uuid wins when both are given, so -1 beside it "
+                "would be stored as a device that has no index)"
+            )
     # index -1 is automatic itself, the stored value of a cleared selection,
     # so it is the clear and not a device to pick: refused where a pick is.
     if uuid is None and (index is None or index == gpu_devices.AUTOMATIC):

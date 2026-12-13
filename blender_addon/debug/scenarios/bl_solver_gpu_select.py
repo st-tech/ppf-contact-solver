@@ -53,6 +53,9 @@
 #      until it answers the solver protocol, and an early process exit is named.
 #   O. failed_win_native_start_is_reaped: a child that never becomes ready is
 #      stopped and cleared before the launch error returns control to the UI.
+#   O2. failed_launch_of_an_ended_connection_stops_nothing: the launch of a
+#      connection that was disconnected meanwhile does not stop the server
+#      port, which a new connection may have attached to.
 #   P. saved_uuid_survives_index_reorder: a saved choice follows the same
 #      physical GPU when nvidia-smi assigns it a different index.
 #   Q. probe_is_bounded: Connect and Refresh cap nvidia-smi so a stuck driver
@@ -586,6 +589,7 @@ try:
     saved_backend = runner._backend
     saved_engine = runner._engine
     saved_wait = runner._wait_for_native_server
+    saved_job_gen = runner._running_job.gen
     failed_backend = _FailedLaunchBackend()
     capture = _CaptureEngine()
 
@@ -600,8 +604,12 @@ try:
         runner._backend = failed_backend
         runner._engine = capture
         runner._wait_for_native_server = _fail_wait
+        # The launch is of the current connection, as a job the worker runs
+        # is: a launch of one that ended is not cleaned up after.
+        runner._running_job.gen = runner._conn_gen
         runner._do_launch_server(1)
     finally:
+        runner._running_job.gen = saved_job_gen
         runner._wait_for_native_server = saved_wait
         runner._engine = saved_engine
         runner._backend = saved_backend
@@ -615,6 +623,27 @@ try:
            and "not ready" in launch_errors[0].error,
            {"stopped": failed_backend.stopped,
             "event_types": [type(event).__name__ for event in capture.events]})
+
+    # ----- O2: a failed launch of a connection that ended stops nothing -----
+    # A Disconnect and a new Connect during the wait attach to the port: the
+    # old backend's stop would end the new connection's server.
+    stale_backend = _FailedLaunchBackend()
+    stale_capture = _CaptureEngine()
+    try:
+        runner._backend = stale_backend
+        runner._engine = stale_capture
+        runner._wait_for_native_server = _fail_wait
+        runner._running_job.gen = (runner._conn_gen or 0) + 1
+        runner._do_launch_server(1)
+    finally:
+        runner._running_job.gen = saved_job_gen
+        runner._wait_for_native_server = saved_wait
+        runner._engine = saved_engine
+        runner._backend = saved_backend
+    record("O2_failed_launch_of_an_ended_connection_stops_nothing",
+           not stale_backend.stopped,
+           {"stopped": stale_backend.stopped,
+            "event_types": [type(event).__name__ for event in stale_capture.events]})
 
     # ----- P: a saved UUID follows the physical card across reorder -------
     gpu.load_devices(RECORDED)

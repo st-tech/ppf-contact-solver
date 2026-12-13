@@ -39,9 +39,11 @@ from . import (
 )
 from .curve_refusal import refuse_unsampled_curves
 from ..limits import frame_range_refusal, step_size_refusal
+from ..utils import vertex_group_reads
 from .dyn import _encode_dyn_params, _encode_invisible_colliders
 from .scene_anim import encode_scene_param_anim
 from .param_anim import encode_param_anim
+from .steps import drain
 from .material_maps import encode_material_maps
 from .mesh import compute_object_bounding_box_diagonal, evaluate_at_start_frame
 from .pin import _encode_pin_config
@@ -370,10 +372,11 @@ def _encode_force_field(context, groups, state, start_frame, frame_count, fps):
     samples (``core.force_field.encode``), which the solver evaluates exactly
     at every vertex.
     """
-    from ..force_field import encode
+    from ..force_field import encode_steps
 
     position_by_uuid = {group.uuid: i for i, group in enumerate(groups)}
-    return encode(context, state, start_frame, frame_count, fps, position_by_uuid)
+    return (yield from encode_steps(
+        context, state, start_frame, frame_count, fps, position_by_uuid))
 
 
 def _encode_intersection_allowance(group, spec, object_uuids):
@@ -1140,7 +1143,13 @@ def _encode_cross_stitch(context):
     return result
 
 
+@vertex_group_reads()
 def _build_param_dict(context) -> dict:
+    """:func:`_param_dict_steps` run to its end."""
+    return drain(_param_dict_steps(context))
+
+
+def _param_dict_steps(context):
     """Assemble the parameter dict that ``encode_param`` serializes.
 
     Factored out so ``compute_param_hash`` and ``encode_param_with_hash``
@@ -1191,9 +1200,12 @@ def _build_param_dict(context) -> dict:
         why = static_captures_refusal(context, groups, start_frame)
         if why:
             raise ValueError(why)
+        yield
         scene_params = _encode_scene_params(context, state, fps)
         group_params = _encode_group_params(context, groups, state, fps, start_frame)
+        yield
         pin_config = _encode_pin_config(context, groups, state, fps, start_frame)
+        yield
         cross_stitch = _encode_cross_stitch(context)
         # Scene settings the artist keyframed, sampled from their own
         # F-curves. This is the authoring path; `_encode_dyn_params` reads the
@@ -1204,6 +1216,7 @@ def _build_param_dict(context) -> dict:
         dyn_param.update(
             encode_scene_param_anim(state, fps, start_frame, int(state.frame_count))
         )
+        yield
         # Material sliders the artist keyframed, sampled across the solve's
         # frame range. Times are shared by the whole scene so the solver reads
         # one times.bin; the per-group values ride along with that group's
@@ -1213,11 +1226,13 @@ def _build_param_dict(context) -> dict:
         spatial, map_schedules = encode_material_maps(
             context, groups, fps, start_frame
         )
+        yield
         anim_times, anim_by_group = encode_param_anim(
             state, groups, fps, start_frame, int(state.frame_count), map_schedules
         )
+        yield
         ic = _encode_invisible_colliders(state, fps, start_frame)
-        force_field = _encode_force_field(
+        force_field = yield from _encode_force_field(
             context, groups, state, start_frame, int(state.frame_count), fps
         )
 
@@ -1281,10 +1296,19 @@ def encode_param_with_hash(context) -> tuple[bytes, str]:
     dict-insertion order and ``cbor2.dumps`` preserves it, so the
     digest of the bytes (``payload_digest``) is stable across runs.
     """
-    from .cbor_encode import dumps_envelope, payload_digest
-    tree = _build_param_dict(context)
-    encoded = dumps_envelope("Param", tree)
-    return encoded, payload_digest(encoded)
+    with vertex_group_reads():
+        return drain(encode_param_steps(context))
+
+
+def encode_param_steps(context):
+    """``(encoded, hash)`` of the parameters, in steps (``steps.drain``). Run
+    inside ``vertex_group_reads``, or a slice at a time by the staged
+    operators, which hold the reads only while a slice runs."""
+    from .cbor_encode import dumps_envelope_steps, payload_digest_steps
+    tree = yield from _param_dict_steps(context)
+    encoded = yield from dumps_envelope_steps("Param", tree)
+    digest = yield from payload_digest_steps(encoded)
+    return encoded, digest
 
 
 def compute_param_hash(context) -> str:

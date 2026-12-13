@@ -58,6 +58,9 @@ try:
 
     class _Op:
         _timer = None
+        _at_once = False
+        _run = _watch = None
+        _slice_ended = 0.0
         reports, ran = [], []
 
         def report(self, kind, text):

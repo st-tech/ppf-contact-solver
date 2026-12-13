@@ -1723,7 +1723,9 @@ def J_upload_cap():
                 pass
 
         try:
-            solver_ui.SOLVER_OT_Transfer._stage_encode_params(Stage(), bpy.context)
+            __import__(pkg + ".core.encoder.steps", fromlist=["drain"]).drain(
+                solver_ui.SOLVER_OT_Transfer._stage_encode_params(
+                    Stage(), bpy.context))
             msg = "no error"
         except async_op.StageAbort as e:
             msg = str(e)

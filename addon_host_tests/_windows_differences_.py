@@ -287,3 +287,98 @@ def test_local_command_output_is_read_as_written(monkeypatch):
             assert answer["stdout"] == [volume], (written, answer)
     finally:
         codecs.unregister(search)
+
+
+def test_notebook_project_name_splits_on_both_separators():
+    # Export took "blender-export\tree.ipynb" typed on Windows: the project
+    # name fell back to the whole text, and Delete named the notebook so too.
+    jupyter = load_addon_module("core.notebook_path")
+    name = jupyter.notebook_project_name
+    assert name("blender-export/tree.ipynb") == "tree"
+    assert name("blender-export\\tree.ipynb") == "tree"
+    assert name("a\\b/c.ipynb") == "c"
+    assert name("tree.ipynb") == "tree"
+    # only the final suffix goes, and only exactly as ".ipynb"
+    assert name("my.ipynb.notes.ipynb") == "my.ipynb.notes"
+    assert name("x.ipynb.bak") == "x.ipynb.bak"
+    assert name("Notes.Ipynb") == "Notes.Ipynb"
+    assert name("tree") == "tree"
+    assert name("") == ""
+    assert name("dir\\") == "" and name("dir/") == ""
+
+
+def test_capture_file_names_refuse_what_a_windows_name_cannot_hold():
+    # A pin's capture file is named after its vertex group. ':' makes a hidden
+    # NTFS stream of another file, '\' a folder, the rest are refused by the
+    # file system; the Linux mapping is unchanged.
+    names = load_addon_module("core.capture_names")
+    for ok in ("hold", "left arm", "a/b", "a.b", "über", "a-b_c"):
+        assert names.pin_anim_name_refusal(ok, "win32") == ""
+    for bad in ("a:b", "a\\b", "a*", "a?", 'a"b', "a<b", "a>b", "a|b", "a\nb"):
+        why = names.pin_anim_name_refusal(bad, "win32")
+        assert why and f"'{bad}'" in why, bad
+    for bad in ("a:b", "a\\b", "a*", "a|b"):
+        assert names.pin_anim_name_refusal(bad, "linux") == ""
+        assert names.pin_anim_name_refusal(bad, "darwin") == ""
+
+
+def test_pins_whose_names_differ_only_in_case_share_a_capture_file_on_windows_and_macos():
+    names = load_addon_module("core.capture_names")
+    for platform in ("win32", "darwin"):
+        assert names.same_capture_file("Edge", "edge", platform)
+        assert names.same_capture_file("a b", "A_B", platform)
+        assert not names.same_capture_file("Edge", "Edges", platform)
+    assert not names.same_capture_file("Edge", "edge", "linux")
+    # Each file system's own rule: NTFS upper-cases a unit at a time, APFS folds
+    # in full and ignores the normal form.
+    assert not names.same_capture_file("stra\u00dfe", "strasse", "win32")
+    assert names.same_capture_file("stra\u00dfe", "strasse", "darwin")
+    assert names.same_capture_file("caf\u00e9", "cafe\u0301", "darwin")
+    assert not names.same_capture_file("caf\u00e9", "cafe\u0301", "win32")
+    assert names.same_capture_file("\u00e9", "\u00c9", "win32")
+    assert names.same_capture_file("a b", "a_b", "linux")
+    # NTFS's table holds the basic plane only: Deseret "\U00010428" and
+    # "\U00010400" are two files there, as they are on Linux.
+    assert not names.same_capture_file("\U00010428", "\U00010400", "win32")
+    assert names.same_capture_file("ǅ", "ǆ", "win32")
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1] / "blender_addon"
+    assert "same_capture_file(name, vg_name)" in (root / "core/pc2.py").read_text(encoding="utf-8")
+
+
+def test_every_capture_entry_asks_the_name_rule():
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1] / "blender_addon"
+    assert "pin_anim_name_refusal" in (root / "ui/dynamics/pin_capture_ops.py").read_text(encoding="utf-8")
+    rename = (root / "core/pin_rename.py").read_text(encoding="utf-8")
+    assert "rename_name_refusal(new_name, has_pin_anim_pc2(obj, vg_name))" in rename
+
+
+def test_windows_write_probes_do_not_pile_up(monkeypatch, tmp_path):
+    # Each path asked about kept its verdict for good; the verdict is read for
+    # two seconds only, so a client naming a new path every call grew the table.
+    import time as time_module
+
+    console = load_addon_module("models.console")
+    monkeypatch.setattr(console, "os", types.SimpleNamespace(
+        name="nt", path=console.os.path, access=console.os.access,
+        W_OK=2, X_OK=1))
+    clock = [1000.0]
+    monkeypatch.setattr(time_module, "monotonic", lambda: clock[0])
+    console._windows_probes.clear()
+    for n in range(40):
+        console._write_failure(str(tmp_path / f"log{n}.txt"), False)
+        clock[0] += 5.0
+    assert len(console._windows_probes) <= 2, len(console._windows_probes)
+    console._windows_probes.clear()
+
+
+def test_rename_refuses_a_windows_name_only_for_a_pin_with_a_capture():
+    names = load_addon_module("core.capture_names")
+    # '::' is the pin identifier convention: a pin without a capture takes it.
+    for name in ("x::y", "a:b", "a*", "a\\b"):
+        assert names.rename_name_refusal(name, False, "win32") == ""
+    why = names.rename_name_refusal("x::y", True, "win32")
+    assert why and "'x::y'" in why
+    assert names.rename_name_refusal("x::y", True, "linux") == ""
+    assert names.rename_name_refusal("ok name", True, "win32") == ""

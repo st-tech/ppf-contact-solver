@@ -99,7 +99,7 @@ try:
 
     def fetch_all():
         dh.wait_not_busy(timeout=30.0)
-        solver_ui.prepare_animation_targets(bpy.context, clear_existing=False)
+        solver_ui.prepare_animation_targets(bpy.context)
         applied = dh.fetch_and_drain()
         if bpy.context.screen and bpy.context.screen.is_animation_playing:
             bpy.ops.screen.animation_cancel(restore_frame=False)

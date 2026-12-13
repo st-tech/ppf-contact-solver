@@ -4,6 +4,8 @@
 # License: GPL-3.0-or-later
 import math
 
+import numpy as np
+
 from mathutils import Vector  # pyright: ignore
 
 
@@ -110,28 +112,25 @@ def _generate_sphere_fill(radius=1.0, segments=16, rings=8):
 def _max_towards_selected(vertices, direction, eps=1e-3):
     """Return the vertices furthest towards a direction.
 
-    Normalizes *direction*, projects every position onto it, and keeps the
-    vertices whose projection is within *eps* of the maximum. Returns the
-    matching Vectors from *vertices* (same objects, in order). Returns an
-    empty list when there are no vertices or *direction* is degenerate.
+    Normalizes *direction*, projects every row of the ``(N, 3)`` *vertices*
+    onto it, and keeps the rows whose projection is within *eps* of the
+    maximum, in order. Returns no rows when there are no vertices or
+    *direction* is degenerate.
     """
-    import numpy as _np
-    if not vertices or direction.length < 1e-6:
-        return []
-    d = direction.normalized()
-    positions = _np.array([list(v) for v in vertices])
-    projections = positions @ _np.array(d)
-    max_val = projections.max()
-    mask = projections > max_val - eps
-    return [vertices[i] for i in range(len(vertices)) if mask[i]]
+    positions = np.asarray(vertices, dtype=np.float64).reshape(-1, 3)
+    if not len(positions) or direction.length < 1e-6:
+        return positions[:0]
+    projections = positions @ np.array(direction.normalized())
+    return positions[projections > projections.max() - eps]
 
 
 def _max_towards_centroid(vertices, direction, eps=1e-3):
     """Compute centroid of vertices furthest towards a direction."""
-    if not vertices or direction.length < 1e-6:
-        return sum(vertices, Vector((0, 0, 0))) / max(len(vertices), 1)
-    selected = _max_towards_selected(vertices, direction, eps=eps)
-    return sum(selected, Vector((0, 0, 0))) / len(selected)
+    if not len(vertices):
+        return Vector((0.0, 0.0, 0.0))
+    if direction.length < 1e-6:
+        return _centroid(vertices)
+    return _centroid(_max_towards_selected(vertices, direction, eps=eps))
 
 
 def _generate_arrow(direction, shaft_length=1.2, shaft_thickness=0.01,
@@ -245,18 +244,149 @@ def _generate_vertex_arrow(start, end, thickness=0.003):
     return tris
 
 
+def _local_positions(mesh):
+    """``(N, 3)`` object-local vertex positions of *mesh*."""
+    flat = np.empty(len(mesh.vertices) * 3, dtype=np.float32)
+    mesh.vertices.foreach_get("co", flat)
+    return flat.reshape(-1, 3)
+
+
+def _world_positions(matrix_world, local):
+    """``matrix_world @ p`` for every row of *local*, bit for bit as mathutils
+    computes it: single precision products summed in double."""
+    m = np.array(matrix_world, dtype=np.float32)
+    x, y, z = local[:, 0], local[:, 1], local[:, 2]
+    return np.stack(
+        [
+            (x * m[r, 0]).astype(np.float64) + (y * m[r, 1]) + (z * m[r, 2])
+            + np.float64(m[r, 3])
+            for r in range(3)
+        ],
+        axis=1,
+    ).astype(np.float32)
+
+
+def _centroid(points):
+    """Mean of the ``(N, 3)`` *points* as a ``Vector``."""
+    return Vector(points.mean(axis=0, dtype=np.float64).tolist())
+
+
+def _mean_distance(points, center, axis=None):
+    """Mean distance of the ``(N, 3)`` *points* from *center*, or from the
+    line through *center* along the unit vector *axis*."""
+    offsets = points.astype(np.float64) - np.array(center)
+    if axis is not None:
+        along = np.array(axis, dtype=np.float64)
+        offsets -= np.outer(offsets @ along, along)
+    return float(np.linalg.norm(offsets, axis=1).mean())
+
+
+def _unit_rows(rows):
+    """Each row of the ``(N, 3)`` *rows* scaled to unit length, a zero row
+    left as it is."""
+    length = np.linalg.norm(rows, axis=1, keepdims=True)
+    return rows / np.where(length > 0.0, length, 1.0)
+
+
+def _orthonormal_bases(axes):
+    """``_orthonormal_basis`` of every row of the unit vectors *axes*."""
+    x, y, z = axes[:, 0], axes[:, 1], axes[:, 2]
+    zero = np.zeros_like(x)
+    steep = np.abs(z) >= 0.9
+    # axis x (0, 0, 1), or axis x (1, 0, 0) for an axis close to Z.
+    perp1 = np.empty_like(axes)
+    perp1[:, 0] = np.where(steep, zero, y)
+    perp1[:, 1] = np.where(steep, z, -x)
+    perp1[:, 2] = np.where(steep, -y, zero)
+    perp1 = _unit_rows(perp1)
+    perp2 = np.empty_like(axes)
+    perp2[:, 0] = y * perp1[:, 2] - z * perp1[:, 1]
+    perp2[:, 1] = z * perp1[:, 0] - x * perp1[:, 2]
+    perp2[:, 2] = x * perp1[:, 1] - y * perp1[:, 0]
+    return perp1, _unit_rows(perp2)
+
+
+def _write_line_tris(out, starts, ends, thickness):
+    """Write ``_line_to_tris`` of every line into the ``(N, 12, 3)`` *out*
+    and return which lines have a length (it draws no other)."""
+    diff = ends - starts
+    drawn = np.linalg.norm(diff, axis=1) >= 1e-9
+    perp1, perp2 = _orthonormal_bases(_unit_rows(diff))
+    for first, perp in zip((0, 6), (perp1, perp2)):
+        off = perp * thickness[:, None]
+        for base, row, sign in ((starts, 0, 1), (starts, 1, -1),
+                                (ends, 2, -1), (ends, 5, 1)):
+            np.add(base, off * sign, out=out[:, first + row],
+                   casting="same_kind")
+        out[:, first + 3] = out[:, first]
+        out[:, first + 4] = out[:, first + 2]
+    return drawn
+
+
+def _lines_to_tris(starts, ends, thickness):
+    """``_line_to_tris`` of every line from a row of *starts* to the same row
+    of *ends*: ``(N, 12, 3)`` corners, one row per line, and which lines have
+    a length (``_line_to_tris`` draws no other). *thickness* is one number or
+    one per line."""
+    starts = np.asarray(starts, dtype=np.float64).reshape(-1, 3)
+    ends = np.asarray(ends, dtype=np.float64).reshape(-1, 3)
+    thickness = np.broadcast_to(
+        np.asarray(thickness, dtype=np.float64), (len(starts),))
+    out = np.empty((len(starts), 12, 3), dtype=np.float32)
+    return out, _write_line_tris(out, starts, ends, thickness)
+
+
+def _arrows(starts, ends, shaft_end, thickness, radius, direction):
+    """A shaft from *starts* to *shaft_end* and six head triangles from
+    *ends* to a ring of *radius* around *shaft_end*, arrow by arrow in one
+    ``(M, 3)`` array."""
+    thickness = np.broadcast_to(thickness, (len(starts),))
+    tris = np.empty((len(starts), 30, 3), dtype=np.float32)
+    has_shaft = _write_line_tris(tris[:, :12], starts, shaft_end, thickness)
+    cp1, cp2 = _orthonormal_bases(direction)
+    for i in range(6):
+        corner = (
+            shaft_end
+            + cp1 * (radius * math.cos(2 * math.pi * i / 6))[:, None]
+            + cp2 * (radius * math.sin(2 * math.pi * i / 6))[:, None])
+        tris[:, 12 + 3 * i] = ends
+        tris[:, 12 + 3 * i + 1] = corner
+        tris[:, 12 + 3 * ((i - 1) % 6) + 2] = corner
+    if has_shaft.all():
+        return tris.reshape(-1, 3)
+    keep = np.ones(tris.shape[:2], dtype=bool)
+    keep[:, :12] = has_shaft[:, None]
+    return tris[keep]
+
+
+def _vertex_arrows(starts, ends, thickness):
+    """``_generate_vertex_arrow`` from every row of *starts* to the same row
+    of *ends*, arrow by arrow in one ``(M, 3)`` array. *thickness* is one
+    number or one per arrow."""
+    starts = np.asarray(starts, dtype=np.float64).reshape(-1, 3)
+    ends = np.asarray(ends, dtype=np.float64).reshape(-1, 3)
+    thickness = np.broadcast_to(
+        np.asarray(thickness, dtype=np.float64), (len(starts),))
+    diff = ends - starts
+    drawn = np.linalg.norm(diff, axis=1) >= 1e-6
+    starts, ends, diff, thickness = (
+        starts[drawn], ends[drawn], diff[drawn], thickness[drawn])
+    direction = _unit_rows(diff)
+    shaft_end = ends - direction * (thickness * 5)[:, None]
+    return _arrows(starts, ends, shaft_end, thickness, thickness * 3, direction)
+
+
 def _compute_pca_axes(vertices):
-    """Compute PCA eigenvectors from vertex positions.
+    """Compute PCA eigenvectors from vertex positions, a sequence of
+    ``Vector`` or an ``(N, 3)`` array.
 
     Returns (centroid, eigenvectors) where eigenvectors columns are
     PC1 (major), PC2 (middle), PC3 (minor) in descending eigenvalue order.
     Returns None if fewer than 2 vertices.
     """
-    import numpy as np
-
     if len(vertices) < 2:
         return None
-    coords = np.array([[v.x, v.y, v.z] for v in vertices])
+    coords = np.array(vertices, dtype=np.float64)
     centroid_np = coords.mean(axis=0)
     centered = coords - centroid_np
     cov = np.cov(centered, rowvar=False)

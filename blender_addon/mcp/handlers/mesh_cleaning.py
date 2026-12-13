@@ -32,6 +32,7 @@ from typing import Optional
 import bpy  # pyright: ignore
 
 from ...mesh_ops.cleaning_ops import (
+    MemberLookup,
     find_surface_defects,
     get_scan_report,
     mesh_users,
@@ -43,6 +44,7 @@ from ..decorators import (
     mcp_handler,
 )
 from ..undo_steps import mark_written
+from ...core.edit_modes import objects_sharing_mode, reenter_mode
 
 
 def _resolve_meshes(object_names: list[str]) -> list:
@@ -72,7 +74,7 @@ def _resolve_meshes(object_names: list[str]) -> list:
             objects.append(obj)
 
     if missing:
-        raise ValidationError(f"No such object(s): {', '.join(missing)}")
+        raise ValidationError(f"No such object(s): {', '.join(repr(n) for n in missing)}")
     if wrong_type:
         raise ValidationError(
             f"Not mesh object(s): {', '.join(wrong_type)}. Mesh cleaning "
@@ -141,6 +143,10 @@ def _selected_exactly(objects):
 
     saved_active = view_layer.objects.active
     saved_mode = saved_active.mode if saved_active is not None else "OBJECT"
+    # Leaving the mode takes every object that shares it out of it, so every
+    # one goes back, not only the active object.
+    sharing = (objects_sharing_mode(saved_active)
+               if saved_mode != "OBJECT" else [])
     if bpy.context.mode != "OBJECT":
         try:
             bpy.ops.object.mode_set(mode="OBJECT")
@@ -191,7 +197,7 @@ def _selected_exactly(objects):
             view_layer.objects.active = saved_active
         if saved_mode != "OBJECT":
             with contextlib.suppress(RuntimeError, ReferenceError):
-                bpy.ops.object.mode_set(mode=saved_mode)
+                reenter_mode(sharing, saved_mode)
 
 
 def _counts(objects) -> dict[str, dict[str, int]]:
@@ -226,8 +232,9 @@ def _dependents(objects) -> dict[str, list[str]]:
     An object sharing a mesh with a named one changes with it, so it is
     listed too.
     """
+    members = MemberLookup()
     return {
-        user.name: vertex_count_dependents(user)
+        user.name: vertex_count_dependents(user, members)
         for obj in objects
         for user in mesh_users(obj)
     }
@@ -355,7 +362,12 @@ def scan_meshes(
     merge_threshold: float = 1e-4,
     area_eps: float = 0.0,
 ):
-    """Scan meshes for geometry the solver rejects, without modifying anything.
+    """Scan meshes for geometry the solver rejects, without modifying the scene.
+
+    No object, mesh, group or custom property changes (an object is not given
+    an identifier either). The one thing replaced is the panel's Mesh Repair
+    scan report for each named object, the report the Scan button shows, which
+    lives in memory and is not saved in the .blend.
 
     Reports per object, split into errors (near-coincident vertices, isolated
     and hanging vertices, duplicate and degenerate faces, linked duplicates,
@@ -367,7 +379,8 @@ def scan_meshes(
     Refused while a bake, a capture, an encode, Render Animation or a
     Resolve Intersections run is going, and while a Run waits for the server
     to take it up (it then puts every shape back), as the panel's buttons
-    are greyed then.
+    are greyed then. The call runs in line and holds Blender until it
+    finishes: about ten seconds for a mesh of a million vertices.
 
     Args:
         object_names: Mesh objects to scan; a name given twice is scanned
@@ -375,8 +388,9 @@ def scan_meshes(
         merge_threshold: Vertices closer than this (local units) count as
             near-coincident. Matches Blender's Merge by Distance default.
             Refused when it is wider than a mesh's vertex spacing (more than
-            64 neighbors per vertex within it on average), which finds the
-            mesh's grid rather than near-duplicates
+            64 neighbors per vertex within it on average, or on a mesh of
+            fewer than 129 vertices more than half of the other vertices),
+            which finds the mesh's grid rather than near-duplicates
         area_eps: Faces at or below this area (local units squared) count as
             degenerate. Zero reports only exactly zero-area faces
     """
@@ -453,7 +467,8 @@ def merge_by_distance(
     Refused while a bake, a capture, an encode, Render Animation or a
     Resolve Intersections run is going, and while a Run waits for the server
     to take it up (it then puts every shape back), as the panel's buttons
-    are greyed then.
+    are greyed then. The call runs in line and holds Blender until it
+    finishes: about ten seconds for a mesh of a million vertices.
 
     Args:
         object_names: Mesh objects to repair
@@ -493,7 +508,8 @@ def remove_loose_vertices(
     Refused while a bake, a capture, an encode, Render Animation or a
     Resolve Intersections run is going, and while a Run waits for the server
     to take it up (it then puts every shape back), as the panel's buttons
-    are greyed then.
+    are greyed then. The call runs in line and holds Blender until it
+    finishes: about ten seconds for a mesh of a million vertices.
 
     Args:
         object_names: Mesh objects to repair
@@ -531,7 +547,8 @@ def dissolve_degenerate_faces(
     Refused while a bake, a capture, an encode, Render Animation or a
     Resolve Intersections run is going, and while a Run waits for the server
     to take it up (it then puts every shape back), as the panel's buttons
-    are greyed then.
+    are greyed then. The call runs in line and holds Blender until it
+    finishes: about ten seconds for a mesh of a million vertices.
 
     Args:
         object_names: Mesh objects to repair
@@ -566,7 +583,8 @@ def delete_duplicate_faces(object_names: list[str]):
     Refused while a bake, a capture, an encode, Render Animation or a
     Resolve Intersections run is going, and while a Run waits for the server
     to take it up (it then puts every shape back), as the panel's buttons
-    are greyed then.
+    are greyed then. The call runs in line and holds Blender until it
+    finishes: about ten seconds for a mesh of a million vertices.
 
     Args:
         object_names: Mesh objects to repair
@@ -591,7 +609,8 @@ def triangulate_for_solver(object_names: list[str]):
     Refused while a bake, a capture, an encode, Render Animation or a
     Resolve Intersections run is going, and while a Run waits for the server
     to take it up (it then puts every shape back), as the panel's buttons
-    are greyed then.
+    are greyed then. The call runs in line and holds Blender until it
+    finishes: about ten seconds for a mesh of a million vertices.
 
     Args:
         object_names: Mesh objects to triangulate
@@ -616,7 +635,8 @@ def recalculate_normals_outside(object_names: list[str]):
     Refused while a bake, a capture, an encode, Render Animation or a
     Resolve Intersections run is going, and while a Run waits for the server
     to take it up (it then puts every shape back), as the panel's buttons
-    are greyed then.
+    are greyed then. The call runs in line and holds Blender until it
+    finishes: about ten seconds for a mesh of a million vertices.
 
     Args:
         object_names: Mesh objects to repair
@@ -646,7 +666,8 @@ def symmetric_triangulate(object_names: list[str]):
     Refused while a bake, a capture, an encode, Render Animation or a
     Resolve Intersections run is going, and while a Run waits for the server
     to take it up (it then puts every shape back), as the panel's buttons
-    are greyed then.
+    are greyed then. The call runs in line and holds Blender until it
+    finishes: about ten seconds for a mesh of a million vertices.
 
     Args:
         object_names: Mesh objects to triangulate
@@ -673,6 +694,8 @@ def _object_mode():
     view_layer = bpy.context.view_layer
     saved_active = view_layer.objects.active
     saved_mode = saved_active.mode if saved_active is not None else "OBJECT"
+    sharing = (objects_sharing_mode(saved_active)
+               if saved_mode != "OBJECT" else [])
     if bpy.context.mode != "OBJECT":
         try:
             bpy.ops.object.mode_set(mode="OBJECT")
@@ -687,7 +710,7 @@ def _object_mode():
     finally:
         if saved_mode != "OBJECT":
             with contextlib.suppress(RuntimeError, ReferenceError):
-                bpy.ops.object.mode_set(mode=saved_mode)
+                reenter_mode(sharing, saved_mode)
 
 
 def _rigid_report_result(report: dict) -> dict:

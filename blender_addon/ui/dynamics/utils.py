@@ -22,13 +22,26 @@ def unregister_classes(classes) -> None:
     """
     running_types = tuple(classes)
     context = bpy.context
+    # Each step is taken whatever the one before raised: a modal whose cancel
+    # raises, or a class already gone, left the others running and registered,
+    # and the next enable failed with "already registered". The first error
+    # is raised at the end.
+    first_error = None
     for window in context.window_manager.windows:
         for op in list(window.modal_operators):
             if isinstance(op, running_types) and hasattr(type(op), "cancel"):
-                with context.temp_override(window=window):
-                    op.cancel(bpy.context)
+                try:
+                    with context.temp_override(window=window):
+                        op.cancel(bpy.context)
+                except Exception as exc:  # noqa: BLE001 - raised after the rest ran
+                    first_error = first_error or exc
     for cls in reversed(classes):
-        bpy.utils.unregister_class(cls)
+        try:
+            bpy.utils.unregister_class(cls)
+        except Exception as exc:  # noqa: BLE001 - raised after the rest ran
+            first_error = first_error or exc
+    if first_error is not None:
+        raise first_error
 
 
 def get_group_from_index(scene, group_index: int) -> ObjectGroup | None:
@@ -38,6 +51,36 @@ def get_group_from_index(scene, group_index: int) -> ObjectGroup | None:
     if group is None or not group.active:
         return None
     return group
+
+
+def assigned_resolver():
+    """``resolve_assigned`` for a loop over many assigned objects.
+
+    A lookup by UUID scans the file, so a loop of them grows with the square
+    of the file. This reads the file's objects once, on the first call, and
+    answers from that for an object whose UUID no other object carries and
+    whose stored name is current; anything else goes to ``resolve_assigned``.
+    Make one per loop: it does not follow objects added, removed or renamed
+    afterwards.
+    """
+    from ...core.uuid_registry import get_object_uuid, resolve_assigned
+
+    by_uuid = None
+
+    def resolve(assigned):
+        nonlocal by_uuid
+        if by_uuid is None:
+            by_uuid = {}
+            for obj in bpy.data.objects:
+                uid = get_object_uuid(obj)
+                if uid:
+                    by_uuid[uid] = None if uid in by_uuid else obj
+        obj = by_uuid.get(assigned.uuid)
+        if obj is not None and obj.name == assigned.name:
+            return obj
+        return resolve_assigned(assigned)
+
+    return resolve
 
 
 def get_assigned_by_selection_uuid(group: ObjectGroup, selection_attr: str):
@@ -73,13 +116,25 @@ def cleanup_group_references_for_object(group: ObjectGroup, object_uuid: str):
     would silently start meaning a different object once the group's slot
     was reused.
     """
-    cleanup_pin_vertex_groups_for_object(group, object_uuid)
-    cleanup_intersection_allowances_for_object(group, object_uuid)
-    cleanup_merge_pairs_for_object(group.id_data, object_uuid)
+    cleanup_group_references_for_objects(group, {object_uuid})
 
 
-def cleanup_merge_pairs_for_object(scene, object_uuid: str):
-    """Remove every merge pair naming *object_uuid* from *scene*.
+def cleanup_group_references_for_objects(group: ObjectGroup, object_uuids: set):
+    """:func:`cleanup_group_references_for_object` for several objects at once.
+
+    A path that ends many memberships calls this once: called per object, each
+    call walked every pin of the group, and baking 1000 pinned objects spent
+    5 s of one click there.
+    """
+    if not object_uuids:
+        return
+    cleanup_pin_vertex_groups_for_objects(group, object_uuids)
+    cleanup_intersection_allowances_for_objects(group, object_uuids)
+    cleanup_merge_pairs_for_objects(group.id_data, object_uuids)
+
+
+def cleanup_merge_pairs_for_objects(scene, object_uuids: set):
+    """Remove every merge pair naming one of *object_uuids* from *scene*.
 
     A pair stitches two group members, so it ends with either membership.
     Removed here, when the membership ends, rather than found stale at the
@@ -89,17 +144,19 @@ def cleanup_merge_pairs_for_object(scene, object_uuid: str):
     from ...models.groups import get_addon_data
 
     state = get_addon_data(scene).state
-    for index in range(len(state.merge_pairs) - 1, -1, -1):
-        pair = state.merge_pairs[index]
-        if object_uuid in (pair.object_a_uuid, pair.object_b_uuid):
-            state.merge_pairs.remove(index)
+    gone = [
+        index for index, pair in enumerate(state.merge_pairs)
+        if pair.object_a_uuid in object_uuids or pair.object_b_uuid in object_uuids
+    ]
+    for index in reversed(gone):
+        state.merge_pairs.remove(index)
     state.merge_pairs_index = safe_update_index(
         state.merge_pairs_index, len(state.merge_pairs)
     )
 
 
-def cleanup_intersection_allowances_for_object(group: ObjectGroup, object_uuid: str):
-    """Remove *object_uuid* from every intersection-allowance subset."""
+def cleanup_intersection_allowances_for_objects(group: ObjectGroup, object_uuids: set):
+    """Remove *object_uuids* from every intersection-allowance subset."""
     from ...models.intersection_allowances import (
         INTERSECTION_ALLOWANCES,
         allowance_objects,
@@ -108,12 +165,13 @@ def cleanup_intersection_allowances_for_object(group: ObjectGroup, object_uuid: 
 
     for spec in INTERSECTION_ALLOWANCES:
         collection = allowance_objects(group, spec)
-        removed = False
-        for index in range(len(collection) - 1, -1, -1):
-            if collection[index].uuid == object_uuid:
-                collection.remove(index)
-                removed = True
-        if removed:
+        gone = [
+            index for index, item in enumerate(collection)
+            if item.uuid in object_uuids
+        ]
+        for index in reversed(gone):
+            collection.remove(index)
+        if gone:
             setattr(
                 group,
                 spec.index_prop,
@@ -121,16 +179,15 @@ def cleanup_intersection_allowances_for_object(group: ObjectGroup, object_uuid: 
             )
 
 
-def cleanup_pin_vertex_groups_for_object(group: ObjectGroup, object_uuid: str):
-    """Remove pin vertex groups that reference the specified object (by UUID)."""
-    pin_indices_to_remove = []
-    for pin_index in range(len(group.pin_vertex_groups)):
-        pin_item = group.pin_vertex_groups[pin_index]
-        if pin_item.object_uuid == object_uuid:
-            pin_indices_to_remove.append(pin_index)
-
-    for pin_index in reversed(pin_indices_to_remove):
-        group.pin_vertex_groups.remove(pin_index)
+def cleanup_pin_vertex_groups_for_objects(group: ObjectGroup, object_uuids: set):
+    """Remove pin vertex groups that reference the specified objects (by UUID)."""
+    gone = [
+        index for index, pin in enumerate(group.pin_vertex_groups)
+        if pin.object_uuid in object_uuids
+    ]
+    # From the end, so a removal moves no row still to be removed.
+    for index in reversed(gone):
+        group.pin_vertex_groups.remove(index)
 
     if group.pin_vertex_groups_index >= len(group.pin_vertex_groups):
         group.pin_vertex_groups_index = max(0, len(group.pin_vertex_groups) - 1)

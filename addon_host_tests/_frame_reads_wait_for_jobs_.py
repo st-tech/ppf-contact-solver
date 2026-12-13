@@ -40,7 +40,8 @@ def unguarded(source):
         if not isinstance(cls, ast.ClassDef):
             continue
         methods = {m.name: m for m in cls.body if isinstance(m, ast.FunctionDef)}
-        execute = methods.get("execute")
+        # A stepped operator's work is its steps.
+        execute = methods.get("execute") or methods.get("steps")
         if execute is None or not any(
             isinstance(n, ast.Attribute) and n.attr == "frame_current"
             for n in ast.walk(execute)

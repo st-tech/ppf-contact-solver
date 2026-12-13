@@ -29,11 +29,12 @@ it. Nothing here imports Blender until it is used, which keeps
 interpreter.
 """
 
+import functools
 import inspect
 import math
 import struct
 
-from ..core.limits import MAX_TIMELINE_FRAME
+from ..core.limits import MAX_TIMELINE_FRAME, MAX_VERTEX_ROWS
 
 # Tool name -> (RNA struct, {argument: property, or None}).
 #
@@ -72,7 +73,12 @@ TOOL_PROPERTY_BINDINGS: dict[str, tuple[str, dict[str, str | None]]] = {
             "pin_size": "pin_overlay_size",
         },
     ),
-    "create_curve": ("bpy.types.Curve", {"name": None, "dimensions": None}),
+    # bevel_depth has no limits on the property; the tool's own range is in
+    # ARGUMENT_BOUNDS and the handler.
+    "create_curve": (
+        "bpy.types.Curve",
+        {"name": None, "dimensions": None, "bevel_depth": None},
+    ),
     "resolve_intersections": (
         "State",
         {
@@ -343,6 +349,13 @@ def _native_struct(name: str):
     return getattr(getattr(bpy.ops, module), function).get_rna_type()
 
 
+@functools.lru_cache(maxsize=None)
+def _parameter_names(func) -> tuple:
+    """The argument names of *func*, read once: a reader that binds every pin
+    of a group asked for the signature once per pin."""
+    return tuple(inspect.signature(func).parameters)
+
+
 def tool_bindings(tool_name: str, func) -> dict:
     """``{argument: RNA property}`` for every bound argument of a tool.
 
@@ -358,7 +371,7 @@ def tool_bindings(tool_name: str, func) -> dict:
     else:
         return {}
     bound = {}
-    for name in inspect.signature(func).parameters:
+    for name in _parameter_names(func):
         target = renamed.get(name, name)
         if target is None:
             continue
@@ -372,10 +385,10 @@ def json_value(owner, prop):
     """*owner*'s value of *prop*, as JSON carries it."""
     value = getattr(owner, prop.identifier)
     if prop.type in ("FLOAT", "INT", "BOOLEAN") and prop.array_length:
-        cast = {"FLOAT": float, "INT": int, "BOOLEAN": bool}[prop.type]
+        cast = {"FLOAT": float32_decimal, "INT": int, "BOOLEAN": bool}[prop.type]
         return [cast(v) for v in value]
     if prop.type == "FLOAT":
-        return float(value)
+        return float32_decimal(float(value))
     if prop.type == "INT":
         return int(value)
     if prop.type == "BOOLEAN":
@@ -400,24 +413,7 @@ def written_values(tool_name: str, owner) -> dict:
     }
 
 
-def float32_decimal(value: float) -> float:
-    """The shortest decimal whose single-precision image is *value*'s.
-
-    A float property is a C float, and so are the limits it reports, so a
-    minimum registered as 0.001 reads back as 0.0010000000474974513. A schema
-    stating that double would refuse the 0.001 a client means, which the
-    property itself stores at exactly its limit, so the schema states the
-    decimal the registration was written with instead.
-    """
-    try:
-        packed = struct.pack("f", value)
-    except OverflowError:
-        return float(value)
-    for digits in range(1, 18):
-        text = "%.*g" % (digits, value)
-        if struct.pack("f", float(text)) == packed:
-            return float(text)
-    return float(value)
+from ..core.float_text import decimal_floats, float32_decimal  # noqa: F401
 
 
 def _bounds(prop) -> tuple:
@@ -521,7 +517,10 @@ def property_report(owner, prop) -> dict | None:
         report["options"] = options
         report["value_withdrawn"] = report["value"] not in options
     elif prop.type in ("FLOAT", "INT"):
-        cast = float if prop.type == "FLOAT" else int
+        # A float property is a C float: the decimal it was written with is
+        # what is reported, not the double the float widens to (0.3, not
+        # 0.30000001192092896).
+        cast = float32_decimal if prop.type == "FLOAT" else int
         if prop.array_length:
             report["value"] = [cast(v) for v in value]
             report["default"] = [cast(v) for v in prop.default_array]
@@ -571,6 +570,7 @@ def schema_facts(prop) -> dict:
 # one step past it, so a handler that stops enforcing the one it states, or
 # a limit that changes in one place only, fails there.
 _INDEX = {"minimum": 0}
+_VECTOR_3 = {"minItems": 3, "maxItems": 3}
 # An axis is a number 0 to 2 (the principal axes, in order) or one of seven
 # identifiers, which are read in any case with spaces around them.
 _ANGULAR_AXIS = {"anyOf": [
@@ -600,8 +600,6 @@ ARGUMENT_BOUNDS: dict[str, dict[str, dict]] = {
     # frame property does (MAX_TIMELINE_FRAME).
     "set_group_material_keyframe": {
         "frame": {"minimum": 0, "maximum": MAX_TIMELINE_FRAME}},
-    "set_scene_keyframe": {
-        "frame": {"minimum": 0, "maximum": MAX_TIMELINE_FRAME}},
     "get_object_statistics": {"frame": {"maximum": MAX_TIMELINE_FRAME}},
     "get_object_statistics_series": {
         "frame_start": {"maximum": MAX_TIMELINE_FRAME},
@@ -617,9 +615,33 @@ ARGUMENT_BOUNDS: dict[str, dict[str, dict]] = {
         "operation_index": _INDEX, "static_op_index": _INDEX,
         "collider_index": _INDEX,
     },
-    "get_object_vertices": {"offset": _INDEX, "limit": _INDEX},
+    "get_object_vertices": {
+        "offset": _INDEX,
+        "limit": {"minimum": 0, "maximum": MAX_VERTEX_ROWS},
+        "indices": {"items": _INDEX}},
     "capture_viewport_image": {"max_size": {"minimum": 4}},
-    "create_vertex_group": {"weight": {"minimum": 0.0, "maximum": 1.0}},
+    "create_curve": {"bevel_depth": {"minimum": 0.0, "maximum": 100.0}},
+    "add_curve_spline": {
+        "points": {"minItems": 2, "items": {"minItems": 3, "maxItems": 3}}},
+    # A vector no property carries is still exactly three numbers, which the
+    # handler checks by its own length test (a wrong length is refused).
+    "add_invisible_wall": {"position": _VECTOR_3, "normal": _VECTOR_3},
+    "set_scene_keyframe": {
+        "frame": {"minimum": 0, "maximum": MAX_TIMELINE_FRAME},
+        "vector": _VECTOR_3,
+    },
+    # A vertex or control-point index counts from 0, so each element of the
+    # list is at least 0 (its upper limit is the object's own count, which
+    # only the call can know).
+    "create_vertex_group": {
+        "weight": {"minimum": 0.0, "maximum": 1.0},
+        "indices": {"items": _INDEX},
+    },
+    "add_pin_vertex_group": {"indices": {"items": _INDEX}},
+    # frames -> vertices -> [x, y, z]: the innermost list is a position.
+    "set_pin_animation": {"positions": {"items": {"items": {
+        "type": "array", "items": {"type": "number"},
+        "minItems": 3, "maxItems": 3}}}},
     "set_pdrd_hinge": {"pca_axis": {"minimum": 0, "maximum": 2}},
     "set_scene_parameters": {"schwarz_levels": {"minimum": 1, "maximum": 2}},
     "set_solver_gpu": {"index": {"minimum": -1}},
@@ -749,6 +771,29 @@ def _float32_image(value: float) -> float:
         return float(value)
 
 
+def stored_equal(owner, name: str, value) -> bool:
+    """Whether *owner* already holds *value* in its property *name*.
+
+    Compared in the property's own number type: a float property is a C
+    float, so the 0.3 a client writes is the value it stores as
+    0.30000001192092896, and the two are the same value, not a change.
+    """
+    held = getattr(owner, name)
+    prop = owner.bl_rna.properties.get(name)
+    is_float = prop is not None and prop.type == "FLOAT"
+
+    def same(a, b):
+        if is_float and isinstance(b, int | float) and not isinstance(b, bool):
+            return a == _float32_image(float(b))
+        return a == b
+
+    if isinstance(value, list | tuple):
+        return (isinstance(held, list | tuple) or hasattr(held, "__len__")) \
+            and len(held) == len(value) \
+            and all(same(a, b) for a, b in zip(held, value))
+    return same(held, value)
+
+
 def assignment_refusal(prop, label: str, value) -> str | None:
     """Why assigning *value* to the property would raise, or None.
 
@@ -832,6 +877,14 @@ def value_refusal(prop, label: str, value) -> str | None:
         )
         if not low <= image <= high:
             shown_low, shown_high = _bounds(prop)
+            # A side the property registers without a bound of its own is
+            # not shown (a schema stating it would read as a limit), but a
+            # value past it is still refused, and the text must name the
+            # side that was crossed: "at least 0" for 2147483648 is false.
+            if image > high and shown_high is None:
+                shown_high = int(high) if prop.type == "INT" else float32_decimal(high)
+            elif image < low and shown_low is None:
+                shown_low = int(low) if prop.type == "INT" else float32_decimal(low)
             span = (
                 f"at least {shown_low}" if shown_high is None
                 else f"at most {shown_high}" if shown_low is None

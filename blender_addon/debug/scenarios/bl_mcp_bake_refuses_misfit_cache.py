@@ -504,7 +504,7 @@ try:
         scene.frame_set(2)
         try:
             found = pins._pc2_frame_positions(mesh["obj"], scene)
-            rows[label] = None if found is None else (len(found), tuple(found[0]))
+            rows[label] = None if found is None else (len(found), tuple(found[0].tolist()))
         except ValueError as exc:
             rows[label] = "raised: %s" % exc
         discard(mesh)

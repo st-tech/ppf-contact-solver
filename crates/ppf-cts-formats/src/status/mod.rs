@@ -684,6 +684,21 @@ pub fn write_progress(output_dir: &Path, status: &RunStatus) -> Result<(), Forma
     ppf_cts_disk::write(&path, &bytes).map_err(|e| FormatError::CborSer(format!("status write: {e}")))
 }
 
+/// The temporary file one terminal write goes through. Its name is its own:
+/// two writers at once (the panic hook and the main thread) each truncated
+/// and wrote the same file, and the rename of the first put the bytes of both
+/// in the record, which read as a torn one and a finished run as a crash.
+fn terminal_tmp(output_dir: &Path) -> std::path::PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    output_dir.join(format!(
+        "{}.tmp.{}.{}",
+        files::STATUS_RECORD,
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ))
+}
+
 /// Write a TERMINAL outcome durably (tmp + fsync + atomic rename) and
 /// idempotently: if a terminal record already exists on disk this is a
 /// no-op, so the per-path terminal write plus the panic / SIGTERM /
@@ -703,16 +718,32 @@ pub fn write_terminal(output_dir: &Path, status: &RunStatus) -> Result<(), Forma
     }
     let bytes = to_cbor_with_version(STATUS_VERSION, KIND_RUN_STATUS, status)?;
     let path = output_dir.join(files::STATUS_RECORD);
-    let tmp = output_dir.join(format!("{}.tmp", files::STATUS_RECORD));
-    {
-        let mut f = ppf_cts_disk::File::create(&tmp)
-            .map_err(|e| FormatError::CborSer(format!("status tmp create: {e}")))?;
-        f.write_all(&bytes)
-            .map_err(|e| FormatError::CborSer(format!("status tmp write: {e}")))?;
-        f.sync_all()
-            .map_err(|e| FormatError::CborSer(format!("status tmp fsync: {e}")))?;
+    let tmp = terminal_tmp(output_dir);
+    let written = (|| {
+        {
+            let mut f = ppf_cts_disk::File::create(&tmp)
+                .map_err(|e| FormatError::CborSer(format!("status tmp create: {e}")))?;
+            f.write_all(&bytes)
+                .map_err(|e| FormatError::CborSer(format!("status tmp write: {e}")))?;
+            f.sync_all()
+                .map_err(|e| FormatError::CborSer(format!("status tmp fsync: {e}")))?;
+        }
+        ppf_cts_disk::rename(&tmp, &path)
+            .map_err(|e| FormatError::CborSer(format!("status rename: {e}")))
+    })();
+    if let Err(e) = written {
+        // A resume keeps the session output and the launch scrub does not
+        // list this name: a failed write left its file there for good.
+        return Err(match ppf_cts_disk::remove_file(&tmp) {
+            Ok(()) => e,
+            Err(r) if r.kind() == std::io::ErrorKind::NotFound => e,
+            Err(r) => FormatError::CborSer(format!(
+                "{e}; the unwritten {} could not be removed: {r}",
+                tmp.display()
+            )),
+        });
     }
-    ppf_cts_disk::rename(&tmp, &path).map_err(|e| FormatError::CborSer(format!("status rename: {e}")))
+    Ok(())
 }
 
 /// Read the current record.
@@ -779,6 +810,16 @@ pub fn build_refusal(output_dir: &Path) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Two terminal writes at once do not share a temporary file, or the first
+    // rename would put the bytes of both in the record.
+    #[test]
+    fn two_terminal_writes_do_not_share_a_temporary_file() {
+        let dir = std::path::Path::new("/o");
+        let (a, b) = (terminal_tmp(dir), terminal_tmp(dir));
+        assert_ne!(a, b);
+        assert_eq!(a.parent(), Some(dir));
+    }
 
     fn base() -> RunStatus {
         RunStatus {
@@ -887,6 +928,24 @@ mod tests {
         });
         write_terminal(dir.path(), &second).unwrap();
         assert_eq!(read(dir.path()).unwrap().unwrap().outcome, first.outcome);
+    }
+
+    // A terminal write that fails leaves no temporary record: a resume keeps
+    // the session output, and the launch scrub does not list the name.
+    #[test]
+    fn a_terminal_write_that_fails_leaves_no_temporary_record() {
+        let dir = tempfile::tempdir().unwrap();
+        // A directory where the record goes: the rename over it fails.
+        ppf_cts_disk::create_dir_all(dir.path().join(files::STATUS_RECORD).join("x")).unwrap();
+        let mut s = base();
+        s.phase = Phase::Ended;
+        s.outcome = Some(Outcome::Terminated { source: TermSource::AddonTerminate });
+        assert!(write_terminal(dir.path(), &s).is_err());
+        let left: Vec<_> = ppf_cts_disk::read_dir(dir.path()).unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n.contains(".tmp"))
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
     }
 
     #[test]

@@ -25,9 +25,9 @@ import base64
 import binascii
 import json
 import math
+import re
 
 from typing import Any
-from urllib.parse import urlsplit
 
 # ---------------------------------------------------------------- versions
 
@@ -246,7 +246,7 @@ def cacheable(
 # --------------------------------------------------------- header fields
 
 # The fields a client may send on several lines, each line adding to one list.
-_LIST_FIELDS = ("accept", "transfer-encoding")
+_LIST_FIELDS = ("accept", "transfer-encoding", "content-encoding", "expect")
 
 # The fields this server reads one value of. A request repeating one is
 # refused: two readers of it (a proxy that routes, this server that acts)
@@ -255,6 +255,7 @@ _SINGLE_FIELDS = (
     "host",
     "origin",
     "content-length",
+    "content-type",
     "mcp-protocol-version",
     "mcp-method",
     "mcp-name",
@@ -286,6 +287,20 @@ def normalize_header_fields(
         where.setdefault(key, len(read))
         read.append((name, value))
     return read, repeated
+
+
+def header_list_members(value: str | None) -> list[str]:
+    """The members of a list field's value, lower case, in order.
+
+    RFC 9110 5.6.1.2: a recipient ignores an empty list element, so a field
+    line left empty beside another one (``Content-Encoding:`` then
+    ``Content-Encoding: identity``, which are joined as ``, identity``) or a
+    stray comma adds no member.
+    """
+    return [
+        member for member in (part.strip(" \t").lower() for part in (value or "").split(","))
+        if member
+    ]
 
 
 # RFC 9110 5.6.2: the characters a field name (a token) is made of.
@@ -325,6 +340,24 @@ def malformed_header_section(headers) -> str | None:
     return None
 
 
+def _split_parameters(value: str) -> list[str]:
+    """*value* cut at the semicolons that are not inside a quoted string
+    (RFC 9110 5.6.4): ``x="a;b"`` is one parameter."""
+    parts, start, quoted, escaped = [], 0, False, False
+    for index, char in enumerate(value):
+        if escaped:
+            escaped = False
+        elif quoted and char == "\\":
+            escaped = True
+        elif char == '"':
+            quoted = not quoted
+        elif char == ";" and not quoted:
+            parts.append(value[start:index])
+            start = index + 1
+    parts.append(value[start:])
+    return parts
+
+
 def validate_content_type(value: str | None) -> None:
     """Refuse a request body that is not declared as JSON.
 
@@ -340,7 +373,7 @@ def validate_content_type(value: str | None) -> None:
             "Missing Content-Type: a request body is application/json",
             http_status=415,
         )
-    media_type, *params = (part.strip() for part in value.split(";"))
+    media_type, *params = (part.strip() for part in _split_parameters(value))
     if media_type.lower() != "application/json":
         raise ProtocolError(
             INVALID_REQUEST,
@@ -351,7 +384,10 @@ def validate_content_type(value: str | None) -> None:
         name, _, param_value = param.partition("=")
         if name.strip().lower() != "charset":
             continue
-        charset = param_value.strip().strip('"').lower()
+        charset = param_value.strip()
+        if len(charset) >= 2 and charset[0] == charset[-1] == '"':
+            charset = charset[1:-1]
+        charset = charset.lower()
         if charset not in ("utf-8", "utf8"):
             raise ProtocolError(
                 INVALID_REQUEST,
@@ -939,42 +975,38 @@ def validate_listen_filter(params: dict[str, Any]) -> dict[str, Any]:
 # binds to localhost only, so a request naming any other host reached it
 # through a name the attacker controls: a DNS-rebinding page resolves its own
 # domain to 127.0.0.1, and the browser then sends that domain in both headers.
-_LOOPBACK_NAMES = ("localhost", "127.0.0.1", "::1")
+# RFC 3986 3.2: an authority here is host [":" port], the port digits only (and
+# possibly none). The match is on the whole value, so a character past the host
+# (a "#", "?" or "/" a URL parser would cut the value at, or a tab it would
+# drop) is not read around: it makes the value no host at all.
+_AUTHORITY = re.compile(
+    r"(?P<host>localhost|127\.0\.0\.1|\[::1\])(?::(?P<port>[0-9]{0,5}))?",
+    re.IGNORECASE | re.ASCII,
+)
+_ORIGIN = re.compile(
+    r"https?://(?P<authority>[^/?#@\\\s]*)", re.IGNORECASE | re.ASCII
+)
 
 
 def is_loopback_authority(authority: str) -> bool:
     """True when a Host header value names this machine's loopback interface.
 
-    The port is not compared: only a client that already reached the bound
-    port can send the header at all.
+    The port is not compared (only a client that already reached the bound
+    port can send the header at all), but it must be one: digits up to 65535.
     """
-    if not authority:
+    match = _AUTHORITY.fullmatch(authority)
+    if match is None:
         return False
-    try:
-        parts = urlsplit("//" + authority)
-        parts.port  # noqa: B018 - raises ValueError for a malformed port
-        host = parts.hostname or ""
-    except ValueError:
-        return False
-    # A Host value is host[:port]. userinfo is not part of it, and a browser
-    # never sends one, so a value carrying it is not from a page.
-    if "@" in authority:
-        return False
-    return host.lower() in _LOOPBACK_NAMES
+    port = match.group("port")
+    return not port or int(port) <= 65535
 
 
 def is_loopback_origin(origin: str) -> bool:
     """True when an Origin header value is a page served from loopback.
 
-    An empty, unparseable or opaque origin (``null``, ``file://``) is not.
+    An origin is exactly ``scheme://host[:port]`` (RFC 6454 7), http or https.
+    An empty, unparseable or opaque origin (``null``, ``file://``), one with a
+    path, query or fragment, userinfo, or another scheme is not.
     """
-    try:
-        parts = urlsplit(origin)
-        parts.port  # noqa: B018 - raises ValueError for a malformed port
-        host = parts.hostname or ""
-    except ValueError:
-        return False
-    # An origin is scheme://host[:port]; userinfo is never part of one.
-    if "@" in parts.netloc:
-        return False
-    return host.lower() in _LOOPBACK_NAMES
+    match = _ORIGIN.fullmatch(origin)
+    return match is not None and is_loopback_authority(match.group("authority"))

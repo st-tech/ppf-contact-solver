@@ -1294,11 +1294,12 @@ class MAIN_PT_RemotePanel(Panel):
         # server's build/sim bar below.
         from ..core import encode_progress
         if encode_progress.is_active():
-            done, total, label = encode_progress.snapshot()
-            factor = min(1.0, done / total) if total else 0.0
+            label = encode_progress.snapshot()[2]
             layout.progress(
-                factor=factor, type="BAR", text=label or "Preparing scene data...",
+                factor=encode_progress.factor(), type="BAR",
+                text=label or "Preparing scene data...",
             )
+            layout.operator("solver.encode_cancel", icon="CANCEL", text="Cancel")
 
         response = com.response
         if com.info.status.in_progress() or is_running(response):

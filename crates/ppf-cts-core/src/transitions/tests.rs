@@ -1775,3 +1775,26 @@ fn a_reselection_takes_up_a_build_made_outside_the_server() {
     let building = ServerState { build: Build::Building, ..s };
     assert_eq!(transition(building, select("p", true, vec![])).0.build, Build::Building);
 }
+
+// A build the worker turned away before it cleared anything (a run exiting,
+// one started outside the server) ends Failed with the earlier build's marker
+// on disk: the next selection of the project reads that build back, where it
+// answered NO_BUILD for as long as the project stayed selected.
+#[test]
+fn a_reselection_takes_up_the_build_a_refused_build_left_on_disk() {
+    let (s, _) = transition(ServerState::default(), select("p", true, vec![]));
+    assert_eq!(s.build, Build::Built);
+    let (s, _) = transition(s, Event::BuildRequested { preserve_output: false });
+    let (s, _) = transition(
+        s,
+        Event::BuildFailed { error: "a run holds the project".into(), violations: vec![], exiting_run: false },
+    );
+    assert_eq!(s.build, Build::Failed);
+    let (held, _) = transition(s.clone(), select("p", true, vec![]));
+    assert_eq!(held.build, Build::Failed, "a verdict still shown is held");
+    let dismissed = ServerState { error: String::new(), ..s.clone() };
+    let (marked, _) = transition(dismissed, select("p", true, vec![]));
+    assert_eq!(marked.build, Build::Built, "the build the refusal left was not read back");
+    let (unmarked, _) = transition(s, select("p", false, vec![]));
+    assert_eq!(unmarked.build, Build::Failed, "a failed build with no marker stays failed");
+}

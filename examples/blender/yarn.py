@@ -34,6 +34,17 @@ def _resolve_solver():
         )
     return importlib.import_module(f"{name}.ops.api").solver
 
+def _remove_example_curve(name: str) -> None:
+    """Delete the example's own curve object and its curve data, whichever
+    group still lists it, so a second run replaces the first. Done here
+    because ``solver.create_curve`` refuses to replace a curve a group holds."""
+    obj = bpy.data.objects.get(name)
+    if obj is not None:
+        data = obj.data
+        bpy.data.objects.remove(obj, do_unlink=True)
+        if isinstance(data, bpy.types.Curve) and data.users == 0:
+            bpy.data.curves.remove(data)
+
 
 def resample(xyz: np.ndarray, count: int) -> np.ndarray:
     # ``count`` points at equal arc length along the traced curve ``xyz``.
@@ -43,7 +54,8 @@ def resample(xyz: np.ndarray, count: int) -> np.ndarray:
     return np.stack([np.interp(at, arc, xyz[:, k]) for k in range(3)], axis=1)
 
 
-def make_strands(offset: float, width: float, res: float):
+def _fabric_counts(offset: float, width: float, res: float):
+    """The fabric's counts, or ``ValueError`` when it has no fabric to build."""
     offset = 1.3 * offset
     n_vertical_yarns = int(res * 0.28 / offset)
     n_points_per_seg = int(res * 14)
@@ -55,6 +67,13 @@ def make_strands(offset: float, width: float, res: float):
             f"the fabric has {n_vertical_yarns} warp yarns, {n_segs} segments "
             f"and {n_ring_points} points per loop: lower offset, or raise res "
             "or width")
+    return (offset, n_vertical_yarns, n_points_per_seg, n_ring_points,
+            n_segs, n_points)
+
+
+def make_strands(offset: float, width: float, res: float):
+    (offset, n_vertical_yarns, n_points_per_seg, n_ring_points,
+     n_segs, n_points) = _fabric_counts(offset, width, res)
     strands = []
 
     # Vertical (warp) yarns with a sinusoidal weave displacement. Each one is
@@ -127,6 +146,27 @@ BUDGET = ("curve points",
           2_000_000)
 
 
+def check(offset: float, width: float, res: float, object_name: str,
+          group_name: str, pin: bool, motion: bool,
+          motion_frame_start: int, motion_frame_end: int, **_):
+    """Refuse, before anything is built or cleared, a set of values the build
+    would stop on part way: a fabric with no yarn in it, an object with no
+    name, and for the pins a group with no name and a motion that covers no
+    time (a frame below 1 is frame 1, so the end is after both the start and
+    1). Each value is inside its LIMITS, which cannot say that two of them
+    together leave no fabric."""
+    if not object_name:
+        raise ValueError("object_name cannot be empty")
+    _fabric_counts(offset, width, res)
+    if pin:
+        if not group_name.strip():
+            raise ValueError("group_name cannot be blank")
+        if motion and motion_frame_end <= max(motion_frame_start, 1):
+            raise ValueError(
+                f"motion_frame_end {motion_frame_end} must be after "
+                f"motion_frame_start {motion_frame_start} and after frame 1")
+
+
 def build(offset: float = 4e-3, width: float = 0.5, res: float = 1.0,
           bevel_depth: float = 2.3e-3, object_name: str = "Yarn",
           group_name: str = "YarnStrands", colorize: bool = True,
@@ -148,6 +188,7 @@ def build(offset: float = 4e-3, width: float = 0.5, res: float = 1.0,
     left_indices, right_indices = [], []
     point_cursor = 0
 
+    _remove_example_curve(object_name)
     curve = solver.create_curve(
         object_name, bevel_depth=bevel_depth,
         bevel_resolution=2, resolution_u=1,

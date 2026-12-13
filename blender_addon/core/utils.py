@@ -5,11 +5,14 @@
 import contextlib
 import json
 import os
+import time
 
 import bpy  # pyright: ignore
 from ..i18n.text import iface_
 
 from ..models.groups import decode_vertex_group_identifier, iterate_active_object_groups
+from .frame_mark import frame_mark, restore_mark
+from .stepped import drain, in_thread
 from .transform import world_matrix
 
 
@@ -272,6 +275,10 @@ def find_invalid_name_char(name: str) -> str | None:
 
 
 def count_duplicate_faces(obj) -> int:
+    return drain(duplicate_face_steps(obj))
+
+
+def duplicate_face_steps(obj):
     """Return how many triangles share their full vertex set with an
     earlier triangle once *obj*'s mesh is tessellated the way the encoder
     tessellates it (Blender's ``loop_triangles``). ``0`` means every
@@ -302,8 +309,19 @@ def count_duplicate_faces(obj) -> int:
     from .numpy_mesh_utils import loop_triangle_indices
     # A triangle is a duplicate when its sorted vertex triple occurred
     # earlier, so the count is the triangles less the distinct triples.
-    tri = np.sort(loop_triangle_indices(obj.data), axis=1)
-    return len(tri) - len(np.unique(tri, axis=0))
+    tri = loop_triangle_indices(obj.data)
+    yield
+
+    def repeated() -> int:
+        # Sorted corners, then sorted rows: every repeat of a triple is a row
+        # equal to the one before it. ``np.unique(axis=0)`` answers the same
+        # and holds the interpreter lock for most of its run, so the thread
+        # would stall the event loop; ``lexsort`` releases it.
+        rows = np.sort(tri, axis=1)
+        rows = rows[np.lexsort((rows[:, 2], rows[:, 1], rows[:, 0]))]
+        return int(np.count_nonzero((rows[1:] == rows[:-1]).all(axis=1)))
+
+    return (yield from in_thread(repeated, len(tri)))
 
 
 class DegenerateTessellationError(ValueError):
@@ -505,6 +523,10 @@ def _beauty_triangulations(polygons_local):
 # Credit: recappingdude-code reported the PCG breakdown that sliver triangles
 # caused, and supplied the mesh (GitHub issue #144).
 def find_degenerate_tessellation(obj, local_verts=None, conditioning=True) -> dict:
+    return drain(degenerate_tessellation_steps(obj, local_verts, conditioning))
+
+
+def degenerate_tessellation_steps(obj, local_verts=None, conditioning=True):
     """Locate triangles with no usable rest shape in the tessellation the
     encoder ships.
 
@@ -612,7 +634,9 @@ def find_degenerate_tessellation(obj, local_verts=None, conditioning=True) -> di
     # both go to `make_collision_mesh`, whose only per-triangle check is that
     # the area is positive. Refusing those on conditioning would reject
     # geometry the solver accepts.
-    ratios = _triangle_conditioning(co[tri])
+    yield
+    ratios = yield from in_thread(
+        lambda: _triangle_conditioning(co[tri]), n_tri)
     floor = min_rest_condition() if conditioning else 0.0
     bad = np.flatnonzero(ratios <= floor if not conditioning else ratios < floor)
     if not len(bad):
@@ -661,6 +685,10 @@ def accepts_object_type(obj, object_type: str) -> bool:
 
 
 def assignment_refusal(obj, object_type: str):
+    return drain(assignment_refusal_steps(obj, object_type))
+
+
+def assignment_refusal_steps(obj, object_type: str):
     """Why a group of *object_type* refuses *obj*, or None.
 
     Returns ``("not_particle_mesh", None)``, ``("linked_duplicate", sibling)``
@@ -675,7 +703,7 @@ def assignment_refusal(obj, object_type: str):
     siblings = find_linked_duplicate_siblings(obj)
     if siblings:
         return ("linked_duplicate", siblings[0])
-    dup_count = count_duplicate_faces(obj)
+    dup_count = yield from duplicate_face_steps(obj)
     if dup_count > 0:
         return ("duplicate_faces", dup_count)
     return None
@@ -730,8 +758,38 @@ def attach_modal(operator, context, interval: float):
               else context.temp_override(window=wm.windows[0]))
     with window:
         timer = wm.event_timer_add(interval, window=context.window)
-        wm.modal_handler_add(operator)
+        try:
+            wm.modal_handler_add(operator)
+        except BaseException:
+            # Nothing is given the timer to remove: left, it sent TIMER events
+            # to the window for the rest of the session.
+            wm.event_timer_remove(timer)
+            raise
     return timer
+
+
+def own_timer_event(operator) -> bool:
+    """Whether the ``TIMER`` event a modal *operator* was just given is its
+    own timer's, rather than one of another timer in the window.
+
+    Every timer's event reaches every modal handler, and with another timer
+    running (an operator polling a request, playback) a modal that works on
+    any of them did two ticks' work back to back with no redraw in between.
+    A timer's ``time_duration`` moves only when it fires, so an event that
+    finds it unmoved is another timer's. The interval a tick of work takes is
+    no sign of a firing: the other timer's event is handled right after it,
+    before the loop looks at the timers again. A timer unmoved for far longer
+    than its interval is one no event loop is serving (a caller driving
+    ``modal()`` itself), and its events are taken.
+    """
+    timer = getattr(operator, "_timer", None)
+    fired = getattr(timer, "time_duration", None)
+    now = time.monotonic()
+    if (fired is not None and fired == getattr(operator, "_timer_fired", None)
+            and now - operator._timer_seen < max(1.0, 10 * timer.time_step)):
+        return False
+    operator._timer_fired, operator._timer_seen = fired, now
+    return True
 
 
 def redraw_all_areas(context):
@@ -742,6 +800,21 @@ def redraw_all_areas(context):
         return
     for area in context.screen.areas:
         area.tag_redraw()
+
+
+def redraw_panels(context):
+    """Tag the 3D views' sidebars, where the progress bar is, for redraw. The
+    scene itself is left alone: drawing a large one again between two slices
+    of an encode can take longer than the slice."""
+    if context.screen is None:
+        return
+    for area in context.screen.areas:
+        if area.type == "VIEW_3D":
+            for region in area.regions:
+                # A closed sidebar is a region one pixel wide, and tagging
+                # it redraws the view behind it.
+                if region.type == "UI" and region.width > 1:
+                    region.tag_redraw()
 
 
 def redraw_all_windows(area_type: str | None = None):
@@ -1054,6 +1127,20 @@ def eval_deform_local_positions(obj, context=None, exclude_modifier_name=None,
 
 # Credit: A way to author pleats was requested by recappingdude-code, with
 # analysis from Geetaur (GitHub issue #45).
+def _connectivity(mesh, is_rod):
+    """The arrays that say which vertices *mesh* joins: each edge's pair in
+    ascending order for a rod, else each face's size and its corners."""
+    import numpy as np
+
+    from .numpy_mesh_utils import edge_vertex_indices, loop_vertex_indices
+
+    if is_rod:
+        return (np.sort(edge_vertex_indices(mesh), axis=1),)
+    sizes = np.empty(len(mesh.polygons), dtype=np.int32)
+    mesh.polygons.foreach_get("loop_total", sizes)
+    return (sizes, loop_vertex_indices(mesh))
+
+
 def validate_bend_reference(source_obj, ref_obj, context=None, group_type="SHELL"):
     """Validate that *ref_obj* is a positions-only topological copy of
     *source_obj*, usable as a bending rest-angle reference.
@@ -1144,10 +1231,7 @@ def validate_bend_reference(source_obj, ref_obj, context=None, group_type="SHELL
     is_rod = group_type == "ROD"
     src_mesh = source_obj.data
     n_src = len(src_mesh.vertices)
-    if is_rod:
-        src_conn = [tuple(sorted(e.vertices)) for e in src_mesh.edges]
-    else:
-        src_conn = [tuple(p.vertices) for p in src_mesh.polygons]
+    src_conn = _connectivity(src_mesh, is_rod)
 
     deps = context.evaluated_depsgraph_get()
     eval_obj = ref_obj.evaluated_get(deps)
@@ -1168,14 +1252,11 @@ def validate_bend_reference(source_obj, ref_obj, context=None, group_type="SHELL
                     n_src=n_src,
                 )
             )
-        if is_rod:
-            ref_conn = [tuple(sorted(e.vertices)) for e in eval_mesh.edges]
-        else:
-            ref_conn = [tuple(p.vertices) for p in eval_mesh.polygons]
+        ref_conn = _connectivity(eval_mesh, is_rod)
     finally:
         eval_obj.to_mesh_clear()
 
-    if ref_conn != src_conn:
+    if not all(map(np.array_equal, ref_conn, src_conn)):
         if is_rod:
             why = iface_(
                 "Reference '{reference}' has different edge connectivity than "
@@ -1430,7 +1511,7 @@ def _depsgraph_mesh_differs_across_range(obj, context) -> bool:
     scene = context.scene
     if scene.frame_end <= scene.frame_start:
         return False
-    saved = scene.frame_current
+    saved = frame_mark(scene)
     # The addon's own ContactSolverCache (a MESH_CACHE with
     # deform_mode='OVERWRITE') replays the PREVIOUS solver output, so with it
     # enabled the evaluated mesh appears to change across the timeline even when
@@ -1459,7 +1540,7 @@ def _depsgraph_mesh_differs_across_range(obj, context) -> bool:
         a = _sample(scene.frame_start)
         b = _sample(scene.frame_end)
     finally:
-        scene.frame_set(saved)
+        restore_mark(scene, saved)
         resume_mesh_cache_display(obj, cache_prior)
     if a is None or b is None or a.shape != b.shape:
         return False
@@ -1488,7 +1569,7 @@ def _matrix_world_differs_without_own_fcurves(obj, context) -> bool:
     scene = context.scene
     if scene.frame_end <= scene.frame_start:
         return False
-    saved = scene.frame_current
+    saved = frame_mark(scene)
     try:
         def _mw(f):
             scene.frame_set(int(f))
@@ -1498,7 +1579,7 @@ def _matrix_world_differs_without_own_fcurves(obj, context) -> bool:
         a = _mw(scene.frame_start)
         b = _mw(scene.frame_end)
     finally:
-        scene.frame_set(saved)
+        restore_mark(scene, saved)
     return bool(np.any(np.abs(a - b) > 1e-6))
 
 
@@ -1650,6 +1731,121 @@ def is_deforming_static_object(obj, context, allow_eval: bool = True) -> bool:
     )
 
 
+# The vertex-group memberships read inside ``vertex_group_reads``, as
+# {object pointer: {group index: vertex indices}}; None outside it.
+_group_reads = None
+# What ``vertex_group_reads`` also keeps about the pins: ``group_pins`` per
+# group pointer, and under None the vertex group names pinned on each object.
+_pin_reads = None
+
+
+class HeldReads:
+    """The reads of one encode that runs in slices: held while a slice runs
+    (``with held:``), kept for the next one, and invisible in between to
+    anything else that reads vertex groups. The pin index is made again in
+    each slice, since it holds the pin items themselves."""
+
+    def __init__(self):
+        self.vertex_groups: dict = {}
+
+    def __enter__(self):
+        global _group_reads, _pin_reads
+        self._outer = (_group_reads, _pin_reads)
+        _group_reads = self.vertex_groups
+        _pin_reads = {}
+
+    def __exit__(self, *exc):
+        global _group_reads, _pin_reads
+        _group_reads, _pin_reads = self._outer
+        return False
+
+
+@contextlib.contextmanager
+def vertex_group_reads():
+    """Within this, each mesh's vertex groups are read in one pass.
+
+    Blender hands membership out one vertex at a time, and one encode asks
+    for the same pins several times (the topology summary, the stitch checks,
+    the pin payloads), so a read per question grows with pins times vertices.
+    The first question about a mesh reads every group a pin of it names, and
+    the answers are dropped when the outermost ``vertex_group_reads`` ends.
+    Only for work that edits no vertex group. Also usable as a decorator.
+    """
+    global _group_reads, _pin_reads
+    if _group_reads is not None:
+        yield
+        return
+    _group_reads = {}
+    _pin_reads = {}
+    try:
+        yield
+    finally:
+        _group_reads = None
+        _pin_reads = None
+
+
+def group_pins(group) -> dict:
+    """``{object uuid: [pin items of *group*, in list order]}``, every pin of
+    the group resolved once (``resolve_pin``, which brings its stored name up
+    to date). Pins naming no object are under "", unresolved: ``resolve_pin``
+    refuses them, and each reader decides what that means.
+
+    Within ``vertex_group_reads`` a group's index is made once. A reader that
+    walked every pin for every object grew with objects times pins, and each
+    step of that walk looked the pinned object up by name.
+    """
+    from .uuid_registry import resolve_pin
+
+    key = group.as_pointer()
+    if _pin_reads is not None and key in _pin_reads:
+        return _pin_reads[key]
+    index: dict = {}
+    for pin_item in group.pin_vertex_groups:
+        uid = pin_item.object_uuid
+        if uid:
+            resolve_pin(pin_item)
+        index.setdefault(uid, []).append(pin_item)
+    if _pin_reads is not None:
+        _pin_reads[key] = index
+    return index
+
+
+def _read_vertex_groups(obj, wanted) -> dict[int, list[int]]:
+    """One pass over the vertices of the mesh *obj*: each group index of
+    *wanted* with the vertices it holds, in vertex order."""
+    members: dict[int, list[int]] = {index: [] for index in wanted}
+    for i, vert in enumerate(obj.data.vertices):
+        for g in vert.groups:
+            listed = members.get(g.group)
+            if listed is not None and (not listed or listed[-1] != i):
+                listed.append(i)
+    return members
+
+
+def _pinned_group_indices(obj) -> set[int]:
+    """The indices of the vertex groups of *obj* that a pin of the scene names."""
+    from ..models.groups import iterate_object_groups
+    from .uuid_registry import get_object_uuid
+
+    uid = get_object_uuid(obj)
+    pinned = None if _pin_reads is None else _pin_reads.get(None)
+    if pinned is None:
+        pinned = {}
+        for group in iterate_object_groups(bpy.context.scene):
+            for pin_item in group.pin_vertex_groups:
+                _, name = decode_vertex_group_identifier(pin_item.name)
+                if name:
+                    pinned.setdefault(pin_item.object_uuid, []).append(name)
+        if _pin_reads is not None:
+            _pin_reads[None] = pinned
+    indices = set()
+    for name in pinned.get(uid, ()) if uid else ():
+        vg = obj.vertex_groups.get(name)
+        if vg is not None:
+            indices.add(vg.index)
+    return indices
+
+
 def get_vertices_in_group(obj, vg) -> list[int]:
     """Return vertex indices belonging to the given vertex group.
 
@@ -1674,15 +1870,17 @@ def get_vertices_in_group(obj, vg) -> list[int]:
     if obj.type == "CURVES":
         from .hair_curves import pin_indices
         return pin_indices(obj, vg.name)
-    indices = []
     if not hasattr(obj.data, "vertices"):
-        return indices
-    for v in obj.data.vertices:
-        for g in v.groups:
-            if g.group == vg.index:
-                indices.append(v.index)
-                break
-    return indices
+        return []
+    index = vg.index
+    if _group_reads is None:
+        return _read_vertex_groups(obj, {index})[index]
+    held = _group_reads.setdefault(obj.as_pointer(), {})
+    if index not in held:
+        wanted = _pinned_group_indices(obj) - held.keys()
+        wanted.add(index)
+        held.update(_read_vertex_groups(obj, wanted))
+    return list(held[index])
 
 
 def pin_covers_all_vertices(obj, vg_name) -> bool:
@@ -1795,6 +1993,11 @@ def slot_fcurve_bags(action, slot) -> list:
     removes another ID's curves off a shared action. A host check refuses any
     other walk.
     """
+    return [bag.fcurves for bag in slot_channelbags(action, slot)]
+
+
+def slot_channelbags(action, slot) -> list:
+    """The channelbags *slot* holds in *action*, one per strip."""
     if action is None or slot is None:
         return []
     bags = []
@@ -1802,7 +2005,7 @@ def slot_fcurve_bags(action, slot) -> list:
         for strip in layer.strips:
             bag = strip.channelbag(slot)
             if bag is not None:
-                bags.append(bag.fcurves)
+                bags.append(bag)
     return bags
 
 
@@ -1825,11 +2028,47 @@ def remove_id_fcurves(id_block, doomed) -> int:
     """Remove every F-curve animating *id_block* for which ``doomed(fcurve)``
     is true, from the slot it is assigned, and return how many went. Another
     ID's curves on a shared action are never looked at."""
+    return drain(remove_id_fcurve_steps(id_block, doomed))
+
+
+# F-curves looked at, and removed one by one, between two yields.
+_FCURVE_LOOK = 4000
+_FCURVE_REMOVE = 200
+
+
+def remove_id_fcurve_steps(id_block, doomed):
+    """:func:`remove_id_fcurves` as steps."""
     removed = 0
-    for curves in id_fcurve_bags(id_block):
-        for fcurve in [f for f in curves if doomed(f)]:
+    ad = getattr(id_block, "animation_data", None)
+    if ad is None:
+        return 0
+    for bag in slot_channelbags(ad.action, ad.action_slot):
+        curves = bag.fcurves
+        found = []
+        for i, fcurve in enumerate(curves):
+            if not i % _FCURVE_LOOK:
+                yield
+            if doomed(fcurve):
+                found.append(fcurve)
+        if not found:
+            continue
+        removed += len(found)
+        yield
+        # Each single removal moves every curve behind it, so emptying a mesh
+        # keyed vertex by vertex grew with the square of the count. When every
+        # curve goes, the collection is emptied in one call instead, and the
+        # groups that emptied go with their last curve, as ``remove`` does.
+        if len(found) == len(curves):
+            emptied = [g.name for g in bag.groups if len(g.channels)]
+            curves.clear()
+            for name in emptied:
+                bag.groups.remove(bag.groups[name])
+            continue
+        # From the end, so each removal moves only curves that stay.
+        for i, fcurve in enumerate(reversed(found)):
+            if not i % _FCURVE_REMOVE:
+                yield
             curves.remove(fcurve)
-            removed += 1
     return removed
 
 
@@ -1869,6 +2108,14 @@ def _may_move(obj) -> bool:
 
 def sample_transform_animation(objs, context, start_frame: int,
                                frame_count: int) -> dict:
+    """:func:`transform_animation_steps` run to its end."""
+    from .encoder.steps import drain
+    return drain(transform_animation_steps(
+        objs, context, start_frame, frame_count))
+
+
+def transform_animation_steps(objs, context, start_frame: int,
+                              frame_count: int):
     """Every STATIC object's world transform at every frame of the solve.
 
     Returns ``{obj.name: {"frame_offset", "translation", "quaternion",
@@ -1886,8 +2133,8 @@ def sample_transform_animation(objs, context, start_frame: int,
     residual limit is a turn of more than 180 degrees within a single frame,
     which no sampling can tell from the shorter turn the other way.
 
-    One ``scene.frame_set`` per frame serves every object, and the scene's
-    current frame is restored afterward.
+    One ``scene.frame_set`` per frame serves every object, one frame per step
+    (``steps.drain``), and the scene's current frame is restored afterward.
     """
     objs = list(objs)
     if not objs:
@@ -1901,9 +2148,10 @@ def sample_transform_animation(objs, context, start_frame: int,
                 "supported for STATIC objects; use Capture Deformation."
             )
     from mathutils import Matrix  # pyright: ignore
+    from .encoder.steps import restore_frame
 
     scene = context.scene
-    current_frame = scene.frame_current
+    current_frame = frame_mark(scene)
     n = max(1, int(frame_count))
     samples = {obj.name: ([], [], [], []) for obj in objs}
     sheared = {}
@@ -1933,8 +2181,9 @@ def sample_transform_animation(objs, context, start_frame: int,
                     [float(quat.w), float(quat.x), float(quat.y), float(quat.z)]
                 )
                 scales.append([float(scale.x), float(scale.y), float(scale.z)])
+            yield
     finally:
-        scene.frame_set(current_frame)
+        restore_frame(scene, *current_frame)
 
     out = {}
     for name, (times, translations, quaternions, scales) in samples.items():

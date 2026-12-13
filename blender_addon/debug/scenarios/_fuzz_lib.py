@@ -46,6 +46,8 @@ OUT = CFG.get("out")
 TRIM = bool(CFG.get("trim"))
 FUZZDIR = CFG["dir"]
 FINDINGS = []
+_STALE_SECONDS = {"reset_file": 0.0, "build_fixture": 0.0, "resets": 0}  # seconds spent per phase of stale_main
+_WROTE_WHAT = {}  # (tool, label) -> (reply message, first changed fields) of a STALE_WROTE
 
 dec = __import__(pkg + ".mcp.decorators", fromlist=["get_handler_registry"])
 sm = __import__(pkg + ".mcp.tool_schemas", fromlist=["get_tools_list"])
@@ -109,6 +111,52 @@ def _rna_props(obj):
     return props
 
 
+# Enums Blender leaves at a value that names no item, so every read warns.
+_UNSET_ENUMS = ("annotation_stroke_placement_view2d",)
+
+
+def _plain_dump(obj):
+    """The plain values of one RNA struct (booleans, numbers, strings, enums),
+    none of its nested structs. A scene's tool settings are such a struct:
+    Blender creates their paint settings the first time it needs them (``None``
+    to a struct across a save and load, ``particle_edit.object`` pointing at
+    the active object after a depsgraph update), and reading the nested enums
+    prints a warning per value, thousands of console lines per snapshot; the
+    add-on writes none of them."""
+    out = {}
+    for k, t, arr in _rna_props(obj):
+        if t not in ("BOOLEAN", "INT", "FLOAT", "STRING", "ENUM"):
+            continue
+        if k in _UNSET_ENUMS:
+            continue
+        try:
+            v = getattr(obj, k)
+        except Exception:
+            continue
+        if arr:
+            try:
+                v = [_scalar(x) for x in v]
+            except Exception:
+                v = str(v)
+        elif isinstance(v, set):
+            v = sorted(v)
+        else:
+            v = _scalar(v)
+        out[k] = v
+    return out
+
+
+def _tool_settings_dump(sc):
+    return _plain_dump(sc.tool_settings)
+
+
+def _render_dump(sc):
+    """The scene's render settings: their plain values and the image format's
+    (the nested ffmpeg and color-management structs warn on every read)."""
+    r = sc.render
+    return {"render": _plain_dump(r), "image": _plain_dump(r.image_settings)}
+
+
 def rna_dump(obj, depth=0, budget=None):
     if obj is None:
         return None
@@ -120,6 +168,8 @@ def rna_dump(obj, depth=0, budget=None):
     except Exception:
         return str(obj)
     for k, t, arr in props:
+        if k == "session_uid":
+            continue  # numbers one load of one session, not data
         try:
             v = getattr(obj, k)
         except Exception:
@@ -225,6 +275,129 @@ def files_dump():
     return res
 
 
+def _md5(x):
+    return hashlib.md5(json.dumps(x, default=str, sort_keys=True).encode()).hexdigest()
+
+
+def extra_dump():
+    """What the other dumps leave out and a call could still write: each
+    collection's members, children and visibility, the view layers' exclude
+    and hide flags, each object's material slots, view-layer hide and
+    selection, a mesh's vertex and edge selection, UV layers and shape-key
+    values, every material, world and text block by content, the timeline
+    markers and the scenes' render and view settings."""
+    e = {"collections": {}, "layers": {}, "objects": {}, "ids": {}, "scenes": {}}
+    for c in bpy.data.collections:
+        e["collections"][c.name] = [sorted(o.name for o in c.objects), sorted(x.name for x in c.children),
+                                    c.hide_viewport, c.hide_render, c.hide_select]
+    for sc in bpy.data.scenes:
+        lay = {}
+        for vl in sc.view_layers:
+            def walk(lc, out):
+                out[lc.name] = [lc.exclude, lc.hide_viewport, lc.holdout, lc.indirect_only]
+                for ch in lc.children:
+                    walk(ch, out)
+            tree = {}
+            walk(vl.layer_collection, tree)
+            lay[vl.name] = [tree, sorted(o.name for o in vl.objects if o.hide_get(view_layer=vl))]
+        e["layers"][sc.name] = lay
+        e["scenes"][sc.name] = {"render": _md5(_render_dump(sc)), "markers": [(m.name, m.frame) for m in sc.timeline_markers],
+                                "camera": sc.camera.name if sc.camera else None,
+                                "world": sc.world.name if sc.world else None,
+                                "gravity": [_scalar(x) for x in sc.gravity], "use_gravity": sc.use_gravity,
+                                "frame_float": _scalar(sc.frame_current_final)}
+    vl = bpy.context.view_layer
+    for o in bpy.data.objects:
+        d = {"slots": [(sl.material.name if sl.material else None, sl.link) for sl in o.material_slots],
+             "hidden": o.hide_get(view_layer=vl) if o.name in vl.objects else None,
+             "collections": sorted(c.name for c in o.users_collection),
+             "display": [o.display_type, o.show_wire, o.show_name, o.show_in_front],
+             "rot_mode": o.rotation_mode, "users_scene": sorted(sc.name for sc in o.users_scene),
+             "constraints": [c.type for c in o.constraints], "delta": [_scalar(x) for x in o.delta_location]}
+        if o.type == "MESH":
+            me = o.data
+            d["mesh"] = {"sel": _md5([[v.select for v in me.vertices], [x.select for x in me.edges], [p.select for p in me.polygons],
+                                      [v.hide for v in me.vertices]]),
+                         "uv": [u.name for u in me.uv_layers], "mats": [m.name if m else None for m in me.materials],
+                         "keys": [(k.name, _scalar(k.value), k.mute) for k in me.shape_keys.key_blocks] if me.shape_keys else None,
+                         "smooth": _md5([p.use_smooth for p in me.polygons]),
+                         "attr_vals": _md5([(a.name, [_scalar(x) for x in (v.value for v in a.data)]) for a in me.attributes
+                                            if a.data_type in ("FLOAT", "INT", "BOOLEAN") and a.domain in ("POINT", "FACE", "EDGE")
+                                            and not a.name.startswith(".")])}
+        e["objects"][o.name] = d
+    # The clipboards and the examples picker live on the window manager.
+    wm = bpy.context.window_manager
+    e["wm"] = {k: _md5(rna_dump(getattr(wm, k)) if not isinstance(getattr(wm, k), (bool, str, int, float)) else getattr(wm, k))
+               for k in ("velocity_keyframes_clipboard", "velocity_keyframes_clipboard_valid", "material_clipboard",
+                         "material_clipboard_valid", "material_clipboard_src_type", "pin_ops_clipboard",
+                         "pin_ops_clipboard_valid", "ppf_examples") if hasattr(wm, k)}
+    for m in bpy.data.materials:
+        e["ids"]["mat:" + m.name] = _md5(rna_dump(m))
+    for w in bpy.data.worlds:
+        e["ids"]["world:" + w.name] = _md5(rna_dump(w))
+    for t in bpy.data.texts:
+        e["ids"]["text:" + t.name] = _md5(t.as_string())
+    for c in bpy.data.cameras:
+        e["ids"]["cam:" + c.name] = _md5(rna_dump(c))
+    for ng in bpy.data.node_groups:
+        e["ids"]["ng:" + ng.name] = _md5([len(ng.nodes), len(ng.links), sorted(n.name for n in ng.nodes)])
+    for im in bpy.data.images:
+        e["ids"]["img:" + im.name] = [im.size[0], im.size[1], im.filepath, im.source]
+    return e
+
+
+def ambient_dump():
+    """The ambient state a tool must hand back as it found it, whatever it
+    does: every object's mode, selection and active flags (in every scene and
+    view layer), the active object and layer collection of each view layer,
+    the 3D cursor and tool settings, each object's active vertex group, shape
+    key, material slot, UV and color attribute indices, the Edit Mode
+    selection of a mesh (read from the edit BMesh, which the mesh datablock
+    does not carry while the object is in Edit Mode), the windows' scenes,
+    workspaces and screens, and the clipboard text."""
+    a = {"scenes": {}, "objects": {}, "wm": {}}
+    for sc in bpy.data.scenes:
+        cur = sc.cursor
+        d = {"cursor": [[_scalar(x) for x in cur.location], [_scalar(x) for x in cur.rotation_euler]],
+             "tool": _tool_settings_dump(sc), "views": {},
+             "camera": sc.camera.name if sc.camera else None}
+        for vl in sc.view_layers:
+            lc = vl.active_layer_collection
+            sel = []
+            for o in vl.objects:
+                try:
+                    if o.select_get(view_layer=vl):
+                        sel.append(o.name)
+                except RuntimeError:
+                    pass
+            d["views"][vl.name] = {"layer_collection": lc.name if lc else None,
+                                   "active": vl.objects.active.name if vl.objects.active else None,
+                                   "selected": sorted(sel)}
+        a["scenes"][sc.name] = d
+    for o in bpy.data.objects:
+        d = {"vg": o.vertex_groups.active_index if o.type in ("MESH", "LATTICE") else None,
+             "slot": o.active_material_index, "shape": o.active_shape_key_index,
+             "only": o.show_only_shape_key, "data": o.data.name if o.data else None,
+             "select_lock": o.hide_select}
+        if o.type == "MESH":
+            me = o.data
+            d["uv"] = me.uv_layers.active_index if len(me.uv_layers) else None
+            d["color"] = me.color_attributes.active_color_index if len(me.color_attributes) else None
+            if o.mode == "EDIT":
+                import bmesh
+                bm = bmesh.from_edit_mesh(me)
+                d["edit"] = _md5([[v.select for v in bm.verts], [e.select for e in bm.edges],
+                                  [f.select for f in bm.faces], [v.hide for v in bm.verts],
+                                  [e.hide for e in bm.edges], [f.hide for f in bm.faces]])
+        a["objects"][o.name] = d
+    wm = bpy.context.window_manager
+    a["wm"]["windows"] = [[w.scene.name, w.workspace.name, w.screen.name,
+                           sorted(ar.type for ar in w.screen.areas)] for w in wm.windows]
+    a["wm"]["clipboard"] = wm.clipboard
+    a["wm"]["active_scene"] = bpy.context.scene.name
+    return a
+
+
 def snapshot():
     # What earlier calls wrote to the console is still queued: the console's
     # timer flushes it, and the flush creates its text block. That is the
@@ -244,7 +417,8 @@ def snapshot():
                                 "unit": [sc.unit_settings.system, _scalar(sc.unit_settings.scale_length)],
                                 "keys": sorted(sc.keys())}
     for o in bpy.data.objects:
-        s["objects"][o.name] = obj_dump(o)
+        # Two libraries each bring an object of the same name: the library tells them apart.
+        s["objects"][o.name if o.library is None else "%s@%s" % (o.name, o.library.name)] = obj_dump(o)
     for attr in ("meshes", "objects", "materials", "texts", "images", "scenes", "collections", "actions",
                  "node_groups", "curves", "cameras", "lights", "worlds", "shape_keys", "libraries"):
         s["data"][attr] = sorted(x.name for x in getattr(bpy.data, attr))
@@ -258,6 +432,8 @@ def snapshot():
         s["sel"] = "ERR " + str(e)
     s["files"] = files_dump()
     s["anim"] = {act.name: action_curves(act) for act in bpy.data.actions}
+    s["extra"] = extra_dump()
+    s["ambient"] = ambient_dump()
     text = json.dumps(s, default=str)
     snap = Snap(json.loads(text))
     snap.text = text
@@ -437,6 +613,23 @@ def reply_shape_faults(reply):
     return faults[:3]
 
 
+def api_name_in(value, path=""):
+    """The strings of a reply that name a Blender API function, as bpy.ops
+    words a refusal at an operator's poll ("Operator bpy.ops.x.y.poll() ...")
+    instead of the reason the panel shows."""
+    found = []
+    if isinstance(value, str):
+        if "bpy.ops" in value or ".poll()" in value:
+            found.append((path, value[:120]))
+    elif isinstance(value, dict):
+        for k, v in value.items():
+            found += api_name_in(v, path + "." + str(k))
+    elif isinstance(value, (list, tuple)):
+        for i, v in enumerate(value):
+            found += api_name_in(v, path + "[%d]" % i)
+    return found
+
+
 def _non_english(value, path=""):
     """The strings of a reply that hold Japanese, Chinese or Korean text."""
     found = []
@@ -485,6 +678,60 @@ def grid_geom(n, z=0.0):
 
 def reset_file():
     bpy.ops.wm.read_homefile(use_empty=True)
+
+
+def ambient_prep(kind):
+    """Make the ambient state rich and unlike its defaults, so a tool that
+    puts it back wrongly is seen: a 3D cursor off the origin, the active
+    layer collection a child collection, a hidden object, an active vertex
+    group, shape key, material slot and UV layer that are not the first, text
+    on the clipboard and, for ``kind == "edit"``, three meshes in one Edit
+    Mode session of which one is not selected."""
+    sc = bpy.context.scene
+    vl = bpy.context.view_layer
+    sc.cursor.location = (1.5, -2.0, 0.75)
+    sc.cursor.rotation_euler = (0.1, 0.2, 0.3)
+    col = bpy.data.collections.new("AmbientCol")
+    sc.collection.children.link(col)
+    vl.active_layer_collection = vl.layer_collection.children["AmbientCol"]
+    hid = mesh_obj("AmbientHidden", [(0, 0, 0), (1, 0, 0), (0, 1, 0)], [], [(0, 1, 2)], loc=(20, 0, 0))
+    hid.hide_set(True)
+    cloth = bpy.data.objects["Cloth"]
+    cloth.vertex_groups.active_index = min(1, len(cloth.vertex_groups) - 1)
+    cloth.shape_key_add(name="Basis")
+    cloth.shape_key_add(name="Key1")
+    cloth.active_shape_key_index = 1
+    for nm in ("MatA", "MatB"):
+        cloth.data.materials.append(bpy.data.materials.new(nm))
+    cloth.active_material_index = 1
+    cloth.data.uv_layers.new(name="UV0")
+    cloth.data.uv_layers.new(name="UV1")
+    cloth.data.uv_layers.active_index = 1
+    bpy.context.window_manager.clipboard = "ambient-clip"
+    # A timeline resting between two frames: a tool that steps the frame and
+    # puts back only the whole frame is seen.
+    sc.frame_set(sc.frame_current, subframe=0.25)
+    sc.tool_settings.mesh_select_mode = (True, False, False)
+    extra = bpy.data.objects["Extra"]
+    if kind == "edit":
+        for o in sc.objects:
+            o.select_set(o.name in ("Cloth", "Cloth2", "Extra"))
+        vl.objects.active = cloth
+        bpy.ops.object.mode_set(mode="EDIT")
+        extra.select_set(False)
+        import bmesh
+        bm = bmesh.from_edit_mesh(cloth.data)
+        bm.verts.ensure_lookup_table()
+        for v in bm.verts:
+            v.select = False
+        bm.verts[3].select = True
+        bm.verts[4].select = True
+        bm.select_flush_mode()
+        bmesh.update_edit_mesh(cloth.data)
+    else:
+        for o in sc.objects:
+            o.select_set(o.name in ("Cloth", "Extra"))
+        vl.objects.active = cloth
 
 
 def build_fixture():
@@ -603,6 +850,8 @@ def build_fixture():
     if bpy.data.objects[FRESH_NAME].keys():
         FIXFAIL.append(("fixture", "", FRESH_NAME + " has an identifier"))
     CTX["sc"] = sc.name
+    if CFG.get("ambient"):
+        ambient_prep(CFG["ambient"])
     if CFG.get("other_scene") and bpy.context.window is not None:
         # The calls run in a scene that holds none of the fixture's groups.
         bpy.context.window.scene = bpy.data.scenes["Scene2"]
@@ -955,7 +1204,10 @@ def jd(x):
 # A call slower than this is a finding (5 s unless named). populate_example
 # builds a whole example scene: "base" took 4.2 s headless on Linux and 6.4 s
 # on a Windows g4dn.2xlarge, so 5 s flagged the example, not a hang.
-SLOW_SECONDS = {"populate_example": 20.0}
+# The two Resolve tools run in line and hold Blender until they finish, by
+# their descriptions ("seconds for a few thousand vertices"); a 1000-pass
+# request on the fixture takes about a minute.
+SLOW_SECONDS = {"populate_example": 20.0, "resolve_all_intersections": 180.0, "resolve_intersections": 180.0}
 
 
 def record(sink, kind, tool, label, args, reply, extra=None):
@@ -1093,6 +1345,8 @@ def job_pass(tool, args, f):
             continue
         text = str(reply.get("message", ""))
         replies.append((job, word, text, reply))
+        if api_name_in(text):
+            record(f, "API_NAME_IN_REPLY", tool, job, args, reply, [text[:120]])
         if job == "bake" and not any(w in text for w in _JOB_WORDS):
             return False
     if len({text for _j, _w, text, _r in replies}) > 1:
@@ -1220,6 +1474,9 @@ def run_tool(tool, f, stats):  # a generator: yields after each fixture rebuild 
             json.dumps(reply, indent=2, allow_nan=False)
         except (TypeError, ValueError) as e:
             record(f, "REPLY_NOT_JSON", tool, label, args, {"message": str(e)[:200]})
+        names_api = api_name_in(reply)
+        if names_api:
+            record(f, "API_NAME_IN_REPLY", tool, label, args, reply, names_api[:3])
         if CFG.get("english"):
             bad = _non_english(reply)
             if bad:
@@ -1365,6 +1622,13 @@ def undo_main():
             return True
         if path.startswith("/anim/") and path[len("/anim/"):] in unused:
             return True
+        # Not in a .blend by design: the window manager's properties are
+        # runtime state, the add-on's log text gains a line when a file loads,
+        # and Blender creates a scene's paint settings (the tool settings)
+        # the first time it needs them.
+        if path.startswith(("/extra/wm/", "/extra/ids/text")) or (
+                path.startswith("/ambient/scenes/") and "/tool" in path):
+            return True
         return any(path.endswith(tail) for tail in keyed.get(current_tool[0], ()))
 
     current_tool = [None]
@@ -1427,6 +1691,124 @@ def undo_main():
             checks["redo_" + label] = {"ok": not lost, "details": {"lost_after_redo": lost[:8]}}
         checks["persist_" + label] = {"ok": not kept, "details": {"changed_by_save_and_load": kept[:8]}}
     checks["undo_ran"] = {"ok": n_run > 0, "details": {"cases": n_run}}
+
+
+def read_everything():
+    """The reply of every read-only tool the fuzzer can call with the base
+    arguments, as JSON text by tool name (a refusal is a reply too)."""
+    out = {}
+    for name in sorted(TOOLS):
+        if name in NEVER or not TOOLS[name].get("annotations", {}).get("readOnlyHint"):
+            continue
+        try:
+            args = base_args(name)
+            reply = REG[name]["func"](args)
+        except Exception as e:
+            reply = {"status": "RAISED", "message": type(e).__name__ + ": " + str(e)}
+        reply = json.loads(json.dumps(reply, default=str))
+        if name == "get_ui_element_status" and isinstance(reply.get("elements"), dict):
+            # By name, so a difference says which operator.
+            reply["elements"]["operators"] = {
+                o["bl_idname"]: [o.get("clickable"), o.get("unavailable_reason")]
+                for o in reply["elements"]["operators"]
+                # The clipboards live on the window manager, which a file load
+                # replaces with the file's own, flag and data together.
+                # (and delete_log polls for a log file the console writes late)
+                if ".paste_" not in o["bl_idname"] and o["bl_idname"] != "debug.delete_log"}
+            if isinstance(reply["elements"].get("properties"), list):
+                reply["elements"]["properties"] = {
+                    str(o.get("name")): o.get("value")
+                    for o in reply["elements"]["properties"]
+                    # The older scene-parameter list becomes keys on a load, and
+                    # the overlay version counts redraws (see undo_main).
+                    if not str(o.get("name")).startswith(
+                        ("state_dyn_params", "state_overlay_version"))}
+        out[name] = reply
+    return out
+
+
+def reads_main():
+    """What a tool read back before saving, after saving as another file,
+    after the file is moved to another directory and opened there, equals
+    what it read before, for every accepted write (``ACCEPT_CASES``)."""
+    global REG, TOOLS, dec, sm, grp
+    steps = __import__(pkg + ".mcp.undo_steps", fromlist=["run_recorded"])
+    skip = set(CFG.get("volatile", ()))
+    checks = result.setdefault("checks", {})
+    n_run = 0
+    base_dir = FUZZDIR + "_reads"
+    for case in ACCEPT_CASES:  # noqa: F821
+        tool = case["tool"]
+        label = case.get("label", tool)
+        reset_file()
+        yield
+        build_fixture()
+        yield
+        try:
+            pre = case.get("prep")
+            if pre:
+                pre()
+                yield
+            case.get("before", lambda: None)()
+            reply = steps.run_recorded(tool, REG[tool]["func"], case["args"]())
+            if not (isinstance(reply, dict) and reply.get("status") == "success"):
+                checks["reads_" + label] = {"ok": False, "details": "refused: " + str(reply)[:200]}
+                continue
+            first = read_everything()
+            steps_dirs = []
+            for k in ("a", "b"):
+                d = os.path.join(base_dir, label, k)
+                os.makedirs(d, exist_ok=True)
+                steps_dirs.append(d)
+            # Save as another file (not a copy: the open file's path changes).
+            path = os.path.join(steps_dirs[0], "case.blend")
+            with bpy.context.temp_override(window=bpy.context.window_manager.windows[0]):
+                bpy.ops.wm.save_as_mainfile(filepath=path)
+            second = read_everything()
+            moved = os.path.join(steps_dirs[1], "moved.blend")
+            shutil.copyfile(path, moved)
+            with bpy.context.temp_override(window=bpy.context.window_manager.windows[0]):
+                bpy.ops.wm.open_mainfile(filepath=moved)
+            yield
+            third = read_everything()
+            fourth = None
+            if CFG.get("reload") and n_run % CFG["reload"] == 0:
+                # The add-on disabled and enabled with the state in place.
+                import importlib
+                reload_mod = importlib.import_module(pkg + ".core.reload_server")
+                reload_mod._save_server_state_before_reload()
+                bpy.ops.preferences.addon_disable(module=pkg)
+                for mod_name in [n for n in sys.modules if n == pkg or n.startswith(pkg + ".")]:
+                    del sys.modules[mod_name]
+                importlib.invalidate_caches()
+                bpy.ops.preferences.addon_enable(module=pkg)
+                yield
+                dec = __import__(pkg + ".mcp.decorators", fromlist=["get_handler_registry"])
+                sm = __import__(pkg + ".mcp.tool_schemas", fromlist=["get_tools_list"])
+                grp = __import__(pkg + ".models.groups", fromlist=["get_addon_data"])
+                REG = dec.get_handler_registry()
+                TOOLS = {t["name"]: t for t in sm.get_tools_list()}
+                fourth = read_everything()
+        except Exception:
+            checks["reads_" + label] = {"ok": False, "details": traceback.format_exc()[-500:]}
+            continue
+        n_run += 1
+        lost = []
+        # A property written while it carries keys reads the key's value once
+        # the file is loaded (see undo_main's ``keyed``).
+        keyed = ("get_group_material_properties", "get_ui_element_status") \
+            if tool in ("apply_material_preset", "set_scene_keyframe") else ()
+        for tool_name in first:
+            if tool_name in skip or tool_name in keyed:
+                continue
+            for stage, mine, other in (("save_as", first, second), ("moved_open", first, third),
+                                       ("addon_reload", third, fourth)):
+                if other is None:
+                    continue
+                if json.dumps(mine[tool_name], sort_keys=True) != json.dumps(other.get(tool_name), sort_keys=True):
+                    lost.append(stage + ":" + tool_name + ":" + "; ".join(diff(mine[tool_name], other.get(tool_name), lim=12))[:900])
+        checks["reads_" + label] = {"ok": not lost, "details": {"changed": lost[:8]}}
+    checks["reads_ran"] = {"ok": n_run > 0, "details": {"cases": n_run}}
 
 
 def reply_field_checks(f):
@@ -1557,6 +1939,496 @@ def reply_field_checks(f):
                 fail(f"named field {tool}.{key}", "the description does not name it")
 
 
+# A value of a list's element or a dict's entry that no tool accepts, by the
+# element's own type: the tail of a list whose head is valid.
+_POISON_ELEM = {str: ["__no_such_name__", ""], int: [-1, 10 ** 7], float: [NAN, 1e30, -1e30],
+                bool: ["x"]}
+_POISON_DICT = ["x", NAN, 1e30, -1e30, None, [1, 2, 3, 4, 5, 6, 7, 8, 9]]
+
+
+def poison_candidates(tool, args):
+    """Calls made of the valid *args* with ONE thing wrong: each argument in
+    turn replaced by a value its schema excludes, a bad element put before
+    and after the valid ones of a list, a bad entry beside the valid ones of
+    a dict, and every argument the call leaves out given a bad value. A call
+    whose other arguments are valid and have an effect is what shows a tool
+    that writes the first before it reads the last."""
+    props = TOOLS[tool]["inputSchema"].get("properties", {})
+    out = []
+    for k, v in args.items():
+        p = props.get(k)
+        if p is None:
+            continue
+        bad = [(lab, b) for lab, b, ok in mutations(p, v) if ok is False]
+        bad.sort(key=lambda c: min([i for i, q in enumerate(_PREFER) if c[0].endswith(q)] or [99]))
+        for lab, b in bad[:3]:
+            out.append((f"{k}:{lab}", {**args, k: b}))
+        if isinstance(v, list) and v:
+            for b in _POISON_ELEM.get(type(v[0]), []):
+                out.append((f"{k}:tail:{str(b)[:8]}", {**args, k: list(v) + [b]}))
+                out.append((f"{k}:head:{str(b)[:8]}", {**args, k: [b] + list(v)}))
+        if isinstance(v, dict) and v:
+            for b in _POISON_DICT:
+                out.append((f"{k}:entry:{str(b)[:8]}", {**args, k: {**v, "__bad_entry__": b}}))
+            for ik in list(v)[:3]:
+                for b in ("x", NAN, 1e30):
+                    out.append((f"{k}.{ik}:{str(b)[:8]}", {**args, k: {**v, ik: b}}))
+    for k, p in props.items():
+        if k in args:
+            continue
+        bad = [(lab, b) for lab, b, ok in mutations(p, schema_base(p, k)) if ok is False]
+        bad.sort(key=lambda c: min([i for i, q in enumerate(_PREFER) if c[0].endswith(q)] or [99]))
+        for lab, b in bad[:2]:
+            out.append((f"+{k}:{lab}", {**args, k: b}))
+    return out
+
+
+# The wide refusal sweeps (poison_main, stale_main) call every accepted-write
+# case in many hostile states: minutes long, so a CI run takes a deterministic
+# sample, always with the tools whose bugs the sweeps were written for. The
+# whole table runs with PPF_SWEEP_FULL=1 (a campaign, not a gate step).
+SWEEP_STRIDE = 6
+SWEEP_KEEP = (
+    "populate_example", "set_solver_gpu", "set_connection_settings",
+    "create_vertex_group", "set_pin_settings", "add_pin_keyframe",
+    "add_pin_operation", "create_group", "add_objects_to_group",
+    "set_group_material_properties", "set_object_locks",
+)
+
+
+def sweep_cases(cases):
+    """*cases* as the sweeps run them: all of them under ``CFG["full"]``, else
+    every ``SWEEP_STRIDE``-th plus every case of a ``SWEEP_KEEP`` tool."""
+    cases = list(cases)
+    if CFG.get("full"):
+        return cases
+    return [c for i, c in enumerate(cases)
+            if i % SWEEP_STRIDE == 0 or c["tool"] in SWEEP_KEEP]
+
+
+def poison_main():
+    """Every accepted write case (``ACCEPT_CASES``) with one thing wrong in
+    its arguments (:func:`poison_candidates`): an error reply must leave the
+    snapshot as it was (POISON_WROTE); an accepted call is listed for a human
+    (POISON_ACCEPTED), since a bad list element may be skipped by design."""
+    global _FRESH
+    f = _OUTF[0]
+    n = 0
+    for case in sweep_cases(list(ACCEPT_CASES) + list(POISON_ONLY)):  # noqa: F821
+        tool = case["tool"]
+        reset_file()
+        yield
+        build_fixture()
+        yield
+        first = dict(CTX)
+
+        def remap(v):
+            if isinstance(v, str):
+                for k2, u in first.items():
+                    if u and v == u:
+                        return CTX[k2]
+                return v
+            if isinstance(v, list):
+                return [remap(x) for x in v]
+            if isinstance(v, dict):
+                return {a: remap(b) for a, b in v.items()}
+            return v
+        try:
+            pre = case.get("prep")
+            if pre:
+                pre()
+                yield
+            cands = poison_candidates(tool, case["args"]())
+            if case in POISON_ONLY:  # noqa: F821
+                # These cases carry no effect check: the call must be taken
+                # on this fixture, or the sweep over it proves nothing.
+                ok_reply = REG[tool]["func"](case["args"]())
+                if ok_reply.get("status") != "success":
+                    record(f, "POISON_BASE_REFUSED", tool, case.get("label", tool), case["args"](), ok_reply)
+                reset_file()
+                yield
+                build_fixture()
+                yield
+                if pre:
+                    pre()
+                    yield
+        except Exception as e:
+            record(f, "FUZZ_ERROR", tool, case.get("label", tool), {}, {"message": traceback.format_exc()[-600:]})
+            continue
+        cur = None
+        for label, args in cands:
+            args = {k: remap(v) for k, v in args.items()}
+            before = cur if cur is not None else snapshot()
+            try:
+                reply = _UNDO_STEPS.run_recorded(tool, REG[tool]["func"], args)
+            except Exception as e:
+                reply = {"status": "RAISED", "message": type(e).__name__ + ": " + str(e)}
+                record(f, "RAISED", tool, label, args, reply)
+            after = snapshot()
+            cur = after
+            n += 1
+            changed = [x for x in changes(before, after) if not _PIN_CACHE(x)]
+            st = reply.get("status") if isinstance(reply, dict) else None
+            if st != "success":
+                if changed:
+                    record(f, "POISON_WROTE", tool, case.get("label", tool) + " / " + label, args, reply, changed)
+            else:
+                record(f, "POISON_ACCEPTED", tool, case.get("label", tool) + " / " + label, args, reply)
+            if changed:
+                reset_file()
+                yield
+                build_fixture()
+                yield
+                pre = case.get("prep")
+                if pre:
+                    pre()
+                    yield
+                cur = None
+    for case in BAD_CASES:  # noqa: F821
+        tool = case["tool"]
+        label = "bad / " + case["label"]
+        reset_file()
+        yield
+        build_fixture()
+        yield
+        try:
+            pre = case.get("prep")
+            if pre:
+                pre()
+                yield
+            args = case["args"]()
+            before = snapshot()
+        except Exception as e:
+            record(f, "FUZZ_ERROR", tool, label, {}, {"message": traceback.format_exc()[-600:]})
+            continue
+        try:
+            reply = _UNDO_STEPS.run_recorded(tool, REG[tool]["func"], args)
+        except Exception as e:
+            reply = {"status": "RAISED", "message": type(e).__name__ + ": " + str(e)}
+            record(f, "RAISED", tool, label, args, reply)
+        after = snapshot()
+        n += 1
+        changed = [x for x in changes(before, after) if not _PIN_CACHE(x)]
+        if isinstance(reply, dict) and reply.get("status") != "success":
+            if changed:
+                record(f, "POISON_WROTE", tool, label, args, reply, changed)
+        else:
+            record(f, "BAD_ACCEPTED" if case["label"] in ACCEPTED_BY_DESIGN else "BAD_TAKEN", tool, label, args, reply, changed[:6])
+    result.setdefault("checks", {})
+    hits = [f"{t}:{lab}" for k, t, lab in FINDINGS if k == "POISON_WROTE"]
+    result["checks"]["poison_no_refused_wrote"] = {"ok": not hits, "details": {"hits": hits[:30], "n": len(hits)}}
+    hits = [f"{t}:{lab}" for k, t, lab in FINDINGS if k == "BAD_TAKEN"]
+    result["checks"]["poison_bad_cases_refused"] = {"ok": not hits, "details": {"hits": hits[:30], "n": len(hits)}}
+    hits = [f"{t}:{lab}" for k, t, lab in FINDINGS if k in ("RAISED", "FUZZ_ERROR")]
+    result["checks"]["poison_no_raised"] = {"ok": not hits, "details": {"hits": hits[:30], "n": len(hits)}}
+    result["checks"]["poison_ran"] = {"ok": n > 0, "details": {"calls": n}}
+
+
+def _patch_com(name, value):
+    """Stand in for a communicator state a handler reads (a connection, a
+    running server): set on the instance, removed to restore."""
+    def setflag(on):
+        if on:
+            setattr(_com, name, lambda *a, **k: value)
+        elif name in vars(_com):
+            delattr(_com, name)
+    return setflag
+
+
+COM_STATES = tuple((("com_" + n), None, _patch_com(n, True)) for n in
+                   ("is_connected", "is_connecting", "is_server_running", "is_server_launching", "is_server_stopping",
+                    "frames_arriving", "busy", "is_aborting"))
+
+
+def _PIN_CACHE(path):
+    """The full-pin coverage a refused track_rest_pose_deformation measured is
+    the panel's cache of it, kept by design so the panel shows the answer the
+    caller got."""
+    return "/full_pin_checked" in path or "/full_pin_cached" in path
+
+
+def _named_objects(args):
+    """The objects of bpy.data a call's arguments name: its object arguments,
+    the object part of a pin's identifier, and, for a call that names only a
+    group, the group's own objects."""
+    names = []
+    for k in _OBJECT_ARGS + ("name",):
+        v = args.get(k)
+        if isinstance(v, str):
+            names.append(v)
+    v = args.get("object_names")
+    if isinstance(v, list):
+        names += [x for x in v if isinstance(x, str)]
+    vg = args.get("vertex_group_identifier")
+    if isinstance(vg, str) and "::" in vg:
+        names.append(vg.split("::", 1)[0])
+    gid = args.get("group_uuid")
+    if not names and isinstance(gid, str):
+        a = grp.get_addon_data(bpy.context.scene)
+        for i in range(32):
+            g = getattr(a, "object_group_%d" % i)
+            if g.active and g.uuid == gid:
+                names += [o.name for o in g.assigned_objects]
+    return [bpy.data.objects[n] for n in dict.fromkeys(names) if n in bpy.data.objects]
+
+
+def _s_delete_named(args):
+    objs = _named_objects(args)
+    for o in objs:
+        bpy.data.objects.remove(o)
+    return bool(objs)
+
+
+def _s_delete_members(args):
+    objs = [o for o in bpy.data.objects if o.name in {"Cloth", "Cloth2", "Solid", "Rod", "Sand", "Floor", "Pd"}]
+    for o in objs:
+        bpy.data.objects.remove(o)
+    return bool(objs)
+
+
+def _s_unlink_named(args):
+    objs = _named_objects(args)
+    for o in objs:
+        for c in list(o.users_collection):
+            c.objects.unlink(o)
+    return bool(objs)
+
+
+def _s_other_scene(args):
+    objs = _named_objects(args)
+    s2 = bpy.data.scenes["Scene2"]
+    for o in objs:
+        for c in list(o.users_collection):
+            c.objects.unlink(o)
+        s2.collection.objects.link(o)
+    return bool(objs)
+
+
+def _s_drop_vgs(args):
+    objs = [o for o in _named_objects(args) if o.type == "MESH" and o.vertex_groups]
+    for o in objs:
+        o.vertex_groups.clear()
+    return bool(objs)
+
+
+def _s_empty_mesh(args):
+    objs = [o for o in _named_objects(args) if o.type == "MESH"]
+    for o in objs:
+        o.data = bpy.data.meshes.new("emptied")
+    return bool(objs)
+
+
+def _s_edit_mode(args):
+    objs = [o for o in _named_objects(args) if o.type == "MESH"]
+    if not objs:
+        return False
+    bpy.context.view_layer.objects.active = objs[0]
+    bpy.ops.object.mode_set(mode="EDIT")
+    return True
+
+
+def _s_hidden(args):
+    objs = _named_objects(args)
+    for o in objs:
+        o.hide_viewport = True
+        o.hide_set(True)
+    return bool(objs)
+
+
+def _s_modifier(args):
+    objs = [o for o in _named_objects(args) if o.type == "MESH"]
+    for o in objs:
+        o.modifiers.new("Sub", "SUBSURF")
+    return bool(objs)
+
+
+def _s_selected_other(args):
+    for o in bpy.context.scene.objects:
+        o.select_set(o.name == "Extra")
+    bpy.context.view_layer.objects.active = bpy.data.objects["Extra"]
+    return True
+
+
+def _s_locked_all(args):
+    """Every padlock of every group closed."""
+    a = grp.get_addon_data(bpy.context.scene)
+    n = 0
+    for i in range(32):
+        g = getattr(a, "object_group_%d" % i)
+        if not g.active:
+            continue
+        for p in g.bl_rna.properties:
+            if p.identifier.startswith("lock_") and p.type == "BOOLEAN" and not p.is_array:
+                try:
+                    setattr(g, p.identifier, True)
+                    n += 1
+                except Exception:
+                    pass
+    return n > 0
+
+
+def _s_keyed(args):
+    """The friction and bend of every group keyed on the timeline."""
+    n = 0
+    for key in ("shell", "shell2", "solid", "rod", "static", "pdrd", "hair", "rodc"):
+        u = CTX.get(key)
+        for prop in ("friction", "bend"):
+            if u:
+                r = REG["set_group_material_keyframe"]["func"]({"group_uuid": u, "property_name": prop, "frame": 3, "value": 0.5})
+                n += r.get("status") == "success"
+    return n > 0
+
+
+def _s_short_timeline(args):
+    sc = bpy.context.scene
+    sc.frame_start = 1
+    sc.frame_end = 2
+    sc.frame_set(1)
+    return True
+
+
+def _s_far_frame(args):
+    bpy.context.scene.frame_set(40)
+    return True
+
+
+_STATE_NAMES = {"delete_named", "delete_members", "unlink_named", "other_scene", "drop_vgs", "empty_mesh",
+                "edit_mode", "hidden", "modifier", "selected_other", "locked_all", "keyed", "short_timeline",
+                "far_frame"}
+
+
+STALE_STATES = (("delete_named", _s_delete_named), ("delete_members", _s_delete_members),
+                ("unlink_named", _s_unlink_named), ("other_scene", _s_other_scene),
+                ("drop_vgs", _s_drop_vgs), ("empty_mesh", _s_empty_mesh),
+                ("edit_mode", _s_edit_mode), ("hidden", _s_hidden),
+                ("modifier", _s_modifier), ("selected_other", _s_selected_other),
+                ("locked_all", _s_locked_all), ("keyed", _s_keyed),
+                ("short_timeline", _s_short_timeline), ("far_frame", _s_far_frame))
+
+
+def _retarget(key, value):
+    def apply(args):
+        if key not in args:
+            return False
+        v = value() if callable(value) else value
+        if v is None:
+            return False
+        args[key] = v
+        return True
+    return apply
+
+
+def _retarget_obj(name):
+    def apply(args):
+        hit = False
+        for k in _OBJECT_ARGS:
+            if isinstance(args.get(k), str):
+                args[k] = name
+                hit = True
+        if isinstance(args.get("object_names"), list):
+            args["object_names"] = [name]
+            hit = True
+        return hit
+    return apply
+
+
+def _retarget_pin(ident):
+    def apply(args):
+        if isinstance(args.get("vertex_group_identifier"), str):
+            args["vertex_group_identifier"] = ident
+            return True
+        return False
+    return apply
+
+
+RETARGETS = ([("group=" + k, _retarget("group_uuid", (lambda k=k: CTX.get(k)))) for k in
+              ("shell", "shell2", "solid", "rod", "sand", "static", "pdrd", "rodc", "hair", "s2")]
+             + [("group=unknown", _retarget("group_uuid", "00000000-0000-0000-0000-000000000000"))]
+             + [("object=" + n, _retarget_obj(n)) for n in
+                ("Cloth", "Cloth2", "Solid", "Rod", "Sand", "Floor", "Pd", "RodCurve", "Hair", "Extra", "CubeX",
+                 "Fresh", "Cloth3")]
+             + [("pin=" + n, _retarget_pin(n)) for n in
+                ("Cloth::pinA", "Cloth::pinB", "Cloth::pinD", "Cloth2::pinC", "Solid::sp", "Rod::rp", "Hair::Roots",
+                 "Hair::wp", "RodCurve::cp", "Solid::full", "Floor::none", "Cloth::nope")])
+
+
+def stale_main():
+    """Every accepted write case (``ACCEPT_CASES``) called in a scene gone
+    stale: the object it names deleted, taken out of the scene or into
+    another, its vertex groups dropped, its mesh replaced by an empty one,
+    in edit mode, hidden, carrying a modifier, or one of the scene jobs
+    running. A reply with an error must leave the snapshot as it was
+    (STALE_WROTE); an accepted call is not judged here."""
+    f = _OUTF[0]
+    n = 0
+    for case in sweep_cases(list(ACCEPT_CASES) + list(POISON_ONLY)):  # noqa: F821
+        tool = case["tool"]
+        mode = CFG.get("stale")
+        want = (lambda m: mode is True or m in (mode if isinstance(mode, (list, tuple)) else (mode,)))
+        states = []
+        if want("objects"):
+            states += list(STALE_STATES)
+        if want("jobs"):
+            states += [("job_" + j, (lambda a, _s=sf: (_s(True), True)[1])) for j, _w, sf in tuple(JOBS) + COM_STATES]
+        if want("retarget"):
+            states += RETARGETS
+        dirty = True
+        for sname, apply in states:
+            if dirty:
+                _t0 = time.perf_counter()
+                reset_file()
+                yield
+                _t1 = time.perf_counter()
+                build_fixture()
+                yield
+                _STALE_SECONDS["reset_file"] += _t1 - _t0
+                _STALE_SECONDS["build_fixture"] += time.perf_counter() - _t1
+                _STALE_SECONDS["resets"] += 1
+                dirty = False
+                if case.get("prep"):
+                    case["prep"]()
+                    yield
+            label = case.get("label", tool) + " / " + sname
+            try:
+                args = case["args"]()
+                if sname in _STATE_NAMES:
+                    dirty = True  # the state itself rewrites the scene
+                if not apply(args):
+                    continue
+                before = snapshot()
+            except Exception as e:
+                dirty = True
+                record(f, "FUZZ_ERROR", tool, label, {}, {"message": traceback.format_exc()[-600:]})
+                continue
+            try:
+                reply = _UNDO_STEPS.run_recorded(tool, REG[tool]["func"], args)
+            except Exception as e:
+                reply = {"status": "RAISED", "message": type(e).__name__ + ": " + str(e)}
+                record(f, "RAISED", tool, label, args, reply)
+            for j, _w, sf in tuple(JOBS) + COM_STATES:
+                sf(False)
+            after = snapshot()
+            n += 1
+            changed = [x for x in changes(before, after) if not _PIN_CACHE(x)]
+            st = reply.get("status") if isinstance(reply, dict) else None
+            if st != "success" and changed:
+                record(f, "STALE_WROTE", tool, label, args, reply, changed)
+                _WROTE_WHAT[(tool, label)] = (reply.get("message") if isinstance(reply, dict) else None, list(changed)[:3])
+            if st == "success":
+                record(f, "STALE_ACCEPTED", tool, label, args, reply)
+            if st == "success" or changed:
+                dirty = True
+    result.setdefault("checks", {})
+    hits = [f"{t}:{lab}" for k, t, lab in FINDINGS if k == "STALE_WROTE"]
+    what = {f"{t}:{lab}": _WROTE_WHAT.get((t, lab)) for k, t, lab in FINDINGS if k == "STALE_WROTE"}
+    result["checks"]["stale_no_refused_wrote"] = {"ok": not hits, "details": {
+        "hits": hits[:30], "n": len(hits), "what": dict(list(what.items())[:3]),
+        "seconds": {k: round(v, 1) for k, v in _STALE_SECONDS.items()}, "calls": n}}
+    hits = [f"{t}:{lab}" for k, t, lab in FINDINGS if k in ("RAISED", "FUZZ_ERROR")]
+    result["checks"]["stale_no_raised"] = {"ok": not hits, "details": {"hits": hits[:30], "n": len(hits)}}
+    result["checks"]["stale_ran"] = {"ok": n > 0, "details": {"calls": n}}
+
+
 def accept_main():
     """Accepted-call correctness: each case calls one write tool with valid
     arguments on a fresh fixture, then (a) reads the intended change back from
@@ -1627,6 +2499,101 @@ def accept_main():
     result["checks"]["accept_ran"] = {"ok": n_ok > 0, "details": {"cases": n_ok}}
 
 
+# Panel operators the sweep never calls: they reach the network, the solver, a
+# file dialog, a modal job, the add-on itself or the examples, or exist to
+# empty the scene.
+_PANEL_SKIP = ("run", "connect", "server", "export", "jupyter", "encode", "bake", "capture", "resolve",
+               "migrate", "delete_all", "console", "execute", "compile", "git", "render_animation",
+               "kill", "terminate", "save_quit", "fetch", "update_status", "reload", "github", "browse",
+               "profile", "populate", "examples", "disconnect", "abort", "frame_pump", "project_name",
+               "install", "delete_log", "uuid", "pc2", "clear_animation", "clear_all", "recapture",
+               "refresh_gpu", "open_session_folder", "command", "stop_", "start_", "cancel", "report_refusal",
+               "dialog", "delete_group", "delete_remote", "clear_log")
+
+
+# What a panel operator changes on purpose, by the paths it may move: Copy
+# fills the clipboard, a new pin's vertex group becomes the active one, Select
+# Pin Vertices selects (in Edit Mode, the mesh's own flags).
+_PANEL_ALLOWED = {
+    "object.copy_material_params": ("/extra/wm/material_clipboard",),
+    "object.create_pin_vertex_group": ("/ambient/objects/Cloth/vg",),
+    "object.select_pin_vertices": ("/ambient/objects/Cloth/edit", "/extra/objects/Cloth/mesh/sel"),
+}
+
+
+def _is_ambient_path(path):
+    """A snapshot path that is ambient state (not the add-on's own data)."""
+    if path.startswith(("/ambient", "/sel", "/active", "/ctx_mode", "/scene", "/extra/wm", "/extra/layers")):
+        return not path.startswith("/scenes/") or "/frame" in path or "/fps" in path
+    return (path.startswith("/objects/") and path.endswith("/mode")) or (
+        path.startswith("/extra/objects/") and "/mesh/sel" in path)
+
+
+def panel_operators():
+    """``(idname, class)`` of every operator of the add-on that is a panel
+    control (not a mirror of an MCP tool, which the tool sweeps call) and is
+    safe to press here."""
+    out = []
+    for t in bpy.types.Operator.__subclasses__():
+        bl = getattr(t, "bl_idname", None)
+        if not bl or pkg.split(".")[-1] not in t.__module__:
+            continue
+        if bl.startswith("zozo_contact_solver.") or any(w in bl for w in _PANEL_SKIP):
+            continue
+        out.append(bl)
+    return sorted(set(out))
+
+
+def panel_main():
+    """Press every panel operator once, on a fresh fixture whose ambient state
+    is rich (``ambient_prep``), with its default properties, and record the
+    ambient keys (``/ambient``, the selection, the active object, every
+    object's mode, the frame, the clipboards) it changed, whether it ran or
+    was refused. The caller judges the list against what each operator is
+    for (PANEL_AMBIENT findings)."""
+    f = _OUTF[0]
+    ops = [o for o in panel_operators() if not CFG.get("panel_only") or o in CFG["panel_only"]]
+    n = 0
+    for bl in ops:
+        reset_file()
+        yield
+        build_fixture()
+        yield
+        ns, name = bl.split(".", 1)
+        try:
+            op = getattr(getattr(bpy.ops, ns), name)
+        except AttributeError:
+            continue
+        before = snapshot()
+        try:
+            if op.poll():
+                with bpy.context.temp_override(window=bpy.context.window_manager.windows[0]) \
+                        if bpy.context.window_manager.windows else _NullCtx():
+                    res = op("EXEC_DEFAULT")
+            else:
+                res = "poll-false"
+        except Exception as e:
+            res = "raised " + type(e).__name__ + ": " + str(e)[:100]
+        after = snapshot()
+        n += 1
+        ch = [c for c in changes(before, after, lim=200) if _is_ambient_path(c.split(":")[0])]
+        ch = [c for c in ch if not any(c.startswith(x) for x in _PANEL_ALLOWED.get(bl, ()))]
+        if ch:
+            record(f, "PANEL_AMBIENT", bl, str(res), {}, {}, ch[:10])
+    result.setdefault("checks", {})["panel_ran"] = {"ok": n > 0, "details": {"operators": n}}
+    for kind in ("PANEL_AMBIENT",):
+        hits = [f"{t}:{lab}" for k, t, lab in FINDINGS if k == kind]
+        result["checks"]["panel_no_" + kind.lower()] = {"ok": not hits, "details": {"hits": hits[:60], "n": len(hits)}}
+
+
+class _NullCtx:
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
 _OUTF = [None]
 
 # Where the sweep's time goes, by phase and by tool, in the result as
@@ -1651,8 +2618,38 @@ for _name in ("reset_file", "build_fixture", "snapshot", "zero_directions", "job
 
 def main():
     global _FRESH
+    if "SEQ_MAIN" in globals():
+        yield from SEQ_MAIN()
+        return
+    if CFG.get("panel"):
+        import contextlib as _cl
+        if OUT:
+            os.makedirs(os.path.dirname(OUT), exist_ok=True)
+        with (open(OUT, "w") if OUT else _cl.nullcontext()) as f:
+            _OUTF[0] = f
+            yield from panel_main()
+        return
     if "ACCEPT_CASES" in globals() and CFG.get("undo"):
         yield from undo_main()
+        return
+    if "ACCEPT_CASES" in globals() and CFG.get("poison"):
+        import contextlib as _cl
+        if OUT:
+            os.makedirs(os.path.dirname(OUT), exist_ok=True)
+        with (open(OUT, "w") if OUT else _cl.nullcontext()) as f:
+            _OUTF[0] = f
+            yield from poison_main()
+        return
+    if "ACCEPT_CASES" in globals() and CFG.get("stale"):
+        import contextlib as _cl
+        if OUT:
+            os.makedirs(os.path.dirname(OUT), exist_ok=True)
+        with (open(OUT, "w") if OUT else _cl.nullcontext()) as f:
+            _OUTF[0] = f
+            yield from stale_main()
+        return
+    if "ACCEPT_CASES" in globals() and CFG.get("reads"):
+        yield from reads_main()
         return
     if "ACCEPT_CASES" in globals():
         import contextlib as _cl
@@ -1713,7 +2710,8 @@ def main():
     for kind in ("REFUSED_WROTE", "READ_CHANGED", "RAISED", "FUZZ_ERROR", "FIXTURE_FAIL", "SLOW",
                  "NOT_ENGLISH", "ZERO_DIRECTION_STORED", "JOB_REFUSAL_UNSTATED",
                  "UNREADABLE_NAME_STORED", "REPLY_NOT_JSON", "WHOLE_FLOAT_REFUSED",
-                 "FRAME_PAST_LAST_STORED", "FRAME_LAST_REFUSED", "REPLY_SHAPE", "REPLY_FIELD"):
+                 "FRAME_PAST_LAST_STORED", "FRAME_LAST_REFUSED", "REPLY_SHAPE", "REPLY_FIELD",
+                 "API_NAME_IN_REPLY"):
         hits = [f"{t}:{lab}" for k, t, lab in FINDINGS if k == kind]
         result["checks"]["fuzz_no_" + kind.lower()] = {"ok": not hits, "details": {"hits": hits[:20], "n": len(hits)}}
     result["checks"]["fuzz_ran"] = {"ok": stats["calls"] > 0, "details": result["fuzz_stats"]}

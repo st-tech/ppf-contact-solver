@@ -33,6 +33,7 @@ from ...models.groups import (
     pin_identifier,
 )
 from ...core.encoder.param_anim import keyable_material_props
+from ...core.limits import MAX_VERTEX_ROWS
 from ...models.material_locks import (
     LOCKABLE_MATERIAL_PROPS,
     is_locked,
@@ -48,6 +49,7 @@ from ..decorators import (
     refuse_unreadable_name,
 )
 from ..undo_steps import mark_written
+from ...core.edit_modes import objects_sharing_mode, reenter_mode
 from ._helpers import refuse_cancelled as _refuse_cancelled
 from ._helpers import refuse_unshown as _refuse_unshown
 
@@ -58,7 +60,7 @@ def get_active_group_by_uuid_helper(group_uuid: str):
     group = get_active_group_by_uuid(scene, group_uuid)
 
     if not group:
-        raise ValidationError(f"Group with UUID {group_uuid} not found or not active")
+        raise ValidationError(f"Group with UUID '{group_uuid}' not found or not active")
 
     return group
 
@@ -279,6 +281,13 @@ def _add_pin_vertex_group_impl(
     }
 
 
+def _group_label(name: str) -> str:
+    """A group's name for a message: the name in quotes, or a words for an
+    unnamed group, which the panel draws as "Group N" (a bare ``''`` or an
+    empty tail would read as a message cut short)."""
+    return f"'{name}'" if name.strip() else "(unnamed; the panel shows it as Group N)"
+
+
 @group_handler
 def create_group(name: str = "", type: str = "SOLID"):
     """Create a new dynamics group.
@@ -327,7 +336,7 @@ def create_group(name: str = "", type: str = "SOLID"):
         if type != "SOLID":
             created.object_type = type
         return {
-            "message": f"Created group: {created.name}",
+            "message": f"Created group: {_group_label(created.name)}",
             "group": _serialize_group(created),
             "group_uuid": group_uuid,
         }
@@ -345,7 +354,7 @@ def delete_group(group_uuid: str):
     scene = bpy.context.scene
     group = get_active_group_by_uuid(scene, group_uuid)
     if not group:
-        raise MCPError(f"Group with UUID {group_uuid} not found or not active")
+        raise MCPError(f"Group with UUID '{group_uuid}' not found or not active")
 
     # Use UI operator for group deletion. It addresses a group by its
     # object_group_N slot, so resolve the slot rather than passing the UUID
@@ -462,7 +471,8 @@ def rename_group(group_uuid: str, name: str):
 
     Args:
         group_uuid: UUID of group to rename
-        name: New display name (empty string falls back to 'Group N').
+        name: New display name (an empty string leaves the group unnamed:
+            the reply's name is empty and the panel draws it as 'Group N').
             Refused when only spaces, or holding a line break, a control
             character or a bidirectional control, as the panel's field does.
     """
@@ -471,7 +481,8 @@ def rename_group(group_uuid: str, name: str):
     old_name = group.name
     group.name = name
     return {
-        "message": f"Renamed group '{old_name}' -> '{group.name}'",
+        "message": f"Renamed group {_group_label(old_name)} -> "
+                   f"{_group_label(group.name)}",
         "group_uuid": group_uuid,
         "name": group.name,
     }
@@ -502,6 +513,12 @@ def bake_group_animation(group_uuid: str, object_name: str):
     group_index = get_group_slot_index(bpy.context.scene, group_uuid)
     if group_index is None:
         raise MCPError(f"Group with UUID {group_uuid} has no slot")
+    from ...ui.dynamics.bake_ops import _bake_refusal
+
+    refusal = _bake_refusal()
+    if refusal:
+        # The reason as the button's tooltip gives it, not bpy.ops' own text.
+        raise MCPError(refusal)
     with selected_row(group, "assigned_objects_index", idx):
         _refuse_cancelled(
             bpy.ops.object.bake_animation("EXEC_DEFAULT", group_index=group_index),
@@ -543,6 +560,12 @@ def bake_group_single_frame(group_uuid: str, object_name: str):
     group_index = get_group_slot_index(bpy.context.scene, group_uuid)
     if group_index is None:
         raise MCPError(f"Group with UUID {group_uuid} has no slot")
+    from ...ui.dynamics.bake_ops import _bake_refusal
+
+    refusal = _bake_refusal()
+    if refusal:
+        # The reason as the button's tooltip gives it, not bpy.ops' own text.
+        raise MCPError(refusal)
     with selected_row(group, "assigned_objects_index", idx):
         _refuse_cancelled(
             bpy.ops.object.bake_single_frame("EXEC_DEFAULT", group_index=group_index),
@@ -709,13 +732,13 @@ def add_objects_to_group(group_uuid: str, object_names: list[str]):
     # mutate selection/state before discovering the UUID is bad.
     target_group = get_active_group_by_uuid(scene, group_uuid)
     if not target_group:
-        raise MCPError(f"Group with UUID {group_uuid} not found or not active")
+        raise MCPError(f"Group with UUID '{group_uuid}' not found or not active")
     if not object_names:
         raise MCPError("object_names must name at least one object")
     unknown = [name for name in object_names if bpy.data.objects.get(name) is None]
     if unknown:
         raise MCPError(
-            f"No such object(s): {', '.join(unknown)}. Nothing was added."
+            f"No such object(s): {', '.join(repr(n) for n in unknown)}. Nothing was added."
         )
 
     # Build UUID-based assignment set so rename-after-assign does not
@@ -1260,6 +1283,15 @@ def set_group_type(group_uuid: str, type: str):
         raise ValidationError(f"Invalid type '{type}'. Valid types: {valid_types}")
 
     group = get_active_group_by_uuid_helper(group_uuid)
+    # Blender runs the type's update on every assignment, the unchanged one
+    # too, and it resets the group's color and (for a rod) its tuned values to
+    # the type's defaults: a call that only makes sure of the type undid them.
+    if group.object_type == type:
+        return {
+            "message": f"Group {group_uuid} is already of type {type}; nothing changed",
+            "group_uuid": group_uuid,
+            "type": type,
+        }
     group.object_type = type
 
     return {
@@ -1314,6 +1346,9 @@ def _object_mode(obj):
     if saved_mode == "OBJECT":
         yield
         return
+    # Leaving the mode takes every object that shares it out of it (the
+    # selected meshes of one Edit Mode session), so all of them go back.
+    sharing = objects_sharing_mode(obj)
     # mode_set acts on the ACTIVE object. An object left in Edit Mode while
     # another object (or none) is active is not covered by it, so *obj* is
     # made active for the switch and the active object is put back after.
@@ -1350,7 +1385,7 @@ def _object_mode(obj):
         completed = True
     finally:
         try:
-            bpy.ops.object.mode_set(mode=saved_mode)
+            reenter_mode(sharing, saved_mode)
         except RuntimeError as exc:
             # Only reportable when the body succeeded. Raising here after a
             # failed body would replace the error the caller has to act on.
@@ -1547,31 +1582,39 @@ def list_vertex_groups(object_name: str):
     }
 
 
-def _point_positions(obj) -> list[tuple]:
+def _point_positions(obj):
     """World positions of an object's vertices, control points or hair points,
-    in the index order the pins use."""
-    matrix = obj.matrix_world
+    in the index order the pins use, as an ``(N, 3)`` float32 array.
+
+    One bulk read and one matrix product: a million-vertex mesh costs
+    milliseconds, where a Python loop over its vertices took seconds of
+    Blender's main thread on every call.
+    """
+    import numpy as np
+
+    matrix = np.array(obj.matrix_world, dtype=np.float64)
     if obj.type == "MESH":
         if obj.mode == "EDIT":
-            import bmesh
-
-            bm = bmesh.from_edit_mesh(obj.data)
-            return [tuple(matrix @ v.co) for v in bm.verts]
-        return [tuple(matrix @ v.co) for v in obj.data.vertices]
-    if obj.type == "CURVES":
+            # In Edit Mode the mesh holds what it held on entering it.
+            obj.update_from_editmode()
+        mesh = obj.data
+        local = np.empty(len(mesh.vertices) * 3, dtype=np.float32)
+        mesh.vertices.foreach_get("co", local)
+        local = local.reshape(-1, 3)
+    elif obj.type == "CURVES":
         from ...core.hair_curves import local_positions
 
-        return [
-            tuple(matrix @ mathutils.Vector(p.tolist()))
-            for p in local_positions(obj)
-        ]
-    points = []
-    for spline in obj.data.splines:
-        if spline.type == "BEZIER":
-            points.extend(tuple(matrix @ p.co) for p in spline.bezier_points)
-        else:
-            points.extend(tuple(matrix @ p.co.to_3d()) for p in spline.points)
-    return points
+        local = local_positions(obj)
+    else:
+        rows = []
+        for spline in obj.data.splines:
+            if spline.type == "BEZIER":
+                rows.extend(tuple(p.co) for p in spline.bezier_points)
+            else:
+                rows.extend(tuple(p.co.to_3d()) for p in spline.points)
+        local = np.array(rows, dtype=np.float32).reshape(-1, 3)
+    world = local.astype(np.float64) @ matrix[:3, :3].T + matrix[:3, 3]
+    return world.astype(np.float32)
 
 
 @group_handler
@@ -1603,8 +1646,9 @@ def get_object_vertices(
             in the object's Edit Mode session
         indices: Read these vertex indices
         offset: First row of the matching vertices to list
-        limit: Most rows to list, 0 to list none; count and centroid always
-            cover every matching vertex
+        limit: Most rows to list, 0 to list none, at most 10000; count and
+            centroid always cover every matching vertex. Read a larger set page
+            by page, advancing offset
     """
     obj = bpy.data.objects.get(object_name)
     if obj is None or obj.type not in ("MESH", "CURVE", "CURVES"):
@@ -1616,6 +1660,13 @@ def get_object_vertices(
     if offset < 0 or limit < 0:
         raise MCPError(
             f"offset and limit cannot be negative, got offset={offset}, limit={limit}")
+    if limit > MAX_VERTEX_ROWS:
+        raise MCPError(
+            f"limit is {limit}, and one call lists at most {MAX_VERTEX_ROWS} "
+            "rows; read the rest by calling again with offset advanced by the "
+            "rows already read (count says how many there are)")
+    import numpy as np
+
     positions = _point_positions(obj)
     weights = None
     if selected:
@@ -1647,25 +1698,33 @@ def get_object_vertices(
                 f"{beyond[0]} does not exist"
             )
     else:
-        wanted = list(range(len(positions)))
+        wanted = None
 
+    # ``wanted`` None is every vertex, which is never listed out as a million
+    # Python integers: only the rows on this page are ever made.
+    count = len(positions) if wanted is None else len(wanted)
     centroid = None
-    if wanted:
-        centroid = [
-            sum(positions[i][axis] for i in wanted) / len(wanted) for axis in range(3)
-        ]
+    if count:
+        chosen = positions if wanted is None else positions[
+            np.asarray(wanted, dtype=np.int64)]
+        centroid = (chosen.astype(np.float64).sum(axis=0) / count).tolist()
+    if wanted is None:
+        page = range(offset, min(offset + limit, count))
+    else:
+        page = wanted[offset:offset + limit]
+    rows = positions[np.asarray(page, dtype=np.int64)].tolist() if len(page) else []
     return {
         "object_name": obj.name,
-        "count": len(wanted),
+        "count": count,
         "centroid": centroid,
         "offset": offset,
         "vertices": [
             {
                 "index": int(i),
-                "position": [float(c) for c in positions[i]],
+                "position": [float(c) for c in position],
                 **({} if weights is None else {"weight": float(weights[i])}),
             }
-            for i in wanted[offset:offset + limit]
+            for i, position in zip(page, rows)
         ],
     }
 
@@ -2527,7 +2586,16 @@ def _material_fcurve(group, name: str):
     """
     from ...core.utils import get_id_fcurves
 
-    path = group.path_from_id(name)
+    # Built from the slot, as the encoder reads it: Blender's path_from_id
+    # searches every collection of the add-on's state for the group, so with
+    # thousands of merge pairs it took 70 ms a call, and the report asks for it
+    # once per parameter (get_group_material_properties took 3 s).
+    slot = get_group_slot_index(group.id_data, group.uuid)
+    if slot is None:
+        raise MCPError(
+            f"Group '{group.name}' holds no slot of its scene, so it has no "
+            "F-curve path")
+    path = f"zozo_contact_solver.object_group_{slot}.{name}"
     for fcurve in get_id_fcurves(group.id_data):
         if fcurve.data_path == path:
             return fcurve
@@ -2565,11 +2633,17 @@ def _check_material_value(group, name: str, value) -> None:
     takes. A value of the wrong Python type is left to the assignment
     itself, which names the type it cannot take.
     """
+    from ..rna_bindings import float32_decimal
+
     prop = _material_property(group, name)
     if prop.type in ("FLOAT", "INT") and isinstance(value, (int, float)):
         low = float(prop.hard_min)
         high = float(prop.hard_max)
         if not low <= _property_image(prop, value) <= high:
+            if prop.type == "FLOAT":
+                # The decimals the property was registered with, not the
+                # doubles its C floats widen to (0.001, not 0.00100000004...).
+                low, high = float32_decimal(low), float32_decimal(high)
             raise MCPError(
                 f"Property '{name}' on a {group.object_type} group holds "
                 f"{low} to {high}, and {value} is outside it. Blender stores "
@@ -2731,6 +2805,8 @@ def refuse_unshown_material(group, props: dict, *, stored_ok: bool = False) -> N
     the parameters the panel hides beside the ones it shows, and a client
     that writes the report back is not asking for a change.
     """
+    from ..rna_bindings import stored_equal
+
     def resulting(name):
         return props[name] if name in props else getattr(group, name)
 
@@ -2738,7 +2814,7 @@ def refuse_unshown_material(group, props: dict, *, stored_ok: bool = False) -> N
         return [
             name for name in names
             if name in props
-            and not (stored_ok and props[name] == getattr(group, name))
+            and not (stored_ok and stored_equal(group, name, props[name]))
         ]
 
     switches = dict(_FIELDS_BEHIND_SWITCH)
@@ -2861,7 +2937,7 @@ def set_group_material_properties(group_uuid: str, properties: dict):
     Shell/Rod only) and young_mod_density_normalized (interpret Young's modulus
     as true pascals when False) are per-group. Solid has no bending term, so
     bending_damping is rejected for Solid. PDRD groups carry only density,
-    friction, contact, and stitch settings.
+    restitution, friction, contact, intersection and force field settings.
 
     length_factor (Rod only) multiplies every rod edge's rest length, so below
     1.0 it tensions a pinned rod and above 1.0 it slackens it; mass is taken
@@ -2970,6 +3046,8 @@ def set_group_material_properties(group_uuid: str, properties: dict):
         Dict with success message and properties set
     """
 
+    from ..rna_bindings import stored_equal
+
     def validate_contact_properties(props: dict):
         """Validate contact property combinations and resolve conflicts."""
         absolute_props = {"contact_gap", "contact_offset"}
@@ -2986,7 +3064,8 @@ def set_group_material_properties(group_uuid: str, properties: dict):
         if has_absolute and has_relative and offered_switch and _CONTACT_MODE_SWITCH in props:
             idle = absolute_props if props[_CONTACT_MODE_SWITCH] else relative_props
             moved = sorted(
-                n for n in idle if n in props and props[n] != getattr(group, n))
+                n for n in idle
+                if n in props and not stored_equal(group, n, props[n]))
             if not moved:
                 for name in idle:
                     props.pop(name, None)
@@ -3108,7 +3187,7 @@ def set_group_material_properties(group_uuid: str, properties: dict):
     # back whole is not refused for the padlock or the keyframes it names.
     locked = sorted(
         name for name, value in props_to_set.items()
-        if is_locked(group, name) and value != getattr(group, name)
+        if is_locked(group, name) and not stored_equal(group, name, value)
     )
     if locked:
         raise ValidationError(
@@ -3118,7 +3197,8 @@ def set_group_material_properties(group_uuid: str, properties: dict):
         )
     keyed = sorted(
         name for name, value in props_to_set.items()
-        if value != getattr(group, name) and _material_fcurve(group, name) is not None
+        if not stored_equal(group, name, value)
+        and _material_fcurve(group, name) is not None
     )
     if keyed:
         raise ValidationError(
@@ -3136,6 +3216,8 @@ def set_group_material_properties(group_uuid: str, properties: dict):
     # before it have landed, so those are put back before the refusal is
     # raised. Every material parameter is a scalar with no update callback,
     # so the value read before the write restores it exactly.
+    from ..rna_bindings import float32_decimal
+
     previous = {name: getattr(group, name) for name in props_to_set}
     updated_props = []
     written = []
@@ -3151,8 +3233,13 @@ def set_group_material_properties(group_uuid: str, properties: dict):
         written.append(prop_name)
         # Report what the group now holds, read back from the property,
         # so the report is the stored value and not the requested one.
+        # A float is shown as the decimal it was written with (0.3, not the
+        # 0.30000001192092896 its C float widens to).
+        shown = (float32_decimal if _material_property(group, prop_name).type
+                 == "FLOAT" else (lambda v: v))
         updated_props.append(
-            f"{prop_name}: {previous[prop_name]} -> {getattr(group, prop_name)}"
+            f"{prop_name}: {shown(previous[prop_name])} -> "
+            f"{shown(getattr(group, prop_name))}"
         )
 
     return {

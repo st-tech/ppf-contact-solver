@@ -249,7 +249,7 @@ class _Solver:
                 | BACKEND_STATE_PROPS | BACKEND_RECORD_PROPS)
         for prop in bl_props:
             pid = prop.identifier
-            if pid in skip or not hasattr(state, pid):
+            if pid in skip or not hasattr(state, pid) or prop.is_readonly:
                 continue
             # An array property's `default` is its element's default, a
             # scalar, so the array takes `default_array`.
@@ -261,8 +261,13 @@ class _Solver:
                 continue
             try:
                 setattr(state, pid, value)
-            except Exception:
-                continue
+            except TypeError:
+                # An enum whose items are made when it is read (the profile
+                # and snap-object pickers) offers no "" default: its reset
+                # value is "NONE". Any other refusal propagates.
+                if prop.type != "ENUM":
+                    raise
+                setattr(state, pid, "NONE")
 
         # Blender treats CollectionProperty.clear() as a write to the
         # owning ID and blocks it in restricted contexts (load_post,

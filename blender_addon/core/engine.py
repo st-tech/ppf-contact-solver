@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import collections
+import dataclasses
 import queue
 import sys
 import threading
@@ -85,6 +86,30 @@ class _NonReentrantLock:
 _RECENT_EVENTS_CAPACITY = 500
 
 
+def _brief(event: Event) -> str:
+    """A bounded one-line summary of ``event`` for the recent-events ring.
+
+    The default repr of an event holds every byte of its fields: a Transfer's
+    scene and parameters, or the bytes a receive brought, are tens or hundreds
+    of megabytes, and building that string (to cut it to 200 characters) took
+    about a second on the thread that dispatched it, Blender's main thread
+    for a Transfer.
+    """
+    parts = []
+    for f in dataclasses.fields(event):
+        v = getattr(event, f.name)
+        if isinstance(v, (bytes, bytearray, memoryview)):
+            text = f"<{len(v)} bytes>"
+        elif isinstance(v, (dict, list, tuple, set, frozenset)):
+            text = f"<{type(v).__name__} of {len(v)}>"
+        elif isinstance(v, str):
+            text = repr(v[:40])
+        else:
+            text = repr(v)[:40]
+        parts.append(f"{f.name}={text}")
+    return f"{type(event).__name__}({', '.join(parts)})"[:200]
+
+
 class Engine:
     """Event-driven state machine engine.
 
@@ -128,7 +153,7 @@ class Engine:
     def dispatch(self, event: Event) -> None:
         """Submit an event from any thread.  Non-blocking."""
         self._recent_events.append(
-            (time.monotonic(), type(event).__name__, repr(event)[:200])
+            (time.monotonic(), type(event).__name__, _brief(event))
         )
         self._queue.put(event)
 
@@ -161,6 +186,12 @@ class Engine:
         was not among the events processed.
         """
         watched = None
+        # An effect that raises does not end the event's others: the state is
+        # already committed, and the effects dropped after it (a query the
+        # state waits an answer to, the fetched record being set) left it
+        # waiting on reports never asked for. The first error is raised once
+        # everything queued has been run.
+        first_error = None
         while True:
             try:
                 event = self._queue.get_nowait()
@@ -175,7 +206,13 @@ class Engine:
                 watched = effects
 
             for effect in effects:
-                runner.execute(effect)
+                try:
+                    runner.execute(effect)
+                except Exception as exc:  # noqa: BLE001 - raised after the rest ran
+                    if first_error is None:
+                        first_error = exc
+        if first_error is not None:
+            raise first_error
         return watched
 
     # -- reset --

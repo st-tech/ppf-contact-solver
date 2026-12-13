@@ -247,6 +247,21 @@ fn read_log_numbers_parses_pairs() {
     assert_eq!(pairs[2], (2.0, 0.13));
 }
 
+// The solver appends one newline-terminated line at a time, and a poll can
+// read the file between the first byte and the last: "12.5 3" of "12.5 34.7"
+// parsed, and was taken as the latest value.
+#[test]
+fn read_log_numbers_ignores_a_line_still_being_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("data.out");
+    write_text(&p, "0 0.1\n1 0.15\n2 0.1");
+    assert_eq!(read_log_numbers(&p), vec![(0.0, 0.1), (1.0, 0.15)]);
+    write_text(&p, "0 1");
+    assert!(read_log_numbers(&p).is_empty());
+    write_text(&p, "0 0.1\n1 0.15\n2 0.13\n");
+    assert_eq!(read_log_numbers(&p).len(), 3);
+}
+
 #[test]
 fn read_log_numbers_skips_malformed_lines() {
     let dir = tempfile::tempdir().unwrap();

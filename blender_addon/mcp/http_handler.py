@@ -47,6 +47,7 @@ from urllib.parse import urlparse
 from . import prompts as prompt_registry
 from .integration import get_integrated_handlers
 from .listener import STOPPED_MESSAGE, stopped_error
+from .rna_bindings import decimal_floats
 from .protocol import (
     ERA_LEGACY,
     ERA_MODERN,
@@ -64,6 +65,7 @@ from .protocol import (
     cacheable,
     complete,
     era_of_request,
+    header_list_members,
     http_status_for_error,
     is_loopback_authority,
     is_loopback_origin,
@@ -256,6 +258,25 @@ def _accepts_event_stream(accept: str) -> bool:
     return (_quality(accept, "text/event-stream") or 0.0) > 0.0
 
 
+def host_field_problem(version: str, target: str, hosts: list[str]) -> str | None:
+    """Why an HTTP/1.1 request's Host field is unusable, or None when it is fine.
+
+    RFC 9112 3.2: a server MUST answer 400 to an HTTP/1.1 request that has no
+    Host field. A request-target in absolute form names its authority itself
+    and the server ignores Host, so an empty one is then harmless; in the
+    usual origin form an empty Host names no host at all. A repeated Host is
+    refused later, with the other repeated fields. An HTTP/1.0 request may
+    leave Host out (a browser never does, which is what the Host check is for).
+    """
+    if version < "HTTP/1.1":
+        return None
+    if not hosts:
+        return "Missing Host header: an HTTP/1.1 request carries one (RFC 9112 3.2)"
+    if target.startswith("/") and any(not host.strip() for host in hosts):
+        return "Empty Host header: it names the host the request is for (RFC 9112 3.2)"
+    return None
+
+
 def _is_local_origin(origin: str) -> bool:
     if not origin:
         # No Origin header: non-browser clients (rmcp, curl).
@@ -335,12 +356,27 @@ class MCPHTTPServer(ThreadingHTTPServer):
     #: share one server are many (agents, streams, stalled ones).
     request_queue_size = 256
 
-    def __init__(self, address, listener):
+    def __init__(self, address, listener, peer=None):
+        """*peer* is the server on the other loopback family of the same run:
+        the two share one connection count, so the cap bounds the run, not
+        each socket."""
         self.listener = listener
-        self._connections = 0
-        self._slot_freed = threading.Condition()
+        if peer is None:
+            self._count = [0]
+            self._slot_freed = threading.Condition()
+        else:
+            self._count = peer._count
+            self._slot_freed = peer._slot_freed
         self._closing = False
         super().__init__(address, MCPRequestHandler)
+
+    @property
+    def _connections(self) -> int:
+        return self._count[0]
+
+    @_connections.setter
+    def _connections(self, value: int) -> None:
+        self._count[0] = value
 
     def process_request(self, request, client_address):
         """Serve the accepted connection on a thread of its own, once fewer
@@ -398,6 +434,23 @@ class MCPHTTPServer(ThreadingHTTPServer):
         # of the client's connections. Stop then Start rebinds without it:
         # Windows holds no TIME_WAIT against a listener.
         self.allow_reuse_address = reuse_address_allowed()
+        super().server_bind()
+
+
+class MCPHTTPServer6(MCPHTTPServer):
+    """The same server on the IPv6 loopback (``::1``), for a client that
+    resolves ``localhost`` to ``::1`` first.
+
+    It answers with the same handler, Host and Origin checks as the IPv4
+    socket and shares its run's listener. It takes IPv6 only
+    (``IPV6_V6ONLY``): the IPv4 side is the other socket, so neither can
+    answer for the other.
+    """
+
+    address_family = socket.AF_INET6
+
+    def server_bind(self):
+        self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
         super().server_bind()
 
 
@@ -469,6 +522,12 @@ class MCPRequestHandler(BaseHTTPRequestHandler):
         for name, value in fields:
             self.headers[name] = value
         self._repeated_headers = tuple(repeated)
+        problem = host_field_problem(
+            self.request_version, self.path, self.headers.get_all("Host", [])
+        )
+        if problem is not None:
+            self.send_error(HTTPStatus.BAD_REQUEST, problem)
+            return False
         return True
 
     def handle_one_request(self):
@@ -540,7 +599,10 @@ class MCPRequestHandler(BaseHTTPRequestHandler):
         self.send_response(status)
         if body:
             self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(body)))
+        if status != 204:
+            # RFC 9110 8.6: a 204 carries no Content-Length. A 202 is no such
+            # response and states its empty body.
+            self.send_header("Content-Length", str(len(body)))
         if allow:
             self.send_header("Allow", allow)
         self._cors_headers()
@@ -665,7 +727,11 @@ class MCPRequestHandler(BaseHTTPRequestHandler):
     # ------------------------------------------------------------ verbs
 
     def do_OPTIONS(self):
-        if self._reject_headers():
+        # ``OPTIONS *`` asks about the server as a whole (RFC 9110 9.3.7); any
+        # other target is this endpoint's or not served, as for every verb.
+        if (self._reject_headers()
+                or (self.path != "*" and self._reject_non_mcp_path())
+                or self._reject_stopped()):
             return
         self.send_response(204)
         self._cors_headers()
@@ -678,7 +744,8 @@ class MCPRequestHandler(BaseHTTPRequestHandler):
         a verb the server does not know at all, not for HEAD or PUT on a known
         endpoint.
         """
-        if self._reject_headers():
+        if (self._reject_headers() or self._reject_non_mcp_path()
+                or self._reject_stopped()):
             return
         self._send_status(
             405,
@@ -797,14 +864,83 @@ class MCPRequestHandler(BaseHTTPRequestHandler):
         expect = self.headers.get("Expect")
         if expect is None:
             return True
-        if expect.strip().lower() != "100-continue":
+        # Every member of the field, empty elements ignored: two lines naming
+        # 100-continue are one expectation.
+        if set(header_list_members(expect)) != {"100-continue"}:
             self._send_status(417, f"Expectation not supported: {expect}")
+            return False
+        try:
+            # A body this server would refuse from its headers alone is not
+            # invited: the client, waiting for the interim answer, would send
+            # all of it (up to the whole of a refused length) for nothing.
+            self._body_framing()
+        except ProtocolError as exc:
+            self._send_rpc_error(None, exc)
             return False
         if self.request_version >= "HTTP/1.1":
             # Only an HTTP/1.1 client can have an interim response.
             self.send_response_only(100)
             self.end_headers()
         return True
+
+    def _body_framing(self) -> int | None:
+        """How the request's body is framed: its length, or None for chunked.
+
+        Everything here is decided by the header section alone, so a request
+        that cannot be read is refused before a single body byte is asked for
+        (and before an ``Expect: 100-continue`` is answered with the interim
+        response that invites the body).
+        """
+        transfer = header_list_members(self.headers.get("Transfer-Encoding"))
+        encoding = ", ".join(transfer)
+        length_text = self.headers.get("Content-Length")
+        # Each member of the field (empty elements ignored, as the joined
+        # lines of one field can leave them): all of them must be identity.
+        coding = ", ".join(
+            member for member in header_list_members(
+                self.headers.get("Content-Encoding"))
+            if member != "identity"
+        )
+        if coding:
+            raise ProtocolError(
+                INVALID_REQUEST,
+                f"Content-Encoding {coding!r} is not supported: send the "
+                "body uncompressed",
+                http_status=415,
+            )
+        if encoding:
+            # A request with both framings is the shape request smuggling
+            # uses, and one with a coding this server cannot undo would be
+            # read as if it were plain.
+            if length_text is not None:
+                raise ProtocolError(
+                    INVALID_REQUEST,
+                    "A request carries Content-Length or Transfer-Encoding, not both",
+                )
+            if encoding != "chunked":
+                raise ProtocolError(
+                    INVALID_REQUEST,
+                    f"Transfer-Encoding {encoding!r} is not supported: "
+                    "only chunked is",
+                    http_status=501,
+                )
+            return None
+        length_text = "0" if length_text is None else length_text.strip()
+        # int() also takes a sign, spaces and underscores.
+        if not (length_text.isascii() and length_text.isdigit()):
+            raise ProtocolError(PARSE_ERROR, "Invalid Content-Length")
+        # A number of thousands of digits is past any limit, and int() refuses
+        # to read one (a ValueError no refusal here would catch), so it is
+        # judged by its digits.
+        significant = length_text.lstrip("0")
+        length = int(significant or "0") if len(significant) <= 20 \
+            else _MAX_POST_BYTES + 1
+        if length > _MAX_POST_BYTES:
+            raise ProtocolError(
+                INVALID_REQUEST,
+                f"Request body too large (limit: {_MAX_POST_BYTES} bytes)",
+            )
+        return length
 
     def _read_body(self) -> bytes:
         """The request body, whole, honoring chunked transfer encoding.
@@ -816,43 +952,9 @@ class MCPRequestHandler(BaseHTTPRequestHandler):
         message, which the client had not finished sending.
         """
         try:
-            encoding = (self.headers.get("Transfer-Encoding") or "").strip().lower()
-            length_text = self.headers.get("Content-Length")
-            coding = (self.headers.get("Content-Encoding") or "").strip().lower()
-            if coding not in ("", "identity"):
-                raise ProtocolError(
-                    INVALID_REQUEST,
-                    f"Content-Encoding {coding!r} is not supported: send the "
-                    "body uncompressed",
-                    http_status=415,
-                )
-            if encoding:
-                # A request with both framings is the shape request smuggling
-                # uses, and one with a coding this server cannot undo would be
-                # read as if it were plain.
-                if length_text is not None:
-                    raise ProtocolError(
-                        INVALID_REQUEST,
-                        "A request carries Content-Length or Transfer-Encoding, not both",
-                    )
-                if encoding != "chunked":
-                    raise ProtocolError(
-                        INVALID_REQUEST,
-                        f"Transfer-Encoding {encoding!r} is not supported: "
-                        "only chunked is",
-                        http_status=501,
-                    )
+            length = self._body_framing()
+            if length is None:
                 return self._read_chunks()
-            length_text = "0" if length_text is None else length_text.strip()
-            # int() also takes a sign, spaces and underscores.
-            if not (length_text.isascii() and length_text.isdigit()):
-                raise ProtocolError(PARSE_ERROR, "Invalid Content-Length")
-            length = int(length_text)
-            if length > _MAX_POST_BYTES:
-                raise ProtocolError(
-                    INVALID_REQUEST,
-                    f"Request body too large (limit: {_MAX_POST_BYTES} bytes)",
-                )
             body = self.rfile.read(length)
             if len(body) < length:
                 raise ProtocolError(
@@ -1373,6 +1475,7 @@ class MCPRequestHandler(BaseHTTPRequestHandler):
 
     def _tool_result(self, result, era: str) -> dict:
         """The CallToolResult envelope for a handler's return value."""
+        result = decimal_floats(result)
         tool_result = {
             "content": [{"type": "text", "text": self._encode_result(result)}]
         }
@@ -1541,7 +1644,7 @@ class MCPRequestHandler(BaseHTTPRequestHandler):
                             {
                                 "uri": uri,
                                 "mimeType": "application/json",
-                                "text": self._encode_result(scene_info),
+                                "text": self._encode_result(decimal_floats(scene_info)),
                             }
                         ]
                     },

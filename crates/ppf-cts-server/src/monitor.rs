@@ -49,23 +49,61 @@ use crate::executor::EffectExecutor;
 /// Spawn the monitor task. Returns a `JoinHandle` so the caller can
 /// await it on shutdown. The task runs forever; drop the handle
 /// (or call `abort`) to tear it down.
+///
+/// The loop runs as a task of its own under this one: a panic inside a tick
+/// ends only that task, which is logged and started again. Unwatched, it
+/// ended the monitor for good, and no frame, finish, crash or adoption was
+/// reported again until the server restarted.
 pub fn spawn_monitor(
     engine: ServerEngine,
     executor: Arc<dyn EffectExecutor>,
 ) -> tokio::task::JoinHandle<()> {
-    let interval_ms = engine.config().monitor_interval_ms;
-    let grace_ms = engine.config().solver_startup_grace_ms;
+    supervise(move || tokio::spawn(monitor_loop(engine.clone(), executor.clone())))
+}
+
+/// Run the task `start` makes, and start it again when it panics.
+fn supervise<F>(start: F) -> tokio::task::JoinHandle<()>
+where
+    F: Fn() -> tokio::task::JoinHandle<()> + Send + 'static,
+{
     tokio::spawn(async move {
-        let mut ticker = tokio::time::interval(Duration::from_millis(interval_ms));
-        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        let mut ctx = MonitorContext::default();
         loop {
-            ticker.tick().await;
-            if let Err(e) = tick(&engine, executor.as_ref(), &mut ctx, grace_ms).await {
-                log::error!(target: "ppf::monitor", "monitor tick failed: {e}");
+            let mut inner = AbortOnDrop(start());
+            // The loop never returns: it ends only by a panic, or by the
+            // runtime shutting it down (the supervisor goes with it).
+            match (&mut inner.0).await {
+                Err(e) if e.is_panic() => {
+                    log::error!(target: "ppf::monitor", "the monitor task panicked ({e}); starting it again");
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                }
+                _ => return,
             }
         }
     })
+}
+
+/// A task that is ended when its owner is: aborting the supervisor must not
+/// leave the loop under it running.
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+async fn monitor_loop(engine: ServerEngine, executor: Arc<dyn EffectExecutor>) {
+    let interval_ms = engine.config().monitor_interval_ms;
+    let grace_ms = engine.config().solver_startup_grace_ms;
+    let mut ticker = tokio::time::interval(Duration::from_millis(interval_ms));
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut ctx = MonitorContext::default();
+    loop {
+        ticker.tick().await;
+        if let Err(e) = tick(&engine, executor.as_ref(), &mut ctx, grace_ms).await {
+            log::error!(target: "ppf::monitor", "monitor tick failed: {e}");
+        }
+    }
 }
 
 #[derive(Default)]
@@ -748,7 +786,11 @@ async fn finish_solver(
     };
     #[cfg(test)]
     tests::before_verdict(root, engine);
-    dispatch_in_epoch(engine, executor, ctx, Event::SolverFinished { resumable }).await;
+    // Only a verdict this monitor's own epoch gave: after another request
+    // moved the engine on, the request on disk may be a new run's.
+    if dispatch_in_epoch(engine, executor, ctx, Event::SolverFinished { resumable }).await {
+        crate::executor::forget_save_request(engine, root).await;
+    }
     ctx.last_solver_state = Solver::Idle;
     ctx.solver_started_at = None;
 }
@@ -771,7 +813,7 @@ async fn report_crash(
     let (violations, error) = crash_records(root, error);
     #[cfg(test)]
     tests::before_verdict(root, engine);
-    dispatch_in_epoch(
+    let told = dispatch_in_epoch(
         engine,
         executor,
         ctx,
@@ -782,6 +824,9 @@ async fn report_crash(
         },
     )
     .await;
+    if told {
+        crate::executor::forget_save_request(engine, root).await;
+    }
     ctx.last_solver_state = Solver::Idle;
     ctx.solver_started_at = None;
     Ok(())
@@ -1689,7 +1734,59 @@ fn read_lines_if_exists(path: &Path) -> std::io::Result<Vec<String>> {
 
 #[cfg(test)]
 mod tests {
+    // A panic ends only the task it was in: the supervisor starts it again.
+    #[tokio::test(start_paused = true)]
+    async fn a_panic_in_the_monitor_task_starts_it_again() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let starts = Arc::new(AtomicUsize::new(0));
+        let seen = starts.clone();
+        let _supervisor = supervise(move || {
+            let n = seen.fetch_add(1, Ordering::SeqCst);
+            tokio::spawn(async move {
+                if n == 0 {
+                    panic!("the first run panics");
+                }
+                std::future::pending::<()>().await;
+            })
+        });
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        assert_eq!(starts.load(Ordering::SeqCst), 2, "started again once, and kept");
+    }
+
     use super::*;
+
+    // A save request that landed after the solver's last look for it, while
+    // the run was still alive, is the ended run's: left on disk, a run
+    // started outside the server later (a notebook) saves and quits at its
+    // first frame.
+    #[tokio::test]
+    async fn a_save_request_a_run_ended_without_reading_is_taken_away() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path();
+        let out = ppf_cts_formats::files::session_output_dir(project);
+        ppf_cts_disk::create_dir_all(&out).unwrap();
+        let sentinel = out.join(ppf_cts_formats::files::SAVE_AND_QUIT);
+        let engine = ServerEngine::new(Default::default());
+        engine.dispatch(crate::engine::select_project("p", &project.to_string_lossy()));
+        let ex = crate::executor::DefaultExecutor::new();
+
+        ppf_cts_disk::write(&sentinel, b"").unwrap();
+        let mut ctx = MonitorContext { epoch: engine.state_and_epoch().1, ..Default::default() };
+        finish_solver(&engine, &ex, &mut ctx, project, false).await;
+        assert!(!sentinel.disk_exists(), "the finished run left its save request");
+
+        ppf_cts_disk::write(&sentinel, b"").unwrap();
+        let mut ctx = MonitorContext { epoch: engine.state_and_epoch().1, ..Default::default() };
+        report_crash(&engine, &ex, &mut ctx, project, "k".into(), "boom".into()).await.unwrap();
+        assert!(!sentinel.disk_exists(), "the crashed run left its save request");
+
+        // A verdict another request has moved the engine past is not this
+        // run's: the request on disk may be a new run's.
+        ppf_cts_disk::write(&sentinel, b"").unwrap();
+        let mut ctx = MonitorContext { epoch: engine.state_and_epoch().1.wrapping_sub(1), ..Default::default() };
+        finish_solver(&engine, &ex, &mut ctx, project, false).await;
+        assert!(sentinel.disk_exists(), "a stale verdict took a new run's save request");
+    }
 
     fn evidence() -> AbruptEvidence {
         AbruptEvidence {

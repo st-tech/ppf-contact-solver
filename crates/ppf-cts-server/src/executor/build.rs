@@ -141,23 +141,7 @@ pub(super) fn spawn_build_task(engine: &ServerEngine, preserve_output: bool) {
         }
         // A sidecar or marker that cannot be removed refuses the build: left,
         // it would be read as the record of this build.
-        let cleared = clear_build_violations(&root).and_then(|()| {
-            // The same for Allow Existing Intersections' record of what a build
-        // exempted: a build that exempts nothing writes no file, so a stale
-        // one would draw a previous build's tangle over this one.
-            clear_sidecar(&root, BUILD_EXEMPTIONS)?;
-            // And the previous build's scene summary, which this build writes
-            // anew as it ends.
-            clear_sidecar(&root, ppf_cts_formats::files::SCENE_INFO_JSON)?;
-            // And the previous build's marker: until this build completes, the
-            // project is not built, as the state reports it from now on, so a
-            // selection of it from another project (or by a restarted server)
-            // does not read back the build this one is replacing.
-            if !root.is_empty() {
-                clear_file(&build_marker(Path::new(&root)))?;
-            }
-            Ok(())
-        });
+        let cleared = clear_earlier_build(&root);
         if let Err(e) = cleared {
             let error = format!("the earlier build's records could not be removed: {e}; the build was not started");
             dispatch_re_entrant(&engine, Event::BuildFailed { error, violations: vec![], exiting_run: false }).await;
@@ -186,6 +170,16 @@ pub(super) fn spawn_build_task(engine: &ServerEngine, preserve_output: bool) {
         // falling back to a fresh `DefaultExecutor` for tests that
         // drive the build pipeline in isolation.
         match result {
+            // A worker that exits 0 has written the marker the build is the
+            // proof of: with none (it left before `make()` finished) the
+            // state would read Built beside no app.
+            BuildOutcome::Completed if !ppf_cts_disk::exists(build_marker(Path::new(&root))) => {
+                let error = discard_build(
+                    &root,
+                    "the build worker exited without error but wrote no build marker".to_string(),
+                );
+                dispatch_re_entrant(&engine, Event::BuildFailed { error, violations: vec![], exiting_run: false }).await;
+            }
             BuildOutcome::Completed => match read_build_exemptions(&root) {
                 Ok(exemptions) => {
                     dispatch_re_entrant(&engine, Event::BuildCompleted { exemptions }).await;
@@ -271,6 +265,32 @@ pub(crate) const BUILD_EXEMPTIONS: &str = "build_exemptions.json";
 /// Remove a stale `<root>/build_violations.json` before a build runs so
 /// a later failure that produces no structured violations can't inherit
 /// the geometry from a previous self-intersection failure.
+/// Remove what the build before this one left at `root`, the marker FIRST.
+/// The marker is what reads the project as built: removed last, a record
+/// that failed to go (and the marker with it, or after it) left a project
+/// still read as Built (by a restarted server, or a selection from another
+/// project) with the sidecars of its build already gone, so its scene summary
+/// and exemptions read as empty. Marker first, a failure leaves the project
+/// unbuilt, as the refused build says, and a sidecar left over is not read:
+/// the answers take them only of a built project.
+fn clear_earlier_build(root: &str) -> std::io::Result<()> {
+    // Until this build completes the project is not built, as the state
+    // reports it from now on, so a selection of it from another project (or
+    // by a restarted server) does not read back the build this one is
+    // replacing.
+    if !root.is_empty() {
+        clear_file(&build_marker(Path::new(root)))?;
+    }
+    clear_build_violations(root)?;
+    // Allow Existing Intersections' record of what a build exempted: a build
+    // that exempts nothing writes no file, so a stale one would draw a
+    // previous build's tangle over this one.
+    clear_sidecar(root, BUILD_EXEMPTIONS)?;
+    // And the previous build's scene summary, which this build writes anew as
+    // it ends.
+    clear_sidecar(root, ppf_cts_formats::files::SCENE_INFO_JSON)
+}
+
 fn clear_build_violations(root: &str) -> std::io::Result<()> {
     clear_sidecar(root, "build_violations.json")
 }
@@ -1942,6 +1962,20 @@ mod tests {
         assert!(read_build_violations(&root).unwrap().is_empty());
         clear_sidecar(&root, BUILD_EXEMPTIONS).unwrap();
         assert!(read_build_exemptions(&root).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_marker_that_cannot_be_removed_leaves_the_sidecars_of_its_build() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_string_lossy().into_owned();
+        // A marker that cannot be removed: a directory where the file is.
+        let marker = build_marker(dir.path());
+        ppf_cts_disk::create_dir_all(&marker).unwrap();
+        ppf_cts_disk::write(marker.join("keep"), "x").unwrap();
+        let exemptions = dir.path().join(BUILD_EXEMPTIONS);
+        ppf_cts_disk::write(&exemptions, "[]").unwrap();
+        assert!(clear_earlier_build(&root).is_err());
+        assert!(exemptions.disk_exists(), "a sidecar went before the marker whose removal failed");
     }
 
     #[test]

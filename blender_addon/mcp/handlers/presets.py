@@ -77,6 +77,7 @@ from ...models.groups import (
     get_addon_data,
     parse_pin_identifier,
 )
+from ...models.intersection_allowances import unoffered_switch_refuses_value
 from ...models.material_locks import locked_props
 from ...ui.dynamics.profile_ops import material_clipboard_names
 from ...ui.dynamics.velocity_keyframe_ops import clipboard_spin_refusal
@@ -666,7 +667,11 @@ def _keyframed(target, prop_names) -> set:
     from ...core.utils import get_id_fcurves
 
     paths = {fcurve.data_path for fcurve in get_id_fcurves(target.id_data)}
-    return {name for name in prop_names if target.path_from_id(name) in paths}
+    # One path lookup for the target: Blender's path_from_id searches every
+    # collection of the add-on's state, so asking it once per name is a
+    # multiple of 70 ms with thousands of merge pairs.
+    base = target.path_from_id()
+    return {name for name in prop_names if f"{base}.{name}" in paths}
 
 
 def _current_selection(owner, spec: dict) -> str | None:
@@ -925,9 +930,15 @@ def load_profile(
 
     An entry that would store a zero-length direction or axis with a nonzero
     magnitude (the scene's wind or a wind keyframe, a pin SPIN's axis) or a
-    zero Max Towards direction or wall normal is refused before anything is
+    zero Max Towards direction or wall normal, or a pin operation whose window
+    ends at or before its start, is refused before anything is
     applied, as is a pin operation whose VERTEX center names a vertex the
     object of the pin it would be written to does not have.
+
+    On a SAND group, a MATERIAL entry that turns on allow_existing_intersection
+    or allow_rest_proximity, which a SAND group is never offered, leaves the
+    switch as it is and names it under 'kept_off'; an entry that turns it off
+    is written.
 
     The file and the entry become the selection the panel shows.
 
@@ -996,12 +1007,18 @@ def load_profile(
     target = apply_target(kind, owner, group, pin_item)
     refused = []
     kept_locked = []
+    kept_off = []
     keyed = _keyframed(
         target, [prop_name for _k, prop_name, _v in assigned_values(kind, entry)]
     )
     for key, prop_name, value in assigned_values(kind, entry):
         if prop_name in locked:
             kept_locked.append(key)
+            continue
+        if kind == "MATERIAL" and unoffered_switch_refuses_value(
+            target, prop_name, value
+        ):
+            kept_off.append(key)
             continue
         current = getattr(target, prop_name)
         if not _matches(current, value):
@@ -1022,9 +1039,13 @@ def load_profile(
         "name": name,
         "path": stored,
         "absolute_path": absolute,
-        "applied_keys": [key for key in applied_keys if key not in kept_locked],
+        "applied_keys": [
+            key for key in applied_keys
+            if key not in kept_locked and key not in kept_off
+        ],
         "ignored_keys": ignored_keys,
         "kept_locked": sorted(kept_locked),
+        "kept_off": sorted(kept_off),
         "kept_pins": sorted(kept_pins),
         "keyframed": sorted(
             key for key, prop_name, _v in assigned_values(kind, entry)
@@ -1145,7 +1166,10 @@ def paste_material_parameters(group_uuid: str):
     the solve follows the keyframes, not the pasted value. A parameter only
     the source's Type reads is not pasted at all, so a paste between two Types
     carries the shared parameters and leaves the target's own model fields
-    alone. The target's Type never changes.
+    alone. The target's Type never changes. On a SAND group a clipboard that
+    holds allow_existing_intersection or allow_rest_proximity on, which a SAND
+    group is never offered, leaves the switch as it is and lists it under
+    'kept_off'.
 
     Args:
         group_uuid: UUID of the group to paste onto.
@@ -1161,7 +1185,16 @@ def paste_material_parameters(group_uuid: str):
     source_type = wm.material_clipboard_src_type or group.object_type
     locked = locked_props(group)
     candidates = material_clipboard_names(wm.material_clipboard, source_type)
-    pasted = sorted(name for name in candidates if name not in locked)
+    kept_off = sorted(
+        name for name in candidates
+        if name not in locked
+        and unoffered_switch_refuses_value(
+            group, name, getattr(wm.material_clipboard, name, None)
+        )
+    )
+    pasted = sorted(
+        name for name in candidates if name not in locked and name not in kept_off
+    )
     kept_locked = sorted(name for name in candidates if name in locked)
 
     slot = get_group_index_by_uuid(group_uuid)
@@ -1183,6 +1216,7 @@ def paste_material_parameters(group_uuid: str):
         "pasted": pasted,
         "pasted_count": len(pasted),
         "kept_locked": kept_locked,
+        "kept_off": kept_off,
         "keyframed": sorted(_keyframed(group, pasted)),
     }
 
@@ -1240,8 +1274,9 @@ def paste_pin_operations(group_uuid: str, vertex_group_identifier: str):
     A keyframed or captured pin keeps its motion, so pasting onto one is
     refused, as is pasting operations copied from one. So is a clipboard
     holding a SPIN with a zero-length axis and a nonzero angular velocity, or
-    a MAX_TOWARDS center with a zero-length direction, which the panel can
-    store while one field is typed after the other, and one whose VERTEX
+    a MAX_TOWARDS center with a zero-length direction, or an operation whose
+    window ends at or before its start, which the panel can store while one
+    field is typed after the other, and one whose VERTEX
     center names a vertex the target pin's object does not have, as
     add_pin_operation refuses it.
 

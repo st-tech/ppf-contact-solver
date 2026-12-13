@@ -604,6 +604,8 @@ class ReloadServer:
                     "status": "ok",
                     "message": f"MCP server already running on port {get_mcp_server().port}",
                     "port": get_mcp_server().port,
+                    "listening": get_mcp_server().listening_on(),
+                    "ipv6_note": get_mcp_server().ipv6_note,
                 }
 
             start_mcp_server(port)
@@ -615,6 +617,8 @@ class ReloadServer:
                     "status": "ok",
                     "message": f"MCP server started on port {actual}",
                     "port": actual,
+                    "listening": get_mcp_server().listening_on(),
+                    "ipv6_note": get_mcp_server().ipv6_note,
                 }
             else:
                 return {"status": "error", "error": "MCP server failed to start"}

@@ -276,7 +276,13 @@ try:
             setattr(group, n, nondefault(group, n, k))
 
     def material_snap():
-        return {n: val(getattr(group, n)) for n in material_fields}
+        # A SAND group is never offered the two switches below, so a load
+        # leaves them as they are (bl_sand_unoffered_kept_off): they are
+        # not part of what a SAND entry round-trips.
+        skipped = (("allow_existing_intersection", "allow_rest_proximity")
+                   if group.object_type == "SAND" else ())
+        return {n: val(getattr(group, n)) for n in material_fields
+                if n not in skipped}
 
     def material_clear():
         for n in material_fields:

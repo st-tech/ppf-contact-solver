@@ -10,9 +10,31 @@ from .._api_markers import blender_api
 
 
 def _remove_if_exists(name: str) -> None:
+    """Remove the object called *name* if it is a curve no group holds.
+
+    Raises ValueError, naming the object and the other ways, for anything
+    else: a mesh or another type that merely shares the name, or a curve a
+    simulation group holds, would be destroyed along with its place in the
+    group by a call that only meant to start a fresh curve.
+    """
     obj = bpy.data.objects.get(name)
     if obj is None:
         return
+    if obj.type != "CURVE":
+        raise ValueError(
+            f"object '{name}' is a {obj.type} object, not a curve, so "
+            "clear_existing will not remove it. Rename or delete it first, or "
+            "pick another name for the curve."
+        )
+    from ...core.pc2 import assigned_uuids_in_any_group
+
+    uid = obj.get("_solver_uuid", "")
+    if uid and str(uid) in assigned_uuids_in_any_group():
+        raise ValueError(
+            f"curve '{name}' belongs to a simulation group, so clear_existing "
+            "will not remove it. Remove it from its group and delete it "
+            "first, or pick another name for the new curve."
+        )
     data = obj.data
     bpy.data.objects.remove(obj, do_unlink=True)
     if isinstance(data, bpy.types.Curve) and data.users == 0:
@@ -94,7 +116,7 @@ class _CurveBuilder:
         curve = object.__getattribute__(self, "_curve")
         n = len(points)
         if n < 2:
-            raise ValueError("add_spline requires at least 2 points")
+            raise ValueError(f"a spline needs at least 2 control points; got {n}")
         spline = curve.splines.new(type="BEZIER")
         spline.bezier_points.add(n - 1)
         for bp, p in zip(spline.bezier_points, points):

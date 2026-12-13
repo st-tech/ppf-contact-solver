@@ -182,7 +182,7 @@ try:
                 ti = (int(row[3]), int(row[4]), int(row[5]))
                 ww = (wt[3], wt[4], wt[5])
                 tp = ww[0] * tgt_pts[ti[0]] + ww[1] * tgt_pts[ti[1]] + ww[2] * tgt_pts[ti[2]]
-                lens.append((src_pts[si] - tp).length)
+                lens.append(float(sum((src_pts[si] - tp) ** 2) ** 0.5))
         overlay_max_len = max(lens) if lens else None
         overlay_ok = overlay_max_len is not None and overlay_max_len < 1.0
     dh.record(

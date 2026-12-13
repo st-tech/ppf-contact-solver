@@ -44,6 +44,26 @@ STOPPED = object()
 _cancelled_tasks: set = set()
 _orphaned_tasks: set = set()
 
+# A client that has just called is likely to call again. For this long after
+# the last call ran, the timer comes back every _BUSY_WAIT_S, so the next call
+# does not sit out an idle tick (250 ms, the whole wait of a client that calls
+# one tool after another).
+_BUSY_FOR_S = 10.0
+_BUSY_WAIT_S = 0.02
+_last_served: float | None = None
+# How long one tick goes on starting queued calls.
+_TICK_BUDGET_S = 0.05
+
+
+def timer_wait_time(idle: float) -> float:
+    """How long the timer that runs the calls should wait: *idle*, or less
+    while a call is queued or one ran just now."""
+    with _mcp_lock:
+        queued = bool(_mcp_task_queue)
+    recent = (_last_served is not None
+              and time.monotonic() - _last_served < _BUSY_FOR_S)
+    return min(idle, _BUSY_WAIT_S) if queued or recent else idle
+
 
 def post_mcp_task(task_type, args, listener=None):
     """Post a task to be processed by the Blender timer in the main thread.
@@ -181,8 +201,12 @@ def process_mcp_tasks():
     # cannot hold the main thread for good. Each one is taken off the queue
     # only as it starts, so a call cancelled, or refused by a Stop, while it
     # waits behind an earlier one never runs.
+    # They also share the tick's time: once it is spent, the interface gets a
+    # turn and the calls left run on the next tick.
+    global _last_served
     with _mcp_lock:
         budget = len(_mcp_task_queue)
+    deadline = time.monotonic() + _TICK_BUDGET_S
 
     for _ in range(budget):
         task = _take_next_task()
@@ -198,10 +222,11 @@ def process_mcp_tasks():
             # call and nothing else.
             result = {"status": "error", "message": f"{type(e).__name__}: {e}"}
         _finish_task(task["id"], result)
+        _last_served = time.monotonic()
         # A file loaded by that call (a script can) leaves the context without
         # a window or a screen until Blender's event loop has run, so the
         # calls behind it wait for the next tick.
-        if history_moves() != moves:
+        if history_moves() != moves or _last_served >= deadline:
             return
 
 

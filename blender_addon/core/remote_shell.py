@@ -69,8 +69,11 @@ def list_frames(output_dir: str) -> str:
     """List the solver's `vert_*.bin` frames in *output_dir*.
 
     The glob stays outside the quotes, where the shell expands it.
+
+    Exits 0 whatever `ls` says, so "no frame yet" is an empty listing with
+    status 0, and a non-zero status is the shell or the channel failing.
     """
-    return f"ls -1 {path_word(output_dir)}/vert_*.bin 2>/dev/null"
+    return f"ls -1 {path_word(output_dir)}/vert_*.bin 2>/dev/null || true"
 
 
 def server_launch_script(*, directory: str, server_binary: str,

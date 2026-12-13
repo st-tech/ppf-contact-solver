@@ -23,6 +23,7 @@ import numpy
 from ..models.console import console
 from ..models.groups import get_addon_data, iterate_active_object_groups
 from . import cache_files
+from .frame_mark import at_mark, frame_mark, restore_mark
 from .facade import communicator, engine
 from .pc2 import (
     append_pc2_frame,
@@ -389,6 +390,23 @@ def _gap_fill_poses(obj, n_verts):
     return rest_co, sd_cache_world
 
 
+def _evaluates_to_its_mesh(obj, hidden) -> bool:
+    """True when the depsgraph can only give *obj*'s own mesh positions back
+    with the *hidden* modifiers off: a mesh out of Edit Mode, with no shape
+    keys, no animation of its own data and no other modifier shown."""
+    if obj.type != "MESH":
+        return False
+    data = obj.data
+    return (
+        not data.is_editmode
+        and data.shape_keys is None
+        and data.animation_data is None
+        and not any(
+            m.show_viewport and m.name not in hidden for m in obj.modifiers
+        )
+    )
+
+
 def _append_leading_gap_frames(pc2_path, frame_idx, n_verts, obj, start_frame,
                                carry=None):
     """Append gap frames covering PC2 indices ``[0, frame_idx)`` so the
@@ -435,8 +453,16 @@ def _append_leading_gap_frames(pc2_path, frame_idx, n_verts, obj, start_frame,
         from .pc2 import display_only_modifier_names
         from .utils import eval_deform_local_positions
         hidden = display_only_modifier_names(obj, _group_type_of(obj))
+        # Every gap frame of such a mesh is the mesh itself, so it is not
+        # evaluated: each evaluation follows the cache modifier just added to
+        # the object before it, and Blender rebuilds its whole dependency
+        # graph for that, once per object.
+        if _evaluates_to_its_mesh(obj, hidden):
+            for _ in range(frame_idx):
+                append_pc2_frame(pc2_path, rest_co, n_verts)
+            return
         scene = bpy.context.scene
-        saved_frame = scene.frame_current
+        saved_frame = frame_mark(scene)
         # The scene is moved only when it is not already at the gap frame,
         # which is where a live run's first frame usually finds it: setting
         # the frame it is on evaluated the whole scene again, once per
@@ -454,15 +480,15 @@ def _append_leading_gap_frames(pc2_path, frame_idx, n_verts, obj, start_frame,
                     pc2_path, numpy.asarray(co, dtype=numpy.float64), n_verts,
                 )
         finally:
-            if scene.frame_current != saved_frame:
-                scene.frame_set(saved_frame)
+            if not at_mark(scene, saved_frame):
+                restore_mark(scene, saved_frame)
         return
 
     # A collider whose matrix_world is the same on every frame (no animation,
     # parent, constraint or driver) needs the matrix read only once.
     per_frame = _needs_per_frame_matrix(obj)
     scene = bpy.context.scene
-    saved_frame = scene.frame_current
+    saved_frame = frame_mark(scene)
     constant_inv = (
         None if per_frame
         else numpy.array(inv_world_matrix(obj), dtype=numpy.float64)
@@ -484,8 +510,8 @@ def _append_leading_gap_frames(pc2_path, frame_idx, n_verts, obj, start_frame,
             local = sd_cache_world[gap_i] @ inv[:3, :3].T + inv[:3, 3]
             append_pc2_frame(pc2_path, local, n_verts)
     finally:
-        if per_frame and scene.frame_current != saved_frame:
-            scene.frame_set(saved_frame)
+        if per_frame and not at_mark(scene, saved_frame):
+            restore_mark(scene, saved_frame)
 
 
 # Credit: EntityinArray reported fetched results ignoring a moved parent
@@ -693,6 +719,12 @@ def _still_assigned(scene, uids) -> set:
 # How many times a suspended apply has been taken up again: the interface ran
 # in between, and what it holds of the scene is read again.
 _apply_resumes = 0
+
+
+def latest_blender_frame(latest: int | None, frame: int) -> int:
+    """The later of the frame applied so far (None before the first) and the
+    one just applied."""
+    return frame if latest is None else max(latest, frame)
 
 
 def _apply_single_frame_steps(context, n, vert, map_by_uuid, surface_map_by_uuid,
@@ -950,6 +982,7 @@ def heal_mesh_caches_if_stale():
     # per tick rather than once per object. Defaulted rather than raised:
     # the timer can tick during addon register, before a start frame exists.
     heal_frame_start = float(resolve_start_frame_or_default(scene))
+    healed_hair = set()
     for g in iterate_active_object_groups(scene):
         for assigned in g.assigned_objects:
             if not assigned.included:
@@ -957,6 +990,7 @@ def heal_mesh_caches_if_stale():
             obj = resolve_assigned(assigned)
             if obj is not None and obj.type == "CURVES":
                 _heal_hair_cache(obj)
+                healed_hair.add(obj.session_uid)
                 continue
             if obj is None or obj.type != "MESH":
                 continue
@@ -1048,6 +1082,15 @@ def heal_mesh_caches_if_stale():
                         f"[heal_mesh_caches] could not bind {obj.name} to "
                         f"{pc2}: {e}"
                     )
+    # An undo or a redo takes the playback modifier off EVERY Hair Curves
+    # object (see ``release_hair_playback_before_step``: the modifier names a
+    # node group the step frees), so every one with a solve on disk is bound
+    # again here, not only those of the shown scene's active groups: one in
+    # another scene or an inactive group stayed without it, with its cache
+    # on disk, until something touched it.
+    for obj in bpy.data.objects:
+        if obj.type == "CURVES" and obj.library is None and obj.session_uid not in healed_hair:
+            _heal_hair_cache(obj)
 
 
 # How long one frame-pump tick may spend applying frames before it hands
@@ -1234,7 +1277,7 @@ def _apply_animation_steps():
     # original frame instead of stranding the playhead wherever the
     # exception landed. Success leaves frame_current at the latest
     # written frame (existing intentional behavior for live preview).
-    original_frame = context.scene.frame_current
+    original_frame = frame_mark(context.scene)
 
     try:
         target_objects = None
@@ -1242,7 +1285,9 @@ def _apply_animation_steps():
         # build_fit_cache runs once per curve and is reused across every
         # frame in the loop below.
         curve_fit_cache = {}
-        max_blender_frame = 0
+        # None until a frame is applied: 0 is a frame a scene may start at or
+        # pass (a negative scene start), so it cannot say "none yet".
+        max_blender_frame = None
         last_applied = 0
         last_total = 0
         # Snapshot before we start filling the set: if it was empty,
@@ -1391,7 +1436,7 @@ def _apply_animation_steps():
                     display_pin_map, display_pin_frame, n,
                 ),
             )
-            max_blender_frame = max(max_blender_frame, bf)
+            max_blender_frame = latest_blender_frame(max_blender_frame, bf)
             state.add_fetched_frame(n)
             _stamp_record_run(state.fetched_frame, engine.state.known_run_id)
             _frame_in_hand = None
@@ -1402,7 +1447,7 @@ def _apply_animation_steps():
             if total > 0 and applied_this_tick >= _BATCH_FRAMES_PER_TICK:
                 break
 
-        if max_blender_frame > 0:
+        if max_blender_frame is not None:
             # Moving the scene to the new frame has every Mesh Cache
             # modifier read its file. They are read once beforehand on
             # worker threads (cache_files says why), and the interface is
@@ -1451,11 +1496,11 @@ def _apply_animation_steps():
         # frame the per-frame scene.frame_set last set before the error.
         restore_failure = ""
         try:
-            context.scene.frame_set(original_frame)
+            restore_mark(context.scene, original_frame)
         except Exception as restore_error:
             restore_failure = (
                 f"; the playhead could not be restored to frame "
-                f"{original_frame}: {restore_error}"
+                f"{original_frame[0]}: {restore_error}"
             )
         console.write(f"Error applying animation frame: {e}{restore_failure}")
         from .events import FetchFailed

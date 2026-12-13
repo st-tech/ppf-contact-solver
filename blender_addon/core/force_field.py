@@ -1887,6 +1887,14 @@ def upload_refusal(data_bytes: int, param_bytes: int) -> str | None:
 
 def encode(context, state, start_frame: int, frame_count: int, solver_fps: float,
            position_by_uuid: dict) -> dict | None:
+    """:func:`encode_steps` run to its end."""
+    from .encoder.steps import drain
+    return drain(encode_steps(
+        context, state, start_frame, frame_count, solver_fps, position_by_uuid))
+
+
+def encode_steps(context, state, start_frame: int, frame_count: int,
+                 solver_fps: float, position_by_uuid: dict):
     """The PARAM payload's ``force_field`` entry, or ``None`` when the scene
     carries neither a supported field nor a script.
 
@@ -1905,6 +1913,7 @@ def encode(context, state, start_frame: int, frame_count: int, solver_fps: float
     ``ValueError`` naming the object for anything it cannot send.
     """
     from ..models.force_field_targets import SCRIPT, encode_positions
+    from .encoder.steps import restore_frame
     scene = context.scene
     count = max(1, int(frame_count))
     frames = (int(start_frame), count)
@@ -2006,8 +2015,9 @@ def encode(context, state, start_frame: int, frame_count: int, solver_fps: float
                 payload.add(fluid_frame(obj.field, obj.name, rate))
                 total += payload.nbytes - before
                 _over_cap(total, payload, obj, frame, count)
+            yield
     finally:
-        scene.frame_set(current[0], subframe=current[1])
+        restore_frame(scene, current[0], current[1])
 
     report = []
     fluid_entries = {}

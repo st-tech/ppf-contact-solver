@@ -32,11 +32,21 @@ def _persist_session_id(*_args):
         from .core import facade
         from .models.groups import get_addon_data, has_addon_data
         sid = facade.engine.state.session_id or ""
+        # Offline there is no session: writing "" erased the id the file was
+        # saved under, and the next connection then skipped the check that
+        # the cached frames are of the session it finds.
+        if not sid:
+            return
+        # Only the scenes of the project the session is of: another scene of
+        # the file keeps the id of its own earlier session.
+        project = facade.communicator.project_name or ""
         for scene in bpy.data.scenes:
             if not has_addon_data(scene):
                 continue
             root = get_addon_data(scene)
-            if hasattr(root, "state") and root.state.last_session_id != sid:
+            if (hasattr(root, "state")
+                    and (root.state.project_name or "").strip() == project
+                    and root.state.last_session_id != sid):
                 root.state.last_session_id = sid
     except Exception:
         pass

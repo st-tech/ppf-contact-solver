@@ -43,6 +43,8 @@ from mathutils.kdtree import KDTree  # pyright: ignore
 from ..core.utils import count_duplicate_faces, find_linked_duplicate_siblings
 from ..core.availability import refuse_when_unavailable
 from ..core.linked_data import linked_data_refusal
+from ..core.stepped import drain, in_thread
+from ..core.stepped_op import SteppedOperator
 
 
 #: Default weld / degeneracy distance in LOCAL mesh units. Matches Blender's
@@ -57,6 +59,10 @@ DEFAULT_MERGE_THRESHOLD = 1e-4
 # a few dozen at a pole. Past this the threshold is measuring the mesh's
 # spacing, and the pairs grow with the square of the vertex count.
 NEAR_DUPLICATE_NEIGHBORS = 64
+
+# Elements a Python loop over a mesh handles between two yields: a few
+# milliseconds of work, so a slice ends near its budget.
+_CHUNK = 4000
 
 
 # ---------------------------------------------------------------------------
@@ -110,6 +116,17 @@ def get_scan_report(obj_name: str) -> dict | None:
     return report
 
 
+def _prune_scan_cache() -> None:
+    """Drop the reports of objects that are gone or were replaced under their
+    name. A report is read back only through ``get_scan_report``, which drops a
+    stale one it meets; one nobody asks for again (a deleted object's) would
+    stay for the session, and each scan adds one."""
+    for name, (session_uid, _report) in list(_scan_cache.items()):
+        obj = bpy.data.objects.get(name)
+        if obj is None or obj.session_uid != session_uid:
+            del _scan_cache[name]
+
+
 def clear_scan_report(obj_name: str | None = None) -> None:
     """Drop one object's cached report, or every report when *obj_name* is None."""
     if obj_name is None:
@@ -128,6 +145,10 @@ def clear_scan_report(obj_name: str | None = None) -> None:
 
 
 def find_near_duplicate_vertices(mesh, threshold: float) -> dict:
+    return drain(near_duplicate_steps(mesh, threshold))
+
+
+def near_duplicate_steps(mesh, threshold: float):
     """Vertex pairs closer together than *threshold*, in local mesh units.
 
     Nothing else in the pipeline detects these, and they have the worst
@@ -157,7 +178,8 @@ def find_near_duplicate_vertices(mesh, threshold: float) -> dict:
     vertices at a fifth of their grid's width listed eleven million pairs in
     six seconds, and a whole grid's worth is quadratic in time and memory.
     Those are not near-duplicates, so a scan that meets more than
-    ``NEAR_DUPLICATE_NEIGHBORS`` neighbors per vertex on average is refused
+    ``NEAR_DUPLICATE_NEIGHBORS`` neighbors per vertex on average (or, on a mesh
+    of fewer than 129 vertices, more than half of the other vertices) is refused
     with ``ValueError`` as soon as it does, having done at most that many
     per vertex (plus one query's worth) of work.
     """
@@ -167,16 +189,26 @@ def find_near_duplicate_vertices(mesh, threshold: float) -> dict:
 
     kd = KDTree(n)
     for i, v in enumerate(mesh.vertices):
+        if not i % _CHUNK:
+            yield
         kd.insert(v.co, i)
+    yield
     kd.balance()
 
-    budget = NEAR_DUPLICATE_NEIGHBORS * n
+    # A mesh of fewer than 129 vertices cannot meet 64 neighbors each, so the
+    # fixed figure never refused a threshold that reaches every vertex of a
+    # small one. A vertex with copies on more than half of the other vertices
+    # is measuring the mesh's size, not finding duplicates.
+    per_vertex = min(NEAR_DUPLICATE_NEIGHBORS, max(1, (n - 1) // 2))
+    budget = per_vertex * n
     met = 0
     count = 0
     preview: list[tuple[int, int]] = []
     involved: set[int] = set()
     min_dist = math.inf
     for i, v in enumerate(mesh.vertices):
+        if not i % _CHUNK:
+            yield
         found = kd.find_range(v.co, threshold)
         # The query vertex itself is in every answer and is not a neighbor.
         met += len(found) - 1
@@ -184,7 +216,7 @@ def find_near_duplicate_vertices(mesh, threshold: float) -> dict:
             raise ValueError(
                 f"Merge Distance {threshold:g} is wider than the spacing of "
                 f"the mesh's vertices: they have more than "
-                f"{NEAR_DUPLICATE_NEIGHBORS} neighbors each within it, so "
+                f"{per_vertex} neighbors each within it, so "
                 "they are not near-duplicates. Lower the merge distance"
             )
         for _co, j, dist in found:
@@ -219,30 +251,20 @@ def find_degenerate_faces(mesh, area_eps: float) -> dict:
     while the Transfer gate refuses it, so `degenerate_tessellation` in the
     same report asks that question separately.
     """
-    count = 0
-    preview: list[int] = []
-    for poly in mesh.polygons:
-        if poly.area <= area_eps:
-            count += 1
-            if len(preview) < 8:
-                preview.append(poly.index)
-    if count == 0:
+    area = np.empty(len(mesh.polygons), dtype=np.float32)
+    mesh.polygons.foreach_get("area", area)
+    # Compared in double precision, as ``poly.area <= area_eps`` is.
+    flat = np.flatnonzero(area.astype(np.float64) <= area_eps)
+    if flat.size == 0:
         return {"count": 0}
-    return {"count": count, "preview": preview}
-
-
-def _edge_direction_in_face(edge, face) -> bool:
-    """True when *face* traverses *edge* from ``verts[0]`` toward ``verts[1]``."""
-    a, b = edge.verts
-    for loop in face.loops:
-        if loop.vert is a:
-            return loop.link_loop_next.vert is b
-    # An edge always belongs to its linked faces, so this is unreachable for
-    # a well-formed BMesh; return the value that reads as "no disagreement".
-    return True
+    return {"count": int(flat.size), "preview": flat[:8].tolist()}
 
 
 def find_surface_defects(mesh) -> dict:
+    return drain(surface_defect_steps(mesh))
+
+
+def surface_defect_steps(mesh):
     """Boundary edges, non-manifold edges, and inconsistently wound faces.
 
     Tetrahedralization needs a closed, manifold, consistently wound surface
@@ -258,33 +280,80 @@ def find_surface_defects(mesh) -> dict:
     is detected by walking each manifold edge: two consistently wound
     neighbors traverse their shared edge in opposite directions.
 
-    A polygon that repeats a vertex runs along one edge twice, and BMesh
-    then lists that polygon twice among the edge's faces. Such an edge has
-    one polygon folded onto itself rather than two neighbors, so it is
+    A polygon that repeats a vertex runs along one edge twice, and that edge
+    then lists the polygon twice among its faces. Such an edge has one
+    polygon folded onto itself rather than two neighbors, so it is
     non-manifold, and no rewinding can change it.
+
+    Read in bulk rather than through a BMesh and a Python loop over its
+    edges, which took a quarter of a scan of a large mesh.
     """
-    bm = bmesh.new()
-    try:
-        bm.from_mesh(mesh)
-        boundary = 0
-        non_manifold = 0
-        bad_winding = 0
-        for edge in bm.edges:
-            n_faces = len(edge.link_faces)
-            if n_faces == 1:
-                boundary += 1
-            elif n_faces > 2:
-                non_manifold += 1
-            elif n_faces == 2:
-                fa, fb = edge.link_faces
-                if fa == fb:
-                    non_manifold += 1
-                elif _edge_direction_in_face(edge, fa) == _edge_direction_in_face(
-                    edge, fb
-                ):
-                    bad_winding += 1
-    finally:
-        bm.free()
+    # The mesh is read here, on the main thread; the arithmetic on the arrays
+    # runs on a worker. A read per loop is long on a large mesh, so each may
+    # end a slice.
+    n_edges, n_loops, n_polys = len(mesh.edges), len(mesh.loops), len(mesh.polygons)
+    n_verts = len(mesh.vertices)
+    loop_edge = np.empty(n_loops, dtype=np.int32)
+    mesh.loops.foreach_get("edge_index", loop_edge)
+    yield
+    loop_vert = np.empty(n_loops, dtype=np.int32)
+    mesh.loops.foreach_get("vertex_index", loop_vert)
+    yield
+    start = np.empty(n_polys, dtype=np.int32)
+    mesh.polygons.foreach_get("loop_start", start)
+    total = np.empty(n_polys, dtype=np.int32)
+    mesh.polygons.foreach_get("loop_total", total)
+    edge_vert = np.empty(n_edges * 2, dtype=np.int32)
+    mesh.edges.foreach_get("vertices", edge_vert)
+    yield
+    return (yield from in_thread(lambda: _surface_counts(
+        loop_edge, loop_vert, start, total, edge_vert.reshape(-1, 2), n_verts),
+        n_loops))
+
+
+def _surface_counts(loop_edge, loop_vert, start, total, edge_vert, n_verts) -> dict:
+    """:func:`surface_defect_steps` over the mesh's arrays."""
+    n_edges, n_loops = len(edge_vert), len(loop_edge)
+    faces = np.bincount(loop_edge, minlength=n_edges)
+    boundary = int(np.count_nonzero(faces == 1))
+    non_manifold = int(np.count_nonzero(faces > 2))
+    bad_winding = 0
+    pair_edges = np.flatnonzero(faces == 2)
+    if pair_edges.size:
+        # Per loop: its polygon and the vertex of the polygon's next corner.
+        poly = np.empty(n_loops, dtype=np.int64)
+        following = np.empty(n_loops, dtype=np.int64)
+        order = np.argsort(start)
+        poly[:] = np.repeat(order, total[order])
+        following[:] = np.arange(1, n_loops + 1)
+        following[start + total - 1] = start
+        next_vert = loop_vert[following]
+
+        # The two loops of each two-loop edge, in loop order.
+        by_edge = np.argsort(loop_edge, kind="stable")
+        first_of_edge = np.cumsum(faces) - faces
+        l1 = by_edge[first_of_edge[pair_edges]]
+        l2 = by_edge[first_of_edge[pair_edges] + 1]
+        fa, fb = poly[l1], poly[l2]
+        same = fa == fb
+        non_manifold += int(np.count_nonzero(same))
+
+        # Whether a polygon runs the edge from its first vertex to its second:
+        # read at the polygon's first corner on the first vertex.
+        corner = poly * n_verts + loop_vert
+        by_corner = np.argsort(corner, kind="stable")
+        corners, at = np.unique(corner[by_corner], return_index=True)
+        first_loop = by_corner[at]
+        a = edge_vert[pair_edges, 0].astype(np.int64)
+        b = edge_vert[pair_edges, 1]
+        direction = []
+        for face in (fa, fb):
+            wanted = face * n_verts + a
+            found = np.minimum(np.searchsorted(corners, wanted), len(corners) - 1)
+            direction.append(
+                np.where(corners[found] == wanted, next_vert[first_loop[found]] == b, True)
+            )
+        bad_winding = int(np.count_nonzero(~same & (direction[0] == direction[1])))
 
     return {
         "count": boundary + non_manifold + bad_winding,
@@ -311,6 +380,10 @@ def _quad_fold_angle(p0, p1, p2, p3) -> float | None:
 
 
 def find_resplittable_faces(mesh) -> dict:
+    return drain(resplittable_steps(mesh))
+
+
+def resplittable_steps(mesh):
     """Faces with more than 3 corners, whose displayed triangulation can drift.
 
     Blender picks a quad's split diagonal from the CURRENT vertex positions
@@ -347,13 +420,17 @@ def find_resplittable_faces(mesh) -> dict:
     # values as ``mesh.vertices[i].co``, so every angle below is unchanged.
     co = np.empty(len(mesh.vertices) * 3, dtype=np.float32)
     mesh.vertices.foreach_get("co", co)
+    yield
     co = co.reshape(-1, 3).tolist()
     corners = loop_vert[loop_start[big][:, None] + np.arange(4)].tolist()
+    yield
 
     count = int(big.size)
     past_flip = 0
     max_fold = 0.0
-    for i0, i1, i2, i3 in corners:
+    for i, (i0, i1, i2, i3) in enumerate(corners):
+        if not i % _CHUNK:
+            yield
         fold = _quad_fold_angle(
             Vector(co[i0]), Vector(co[i1]), Vector(co[i2]), Vector(co[i3])
         )
@@ -371,7 +448,50 @@ def find_resplittable_faces(mesh) -> dict:
 # ---------------------------------------------------------------------------
 
 
-def pinned_vertices_for(obj) -> set:
+class MemberLookup:
+    """Which object names each group's entries resolve to, resolved once for
+    one operator or tool call.
+
+    Resolving an entry looks its object up by name, which walks the object
+    list, so asking every entry about every scanned object grew with the cube
+    of the object count. Entries are still resolved in list order, only as far
+    as a question needs, and an entry that cannot be resolved raises every
+    time it is reached. Good for as long as no object is renamed and no
+    membership changes.
+    """
+
+    def __init__(self):
+        # group pointer -> [names resolved so far, entries resolved so far]
+        self._groups: dict = {}
+
+    def _walk(self, group, name) -> bool:
+        from ..core.uuid_registry import resolve_assigned
+
+        state = self._groups.setdefault(group.as_pointer(), [set(), 0])
+        if name is not None and name in state[0]:
+            return True
+        members = group.assigned_objects
+        while state[1] < len(members):
+            resolved = resolve_assigned(members[state[1]])
+            state[1] += 1
+            if resolved is not None:
+                state[0].add(resolved.name)
+                if resolved.name == name:
+                    return True
+        return False
+
+    def holds(self, group, name: str) -> bool:
+        """Whether an entry of *group* resolves to *name*, resolving no
+        further than the first that does."""
+        return self._walk(group, name)
+
+    def holds_after_all(self, group, name: str) -> bool:
+        """``holds`` once every entry of *group* has been resolved."""
+        self._walk(group, None)
+        return name in self._groups[group.as_pointer()][0]
+
+
+def pinned_vertices_for(obj, members: MemberLookup | None = None) -> set:
     """Vertices of *obj* held by a pin in any active group it belongs to.
 
     Pinned vertices are exempt from the isolated / hanging-seam checks for
@@ -385,23 +505,16 @@ def pinned_vertices_for(obj) -> set:
     simulated mesh whether pinned or not, and the Transfer refuses it.
     """
     from ..core.encoder.mesh import _group_pinned_vertex_indices
-    from ..core.uuid_registry import resolve_assigned
     from ..models.groups import iterate_object_groups
 
+    members = members or MemberLookup()
     pinned: set = set()
     for group in iterate_object_groups(bpy.context.scene):
         if not group.active or group.object_type == "SOLID":
             continue
-        for assigned in group.assigned_objects:
-            resolved = resolve_assigned(assigned)
-            if resolved is None or resolved.name != obj.name:
-                continue
-            try:
-                pinned.update(_group_pinned_vertex_indices(group, obj))
-            except Exception:
-                # A malformed pin must not take down the whole scan; the
-                # Transfer path still reports it explicitly.
-                continue
+        if not members.holds_after_all(group, obj.name):
+            continue
+        pinned.update(_group_pinned_vertex_indices(group, obj, strict=True))
     return pinned
 
 
@@ -424,13 +537,21 @@ def is_particle_mesh(obj) -> bool:
     )
 
 
-def scan_object(obj, *, merge_threshold: float, area_eps: float) -> dict:
+def scan_object(obj, *, merge_threshold: float, area_eps: float,
+                members: MemberLookup | None = None) -> dict:
     """Build the defect report for one mesh object. Never mutates the mesh."""
+    return drain(scan_object_steps(
+        obj, merge_threshold=merge_threshold, area_eps=area_eps, members=members))
+
+
+def scan_object_steps(obj, *, merge_threshold: float, area_eps: float,
+                      members: MemberLookup | None = None):
+    """:func:`scan_object` as steps."""
     from ..core.encoder.mesh import (
-        detect_hanging_stitch_vertices,
         detect_isolated_vertices,
+        hanging_stitch_steps,
     )
-    from ..core.utils import find_degenerate_tessellation
+    from ..core.utils import degenerate_tessellation_steps, duplicate_face_steps
 
     mesh = obj.data
     particles = is_particle_mesh(obj)
@@ -448,18 +569,47 @@ def scan_object(obj, *, merge_threshold: float, area_eps: float) -> dict:
     # come back empty the pinned set cannot change the answer and does not
     # need to be resolved at all. That is the common case.
     raw_isolated = [] if particles else detect_isolated_vertices(mesh)
-    raw_hanging = [] if particles else detect_hanging_stitch_vertices(mesh)
+    yield
+    raw_hanging = [] if particles else (yield from hanging_stitch_steps(mesh))
+    yield
     if raw_isolated or raw_hanging:
-        pinned = pinned_vertices_for(obj)
+        pinned = pinned_vertices_for(obj, members)
         isolated = [i for i in raw_isolated if i not in pinned]
         hanging = [i for i in raw_hanging if i not in pinned]
     else:
         isolated = []
         hanging = []
     siblings = find_linked_duplicate_siblings(obj)
+    yield
+
+    near_duplicates = yield from near_duplicate_steps(mesh, merge_threshold)
+    degenerate_faces = find_degenerate_faces(mesh, area_eps)
+    yield
+    duplicate_faces = yield from duplicate_face_steps(obj)
+    yield
+    surface = (
+        {"count": 0, "boundary": 0, "non_manifold": 0, "bad_winding": 0}
+        if particles
+        else (yield from surface_defect_steps(mesh))
+    )
+    yield
+    resplittable = yield from resplittable_steps(mesh)
+    yield
+    # The Transfer gate's own question, asked here too. Certifying a mesh
+    # clean and then refusing the Transfer on it is the one outcome this
+    # tool must not produce, and an exact-area test cannot see a
+    # near-collinear tessellation: the face has real area and its inverse
+    # rest shape is still rounding noise. Same particle exemption as the
+    # other face checks, for the same reason.
+    degenerate_tessellation = (
+        {"count": 0, "polygons": [], "repairable_polygons": []}
+        if particles
+        else (yield from degenerate_tessellation_steps(obj))
+    )
+    yield
 
     defects = {
-        "near_duplicates": find_near_duplicate_vertices(mesh, merge_threshold),
+        "near_duplicates": near_duplicates,
         "isolated_verts": {
             "count": len(isolated),
             "preview": isolated[:8],
@@ -470,25 +620,11 @@ def scan_object(obj, *, merge_threshold: float, area_eps: float) -> dict:
             "preview": hanging[:8],
             "verts": hanging,
         },
-        "degenerate_faces": find_degenerate_faces(mesh, area_eps),
-        "duplicate_faces": {"count": count_duplicate_faces(obj)},
-        "surface": (
-            {"count": 0, "boundary": 0, "non_manifold": 0, "bad_winding": 0}
-            if particles
-            else find_surface_defects(mesh)
-        ),
-        "resplittable": find_resplittable_faces(mesh),
-        # The Transfer gate's own question, asked here too. Certifying a mesh
-        # clean and then refusing the Transfer on it is the one outcome this
-        # tool must not produce, and an exact-area test cannot see a
-        # near-collinear tessellation: the face has real area and its inverse
-        # rest shape is still rounding noise. Same particle exemption as the
-        # other face checks, for the same reason.
-        "degenerate_tessellation": (
-            {"count": 0, "polygons": [], "repairable_polygons": []}
-            if particles
-            else find_degenerate_tessellation(obj)
-        ),
+        "degenerate_faces": degenerate_faces,
+        "duplicate_faces": {"count": duplicate_faces},
+        "surface": surface,
+        "resplittable": resplittable,
+        "degenerate_tessellation": degenerate_tessellation,
         "linked_duplicate": {"count": len(siblings), "siblings": siblings},
     }
 
@@ -532,7 +668,7 @@ def scan_object(obj, *, merge_threshold: float, area_eps: float) -> dict:
         # Resolved HERE rather than at draw time: it walks every group's pins
         # and lazy-loads the capture cache from disk, which would be a file
         # open on every mouse move if the panel computed it.
-        "dependents": vertex_count_dependents(obj),
+        "dependents": vertex_count_dependents(obj, members),
     }
 
 
@@ -541,7 +677,7 @@ def scan_object(obj, *, merge_threshold: float, area_eps: float) -> dict:
 # ---------------------------------------------------------------------------
 
 
-def _active_groups_holding(obj):
+def _active_groups_holding(obj, members: MemberLookup | None = None):
     """Active groups, of every scene, with an assigned entry resolving to
     *obj*, in slot order scene by scene.
 
@@ -553,23 +689,18 @@ def _active_groups_holding(obj):
     *obj* and no further. A resolve can sync stored names, so where it stops
     is part of what this does.
     """
-    from ..core.uuid_registry import resolve_assigned
     from ..models.groups import has_addon_data, iterate_object_groups
 
+    members = members or MemberLookup()
     for scene in bpy.data.scenes:
         if not has_addon_data(scene):
             continue
         for group in iterate_object_groups(scene):
-            if not group.active:
-                continue
-            for assigned in group.assigned_objects:
-                resolved = resolve_assigned(assigned)
-                if resolved is not None and resolved.name == obj.name:
-                    yield group
-                    break
+            if group.active and members.holds(group, obj.name):
+                yield group
 
 
-def vertex_count_dependents(obj) -> list[str]:
+def vertex_count_dependents(obj, members: MemberLookup | None = None) -> list[str]:
     """Names of what a vertex-count change on *obj* affects.
 
     Two different kinds of consequence, and conflating them would mislead:
@@ -605,7 +736,7 @@ def vertex_count_dependents(obj) -> list[str]:
 
     obj_uuid = get_object_uuid(obj)
     n_pins = 0
-    for group in _active_groups_holding(obj):
+    for group in _active_groups_holding(obj, members):
         n_pins += sum(
             1 for pin in group.pin_vertex_groups if pin.object_uuid == obj_uuid
         )
@@ -694,6 +825,10 @@ def mesh_users(obj) -> list:
     A repair rewrites the datablock once, which changes the vertex count of
     all of them, so what that invalidates is theirs as much as *obj*'s.
     """
+    # A datablock with one user is *obj*'s alone: no walk of the file's objects
+    # for each of them.
+    if obj.type == "MESH" and obj.data.users <= 1:
+        return [obj]
     return [
         other for other in bpy.data.objects
         if other.type == "MESH" and other.data == obj.data
@@ -725,8 +860,13 @@ def edit_mode_refusal(objects) -> str:
 def _edit_bmesh(obj):
     """Context manager yielding a BMesh bound to *obj*'s mesh datablock."""
 
+    def counts():
+        mesh = obj.data
+        return len(mesh.vertices), len(mesh.edges), len(mesh.loops), len(mesh.polygons)
+
     class _Ctx:
         def __enter__(self):
+            self.read = counts()
             self.bm = bmesh.new()
             self.bm.from_mesh(obj.data)
             return self.bm
@@ -734,6 +874,10 @@ def _edit_bmesh(obj):
         def __exit__(self, exc_type, exc, tb):
             try:
                 if exc_type is None:
+                    if counts() != self.read:
+                        raise RuntimeError(iface_(
+                            "'{name}' changed while it was being repaired"
+                        ).format(name=obj.name))
                     self.bm.to_mesh(obj.data)
                     obj.data.update()
             finally:
@@ -744,11 +888,13 @@ def _edit_bmesh(obj):
 
 
 @refuse_when_unavailable
-class _RepairBase(Operator):
-    """Shared execute() shape for the repair operators.
+class _RepairBase(SteppedOperator, Operator):
+    """Shared shape of the repair operators.
 
-    Subclasses implement ``repair(obj) -> int`` (how many elements were
-    affected) and set ``report_verb``. A subclass that changes the vertex
+    Subclasses implement ``repair_steps(obj)``, a generator returning how many
+    elements were affected, and set ``report_verb``. It rewrites the mesh in
+    its last step only, so a canceled run leaves each mesh repaired or as it
+    was. A subclass that changes the vertex
     count sets ``changes_vertex_count = True``, which adds a confirmation
     dialog listing what the change invalidates and requires the artist to
     tick an acknowledgement before anything is written.
@@ -764,22 +910,24 @@ class _RepairBase(Operator):
     def poll(cls, context):
         return can_clean(context)
 
-    def repair(self, obj) -> int:  # pragma: no cover - overridden
+    def repair_steps(self, obj):  # pragma: no cover - overridden
         raise NotImplementedError
 
     # -- confirmation for count-changing repairs ---------------------------
 
     def _dependents(self, context) -> list[str]:
         names: list[str] = []
+        members = MemberLookup()
         for target in _unique_mesh_targets(selected_meshes(context)):
             for obj in mesh_users(target):
-                for dep in vertex_count_dependents(obj):
+                for dep in vertex_count_dependents(obj, members):
                     entry = f"{obj.name}: {dep}"
                     if entry not in names:
                         names.append(entry)
         return names
 
     def invoke(self, context, event):
+        self._from_ui = True
         if not self.changes_vertex_count:
             return self.execute(context)
         self._pending = self._dependents(context)
@@ -813,14 +961,14 @@ class _RepairBase(Operator):
 
     # -- execution ---------------------------------------------------------
 
-    def execute(self, context):
+    def steps(self, context, job):
         # bmesh from_mesh / to_mesh read and write the mesh datablock, which
-        # is stale while the object is in Edit Mode; leave it first.
+        # is stale while the object is in Edit Mode. poll() (can_clean) admits
+        # Object Mode only, and the MCP tools leave other modes before they
+        # call, so a repair never starts in one.
         if context.mode != "OBJECT":
-            try:
-                bpy.ops.object.mode_set(mode="OBJECT")
-            except RuntimeError:
-                pass
+            self.report({"ERROR"}, iface_("Repairs run in Object Mode"))
+            return {"CANCELLED"}
 
         targets = _unique_mesh_targets(selected_meshes(context))
         if not targets:
@@ -847,37 +995,49 @@ class _RepairBase(Operator):
         # A cache the system refuses to delete stays, and still plays or
         # ships points that no longer exist; the report names it.
         kept: list[str] = []
-        for obj in targets:
-            before_verts = len(obj.data.vertices)
-            affected = self.repair(obj)
-            total += affected
-            if affected:
-                parts.append(f"{obj.name} ({affected})")
-            # Only clear when this object's count actually moved: a repair can
-            # legitimately affect nothing on one of several selected objects,
-            # and that object's caches are still valid.
-            moved = (self.changes_vertex_count
-                     and len(obj.data.vertices) != before_verts)
-            for user in mesh_users(obj):
-                if moved:
-                    # Always re-stamp the pin hashes, regardless of the cache
-                    # opt-out: a mismatched hash is a per-redraw cost, not
-                    # user data, so there is nothing to opt out of.
-                    refresh_pin_vg_hashes(user)
-                    if getattr(self, "clear_stale_caches", False):
-                        names, refused = clear_stale_vertex_caches(user)
-                        kept.extend(f"{user.name}: {why}" for why in refused)
-                        for name in names:
-                            entry = f"{user.name}: {name}"
-                            if entry not in cleared:
-                                cleared.append(entry)
-                clear_scan_report(user.name)
+        self._members = MemberLookup()
+        # A canceled or failed run reports what it had repaired by then.
+        try:
+            for index, obj in enumerate(targets):
+                job.progress = index / len(targets)
+                before_verts = len(obj.data.vertices)
+                affected = yield from self.repair_steps(obj)
+                total += affected
+                if affected:
+                    job.wrote = True
+                    parts.append(f"{obj.name} ({affected})")
+                # Only clear when this object's count actually moved: a repair
+                # can legitimately affect nothing on one of several selected
+                # objects, and that object's caches are still valid.
+                moved = (self.changes_vertex_count
+                         and len(obj.data.vertices) != before_verts)
+                for user in mesh_users(obj):
+                    if moved:
+                        # Always re-stamp the pin hashes, regardless of the
+                        # cache opt-out: a mismatched hash is a per-redraw
+                        # cost, not user data, so there is nothing to opt out
+                        # of.
+                        refresh_pin_vg_hashes(user, self._members)
+                        if getattr(self, "clear_stale_caches", False):
+                            names, refused = clear_stale_vertex_caches(user)
+                            kept.extend(f"{user.name}: {why}" for why in refused)
+                            for name in names:
+                                entry = f"{user.name}: {name}"
+                                if entry not in cleared:
+                                    cleared.append(entry)
+                    clear_scan_report(user.name)
+                yield
+        finally:
+            self._report_repair(context, total, parts, cleared, kept)
 
+        return {"FINISHED"} if total else {"CANCELLED"}
+
+    def _report_repair(self, context, total, parts, cleared, kept) -> None:
         if total == 0:
             self.report(
                 {"INFO"}, iface_("Nothing to repair on the selected meshes.")
             )
-            return {"CANCELLED"}
+            return
 
         # A repaired mesh may have been what failed the last Transfer; clear
         # the stale error so the panel stops showing it.
@@ -910,10 +1070,9 @@ class _RepairBase(Operator):
                     "deleted: {items}. Clear them before the next Transfer."
                 ).format(items="; ".join(kept)),
             )
-        return {"FINISHED"}
 
 
-def refresh_pin_vg_hashes(obj) -> int:
+def refresh_pin_vg_hashes(obj, members: MemberLookup | None = None) -> int:
     """Re-stamp the stored content hash of every pin vertex group on *obj*.
 
     Each pin item saves a hash of its vertex group's index list so a later
@@ -943,7 +1102,7 @@ def refresh_pin_vg_hashes(obj) -> int:
     # it up, so an object renamed since would be skipped by a name match.
     obj_uuid = get_object_uuid(obj)
     n = 0
-    for group in _active_groups_holding(obj):
+    for group in _active_groups_holding(obj, members):
         for pin_item in group.pin_vertex_groups:
             vg_name = decode_vertex_group_identifier(pin_item.name)[1]
             if pin_item.object_uuid != obj_uuid or not vg_name:
@@ -1035,7 +1194,7 @@ class _CountChangingRepair(_RepairBase):
 
 
 @refuse_when_unavailable
-class MESH_OT_PPFScanMeshes(Operator):
+class MESH_OT_PPFScanMeshes(SteppedOperator, Operator):
     """Scan the selected mesh objects for geometry the solver rejects or
     chokes on, and report what was found. Reads the meshes only, nothing is
     modified. Adjust the thresholds with Adjust Last Operation (F9)"""
@@ -1074,26 +1233,32 @@ class MESH_OT_PPFScanMeshes(Operator):
     def poll(cls, context):
         return can_clean(context)
 
-    def execute(self, context):
+    def steps(self, context, job):
         objects = selected_meshes(context)
         if not objects:
             self.report({"WARNING"}, iface_("Select one or more mesh objects"))
             return {"CANCELLED"}
 
-        # Every object is scanned before any report is kept, so a refused
-        # scan leaves the panel's reports as they were.
+        # Every object is scanned before any report is kept, so a refused or
+        # canceled scan leaves the panel's reports as they were.
         reports = []
-        for obj in objects:
+        members = MemberLookup()
+        for index, obj in enumerate(objects):
+            job.progress = index / len(objects)
+            yield
             try:
-                reports.append((obj, scan_object(
+                report = yield from scan_object_steps(
                     obj,
                     merge_threshold=self.merge_threshold,
                     area_eps=self.area_eps,
-                )))
+                    members=members,
+                )
+                reports.append((obj, report))
             except ValueError as e:
                 self.report({"ERROR"}, f"{obj.name}: {e}")
                 return {"CANCELLED"}
         n_dirty = 0
+        _prune_scan_cache()
         for obj, report in reports:
             _scan_cache[obj.name] = (obj.session_uid, report)
             # Only error-class findings count as needing attention; an open
@@ -1146,12 +1311,14 @@ class MESH_OT_PPFMergeByDistance(_CountChangingRepair):
     def _dialog_props(self):
         return ("merge_threshold",)
 
-    def repair(self, obj) -> int:
+    def repair_steps(self, obj):
         before = len(obj.data.vertices)
         with _edit_bmesh(obj) as bm:
+            yield
             bmesh.ops.remove_doubles(
                 bm, verts=bm.verts[:], dist=self.merge_threshold
             )
+            yield
         return before - len(obj.data.vertices)
 
 
@@ -1166,10 +1333,10 @@ class MESH_OT_PPFRemoveLooseVertices(_CountChangingRepair):
     bl_label = "Remove Loose Vertices"
     report_verb = "Removed"
 
-    def repair(self, obj) -> int:
+    def repair_steps(self, obj):
         from ..core.encoder.mesh import (
-            detect_hanging_stitch_vertices,
             detect_isolated_vertices,
+            hanging_stitch_steps,
         )
 
         if is_particle_mesh(obj):
@@ -1179,18 +1346,23 @@ class MESH_OT_PPFRemoveLooseVertices(_CountChangingRepair):
         # Same lazy pin resolution as scan_object: a pin can only shrink this
         # set, so skip the expensive vertex-group walk when it is empty.
         doomed = set(detect_isolated_vertices(obj.data))
-        doomed.update(detect_hanging_stitch_vertices(obj.data))
+        yield
+        doomed.update((yield from hanging_stitch_steps(obj.data)))
         if not doomed:
             return 0
-        doomed -= pinned_vertices_for(obj)
+        yield
+        doomed -= pinned_vertices_for(obj, self._members)
         if not doomed:
             return 0
+        yield
         with _edit_bmesh(obj) as bm:
+            yield
             bm.verts.ensure_lookup_table()
             n = len(bm.verts)
             geom = [bm.verts[i] for i in sorted(doomed) if 0 <= i < n]
             if geom:
                 bmesh.ops.delete(bm, geom=geom, context="VERTS")
+            yield
         return len(doomed)
 
 
@@ -1217,13 +1389,15 @@ class MESH_OT_PPFDissolveDegenerate(_CountChangingRepair):
     def _dialog_props(self):
         return ("merge_threshold",)
 
-    def repair(self, obj) -> int:
+    def repair_steps(self, obj):
         before_verts = len(obj.data.vertices)
         before_polys = len(obj.data.polygons)
         with _edit_bmesh(obj) as bm:
+            yield
             bmesh.ops.dissolve_degenerate(
                 bm, dist=self.merge_threshold, edges=bm.edges[:]
             )
+            yield
         # Report whichever count moved: a collapse can remove faces, or only
         # merge vertices, depending on how the degeneracy is shaped.
         return max(
@@ -1242,19 +1416,25 @@ class MESH_OT_PPFDeleteDuplicateFaces(_RepairBase):
     bl_label = "Delete Duplicate Faces"
     report_verb = "Deleted"
 
-    def repair(self, obj) -> int:
+    def repair_steps(self, obj):
         with _edit_bmesh(obj) as bm:
+            yield
             seen: set[tuple[int, ...]] = set()
             doomed = []
-            for face in bm.faces:
+            for i, face in enumerate(bm.faces):
+                if not i % _CHUNK:
+                    yield
                 key = tuple(sorted(v.index for v in face.verts))
                 if key in seen:
                     doomed.append(face)
                 else:
                     seen.add(key)
+            yield
             if doomed:
                 bmesh.ops.delete(bm, geom=doomed, context="FACES_ONLY")
-            return len(doomed)
+            found = len(doomed)
+            yield
+        return found
 
 
 class MESH_OT_PPFTriangulate(_RepairBase):
@@ -1267,12 +1447,21 @@ class MESH_OT_PPFTriangulate(_RepairBase):
     bl_label = "Triangulate"
     report_verb = "Triangulated"
 
-    def repair(self, obj) -> int:
+    def repair_steps(self, obj):
         with _edit_bmesh(obj) as bm:
-            targets = [f for f in bm.faces if len(f.verts) > 3]
+            yield
+            targets = []
+            for i, face in enumerate(bm.faces):
+                if not i % _CHUNK:
+                    yield
+                if len(face.verts) > 3:
+                    targets.append(face)
+            yield
             if targets:
                 bmesh.ops.triangulate(bm, faces=targets)
-            return len(targets)
+            found = len(targets)
+            yield
+        return found
 
 
 class MESH_OT_PPFRecalcNormals(_RepairBase):
@@ -1284,11 +1473,14 @@ class MESH_OT_PPFRecalcNormals(_RepairBase):
     bl_label = "Recalculate Outside"
     report_verb = "Rewound"
 
-    def repair(self, obj) -> int:
-        before = find_surface_defects(obj.data)["bad_winding"]
+    def repair_steps(self, obj):
+        before = (yield from surface_defect_steps(obj.data))["bad_winding"]
+        yield
         with _edit_bmesh(obj) as bm:
+            yield
             bmesh.ops.recalc_face_normals(bm, faces=bm.faces[:])
-        after = find_surface_defects(obj.data)["bad_winding"]
+            yield
+        after = (yield from surface_defect_steps(obj.data))["bad_winding"]
         # Report the edge disagreements resolved. A mesh that was already
         # consistent reports 0 and the base class cancels, which is the
         # honest outcome: nothing needed rewinding.
@@ -1603,6 +1795,9 @@ def register():
 
 
 def unregister():
-    for cls in reversed(classes):
-        bpy.utils.unregister_class(cls)
+    from ..ui.dynamics.utils import unregister_classes
+
+    # Ends a running scan or repair first: Blender frees a modal operator of
+    # an unregistered class without calling its cancel().
+    unregister_classes(classes)
     clear_scan_report()

@@ -10,6 +10,7 @@ from ...i18n.text import iface_
 from bpy.props import BoolProperty, IntProperty, PointerProperty, StringProperty  # pyright: ignore
 from bpy.types import Operator  # pyright: ignore
 
+from ...models.intersection_allowances import unoffered_switch_refuses_value
 from ...models.material_locks import locked_props
 from ...core.param_introspect import (
     MATERIAL_CLIPBOARD_EXCLUDE,
@@ -401,7 +402,10 @@ class OBJECT_OT_PasteMaterialParams(Operator):
             group,
             exclude=MATERIAL_CLIPBOARD_EXCLUDE,
             filter_fn=lambda n: material_param_applies(n, src_type)
-            and n not in locked,
+            and n not in locked
+            and not unoffered_switch_refuses_value(
+                group, n, getattr(wm.material_clipboard, n, None)
+            ),
         )
         redraw_all_areas(context)
         # Count only the locks the paste would have written past, as MCP

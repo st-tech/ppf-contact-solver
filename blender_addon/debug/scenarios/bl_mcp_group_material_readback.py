@@ -295,7 +295,16 @@ try:
         else:
             shape_faults.append("%s: unexpected type %r" % (name, kind))
         stored = rna_value(name)
-        if entry.get("value") != stored:
+        if kind == "float":
+            # Reported as the decimal the C float was written with (0.35),
+            # which is the same float as the stored 0.3499999940395355.
+            import struct
+            image = lambda v: struct.unpack("f", struct.pack("f", v))[0]
+            reported = entry.get("value")
+            same = isinstance(reported, float) and image(reported) == stored
+        else:
+            same = entry.get("value") == stored
+        if not same:
             value_faults.append(
                 "%s: reported %r, stored %r" % (name, entry.get("value"), stored)
             )

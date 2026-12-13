@@ -246,7 +246,13 @@ try:
     pins.OBJECT_OT_CapturePinDeformation.modal(stub, bpy.context, timer)
     pins._reset_job()
     bake._bake_job.update(aborted=True)
-    bake._ModalBakeBase.modal(stub, bpy.context, timer)
+    # The modal hands each tick to the method of that name, as the operator
+    # object does, so a stand-in carries it bound.
+    bake_abort_stub = types.SimpleNamespace(
+        report=stub.report, _teardown=stub._teardown)
+    bake_abort_stub._modal_tick = types.MethodType(
+        bake._ModalBakeBase._modal_tick, bake_abort_stub)
+    bake._ModalBakeBase.modal(bake_abort_stub, bpy.context, timer)
     bake._reset_job()
     outcomes = tool("get_modal_job_status").get("last_outcomes") or {}
 
@@ -280,6 +286,8 @@ try:
         report=lambda kind, message: None,
         _teardown=lambda context: bake._reset_job(),
     )
+    bake_stub._modal_tick = types.MethodType(
+        bake._ModalBakeBase._modal_tick, bake_stub)
     try:
         ended = bake._ModalBakeBase.modal(bake_stub, bpy.context, timer)
     except RuntimeError:

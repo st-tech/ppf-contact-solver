@@ -59,6 +59,9 @@
 #   J. ``missing_vertex_group_is_refused`` -- a pin whose vertex group is gone
 #      from the object is refused by name, naming both the group and the
 #      object.
+#   K. ``edit_session_survives_the_key`` -- keying from Edit Mode puts back
+#      every object edited with the pinned one, an unselected one that is not
+#      the active object included.
 
 from __future__ import annotations
 
@@ -540,6 +543,43 @@ try:
             "operations": op_types(lost_identifier),
         },
     )
+
+    # ----- K. an Edit Mode session survives the key --------------
+    # The key leaves Edit Mode to read the mesh and comes back; every object
+    # that was edited with the pinned one comes back too, an unselected one
+    # that is not the active object included.
+    session_obj = build_grid("SessionSheet")
+    must("add_objects_to_group",
+         {"group_uuid": group_uuid, "object_names": ["SessionSheet"]})
+    must("create_vertex_group",
+         {"object_name": "SessionSheet", "name": VG_NAME, "indices": PIN_INDICES})
+    must("add_pin_vertex_group",
+         {"group_uuid": group_uuid,
+          "vertex_group_identifier": pin_id("SessionSheet", VG_NAME)})
+    view_layer = bpy.context.view_layer
+    if bpy.context.mode != "OBJECT":
+        bpy.ops.object.mode_set(mode="OBJECT")
+    bpy.ops.object.select_all(action="DESELECT")
+    session_obj.select_set(True)
+    empty_obj.select_set(True)
+    view_layer.objects.active = session_obj
+    bpy.ops.object.mode_set(mode="EDIT")
+    empty_obj.select_set(False)
+    before_modes = [session_obj.mode, empty_obj.mode]
+    keyed, _raw_keyed = key_pin(pin_id("SessionSheet", VG_NAME))
+    after_modes = [session_obj.mode, empty_obj.mode]
+    after_state = [bpy.context.mode, session_obj.select_get(),
+                   empty_obj.select_get(), view_layer.objects.active.name]
+    mcp_check(
+        result, "K_edit_session_survives_the_key",
+        keyed.get("status") == "success"
+        and before_modes == ["EDIT", "EDIT"] and after_modes == ["EDIT", "EDIT"]
+        and after_state == ["EDIT_MESH", True, False, "SessionSheet"]
+        and keyed.get("keyframed_frames") == [keyed.get("frame")],
+        {"payload": keyed, "before": before_modes, "after": after_modes,
+         "state": after_state},
+    )
+    bpy.ops.object.mode_set(mode="OBJECT")
 
     mcp_mod.stop_mcp_server()
 

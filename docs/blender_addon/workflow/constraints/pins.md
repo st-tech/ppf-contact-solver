@@ -519,6 +519,12 @@ example with **Set Position** or **Transform Geometry**). Shape keys or drivers
 alone do not enable it. **Make Keyframe** records only poses you set by hand;
 to feed evaluated positions in, use `set_animation` from the Python API.
 
+On Windows the captured deformation is a file named after the pin's vertex
+group, so a group whose name holds `<`, `>`, `:`, `"`, `|`, `?`, `*`, a
+backslash or a control character cannot be captured there: Capture Deformation
+refuses it by name, and so does renaming a pin that has a capture to such a
+name. A pin with no capture can carry any name.
+
 ```{figure} ../../images/pins/pin_capture_overlay.png
 :alt: Bent cloth at frame 30 with pin overlay dots tracing the bone curve
 :width: 520px

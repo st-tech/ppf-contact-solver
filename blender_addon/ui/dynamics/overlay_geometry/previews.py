@@ -4,14 +4,20 @@
 # License: GPL-3.0-or-later
 import bpy  # pyright: ignore
 import gpu  # pyright: ignore
+import numpy as np
 
 from gpu_extras.batch import batch_for_shader  # pyright: ignore
 from mathutils import Vector  # pyright: ignore
 
 from ...state import iterate_active_object_groups
+from ..utils import assigned_resolver
 
 from .primitives import (
+    _centroid,
     _compute_pca_axes,
+    _local_positions,
+    _mean_distance,
+    _world_positions,
     _generate_arrow,
     _generate_circle,
     _generate_rotation_arc,
@@ -31,12 +37,12 @@ def _strength_to_arrow_factor(strength):
 
 
 def _evaluated_world_vertices(obj, depsgraph):
-    """Return copied world-space vertices after the live modifier stack."""
+    """Return the ``(N, 3)`` world-space vertices after the live modifier
+    stack."""
     evaluated = obj.evaluated_get(depsgraph)
     mesh = evaluated.to_mesh()
     try:
-        matrix = evaluated.matrix_world
-        return [matrix @ vertex.co.copy() for vertex in mesh.vertices]
+        return _world_positions(evaluated.matrix_world, _local_positions(mesh))
     finally:
         evaluated.to_mesh_clear()
 
@@ -141,6 +147,28 @@ class DirectionPreviewManager:
         return results
 
 
+def _fill_triangles(mesh, matrix_world):
+    """``(3 T, 3)`` world corners of *mesh*'s faces, each face fanned from its
+    first corner, face by face."""
+    n_polys = len(mesh.polygons)
+    starts = np.empty(n_polys, dtype=np.int32)
+    totals = np.empty(n_polys, dtype=np.int32)
+    mesh.polygons.foreach_get("loop_start", starts)
+    mesh.polygons.foreach_get("loop_total", totals)
+    corners = np.empty(len(mesh.loops), dtype=np.int32)
+    # The corner attribute is copied whole; the loops collection is walked
+    # element by element, which costs a hundred times as much.
+    if len(corners):
+        mesh.attributes[".corner_vert"].data.foreach_get("value", corners)
+    counts = np.maximum(totals - 2, 0)
+    first = np.repeat(starts, counts)
+    # 1, 2, ... within each face.
+    step = np.arange(1, len(first) + 1) - np.repeat(
+        np.cumsum(counts) - counts, counts)
+    loops = np.stack([first, first + step, first + step + 1], axis=1).ravel()
+    return _world_positions(matrix_world, _local_positions(mesh))[corners[loops]]
+
+
 def _build_velocity_arrow_batches(scene, view_distance):
     """Build arrow + filled mesh overlay for per-object initial velocity visualization.
 
@@ -152,6 +180,7 @@ def _build_velocity_arrow_batches(scene, view_distance):
     scale = view_distance * 0.12
     thickness = scale * 0.008
     shader = gpu.shader.from_builtin("UNIFORM_COLOR")
+    resolve = assigned_resolver()
 
     for group in iterate_active_object_groups(scene):
         r, g, b = group.color[:3]
@@ -166,8 +195,7 @@ def _build_velocity_arrow_batches(scene, view_distance):
             preview_kfs = [kf for kf in assigned.velocity_keyframes if kf.frame == current_frame]
             if not preview_kfs:
                 continue
-            from ....core.uuid_registry import resolve_assigned
-            obj = resolve_assigned(assigned)
+            obj = resolve(assigned)
             if not obj or obj.type != "MESH":
                 continue
 
@@ -178,11 +206,11 @@ def _build_velocity_arrow_batches(scene, view_distance):
                 # canonicalize the eigenvector sign); World X/Y/Z and Custom
                 # are fixed world-space directions.
                 if kf.enable_angular and kf.angular_speed != 0.0:
-                    mat = obj.matrix_world
-                    verts_world = [mat @ v.co for v in obj.data.vertices]
-                    if verts_world:
+                    verts_world = _world_positions(
+                        obj.matrix_world, _local_positions(obj.data))
+                    if len(verts_world):
                         mode = kf.angular_axis
-                        center = sum(verts_world, Vector((0.0, 0.0, 0.0))) / len(verts_world)
+                        center = _centroid(verts_world)
                         axis = None
                         label = mode
                         if mode in ("PC1", "PC2", "PC3"):
@@ -206,11 +234,7 @@ def _build_velocity_arrow_batches(scene, view_distance):
                             label = "Custom"
                         if axis is not None and axis.length >= 1e-6:
                             axis = axis.normalized()
-                            total = 0.0
-                            for v in verts_world:
-                                diff = v - center
-                                total += (diff - axis * diff.dot(axis)).length
-                            avg_radius = total / max(1, len(verts_world))
+                            avg_radius = _mean_distance(verts_world, center, axis)
                             if avg_radius < 1e-4:
                                 avg_radius = 0.1
                             spin_thick = max(0.002, avg_radius * 0.01)
@@ -235,14 +259,9 @@ def _build_velocity_arrow_batches(scene, view_distance):
                     continue
                 vel_dir = vel_dir.normalized()
 
-                mesh = obj.data
                 mat = obj.matrix_world
-                tris = []
-                for poly in mesh.polygons:
-                    verts = [mat @ mesh.vertices[vi].co for vi in poly.vertices]
-                    for i in range(1, len(verts) - 1):
-                        tris.extend([verts[0], verts[i], verts[i + 1]])
-                if tris:
+                tris = _fill_triangles(obj.data, mat)
+                if len(tris):
                     batch = batch_for_shader(shader, "TRIS", {"pos": tris})
                     batches.append((batch, fill_color))
 
@@ -284,7 +303,7 @@ _LOCK_ALL_AXES = (
 )
 
 
-def _lock_preview_geometry(assigned, depsgraph):
+def _lock_preview_geometry(obj, depsgraph):
     """World-space vertices and centroid for one lock-preview object.
 
     Returns ``(center, vertices)``, or ``(None, None)`` when the object is
@@ -293,16 +312,12 @@ def _lock_preview_geometry(assigned, depsgraph):
     mass the constraint acts on, as the per-axis arrow and ring branches
     below do.
     """
-    from ....core.uuid_registry import resolve_assigned
-
-    obj = resolve_assigned(assigned)
     if obj is None:
         return None, None
     vertices = _evaluated_world_vertices(obj, depsgraph)
-    if not vertices:
+    if not len(vertices):
         return None, None
-    center = sum(vertices, Vector((0.0, 0.0, 0.0))) / len(vertices)
-    return center, vertices
+    return _centroid(vertices), vertices
 
 
 def _lock_all_translation_tris(center, arrow_len, thickness):
@@ -356,8 +371,7 @@ def _build_translation_lock_batches(scene, view_distance):
     arrow per line-locked object, and the six converging arrows of
     `_lock_all_translation_tris` for an object whose center of mass is
     pinned to a point."""
-    from ....core.uuid_registry import resolve_assigned
-
+    resolve = assigned_resolver()
     batches = []
     shader = gpu.shader.from_builtin("UNIFORM_COLOR")
     depsgraph = bpy.context.evaluated_depsgraph_get()
@@ -376,7 +390,7 @@ def _build_translation_lock_batches(scene, view_distance):
             # silently draw nothing for exactly the objects that are most
             # constrained.
             if assigned.lock_translation_all:
-                center, _ = _lock_preview_geometry(assigned, depsgraph)
+                center, _ = _lock_preview_geometry(resolve(assigned), depsgraph)
                 if center is None:
                     continue
                 triangles = _lock_all_translation_tris(center, arrow_len, thickness)
@@ -388,14 +402,14 @@ def _build_translation_lock_batches(scene, view_distance):
             axis = Vector(assigned.lock_translation_axis)
             if axis.length < 1e-6:
                 continue
-            obj = resolve_assigned(assigned)
+            obj = resolve(assigned)
             if obj is None:
                 continue
             axis.normalize()
             vertices = _evaluated_world_vertices(obj, depsgraph)
-            if not vertices:
+            if not len(vertices):
                 continue
-            center = sum(vertices, Vector((0.0, 0.0, 0.0))) / len(vertices)
+            center = _centroid(vertices)
             for direction in (axis, -axis):
                 shaft, cone = _generate_arrow(
                     direction,
@@ -427,8 +441,7 @@ def _build_rotation_lock_batches(scene, view_distance):
     one eye toggle drives both locks); independent of, and can coexist
     with, that function's arrows.
     """
-    from ....core.uuid_registry import resolve_assigned
-
+    resolve = assigned_resolver()
     batches = []
     shader = gpu.shader.from_builtin("UNIFORM_COLOR")
     depsgraph = bpy.context.evaluated_depsgraph_get()
@@ -443,14 +456,12 @@ def _build_rotation_lock_batches(scene, view_distance):
             # Mode before axis, for the reason given in
             # `_build_translation_lock_batches` above.
             if assigned.lock_rotation_all:
-                center, verts_world = _lock_preview_geometry(assigned, depsgraph)
+                center, verts_world = _lock_preview_geometry(resolve(assigned), depsgraph)
                 if center is None:
                     continue
                 # No axis to measure the extent perpendicular to, so the
                 # rings take the mean radius of the whole cloud.
-                avg_radius = sum(
-                    (v - center).length for v in verts_world
-                ) / len(verts_world)
+                avg_radius = _mean_distance(verts_world, center)
                 if avg_radius < 1e-4:
                     avg_radius = 0.1
                 triangles = _lock_all_rotation_tris(
@@ -464,19 +475,15 @@ def _build_rotation_lock_batches(scene, view_distance):
             axis = Vector(assigned.lock_rotation_axis)
             if axis.length < 1e-6:
                 continue
-            obj = resolve_assigned(assigned)
+            obj = resolve(assigned)
             if obj is None:
                 continue
             axis.normalize()
             verts_world = _evaluated_world_vertices(obj, depsgraph)
-            if not verts_world:
+            if not len(verts_world):
                 continue
-            center = sum(verts_world, Vector((0.0, 0.0, 0.0))) / len(verts_world)
-            total = 0.0
-            for v in verts_world:
-                diff = v - center
-                total += (diff - axis * diff.dot(axis)).length
-            avg_radius = total / len(verts_world)
+            center = _centroid(verts_world)
+            avg_radius = _mean_distance(verts_world, center, axis)
             if avg_radius < 1e-4:
                 avg_radius = 0.1
             thickness = max(0.002, avg_radius * 0.01)

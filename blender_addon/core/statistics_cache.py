@@ -231,11 +231,21 @@ def install_manifest(blob: bytes) -> dict:
 
 
 def load_manifest() -> dict | None:
+    """The installed manifest, None when none is installed, and a
+    ``StatisticsCacheError`` naming the file when it exists and cannot be
+    read (a locked file, or one that no longer decodes): the panel and the
+    tools show that line, where a bare OSError reached Blender as a Python
+    traceback."""
+    path = _manifest_path()
     try:
-        with open(_manifest_path(), "rb") as file:
+        with open(path, "rb") as file:
             return decode_manifest(file.read())
     except FileNotFoundError:
         return None
+    except OSError as exc:
+        raise StatisticsCacheError(
+            f"statistics manifest cannot be read: {path}: {exc.strerror or exc}"
+        ) from exc
 
 
 def _scalar(field: str, value) -> float:
@@ -316,8 +326,15 @@ def _ensure_object_file(object_uuid: str) -> str:
 
 
 def _validate_header(path: str, object_uuid: str) -> None:
-    with open(path, "rb") as file:
-        header = file.read(_HEADER.size)
+    try:
+        with open(path, "rb") as file:
+            header = file.read(_HEADER.size)
+    except FileNotFoundError:
+        raise
+    except OSError as exc:
+        raise StatisticsCacheError(
+            f"statistics cache cannot be read: {path}: {exc.strerror or exc}"
+        ) from exc
     if len(header) != _HEADER.size:
         raise StatisticsCacheError(f"statistics cache header is truncated: {path}")
     magic, version, record_size, found_digest = _HEADER.unpack(header)

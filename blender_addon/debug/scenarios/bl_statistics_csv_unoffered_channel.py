@@ -63,6 +63,19 @@ try:
     }))
     out_dir = tempfile.mkdtemp()
     try:
+        # B exports a value, which needs a frame under it.
+        sc.write_frame_blob(cbor2.dumps({
+            "version": sc.STATISTICS_VERSION, "kind": sc.FRAME_KIND,
+            "payload": {"solver_frame": 0, "time_seconds": 0.0, "objects": [{
+                "object_index": 0, "valid_channels": 1 << contact_bit,
+                "location": [0.0, 0.0, 0.0], "volume": 0.0,
+                "surface_area": 0.0, "area_stretch": 1.0, "rod_length": 0.0,
+                "length_stretch": 1.0, "velocity": [0.0, 0.0, 0.0],
+                "speed": 0.0, "acceleration": [0.0, 0.0, 0.0],
+                "acceleration_magnitude": 0.0,
+                "angular_velocity": [0.0, 0.0, 0.0], "angular_speed": 0.0,
+                "angular_axis": [0.0, 0.0, 1.0], "volume_stretch": 1.0,
+                "contact_count": 3}]}}), max_solver_frame=10)
         unnamed = os.path.join(out_dir, "unnamed.csv")
         try:
             status = sorted(bpy.ops.solver.export_statistics_csv(

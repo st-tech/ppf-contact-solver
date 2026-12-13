@@ -12,6 +12,7 @@ from urllib.parse import quote
 import bpy  # pyright: ignore
 
 from bpy.types import Operator  # pyright: ignore
+from ..core.notebook_path import notebook_project_name
 from ..i18n.text import iface_
 
 from ..core.client import communicator as com
@@ -213,9 +214,7 @@ def export_notebook(context, filepath: str) -> str:
     # for a project the server actually stores as "tree", and the
     # notebook failed to load. Fall back to the filename stem only
     # when the addon's project_name field is empty.
-    project_name = state.project_name.strip() or (
-        filepath.rsplit("/", 1)[-1].removesuffix(".ipynb")
-    )
+    project_name = state.project_name.strip() or notebook_project_name(filepath)
 
     notebook = copy.deepcopy(JUPYTER_NOTEBOOK_TEMPLATE)
     for cell in notebook["cells"]:
@@ -266,7 +265,7 @@ def delete_notebook(context) -> str:
         # The button is drawn only once an export exists, so only a script
         # or an MCP call reaches this.
         raise NotebookError("No notebook has been exported")
-    project_name = filepath.rsplit("/", 1)[-1].removesuffix(".ipynb")
+    project_name = notebook_project_name(filepath)
 
     connection = com.connection
     if not connection.instance or not com.is_connected():

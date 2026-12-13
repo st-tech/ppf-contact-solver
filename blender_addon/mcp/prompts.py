@@ -172,6 +172,43 @@ def _run_simulation(args: dict[str, str]) -> list[dict[str, Any]]:
     ]
 
 
+# What each intent of pin_and_constrain is done with, by tool: the argument
+# says what the constraint is for, so the text it renders names the tools that
+# serve that intent (a pin for hold and drive, a merge pair for stitch, a
+# collider for collide) rather than the same pin text for all four.
+_INTENT_STEPS = {
+    "hold": (
+        "Intent hold: keep part of the mesh where it is. Add the pin with "
+        "add_pin_vertex_group. It holds exactly until set_pin_settings turns "
+        "use_pull on, which makes it a spring of pull_strength."
+    ),
+    "drive": (
+        "Intent drive: move the pinned vertices over time. Give the pin "
+        "operations with add_pin_operation (list_pin_operations reads them "
+        "back in the order they compose), or keys of its pose with "
+        "add_pin_keyframe, or a recorded motion with capture_pin_deformation "
+        "or set_pin_animation. Each tool's description states which of these "
+        "a pin refuses beside another."
+    ),
+    "stitch": (
+        "Intent stitch: sew the object to another. snap_to_vertices moves "
+        "object_a next to object_b, records the stitch points and registers "
+        "the pair; add_merge_pair registers one without moving anything, and "
+        "resnap_merge_pair then builds its stitch. list_merge_pairs reports "
+        "whether each pair's stitch can reach the solver, and "
+        "set_merge_pair_properties sets its stitch_stiffness."
+    ),
+    "collide": (
+        "Intent collide: stop the object passing through something. An "
+        "invisible wall or sphere is a collider of its own "
+        "(add_invisible_wall, add_invisible_sphere, and add_collider_keyframe "
+        "to move one); a mesh that moves as a collider is an object of a "
+        "STATIC group, driven with add_static_op; and add_collision_window "
+        "limits the frames in which a dynamic object's contact acts."
+    ),
+}
+
+
 def _pin_and_constrain(args: dict[str, str]) -> list[dict[str, Any]]:
     intent = args.get("intent", "hold")
     return [
@@ -196,7 +233,8 @@ def _pin_and_constrain(args: dict[str, str]) -> list[dict[str, Any]]:
             "the object with add_objects_to_group. A mesh pin names a "
             "vertex group of the mesh, so read list_vertex_groups, or "
             "create one from vertex indices with create_vertex_group, "
-            "before add_pin_vertex_group.",
+            "before add_pin_vertex_group.\n\n"
+            + _INTENT_STEPS[intent],
         )
     ]
 
@@ -276,7 +314,7 @@ def _check_value(name: str, value: str) -> str:
     (decorators.canonical_choice): the choice, or its letters in another case
     or with spaces around them. Any other text is refused.
     """
-    from .decorators import canonical_choice
+    from .decorators import canonical_choice, clipped_repr
 
     choices = _CHOICES.get(name)
     if choices is not None:
@@ -295,7 +333,7 @@ def _check_value(name: str, value: str) -> str:
         raise ProtocolError(
             INVALID_PARAMS,
             "Prompt argument 'frames' must be a whole number of frames from "
-            f"{_MIN_FRAMES} to {_MAX_FRAMES}, got {value[:40]!r}",
+            f"{_MIN_FRAMES} to {_MAX_FRAMES}, got {clipped_repr(value)}",
         )
     return str(frames)
 

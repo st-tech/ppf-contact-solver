@@ -335,15 +335,25 @@ def user_operator_running() -> str | None:
     choosing = _paths_being_chosen(windows)
     for window in windows:
         for operator in window.modal_operators:
-            if type(operator).__module__.startswith(addon) \
-                    or operator.as_pointer() in choosing:
+            # An operator whose class was unregistered while it ran (this
+            # add-on's own job when the add-on is disabled and enabled) is
+            # listed as None: it can no longer run modal(), holds no input and
+            # leaves no step, and it never leaves the list, so naming it
+            # would refuse every tool for the rest of the session.
+            if operator is None:
+                continue
+            # An operator of the add-on running in slices holds the input, and
+            # a tool must not edit under it.
+            ours = type(operator).__module__.startswith(addon)
+            if operator.as_pointer() in choosing \
+                    or ours and not getattr(operator, "holds_input", False):
                 continue
             module, _, name = operator.bl_idname.partition("_OT_")
             module = module.lower()
             options = set(operator.bl_options)
             if module in _NAVIGATION and "UNDO" not in options:
                 continue
-            if options & {"UNDO", "UNDO_GROUPED", "MACRO", "BLOCKING"}:
+            if ours or options & {"UNDO", "UNDO_GROUPED", "MACRO", "BLOCKING"}:
                 return f"{module}.{name}"
     return None
 
@@ -393,15 +403,34 @@ def _record_undo_step(tool: str) -> None:
 
 
 # NO_STEP tools that keep what they did in the scene's add-on state (the
-# upload record, the fetched frames), which a linked scene drops.
+# upload record, the fetched frames, the notebook written, the profile file
+# and entry the panel shows selected), which a linked scene drops. Every
+# caller of ``commit_transfer`` (an upload that landed) is here:
+# debug_transfer_without_build records its upload as transfer_data does.
 _RECORDS_ON_SCENE = frozenset({
-    "clear_local_animation", "fetch_animation", "resume_simulation",
-    "resume_simulation_from", "run_simulation", "transfer_data",
-    "update_params",
+    "clear_local_animation", "debug_transfer_without_build",
+    "delete_jupyter_notebook",
+    "export_jupyter_notebook", "fetch_animation", "resume_simulation",
+    "resume_simulation_from", "run_simulation", "save_profile",
+    "transfer_data", "update_params",
 })
 
 
-def scene_not_editable(tool: str) -> str | None:
+def _builds_a_new_scene(tool: str, args: dict | None) -> bool:
+    """Whether *tool* is a populate_example that builds a scene of its own.
+
+    That call writes nothing to the scene shown (the panel's Populate does
+    the same from a linked one): it makes a local scene, shows it, and builds
+    there. Its target is read as the handler reads it, case and surrounding
+    spaces ignored, and NEW when left out.
+    """
+    if tool != "populate_example" or not isinstance(args, dict):
+        return False
+    target = args.get("target", "NEW")
+    return isinstance(target, str) and target.strip().upper() == "NEW"
+
+
+def scene_not_editable(tool: str, args: dict | None = None) -> str | None:
     """Why *tool*, which edits the file, cannot run on the scene shown, or
     None when it can.
 
@@ -415,6 +444,8 @@ def scene_not_editable(tool: str) -> str | None:
     if tool not in EDITS and tool not in FIELDS_THEN_ACTS \
             and tool not in NEW_CURVE and tool not in JOB \
             and tool not in _RECORDS_ON_SCENE:
+        return None
+    if _builds_a_new_scene(tool, args):
         return None
     import bpy  # pyright: ignore
 
@@ -441,7 +472,7 @@ def run_recorded(tool: str, handler: Callable, args: dict) -> dict:
             "message": f"{tool} is in no class of mcp.undo_steps, so it was "
             "not run",
         }
-    locked = scene_not_editable(tool)
+    locked = scene_not_editable(tool, args)
     if locked is not None:
         return {"status": "error", "message": locked}
     waits = tool in JOB or tool in NO_STEP_WAITS or operator_pushes_undo(tool)

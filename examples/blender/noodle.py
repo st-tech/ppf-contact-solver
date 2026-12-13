@@ -47,6 +47,17 @@ def _resolve_solver():
         )
     return importlib.import_module(f"{name}.ops.api").solver
 
+def _remove_example_curve(name: str) -> None:
+    """Delete the example's own curve object and its curve data, whichever
+    group still lists it, so a second run replaces the first. Done here
+    because ``solver.create_curve`` refuses to replace a curve a group holds."""
+    obj = bpy.data.objects.get(name)
+    if obj is not None:
+        data = obj.data
+        bpy.data.objects.remove(obj, do_unlink=True)
+        if isinstance(data, bpy.types.Curve) and data.users == 0:
+            bpy.data.curves.remove(data)
+
 
 def _noodle_material(name: str, rgb: tuple):
     mat = bpy.data.materials.new(name)
@@ -75,6 +86,24 @@ LIMITS = {"n_grid": (1, 40), "n_segments": (2, 4000)}
 # which LIMITS cannot bound alone because the sizes multiply. A call asking for
 # more is refused before anything is built.
 BUDGET = ("curve points", "n_grid**2 * (n_segments + 1)", 2_000_000)
+
+
+def check(friction_mode: str, object_name: str, group_name: str,
+          bowl_radius: float, rng_seed: int, **_):
+    """Refuse, before anything is built or cleared, what the build would stop
+    on part way: a friction mode the solver has no name for, an object or a
+    group with no name, a bowl with no radius, and a seed below zero."""
+    if friction_mode not in ("MIN", "MAX", "MEAN"):
+        raise ValueError(
+            f"friction_mode must be MIN, MAX or MEAN, got {friction_mode!r}")
+    if not object_name:
+        raise ValueError("object_name cannot be empty")
+    if not group_name.strip():
+        raise ValueError("group_name cannot be blank")
+    if not bowl_radius > 0.0:
+        raise ValueError(f"bowl_radius must be more than 0, got {bowl_radius!r}")
+    if rng_seed < 0:
+        raise ValueError(f"rng_seed must be zero or more, got {rng_seed}")
 
 
 def build(n_grid: int = 11, scale: float = 0.05, n_segments: int = 960,
@@ -108,6 +137,7 @@ def build(n_grid: int = 11, scale: float = 0.05, n_segments: int = 960,
         0.01 + (strand_height - 0.01) * t,
     ], axis=1)
 
+    _remove_example_curve(object_name)
     curve = solver.create_curve(
         object_name,
         bevel_depth=contact_offset,

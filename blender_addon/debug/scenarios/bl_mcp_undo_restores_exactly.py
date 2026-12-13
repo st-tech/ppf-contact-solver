@@ -276,6 +276,8 @@ try:
     class Staged:
         # The staged-modal machinery of Transfer and Run, without the modal.
         _timer = None
+        _run = _watch = None
+        _slice_ended = 0.0
 
         def __init__(self):
             self.reports, self.ran = [], []

@@ -473,7 +473,8 @@ class REMOTE_OT_Abort(Operator):
         return com.busy() and (status.abortable() or status == RemoteStatus.BUILDING)
 
     def execute(self, context):
-        com.abort()
+        if not com.abort():
+            return not_taken_up(self)
         redraw_all_areas(context)
         return {"FINISHED"}
 

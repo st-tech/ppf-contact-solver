@@ -21,6 +21,7 @@ from ...core.statistics_cache import (
     manifest_object,
     read_record,
     scalar_value,
+    StatisticsCacheError,
 )
 from ...models.groups import get_addon_data
 from ..decorators import MCPError, mcp_handler
@@ -41,7 +42,11 @@ def _scene_state():
 
 def _manifest():
     """The installed statistics manifest, or a refusal naming what is missing."""
-    manifest = load_manifest()
+    try:
+        manifest = load_manifest()
+    except StatisticsCacheError as exc:
+        # The panel draws this line in place of its rows.
+        raise MCPError(f"{exc}; {_UNAVAILABLE.lower()}") from None
     if manifest is None:
         raise MCPError(_UNAVAILABLE)
     return manifest

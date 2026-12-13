@@ -145,6 +145,18 @@ impl ServerError {
     /// Render the JSON response body the wire layer should write.
     pub(crate) fn into_response(self) -> Value {
         let shape = self.shape();
+        self.render(shape)
+    }
+
+    /// The same, in the full status-substitute envelope whatever the error's
+    /// own shape: the answer to a TCMD request, which the add-on reads for
+    /// `protocol_version` before anything else. A bare `{"error": ...}` there
+    /// reads as a server of another protocol and hides the reason.
+    pub(crate) fn into_tcmd_response(self) -> Value {
+        self.render(Shape::TcmdFull)
+    }
+
+    fn render(self, shape: Shape) -> Value {
         let message = match self {
             ServerError::NoId => "NO_ID".to_string(),
             // For non-NoId variants we use the Display impl, which
@@ -211,6 +223,20 @@ mod tests {
         let r = ServerError::SandboxEscape("../escape".into()).into_response();
         assert!(r["error"].as_str().unwrap().contains("escapes sandbox"));
         assert!(r["error"].as_str().unwrap().contains("../escape"));
+    }
+
+    #[test]
+    fn a_refused_tcmd_request_keeps_the_envelope_the_addon_reads_first() {
+        for e in [
+            ServerError::BadRequest("resume_from -5 is not a frame number".into()),
+            ServerError::UnknownRequest("no_such_request".into()),
+        ] {
+            let r = e.into_tcmd_response();
+            assert_eq!(r["protocol_version"], PROTOCOL_VERSION, "got: {r}");
+            assert_eq!(r["upload_id"], "", "got: {r}");
+            assert_eq!(r["status"], "", "got: {r}");
+            assert!(!r["error"].as_str().unwrap().is_empty(), "got: {r}");
+        }
     }
 
     #[test]

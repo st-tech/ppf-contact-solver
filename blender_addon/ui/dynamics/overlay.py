@@ -4,11 +4,13 @@
 # License: GPL-3.0-or-later
 import bpy  # pyright: ignore
 import gpu  # pyright: ignore
+import numpy as np
 
 from gpu_extras.batch import batch_for_shader  # pyright: ignore
 from mathutils import Vector  # pyright: ignore
 
 from ..state import iterate_active_object_groups
+from ...core.uuid_registry import object_index
 from ...models.groups import get_addon_data
 
 from .overlay_geometry import (
@@ -24,6 +26,13 @@ from .overlay_geometry import (
     _build_violation_batches,
     _build_velocity_arrow_batches,
     _resolve_scene_dyn_params,
+)
+from .overlay_geometry.pins import (
+    begin_members_draw,
+    forget_memberships,
+    members_epoch,
+    note_geometry_update,
+    stop_members_read,
 )
 from .overlay_labels import draw_overlay_labels
 
@@ -57,6 +66,8 @@ _overlay_cache = {
     "direction_labels": [],
     "direction_batches": [],
     "op_batches": [],
+    # ``members_epoch`` the pin operations were built at.
+    "members_epoch": -1,
     "op_labels": [],
     "collider_batches": [],
     "velocity_batches": [],
@@ -155,17 +166,18 @@ def _rebuild_cached(name, key, build, *, force=False):
     return True
 
 
-# Per point overlay ("snap", "pin"): the point list its batches were built
-# from, the clip matrix they were culled with, and the batches. A redraw that
-# changes neither (a panel or timer redraw, a second 3D view) reuses them
-# instead of re-projecting every point and re-uploading the batches. The point
-# lists are replaced, never edited in place, whenever a builder runs, so the
-# list's identity names its contents.
+# Per point overlay ("snap", "pin"): the point set its batches were built
+# from, which of its points were in front of the camera, and the batches. The
+# batches hold positions only, so a redraw or a view change that leaves every
+# point on its side of the camera (a panel or timer redraw, an orbit, a second
+# 3D view) reuses them instead of uploading the points again. The point sets
+# are replaced, never edited in place, whenever a builder runs, so the set's
+# identity names its contents.
 _point_batch_cache: dict[str, tuple] = {}
 
 
 def _draw_point_overlay(name, points, clip_matrix):
-    """Draw one point overlay's ``(vertex, size, color)`` tuples as dots.
+    """Draw one point overlay's ``PointSet`` as dots.
 
     POINT_UNIFORM_COLOR (not UNIFORM_COLOR + point_size_set): Metal has no
     fixed-function point size, so on Blender 5.x macOS the state setter is a
@@ -186,22 +198,27 @@ def _draw_point_overlay(name, points, clip_matrix):
     gpu.state.depth_mask_set(False)
     gpu.state.program_point_size_set(True)
 
-    key = tuple(tuple(row) for row in clip_matrix)
+    groups = points.groups()
+    w = np.array(clip_matrix[3], dtype=np.float32)
+    front = [
+        positions @ w[:3] + w[3] > 0 for positions in groups.values()
+    ]
     cached = _point_batch_cache.get(name)
-    if cached is not None and cached[0] is points and cached[1] == key:
+    if (
+        cached is not None
+        and cached[0] is points
+        and all(map(np.array_equal, cached[1], front))
+    ):
         batches = cached[2]
     else:
-        grouped: dict[tuple, list] = {}
-        for vertex, size, color in points:
-            clip = clip_matrix @ Vector((vertex[0], vertex[1], vertex[2], 1.0))
-            if clip.w <= 0:
-                continue
-            grouped.setdefault((float(size), tuple(color)), []).append(vertex)
         batches = [
-            (batch_for_shader(shader, "POINTS", {"pos": verts}), size, color)
-            for (size, color), verts in grouped.items()
+            (batch_for_shader(shader, "POINTS", {"pos": positions[mask]}),
+             size, color)
+            for ((size, color), positions), mask
+            in zip(groups.items(), front, strict=True)
+            if mask.any()
         ]
-        _point_batch_cache[name] = (points, key, batches)
+        _point_batch_cache[name] = (points, front, batches)
 
     for batch, size, color in batches:
         shader.bind()
@@ -271,6 +288,8 @@ def _draw_mixed_batches(batches, point_size):
     gpu.state.blend_set("NONE")
 
 
+# A draw writes no object, so every lookup by UUID in it shares one walk.
+@object_index()
 def draw_overlay_callback():
     """Draw overlay for ROD objects and pin vertices"""
     context = bpy.context
@@ -368,10 +387,16 @@ def draw_overlay_callback():
     # builder so a failure in one does not drag the others into a per-redraw
     # rebuild (see ``_rebuild_cached``).
     scene_key = (version, frame)
+    # The pin dots and the pin operations also change when a sliced read of
+    # vertex group members has finished.
+    read_epoch = members_epoch()
+    pin_key = (scene_key, read_epoch)
+    members_changed = _overlay_cache["members_epoch"] != read_epoch
+    begin_members_draw(reread=not members_changed)
     rod_needs_rebuild = (
         any_pin_obj_in_edit
         or _overlay_cache["rod_key"] != scene_key
-        or _overlay_cache["pin_key"] != scene_key
+        or _overlay_cache["pin_key"] != pin_key
         or _overlay_cache["snap_key"] != scene_key
     )
     # View-scaled batches also need to refresh on zoom.
@@ -395,7 +420,8 @@ def draw_overlay_callback():
             _overlay_cache["rod_batches"] = _build_rod_batches(scene, depsgraph)
 
         def _rebuild_pin():
-            _overlay_cache["pin_data"] = _build_pin_data(scene, depsgraph)
+            _overlay_cache["pin_data"] = _build_pin_data(
+                scene, depsgraph, defer=True)
 
         def _rebuild_snap():
             # Snap batches: prefer the PC2 cache, else sample the evaluated
@@ -410,7 +436,7 @@ def draw_overlay_callback():
         # the other two to rebuild on every redraw. An edit-mode drag forces
         # all three, since BMesh positions do not bump overlay_version.
         _rebuild_cached("rod", scene_key, _rebuild_rod, force=any_pin_obj_in_edit)
-        _rebuild_cached("pin", scene_key, _rebuild_pin, force=any_pin_obj_in_edit)
+        _rebuild_cached("pin", pin_key, _rebuild_pin, force=any_pin_obj_in_edit)
         _rebuild_cached("snap", scene_key, _rebuild_snap, force=any_pin_obj_in_edit)
 
         # Kept in step for any reader that inspects the legacy shared key.
@@ -510,7 +536,8 @@ def draw_overlay_callback():
         _overlay_cache["direction_labels"] = []
 
     # --- Operation overlays (spin circle, move_by/scale trajectories) ---
-    if view_needs_rebuild:
+    if view_needs_rebuild or members_changed:
+        _overlay_cache["members_epoch"] = read_epoch
         try:
             if hide_pin_operations:
                 op_batches, op_labels = [], []
@@ -518,7 +545,7 @@ def draw_overlay_callback():
                 if depsgraph is None:
                     depsgraph = context.evaluated_depsgraph_get()
                 op_batches, op_labels = _build_operation_batches(
-                    scene, depsgraph, view_distance,
+                    scene, depsgraph, view_distance, defer=True,
                 )
             # PDRD hinge axle gizmos. Drawn at the same TRIS site as pin
             # operations but independent of `hide_pin_operations`: a hinge is
@@ -825,12 +852,14 @@ _history_epoch = [0]
 @bpy.app.handlers.persistent
 def _on_undo_redo(scene):
     _history_epoch[0] += 1
+    forget_memberships()
     apply_object_overlays()
 
 
 @bpy.app.handlers.persistent
 def _on_file_loaded(*_):
     _history_epoch[0] += 1
+    forget_memberships()
 
 
 # Counts depsgraph updates that moved or reshaped an object. It is part of the
@@ -843,12 +872,29 @@ _object_update_epoch = [0]
 
 @bpy.app.handlers.persistent
 def _on_object_update(scene, depsgraph):
+    moved = False
     for update in depsgraph.updates:
-        if isinstance(update.id, bpy.types.Object) and (
+        is_object = isinstance(update.id, bpy.types.Object)
+        if update.is_updated_geometry and (
+            is_object or isinstance(update.id, bpy.types.Mesh)
+        ):
+            note_geometry_update(update.id.original)
+        if is_object and (
             update.is_updated_transform or update.is_updated_geometry
         ):
-            _object_update_epoch[0] += 1
-            return
+            moved = True
+    if moved:
+        _object_update_epoch[0] += 1
+
+
+# A frame change evaluates a pending edit without a depsgraph update handler
+# call, and reports it here. Meshes only: an animated or cache-driven object is
+# reported on every frame, its mesh only when its own data changed.
+@bpy.app.handlers.persistent
+def _on_frame_geometry(scene, depsgraph):
+    for update in depsgraph.updates:
+        if update.is_updated_geometry and isinstance(update.id, bpy.types.Mesh):
+            note_geometry_update(update.id.original)
 
 
 def register():
@@ -869,9 +915,17 @@ def register():
         if getattr(h, "__name__", "") == "_on_object_update":
             bpy.app.handlers.depsgraph_update_post.remove(h)
     bpy.app.handlers.depsgraph_update_post.append(_on_object_update)
+    for h in list(bpy.app.handlers.frame_change_post):
+        if getattr(h, "__name__", "") == "_on_frame_geometry":
+            bpy.app.handlers.frame_change_post.remove(h)
+    bpy.app.handlers.frame_change_post.append(_on_frame_geometry)
 
 
 def unregister():
+    stop_members_read()
+    for h in list(bpy.app.handlers.frame_change_post):
+        if getattr(h, "__name__", "") == "_on_frame_geometry":
+            bpy.app.handlers.frame_change_post.remove(h)
     for h in list(bpy.app.handlers.load_post):
         if getattr(h, "__name__", "") == "_on_file_loaded":
             bpy.app.handlers.load_post.remove(h)

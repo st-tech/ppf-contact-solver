@@ -107,6 +107,10 @@ from . import bl_scene_unit_scale
 from . import bl_connection_path_relative
 from . import bl_connection_failure_reporting
 from . import bl_connect_cancel_releases
+from . import bl_ssh_stalled_handshake_named
+from . import bl_mcp_server_actions_vs_buttons
+from . import bl_mcp_capture_refusal_names_job
+from . import bl_mcp_job_refusals_name_no_api
 from . import bl_remote_device_select
 from . import bl_cbor2_missing_reported
 from . import bl_docker_connect_gate
@@ -183,6 +187,7 @@ from . import bl_run_identity_refetches
 from . import bl_mcp_route_honours_refusals
 from . import bl_resume_of_known_run_keeps_frames
 from . import bl_statistics_csv_unoffered_channel
+from . import bl_mcp_statistics_unreadable
 from . import bl_connection_settings_lock_while_connecting
 from . import bl_refused_start_claims_no_run
 from . import bl_mcp_capture_bake_honour_refusals
@@ -190,6 +195,7 @@ from . import bl_resolve_report_cleared_on_open
 from . import bl_start_refusal_shown
 from . import bl_mcp_panel_warnings_readable
 from . import bl_mcp_export_reports_hidden
+from . import bl_mcp_export_reports_cacheless
 from . import bl_refused_start_reason_kept
 from . import bl_resolve_report_routes_agree
 from . import bl_bake_single_frame_refuses_hair_only
@@ -216,18 +222,31 @@ from . import bl_captures_follow_save_as
 from . import bl_mcp_linked_data_writes
 from . import bl_mcp_linked_objects
 from . import bl_mcp_linked_scene_refused
+from . import bl_modal_failures_end_their_job
 from . import bl_mcp_curve_cache_rename
 from . import bl_mcp_unevaluated_objects
 from . import bl_frame_pump_unregister_timer
 from . import bl_mcp_refusal_writes_nothing
 from . import bl_mcp_show_console_headless
 from . import bl_mcp_refusal_snapshot
+from . import bl_mcp_sequence_fuzz
+from . import bl_mcp_unregistered_modal_operator
+from . import bl_encoder_unresolved_assigned_object
+from . import bl_legacy_dyn_params_settle_values
 from . import bl_mcp_accepted_effects
+from . import bl_ambient_state_restored
+from . import bl_mcp_ambient_accepted
+from . import bl_mcp_ambient_refusals
+from . import bl_panel_ambient_state
+from . import bl_mcp_refusal_after_valid_args
+from . import bl_mcp_refusal_in_a_stale_scene
+from . import bl_mcp_refusal_under_jobs
 from . import bl_mcp_undo_every_edit
 from . import bl_migrate_every_scene
 from . import bl_mcp_viewport_vs_panel
 from . import bl_mcp_kept_text_is_english
 from . import bl_mcp_descriptions_state_their_limits
+from . import bl_mcp_array_arguments_match_schema
 from . import bl_mcp_pin_identifier_roundtrip
 from . import bl_handlers_survive_file_load
 from . import bl_modal_unregister_teardown
@@ -261,6 +280,7 @@ from . import bl_mcp_console_reads_current
 from . import bl_timer_failures_are_loud
 from . import bl_mcp_keys_on_locked_curves
 from . import bl_mcp_example_whole_float
+from . import bl_mcp_accept_readback_args
 from . import bl_mcp_examples_bounded
 from . import bl_mcp_frames_stop_at_the_timeline
 from . import bl_mcp_force_field_object_named_script
@@ -299,6 +319,8 @@ from . import bl_switch_drops_held_live_fetch
 from . import bl_padlock_wins_over_profile
 from . import bl_profile_carries_every_parameter
 from . import bl_sand_switches_can_turn_off
+from . import bl_sand_unoffered_kept_off
+from . import bl_mcp_curve_and_scan_guards
 from . import bl_rename_clears_fetched_record
 from . import bl_still_pinned_plane_runs_to_end
 from . import bl_cleared_animation_stays_cleared
@@ -315,6 +337,8 @@ from . import bl_pin_create_clears_stale_membership
 # overlay invalidation, race-condition surfaces, fetch-clear-refetch,
 # geometry hash propagation, and parameter transfer.
 from . import bl_overlay_invalidation
+from . import bl_overlay_redraw_work
+from . import bl_overlay_large_scene
 from . import bl_overlay_respects_shading
 from . import bl_overlay_respects_user_obj_color
 from . import bl_cleanup_respects_user_obj_color
@@ -364,6 +388,8 @@ from . import bl_isolated_vertex_rejection
 from . import bl_degenerate_tessellation_rejection
 from . import bl_degenerate_tessellation_repair
 from . import bl_mesh_cleaning
+from . import bl_bulk_edits_walk_once
+from . import bl_stepped_ops_yield
 from . import bl_upload_id_desync_recovery
 from . import bl_mesh_cache_self_heal
 from . import bl_live_frame_end_tracking
@@ -408,6 +434,19 @@ from . import bl_examples_populate
 from . import bl_static_transform_sampling
 from . import bl_encode_refusals
 from . import bl_encode_refusal_language
+from . import bl_geometry_bulk_reads
+from . import bl_vertex_group_reads
+from . import bl_encode_pins_linear
+from . import bl_cbor_arrays
+from . import bl_staged_encode_same_bytes
+from . import bl_staged_encode_yields
+from . import bl_pc2_append_truncates
+from . import bl_curve_playback_bulk
+from . import bl_mcp_timer_follows_calls
+from . import bl_mcp_burst_yields
+from . import bl_fetch_gap_frames_unevaluated
+from . import bl_fetch_all_stays_responsive
+from . import bl_fetch_all_output
 from . import bl_api_force_field
 from . import bl_api_stale_pin_proxy
 from . import bl_solid_loose_edge_stitch
@@ -508,9 +547,12 @@ from . import bl_mcp_mesh_cleaning
 from . import bl_mcp_roundtrip
 from . import bl_mcp_deformation_and_bake
 from . import bl_mcp_listener_and_paths_portable
+from . import bl_mcp_listens_on_both_loopbacks
 from . import bl_mcp_solve_outputs
 from . import bl_mcp_solver_sized_values
 from . import bl_mcp_job_refusal_reasons
+from . import bl_mcp_poll_cause_order
+from . import bl_mcp_profile_entry_refusals
 from . import bl_job_refusal_matrix
 from . import bl_job_matrix_real_jobs
 from . import bl_frame_range_past_timeline
@@ -526,6 +568,7 @@ from . import bl_mcp_authoring_guards
 from . import bl_mcp_authoring_pairs
 from . import bl_mcp_particle_cap
 from . import bl_mcp_unbounded_sizes
+from . import bl_mcp_paged_vertex_reads
 from . import bl_mcp_migrate_undo
 from . import bl_mcp_migrate_case_only
 from . import bl_mcp_cache_folder_moves
@@ -545,6 +588,13 @@ from . import bl_mcp_dynamic_parameters
 from . import bl_mcp_group_lifecycle
 from . import bl_mcp_shared_group_cache
 from . import bl_mcp_appended_duplicate_uuid
+from . import bl_mcp_reads_survive_save_and_reload
+from . import bl_mcp_pin_rename_move_failure
+from . import bl_mcp_repair_refuses_malformed_pin
+from . import bl_capture_refuses_unhidable_cache
+from . import bl_tick_failures_are_reported
+from . import bl_scan_cache_does_not_keep_deleted_objects
+from . import bl_mcp_clear_solver_resets_pickers
 from . import bl_mcp_undo_cache_files
 from . import bl_mcp_pin_select_edit_session
 from . import bl_pick_vertex_center_other_object
@@ -566,6 +616,10 @@ from . import bl_mcp_pose_writes_while_busy
 from . import bl_mcp_invisible_colliders
 from . import bl_mcp_merge_and_snap
 from . import bl_mcp_merge_pair_missing
+from . import bl_mcp_replies_match_their_claims
+from . import bl_mcp_window_and_pair_guards
+from . import bl_mcp_float_decimals
+from . import bl_mcp_paste_keeps_selected_rows
 from . import bl_mcp_vertex_group_view_layer
 from . import bl_mcp_presets_and_profiles
 from . import bl_mcp_ordered_collections
@@ -860,6 +914,10 @@ REGISTRY = {
     # Cancel frees the add-on, and an attempt the user walked away from
     # closes itself instead of landing.
     "bl_connect_cancel_releases": bl_connect_cancel_releases,
+    "bl_ssh_stalled_handshake_named": bl_ssh_stalled_handshake_named,
+    "bl_mcp_server_actions_vs_buttons": bl_mcp_server_actions_vs_buttons,
+    "bl_mcp_capture_refusal_names_job": bl_mcp_capture_refusal_names_job,
+    "bl_mcp_job_refusals_name_no_api": bl_mcp_job_refusals_name_no_api,
     "bl_cbor2_missing_reported": bl_cbor2_missing_reported,
     "bl_docker_connect_gate": bl_docker_connect_gate,
     # A new scene's connection Type is this platform's native type; CI runs
@@ -941,9 +999,11 @@ REGISTRY = {
     "bl_mcp_route_honours_refusals": bl_mcp_route_honours_refusals,
     "bl_resume_of_known_run_keeps_frames": bl_resume_of_known_run_keeps_frames,
     "bl_statistics_csv_unoffered_channel": bl_statistics_csv_unoffered_channel,
+    "bl_mcp_statistics_unreadable": bl_mcp_statistics_unreadable,
     "bl_connection_settings_lock_while_connecting": bl_connection_settings_lock_while_connecting,
     "bl_mcp_panel_warnings_readable": bl_mcp_panel_warnings_readable,
     "bl_mcp_export_reports_hidden": bl_mcp_export_reports_hidden,
+    "bl_mcp_export_reports_cacheless": bl_mcp_export_reports_cacheless,
     "bl_refused_start_claims_no_run": bl_refused_start_claims_no_run,
     "bl_mcp_capture_bake_honour_refusals": bl_mcp_capture_bake_honour_refusals,
     "bl_resolve_report_cleared_on_open": bl_resolve_report_cleared_on_open,
@@ -974,18 +1034,31 @@ REGISTRY = {
     "bl_mcp_linked_data_writes": bl_mcp_linked_data_writes,
     "bl_mcp_linked_objects": bl_mcp_linked_objects,
     "bl_mcp_linked_scene_refused": bl_mcp_linked_scene_refused,
+    "bl_modal_failures_end_their_job": bl_modal_failures_end_their_job,
     "bl_mcp_curve_cache_rename": bl_mcp_curve_cache_rename,
     "bl_mcp_unevaluated_objects": bl_mcp_unevaluated_objects,
     "bl_frame_pump_unregister_timer": bl_frame_pump_unregister_timer,
     "bl_mcp_refusal_writes_nothing": bl_mcp_refusal_writes_nothing,
     "bl_mcp_show_console_headless": bl_mcp_show_console_headless,
     "bl_mcp_refusal_snapshot": bl_mcp_refusal_snapshot,
+    "bl_mcp_sequence_fuzz": bl_mcp_sequence_fuzz,
+    "bl_mcp_unregistered_modal_operator": bl_mcp_unregistered_modal_operator,
+    "bl_encoder_unresolved_assigned_object": bl_encoder_unresolved_assigned_object,
+    "bl_legacy_dyn_params_settle_values": bl_legacy_dyn_params_settle_values,
     "bl_mcp_accepted_effects": bl_mcp_accepted_effects,
+    "bl_ambient_state_restored": bl_ambient_state_restored,
+    "bl_mcp_ambient_accepted": bl_mcp_ambient_accepted,
+    "bl_mcp_ambient_refusals": bl_mcp_ambient_refusals,
+    "bl_panel_ambient_state": bl_panel_ambient_state,
+    "bl_mcp_refusal_after_valid_args": bl_mcp_refusal_after_valid_args,
+    "bl_mcp_refusal_in_a_stale_scene": bl_mcp_refusal_in_a_stale_scene,
+    "bl_mcp_refusal_under_jobs": bl_mcp_refusal_under_jobs,
     "bl_mcp_undo_every_edit": bl_mcp_undo_every_edit,
     "bl_migrate_every_scene": bl_migrate_every_scene,
     "bl_mcp_viewport_vs_panel": bl_mcp_viewport_vs_panel,
     "bl_mcp_kept_text_is_english": bl_mcp_kept_text_is_english,
     "bl_mcp_descriptions_state_their_limits": bl_mcp_descriptions_state_their_limits,
+    "bl_mcp_array_arguments_match_schema": bl_mcp_array_arguments_match_schema,
     "bl_mcp_pin_identifier_roundtrip": bl_mcp_pin_identifier_roundtrip,
     "bl_handlers_survive_file_load": bl_handlers_survive_file_load,
     "bl_modal_unregister_teardown": bl_modal_unregister_teardown,
@@ -1019,6 +1092,7 @@ REGISTRY = {
     "bl_timer_failures_are_loud": bl_timer_failures_are_loud,
     "bl_mcp_keys_on_locked_curves": bl_mcp_keys_on_locked_curves,
     "bl_mcp_example_whole_float": bl_mcp_example_whole_float,
+    "bl_mcp_accept_readback_args": bl_mcp_accept_readback_args,
     "bl_mcp_examples_bounded": bl_mcp_examples_bounded,
     "bl_mcp_frames_stop_at_the_timeline": bl_mcp_frames_stop_at_the_timeline,
     "bl_mcp_force_field_object_named_script": bl_mcp_force_field_object_named_script,
@@ -1057,6 +1131,8 @@ REGISTRY = {
     "bl_padlock_wins_over_profile": bl_padlock_wins_over_profile,
     "bl_profile_carries_every_parameter": bl_profile_carries_every_parameter,
     "bl_sand_switches_can_turn_off": bl_sand_switches_can_turn_off,
+    "bl_sand_unoffered_kept_off": bl_sand_unoffered_kept_off,
+    "bl_mcp_curve_and_scan_guards": bl_mcp_curve_and_scan_guards,
     "bl_rename_clears_fetched_record": bl_rename_clears_fetched_record,
     "bl_still_pinned_plane_runs_to_end": bl_still_pinned_plane_runs_to_end,
     "bl_cleared_animation_stays_cleared": bl_cleared_animation_stays_cleared,
@@ -1071,6 +1147,8 @@ REGISTRY = {
 
     # UI / state-machine integration
     "bl_overlay_invalidation": bl_overlay_invalidation,
+    "bl_overlay_redraw_work": bl_overlay_redraw_work,
+    "bl_overlay_large_scene": bl_overlay_large_scene,
     "bl_overlay_respects_shading": bl_overlay_respects_shading,
     "bl_overlay_respects_user_obj_color": bl_overlay_respects_user_obj_color,
     "bl_cleanup_respects_user_obj_color": bl_cleanup_respects_user_obj_color,
@@ -1123,6 +1201,8 @@ REGISTRY = {
     "bl_degenerate_tessellation_repair":
         bl_degenerate_tessellation_repair,
     "bl_mesh_cleaning": bl_mesh_cleaning,
+    "bl_bulk_edits_walk_once": bl_bulk_edits_walk_once,
+    "bl_stepped_ops_yield": bl_stepped_ops_yield,
 
     # Tier 1: bug-fix-driven coverage (commits ea4303cb, 92546e18, a8766a08,
     # ff0d20ca, ...).
@@ -1175,6 +1255,19 @@ REGISTRY = {
     "bl_static_transform_sampling": bl_static_transform_sampling,
     "bl_encode_refusals": bl_encode_refusals,
     "bl_encode_refusal_language": bl_encode_refusal_language,
+    "bl_geometry_bulk_reads": bl_geometry_bulk_reads,
+    "bl_vertex_group_reads": bl_vertex_group_reads,
+    "bl_encode_pins_linear": bl_encode_pins_linear,
+    "bl_cbor_arrays": bl_cbor_arrays,
+    "bl_staged_encode_same_bytes": bl_staged_encode_same_bytes,
+    "bl_staged_encode_yields": bl_staged_encode_yields,
+    "bl_pc2_append_truncates": bl_pc2_append_truncates,
+    "bl_curve_playback_bulk": bl_curve_playback_bulk,
+    "bl_mcp_timer_follows_calls": bl_mcp_timer_follows_calls,
+    "bl_mcp_burst_yields": bl_mcp_burst_yields,
+    "bl_fetch_gap_frames_unevaluated": bl_fetch_gap_frames_unevaluated,
+    "bl_fetch_all_stays_responsive": bl_fetch_all_stays_responsive,
+    "bl_fetch_all_output": bl_fetch_all_output,
     "bl_api_force_field": bl_api_force_field,
     "bl_api_stale_pin_proxy": bl_api_stale_pin_proxy,
     "bl_solid_loose_edge_stitch": bl_solid_loose_edge_stitch,
@@ -1297,9 +1390,12 @@ REGISTRY = {
     "bl_mcp_meta_shape": bl_mcp_meta_shape,
     "bl_mcp_deformation_and_bake": bl_mcp_deformation_and_bake,
     "bl_mcp_listener_and_paths_portable": bl_mcp_listener_and_paths_portable,
+    "bl_mcp_listens_on_both_loopbacks": bl_mcp_listens_on_both_loopbacks,
     "bl_mcp_solve_outputs": bl_mcp_solve_outputs,
     "bl_mcp_solver_sized_values": bl_mcp_solver_sized_values,
     "bl_mcp_job_refusal_reasons": bl_mcp_job_refusal_reasons,
+    "bl_mcp_poll_cause_order": bl_mcp_poll_cause_order,
+    "bl_mcp_profile_entry_refusals": bl_mcp_profile_entry_refusals,
     "bl_job_refusal_matrix": bl_job_refusal_matrix,
     "bl_job_matrix_real_jobs": bl_job_matrix_real_jobs,
     "bl_frame_range_past_timeline": bl_frame_range_past_timeline,
@@ -1315,6 +1411,7 @@ REGISTRY = {
     "bl_mcp_authoring_pairs": bl_mcp_authoring_pairs,
     "bl_mcp_particle_cap": bl_mcp_particle_cap,
     "bl_mcp_unbounded_sizes": bl_mcp_unbounded_sizes,
+    "bl_mcp_paged_vertex_reads": bl_mcp_paged_vertex_reads,
     "bl_mcp_migrate_undo": bl_mcp_migrate_undo,
     "bl_mcp_migrate_case_only": bl_mcp_migrate_case_only,
     "bl_mcp_cache_folder_moves": bl_mcp_cache_folder_moves,
@@ -1334,6 +1431,13 @@ REGISTRY = {
     "bl_mcp_group_lifecycle": bl_mcp_group_lifecycle,
     "bl_mcp_shared_group_cache": bl_mcp_shared_group_cache,
     "bl_mcp_appended_duplicate_uuid": bl_mcp_appended_duplicate_uuid,
+    "bl_mcp_reads_survive_save_and_reload": bl_mcp_reads_survive_save_and_reload,
+    "bl_mcp_pin_rename_move_failure": bl_mcp_pin_rename_move_failure,
+    "bl_mcp_repair_refuses_malformed_pin": bl_mcp_repair_refuses_malformed_pin,
+    "bl_capture_refuses_unhidable_cache": bl_capture_refuses_unhidable_cache,
+    "bl_tick_failures_are_reported": bl_tick_failures_are_reported,
+    "bl_scan_cache_does_not_keep_deleted_objects": bl_scan_cache_does_not_keep_deleted_objects,
+    "bl_mcp_clear_solver_resets_pickers": bl_mcp_clear_solver_resets_pickers,
     "bl_mcp_undo_cache_files": bl_mcp_undo_cache_files,
     "bl_mcp_pin_select_edit_session": bl_mcp_pin_select_edit_session,
     "bl_undo_hair_cache_files": bl_undo_hair_cache_files,
@@ -1353,6 +1457,10 @@ REGISTRY = {
     "bl_mcp_invisible_colliders": bl_mcp_invisible_colliders,
     "bl_mcp_merge_and_snap": bl_mcp_merge_and_snap,
     "bl_mcp_merge_pair_missing": bl_mcp_merge_pair_missing,
+    "bl_mcp_replies_match_their_claims": bl_mcp_replies_match_their_claims,
+    "bl_mcp_window_and_pair_guards": bl_mcp_window_and_pair_guards,
+    "bl_mcp_float_decimals": bl_mcp_float_decimals,
+    "bl_mcp_paste_keeps_selected_rows": bl_mcp_paste_keeps_selected_rows,
     "bl_mcp_vertex_group_view_layer": bl_mcp_vertex_group_view_layer,
     "bl_mcp_presets_and_profiles": bl_mcp_presets_and_profiles,
     "bl_mcp_ordered_collections": bl_mcp_ordered_collections,

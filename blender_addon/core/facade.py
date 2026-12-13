@@ -461,17 +461,12 @@ class CommunicatorFacade:
         Reads the ``saved_states`` array the server attaches to every
         status response when a root is set (see
         ``response::build_response``). Returns a sorted, de-duplicated
-        list of frame indices, skipping any malformed entry. Empty when
-        no checkpoint has been saved yet (or no response cached).
+        list of frame indices. Empty when no checkpoint has been saved yet
+        (or no response cached). An entry that is not a whole number never
+        gets here: the reducer refuses such an answer as a protocol error.
         """
         raw = self._runner._response_cache.get("saved_states", []) or []
-        frames = []
-        for n in raw:
-            try:
-                frames.append(int(n))
-            except (TypeError, ValueError):
-                continue
-        return sorted(set(frames))
+        return sorted({int(n) for n in raw})
 
     def fetch(self, context=None) -> int:
         """Request a Fetch All; returns the fetch's id, or 0 when the add-on
@@ -521,10 +516,13 @@ class CommunicatorFacade:
             from .client import bind_apply_scene
             bind_apply_scene(context.scene)
 
-    def abort(self):
+    def abort(self) -> bool:
         # Whether a build is cancelled is the reducer's decision, made on the
-        # activity the abort meets (see the AbortRequested arm).
-        self._dispatch_and_tick(AbortRequested())
+        # activity the abort meets (see the AbortRequested arm). False when it
+        # turned the abort down: an event queued ahead of the click (a fetch
+        # that completed, a lost connection) left nothing in flight, and the
+        # caller reported the abort done.
+        return bool(self._dispatch_and_tick(AbortRequested()))
 
     def terminate(self) -> bool:
         return bool(self._dispatch_and_tick(TerminateRequested()))
@@ -911,8 +909,12 @@ def _sync_ping_interval() -> None:
         from ..models.groups import get_addon_data
 
         runner.ping_interval_s = float(get_addon_data(bpy.context.scene).ssh_state.ping_interval)
-    except Exception:
-        pass
+    except Exception as exc:
+        from .timer_failures import report_timer_failure
+        report_timer_failure("ping interval sync", exc)
+    else:
+        from .timer_failures import timer_step_ok
+        timer_step_ok("ping interval sync")
 
 
 def _engine_is_idle() -> bool:
@@ -972,7 +974,10 @@ def _watchdog_check() -> None:
         _watchdog_reset()
         return
 
-    key = (s.activity, round(s.progress, 3))
+    # The fetch is part of the key: an Abort and a new Fetch All accepted
+    # between two ticks leave activity and progress as they were, and the new
+    # fetch would inherit the time the old one had been stalled.
+    key = (s.fetch_id, s.activity, round(s.progress, 3))
     now = _time.monotonic()
     from . import client as _client
     if s.activity == Activity.APPLYING and _client.waiting_for_scene:
@@ -1014,8 +1019,12 @@ def _persistent_tick() -> float:
         try:
             from . import frame_pump
             frame_pump.ensure_modal_running()
-        except Exception:
-            pass
+        except Exception as exc:
+            from .timer_failures import report_timer_failure
+            report_timer_failure("frame pump start", exc)
+        else:
+            from .timer_failures import timer_step_ok
+            timer_step_ok("frame pump start")
         # Note: apply_animation() and heal_mesh_caches_if_stale() are NOT
         # called here. Blender 5.x denies ID writes (State PropertyGroup,
         # modifier.cache_format, scene.frame_start) from timer callbacks.
@@ -1034,8 +1043,12 @@ def _persistent_tick() -> float:
         try:
             from ..ui.main_panel import refresh_ssh_panel
             refresh_ssh_panel()
-        except Exception:
-            pass
+        except Exception as exc:
+            from .timer_failures import report_timer_failure
+            report_timer_failure("ssh panel refresh", exc)
+        else:
+            from .timer_failures import timer_step_ok
+            timer_step_ok("ssh panel refresh")
         _sync_ping_interval()
         if _engine_is_idle():
             _watchdog_reset()
@@ -1054,9 +1067,12 @@ def _persistent_tick() -> float:
             from .utils import redraw_all_areas
             import bpy  # pyright: ignore
             redraw_all_areas(bpy.context)
-    except Exception as e:
-        import logging
-        logging.error(f"Engine tick error: {e}")
+    except Exception as exc:
+        from .timer_failures import report_timer_failure
+        report_timer_failure("engine tick", exc)
+    else:
+        from .timer_failures import timer_step_ok
+        timer_step_ok("engine tick")
     return _TICK_INTERVAL_S  # Re-run every 0.25s
 
 

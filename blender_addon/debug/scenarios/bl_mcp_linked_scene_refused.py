@@ -12,11 +12,18 @@
 # survives the next open.
 #
 #   A. edits_refused: create_group, set_scene_parameters,
-#      add_invisible_wall, transfer_data, fetch_animation and
-#      bake_all_animation answer an error naming the linked scene, and the
+#      add_invisible_wall, transfer_data, debug_transfer_without_build
+#      (which records its upload on the scene as transfer_data does),
+#      fetch_animation,
+#      bake_all_animation, save_profile (which binds the file and entry on
+#      the scene) and the two notebook tools (which keep the record of the
+#      notebook there) answer an error naming the linked scene, and the
 #      scene holds no group, collider or changed frame count afterwards.
 #   B. reads_and_scripts_allowed: get_active_groups answers, and
 #      run_python_script runs, so a client can still move to another scene.
+#   D. populate_into_a_new_scene_from_a_linked_one: populate_example with the
+#      default target NEW builds a local scene beside the linked one, as the
+#      panel's Populate does; with CURRENT (in A) it is refused.
 #   C. editable_scene_accepted: with a scene of the file shown the same three
 #      edits succeed, and what they wrote reads back from Blender.
 #
@@ -81,14 +88,24 @@ try:
         "add_invisible_wall": call("add_invisible_wall", {
             "position": [0, 0, 0], "normal": [0, 0, 1]}),
         "transfer_data": call("transfer_data"),
+        "debug_transfer_without_build": call("debug_transfer_without_build"),
         "fetch_animation": call("fetch_animation"),
         "bake_all_animation": call("bake_all_animation"),
+        "save_profile": call("save_profile", {
+            "kind": "SCENE", "name": "linked",
+            "path": os.path.join(work, "linked.toml")}),
+        "export_jupyter_notebook": call("export_jupyter_notebook"),
+        "delete_jupyter_notebook": call("delete_jupyter_notebook"),
+        "populate_example": call("populate_example", {
+            "example": "pdrd_chain", "target": " current ",
+            "parameters": {"n_links": 2}}),
     }
     refused = all(
         v.get("status") == "error" and "linked from" in v.get("message", "")
         and "LS" in v.get("message", "") for v in replies.values())
     mcp_check(result, "A_edits_refused",
-              linked.library is not None and refused and held(linked) == before,
+              linked.library is not None and refused and held(linked) == before
+              and not os.path.exists(os.path.join(work, "linked.toml")),
               {"replies": replies, "before": before, "after": held(linked)})
 
     read = call("get_active_groups")
@@ -96,6 +113,19 @@ try:
     mcp_check(result, "B_reads_and_scripts_allowed",
               read.get("status") == "success" and ran.get("status") == "success",
               {"read": read, "script": ran})
+
+    # A new scene is built beside the linked one, as the panel's Populate
+    # does, so the call writes nothing to the scene shown.
+    scenes_before = set(bpy.data.scenes.keys())
+    built = call("populate_example", {
+        "example": "pdrd_chain", "parameters": {"n_links": 2}})
+    fresh = [bpy.data.scenes[n] for n in set(bpy.data.scenes.keys()) - scenes_before]
+    mcp_check(result, "D_populate_into_a_new_scene_from_a_linked_one",
+              built.get("status") == "success" and len(fresh) == 1
+              and fresh[0].library is None and fresh[0].is_editable
+              and window.scene == fresh[0] and len(fresh[0].objects) > 0
+              and held(linked) == before,
+              {"built": built, "fresh": [s.name for s in fresh]})
 
     window.scene = home
     bpy.context.view_layer.update()

@@ -25,6 +25,8 @@
 #   E. unreadable_stitch_is_a_failure -- an identifier migration that cannot
 #      read a pair's stored stitch is collected as a failure (raised at the
 #      end of the load handler), not returned as a summary line and forgotten.
+#   G. a_carried_scene_is_migrated_once -- the timer migrates a scene it has
+#      not carried forward yet, once, and no scene it has.
 #   F. undone_migration_is_redone -- undo to a step taken before the timer
 #      migrated an appended scene brings its legacy keys back under the same
 #      session_uid; the timer migrates it again.
@@ -224,6 +226,30 @@ try:
         "ok": migrated_once and again["legacy_flag_left"] is False
         and again["use_scene_fps"] is True,
         "details": {"once": migrated_once, "again": again}}
+
+    # G: a scene carried forward is not migrated again by the next tick (a
+    # timer that migrated every scene every second would rewrite them all),
+    # and one made after the last tick is migrated once.
+    bpy.ops.wm.read_homefile(use_empty=True)
+    main = __import__(pkg, fromlist=["_migrate_new_scenes"])
+    main._migrated_scene_uids.clear()
+    seen = []
+    real_step = main._migrate_scene_on_load
+    main._migrate_scene_on_load = lambda scene, console: (seen.append(scene.name) or [])
+    try:
+        first = main._migrate_new_scenes(console_mod.console)
+        again = main._migrate_new_scenes(console_mod.console)
+        bpy.data.scenes.new("SceneG")
+        added = main._migrate_new_scenes(console_mod.console)
+        last = list(seen)
+    finally:
+        main._migrate_scene_on_load = real_step
+    names = sorted(s.name for s in bpy.data.scenes)
+    result["checks"]["G_a_carried_scene_is_migrated_once"] = {
+        "ok": first == [] and again == [] and added == []
+        and sorted(last) == sorted(names) and last.count("SceneG") == 1
+        and len(last) == len(names),
+        "details": {"seen": last, "scenes": names}}
 except Exception as exc:
     result["errors"].append(type(exc).__name__ + ": " + str(exc))
     result["errors"].append(traceback.format_exc())

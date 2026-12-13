@@ -48,6 +48,28 @@ pub(super) async fn request_save_and_quit(engine: &ServerEngine, root: &str) {
     }
 }
 
+/// Take away the save request a run ended without reading. A request that
+/// lands in the window between the solver's last look for it and the
+/// monitor's verdict is written (the run was alive when it was asked for) and
+/// then stays: the next run, one started outside the server (a notebook),
+/// finds it and saves and quits at its first frame. Under the lock a write
+/// takes, after the verdict, so no later request is written for this run.
+pub(crate) async fn forget_save_request(engine: &ServerEngine, project: &std::path::Path) {
+    let _files = engine.lock_project_files().await;
+    let sentinel = ppf_cts_formats::files::session_output_dir(project)
+        .join(ppf_cts_formats::files::SAVE_AND_QUIT);
+    match ppf_cts_disk::remove_file(&sentinel) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => log::error!(
+            target: "ppf::solver",
+            "the save request {} of the run just ended could not be removed: {e}; \
+             a run started outside the server will obey it",
+            sentinel.display()
+        ),
+    }
+}
+
 /// Whether a run of the project at `root` is alive: the run this server
 /// tracks for it, or a solver holding its session's lock.
 fn run_alive(engine: &ServerEngine, root: &str) -> std::io::Result<bool> {

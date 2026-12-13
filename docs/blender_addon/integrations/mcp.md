@@ -54,7 +54,13 @@ shows an example value; the default is `9633`. While the server runs, the
 button reads **Stop MCP Server** and the **Port** field is grayed out.
 ```
 
-The server binds to `localhost` on the **Port** value. If that port is in
+The server binds to the loopback on the **Port** value: `127.0.0.1` and, on a
+host with IPv6, `::1` on the same port, so `http://localhost:PORT/mcp` works
+whichever address a client resolves `localhost` to (some clients try `::1`
+first and do not fall back). On a host without IPv6 it listens on `127.0.0.1`
+only and says so: the Start message and `get_connection_info` (`mcp_server`,
+with `listening` and `ipv6_note`) name it, and a client there uses
+`http://127.0.0.1:PORT/mcp`. If either address of that port is in
 use, the server waits for it to be released (five attempts with a growing
 delay) and then refuses to start with an error that names the port; it never
 listens on a different port. Set another **Port**, or end the program that
@@ -67,7 +73,8 @@ MCP session. The server also stops when you disable the add-on or quit
 Blender.
 
 :::{warning}
-The server binds to `localhost` only. Do **not** port-forward it.
+The server binds to the loopback only (`127.0.0.1` and `::1`). Do **not**
+port-forward it.
 `run_python_script` and `execute_shell_command` run code for anyone who can
 reach the port; see [Security](#security).
 :::
@@ -144,8 +151,8 @@ at that path is rewritten. None is marked open-world, and of them only
 well as for the tools marked destructive; see the annotations under
 [Exposed Tools](#exposed-tools).
 
-The server binds to `localhost` only, and the add-on has no setting to change
-that. It refuses with HTTP 403 a request whose `Origin` or `Host` header names
+The server binds to the loopback only (`127.0.0.1` and `::1`), and the add-on
+has no setting to change that. It refuses with HTTP 403 a request whose `Origin` or `Host` header names
 anything but `localhost`, `127.0.0.1` or `::1` (see [Protocol](#protocol)),
 which stops a web page you visit from driving the server through your browser,
 including a page that points its own domain name at your machine. None of
@@ -363,7 +370,7 @@ the paths below are relative to the repository root. The global options
 `--host` and `--mcp-port` go before the subcommand.
 
 ```bash
-# List every tool with the first line of its description, or with full JSON Schema
+# List every tool with the first sentence of its description, or with full JSON Schema
 python blender_addon/debug/main.py tools
 python blender_addon/debug/main.py tools --json
 
@@ -416,7 +423,7 @@ protocol revisions, so a client of any of them connects without configuration.
 | Requests  | `POST /mcp`, one JSON-RPC request or notification per POST; batches are refused                         |
 | Methods   | `server/discover`, `tools/list`, `tools/call`, `resources/list`, `resources/templates/list` (always empty), `resources/read`, `prompts/list`, `prompts/get`; `subscriptions/listen` for `2026-07-28`; `initialize` and `ping` for `2025-11-25` and `2025-06-18` |
 | Lists     | Never paged; a request carrying a `cursor` is refused                                                   |
-| Origin    | An `Origin` or `Host` other than `localhost`, `127.0.0.1` or `::1` is refused with HTTP 403             |
+| Origin    | An `Origin` or `Host` other than `localhost`, `127.0.0.1` or `::1` is refused with HTTP 403; an HTTP/1.1 request with no `Host`, or an empty one, with HTTP 400 |
 | CORS      | Enabled on every response                                                                               |
 
 The server reads the revision from the request itself. A request is
@@ -509,9 +516,10 @@ the request's `params._meta` carried a `progressToken`, or by a keep-alive
 comment otherwise. A client that does not accept a stream waits on the
 connection.
 
-In `2026-07-28`, closing the connection of an event stream cancels the call.
-A client that does not accept a stream cannot cancel a call this way, because
-the server notices the disconnect only when it sends the result. On a
+In `2026-07-28`, closing the connection cancels the call, whether or not the
+client accepts a stream: the server watches the connection while the call
+waits, so a call still queued behind one that holds the main thread never
+runs, and one already running finishes with its result discarded. On a
 `2025-11-25` or `2025-06-18` session a dropped connection does not cancel the
 call, as those revisions ask; a `notifications/cancelled` naming the request's
 id does, and the cancelled call gets no response. A call still running
@@ -544,7 +552,9 @@ or `DELETE` without a session, `406` for an `Accept` header that does not
 allow `application/json`, `415` for a body not declared
 `Content-Type: application/json` (a `charset` other than UTF-8 included), and
 `400` for a malformed request line or header section, such as a header folded
-onto a second line. A header section over 64 KiB, or a chunked trailer over
+onto a second line, an HTTP/1.1 request with no `Host`, or a single-valued
+header (`Content-Type`, `Content-Length`, `Host` and the `Mcp-*` headers) sent
+twice. A header section over 64 KiB, or a chunked trailer over
 8 KiB, is answered `431`; a chunk-size line over 4 KiB, or chunk framing over
 1 MiB in all, `400`. A request that does not arrive whole within 60 seconds is
 answered `408`, an `Expect` other than `100-continue` `417`, a

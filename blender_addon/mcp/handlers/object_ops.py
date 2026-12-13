@@ -426,6 +426,18 @@ _VEC3_OP_FIELDS = frozenset({
 })
 
 
+def _seeded_window(struct, state) -> tuple[int, int]:
+    """The window a new operation holds before the call's fields are written:
+    the struct's defaults, shifted to begin at the starting frame as
+    ``seed_window_at_start`` does."""
+    from ...core.encoder import resolve_start_frame
+
+    defaults = rna_defaults(struct)
+    start, end = int(defaults["frame_start"]), int(defaults["frame_end"])
+    shift = resolve_start_frame(state) - start
+    return (start + shift, end + shift) if shift > 0 else (start, end)
+
+
 def _check_op_enum_identifier(struct, field: str, value) -> None:
     """Refuse an identifier the field's own enum does not offer.
 
@@ -613,7 +625,7 @@ def add_pin_operation(
         vertex_group_identifier: Pin id in 'object::vertex_group' form, as list_pins reports it ('[object][vertex_group]' when a name holds '::')
         op_type: One of MOVE_BY, SPIN, SCALE, TORQUE
         frame_start: First frame the op is active, 1 to 1048574
-        frame_end: Last frame the op is active, 1 to 1048574
+        frame_end: Last frame the op is active, 1 to 1048574, after the op's start frame (frame_start, or the one the op holds)
         transition: LINEAR or SMOOTH
         delta: [x, y, z] translation for MOVE_BY (meters)
         spin_axis: [x, y, z] rotation axis for SPIN
@@ -713,6 +725,10 @@ def add_pin_operation(
     seeded = {"op_type": op_type}
     if op_type in ("SPIN", "SCALE"):
         seeded[f"{op_type.lower()}_center_mode"] = "CENTROID"
+    # The window the entry starts with, before the call's own bounds replace it.
+    from ...models.groups import get_addon_data as _addon_data
+    seeded["frame_start"], seeded["frame_end"] = _seeded_window(
+        struct, _addon_data(bpy.context.scene).state)
     refuse_zero_directions(pin_op_refusals(
         Resulting(None, {**seeded, **checked}, rna_defaults(struct)),
         f"The new {op_type} operation of pin '{vg_name}'",
@@ -859,7 +875,7 @@ def set_pin_operation(
         index: Zero-based index into the pin's operations list, in the order
             list_pin_operations reports
         frame_start: First frame the op is active, 1 to 1048574
-        frame_end: Last frame the op is active, 1 to 1048574
+        frame_end: Last frame the op is active, 1 to 1048574, after the op's start frame (frame_start, or the one the op holds)
         transition: LINEAR or SMOOTH
         delta: [x, y, z] translation for MOVE_BY (meters)
         spin_axis: [x, y, z] rotation axis for SPIN
@@ -1195,6 +1211,12 @@ def add_pin_keyframe(group_uuid: str, vertex_group_identifier: str):
     scene = bpy.context.scene
     if scene is None:
         raise MCPError("No active Blender scene")
+    # The button's own poll: a job that steps the frame is named, not left to
+    # bpy.ops' "Operator bpy.ops.object.make_pin_keyframe.poll() ...".
+    from ...ui.dynamics.static_deform_ops import frame_walk_refusal
+    busy = frame_walk_refusal()
+    if busy:
+        raise MCPError(busy)
     frame = int(scene.frame_current)
 
     with selected_row(
@@ -1391,7 +1413,7 @@ def add_static_op(
         object_name: Name of the assigned object
         op_type: One of MOVE_BY, SPIN, SCALE
         frame_start: First frame the op is active, 1 to 1048574
-        frame_end: Last frame the op is active, 1 to 1048574
+        frame_end: Last frame the op is active, 1 to 1048574, after the op's start frame (frame_start, or the one the op holds)
         transition: LINEAR or SMOOTH
         delta: [x, y, z] translation (MOVE_BY)
         spin_axis: [x, y, z] rotation axis (SPIN)
@@ -1422,8 +1444,11 @@ def add_static_op(
     struct = assigned.bl_rna.properties["static_ops"].fixed_type
     checked = _checked_op_fields(
         struct, _static_op_allowed(op_type), fields, f"static op_type={op_type}")
+    from ...models.groups import get_addon_data as _addon_data
+    start, end = _seeded_window(struct, _addon_data(bpy.context.scene).state)
     refuse_zero_directions(static_op_refusals(
-        Resulting(None, {**checked, "op_type": op_type}, rna_defaults(struct)),
+        Resulting(None, {"frame_start": start, "frame_end": end, **checked,
+                         "op_type": op_type}, rna_defaults(struct)),
         f"The new static {op_type} operation of '{object_name}'",
     ))
 
@@ -1520,7 +1545,7 @@ def set_static_op(
         index: Zero-based index into the object's static_ops list, in the
             order list_static_ops reports
         frame_start: First frame the op is active, 1 to 1048574
-        frame_end: Last frame the op is active, 1 to 1048574
+        frame_end: Last frame the op is active, 1 to 1048574, after the op's start frame (frame_start, or the one the op holds)
         transition: LINEAR or SMOOTH
         delta: [x, y, z] translation (MOVE_BY)
         spin_axis: [x, y, z] rotation axis (SPIN)
@@ -2786,7 +2811,8 @@ def add_collision_window(
     """Add a collision-active window on an assigned object.
 
     A window is added or edited only while the group's collision windows
-    are on (set_use_collision_windows), as the panel offers them.
+    are on (set_use_collision_windows), as the panel offers them. An object
+    carries at most 8 windows; a ninth is refused.
 
     Args:
         group_uuid: UUID of group
@@ -3024,6 +3050,12 @@ def capture_static_deformation(group_uuid: str, object_name: str):
         )
 
     group_index = get_group_index_by_uuid(group_uuid)
+    # The button's own poll names the job in the way; bpy.ops would give only
+    # "poll() failed" with the operator's name.
+    from ...ui.dynamics.static_deform_ops import capture_refusal
+    refusal = capture_refusal("STATIC")
+    if refusal:
+        raise MCPError(refusal)
     # The checks above pass on objects the operator still refuses.
     with selected_row(group, "assigned_objects_index", idx):
         _refuse_cancelled(
@@ -3260,6 +3292,10 @@ def capture_pin_deformation(group_uuid: str, vertex_group_identifier: str):
 
     pin_index = _resolve_pin_index(group, pin_item)
     group_index = get_group_index_by_uuid(group_uuid)
+    from ...ui.dynamics.static_deform_ops import capture_refusal
+    refusal = capture_refusal("PIN")
+    if refusal:
+        raise MCPError(refusal)
     _refuse_cancelled(
         bpy.ops.object.capture_pin_deformation(
             "EXEC_DEFAULT",
@@ -3745,7 +3781,7 @@ def convert_to_particle_mesh(
 
     obj = bpy.data.objects.get(object_name)
     if obj is None:
-        raise ValidationError(f"No such object: {object_name}")
+        raise ValidationError(f"No such object: {object_name!r}")
     if obj.type != "MESH" or obj.data is None:
         raise ValidationError(f"Object '{object_name}' is {obj.type}, not a MESH")
     if not len(obj.data.polygons):

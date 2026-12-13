@@ -407,7 +407,8 @@ fn selection_keeps_or_resets(
     if *name == s.name {
         // A build made outside the server: its marker with the full payload,
         // the state holding none.
-        let outside = s.build == Build::None && *has_app && *has_data && *has_param;
+        let unbuilt = s.build == Build::None || (s.build == Build::Failed && s.error.is_empty());
+        let outside = unbuilt && *has_app && *has_data && *has_param;
         prop_assert_eq!(next.build, if outside { Build::Built } else { s.build });
         prop_assert_eq!(next.solver, s.solver);
         prop_assert_eq!(next.frame, s.frame);

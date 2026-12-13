@@ -333,6 +333,7 @@ class DEBUG_OT_TransferWithoutBuild(TransferRequestMixin, AsyncOperator):
         # no later delete or connection receives the scene encoded here.
         self._session = com.session_id
         self._error_before = com.error
+        self._server_error_before = com.server_error
         if com.info.status in (RemoteStatus.READY, RemoteStatus.RESUMABLE):
             self.report(
                 {"INFO"},
@@ -370,7 +371,8 @@ class DEBUG_OT_TransferWithoutBuild(TransferRequestMixin, AsyncOperator):
 
     def _report_unfinished(self):
         self.report({"ERROR"}, iface_("Transfer did not finish: {reason}").format(
-            reason=com.error or iface_("aborted or disconnected")))
+            reason=com.error or com.server_error
+            or iface_("aborted or disconnected")))
 
     def _request_lost(self) -> bool:
         """Whether the delete or upload this operator waits on cannot
@@ -379,8 +381,14 @@ class DEBUG_OT_TransferWithoutBuild(TransferRequestMixin, AsyncOperator):
         if com.is_aborting() or com.session_id != self._session \
                 or not com.is_server_running():
             return True
+        # A refusal of the delete comes back as the server's error on an answer
+        # that is a success (the status is still READY), so the reducer keeps it
+        # in server_error and clears error: reading error alone never saw it,
+        # and the modal waited out its whole timeout.
         return (self._mode == "delete" and not com.busy()
-                and bool(com.error) and com.error != self._error_before)
+                and ((bool(com.error) and com.error != self._error_before)
+                     or (bool(com.server_error)
+                         and com.server_error != self._server_error_before)))
 
     def modal(self, context, event):
         if event.type != "TIMER":
@@ -665,6 +673,22 @@ class DEBUG_OT_GitPullLocal(AsyncOperator):
                 "error": "Local git pull timed out"}
         self.report({"ERROR"}, iface_("Local git pull timed out"))
 
+    def on_failure(self, context, message):
+        # The modal raised: the outcome get_debug_operation_results reports
+        # says "running" until something ends it, and git is still running.
+        proc = type(self)._process
+        if proc is not None:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+            stderr = getattr(type(self), "_stderr", None)
+            if stderr is not None:
+                stderr.close()
+            type(self)._process = None
+        debug_results["local_git_pull"] = {
+            "running": False, "exit_code": None, "error": message}
+        AsyncOperator.on_failure(self, context, message)
+
 
 class WM_OT_OpenGitHubLink(Operator):
     """Open the GitHub repository link."""
@@ -721,6 +745,7 @@ _render_anim_state = {
     "end": 0,
     "saved_filepath": "",
     "saved_frame": 0,
+    "saved_subframe": 0.0,
     "scene_uid": 0,       # session_uid of the scene being rendered
     "stale": [],          # earlier frame files, deleted after the first frame
     "deleted": 0,
@@ -891,7 +916,9 @@ def _cleanup_render_anim(outcome, error=""):
             continue
         scene.render.filepath = _render_anim_state["saved_filepath"]
         try:
-            scene.frame_set(_render_anim_state["saved_frame"])
+            scene.frame_set(
+                _render_anim_state["saved_frame"],
+                subframe=_render_anim_state["saved_subframe"])
         except Exception:
             pass
     _end_render_anim(outcome, error)
@@ -1085,6 +1112,7 @@ class DEBUG_OT_RenderAnimation(Operator):
         _render_anim_state["end"] = end
         _render_anim_state["saved_filepath"] = scene.render.filepath
         _render_anim_state["saved_frame"] = scene.frame_current
+        _render_anim_state["saved_subframe"] = scene.frame_subframe
         _render_anim_state["scene_uid"] = scene.session_uid
         _render_anim_state["stale"] = stale
         _render_anim_state["deleted"] = 0

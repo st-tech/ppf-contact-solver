@@ -29,8 +29,6 @@ from bpy.types import Operator  # pyright: ignore
 
 _pump_stop_requested = False
 
-_pump_error_reported: set[str] = set()
-
 # The modal TIMER fires every 0.1s. Run the (O(N)) mesh-cache self-heal
 # only every Nth tick (~once per second) so a large scene doesn't spend
 # the main thread re-scanning every object 10x/second. Starts at 0 so the
@@ -51,14 +49,11 @@ _IDLE_LINGER_S = 1.0
 
 
 def _log_pump_error(msg: str) -> None:
-    if msg in _pump_error_reported:
-        return
-    _pump_error_reported.add(msg)
-    try:
-        from ..models.console import console
-        console.write(f"[frame pump] {msg}")
-    except Exception:
-        pass
+    """Record a pump failure with the timer-failure record: the same message
+    every tick is counted, not repeated, and shown again after a tick that
+    ran well, which a once-per-message set never did."""
+    from .timer_failures import report_timer_failure
+    report_timer_failure("frame pump", RuntimeError(msg))
 
 
 def _request_stop() -> None:
@@ -177,6 +172,9 @@ class PPF_OT_FramePump(Operator):
             return {"CANCELLED"}
         if event.type != "TIMER":
             return {"PASS_THROUGH"}
+        from .utils import own_timer_event
+        if not own_timer_event(self):
+            return {"PASS_THROUGH"}
         try:
             from .client import (
                 PUMP_BUDGET_S, apply_animation, heal_mesh_caches_if_stale,
@@ -233,6 +231,9 @@ class PPF_OT_FramePump(Operator):
                 raise heal_error
         except Exception as e:
             _log_pump_error(str(e))
+        else:
+            from .timer_failures import timer_step_ok
+            timer_step_ok("frame pump")
         if self._idle_expired():
             self._detach_timer(context)
             return {"FINISHED"}

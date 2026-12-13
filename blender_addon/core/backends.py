@@ -164,6 +164,25 @@ _TRANSFER_CHANNEL_TIMEOUT_S = 30.0
 SSH_HANDSHAKE_TIMEOUT_S = 20.0
 
 
+def _handshake_failure(exc: Exception, host: str, port: int) -> Exception:
+    """*exc* as the user should read it, for a connect to *host*:*port*.
+
+    A host that accepts the TCP connection and then does not finish the SSH
+    handshake within ``SSH_HANDSHAKE_TIMEOUT_S`` ends paramiko's connect with
+    "No existing session": its three timers run out together, the transport
+    is closed by the banner timer, and the authentication step then finds no
+    session. That names nothing the user can act on, so it is replaced by
+    what happened. Any other failure is returned as it is.
+    """
+    if type(exc).__name__ == "SSHException" and str(exc) == "No existing session":
+        return Exception(
+            f"The SSH handshake with {host}:{port} did not finish within "
+            f"{SSH_HANDSHAKE_TIMEOUT_S:.0f} s: the host accepted the "
+            f"connection but did not complete the key exchange"
+        )
+    return exc
+
+
 def _force_tcp() -> bool:
     """True when ``PPF_FORCE_TCP_TRANSFER`` is set to a truthy value.
 
@@ -1564,6 +1583,7 @@ def _open_jump_chain(
         # the one past the last connected client, and the channel to the next
         # hop is opened in the same iteration that connected it.
         failed = jumps[min(len(clients), len(jumps) - 1)]
+        exc = _handshake_failure(exc, failed["host"], failed.get("port", 22))
         # A hop whose connect raised was never listed, and holds a socket and
         # a transport thread until it is collected.
         if connecting is not None:
@@ -1640,12 +1660,15 @@ def create_backend(backend_type: str, config: dict) -> ConnectionBackend:
                 banner_timeout=SSH_HANDSHAKE_TIMEOUT_S,
                 auth_timeout=SSH_HANDSHAKE_TIMEOUT_S,
             )
-        except Exception:
+        except Exception as exc:
             # The client that failed to connect holds a socket and a transport
             # thread of its own; only the hops were closed.
             instance.close()
             _close_jump_clients(jump_clients)
-            raise
+            clear = _handshake_failure(exc, config["host"], config.get("port", 22))
+            if clear is exc:
+                raise
+            raise clear from exc
         instance.get_transport().set_keepalive(keepalive)
 
         backend = SSHBackend(

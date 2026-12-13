@@ -196,6 +196,52 @@ def _load_module(example: catalog.Example):
     return module
 
 
+def populate_refusal() -> str:
+    """Why Populate cannot run now, or "".
+
+    Everything that refuses a mesh rewrite, and frames being brought onto the
+    scene: the build clears the solver setup, which the engine refuses while a
+    fetch or a running simulation applies frames, and the refusal then came
+    after a scene had been created and removed again, as a raw error.
+    """
+    from ..mesh_ops.cleaning_ops import mesh_edit_refusal
+    from .solver import frames_arriving_refusal
+
+    return mesh_edit_refusal() or frames_arriving_refusal()
+
+
+def build_refusal(example: catalog.Example, values: dict) -> str | None:
+    """Why *values* (every parameter of *example*, by name) cannot be built,
+    or None. Nothing is written, cleared or created to find out.
+
+    The script's LIMITS and BUDGET first; then its own ``check(**values)``,
+    when it defines one, which refuses what only two or more values together
+    can ask for (a fabric with no yarn in it, a mode the solver has no name
+    for) and that LIMITS cannot say value by value. Without this such a set
+    stops the build part way, after the scene's solver setup is cleared."""
+    refusal = catalog.limit_refusal(example, values)
+    if refusal:
+        return refusal
+    # An object name past what Blender keeps is stored without its end, and
+    # the script then looks the object up by the name it was given.
+    name = values.get("object_name")
+    if isinstance(name, str):
+        longest = bpy.types.Object.bl_rna.properties["name"].length_max - 1
+        if len(name.encode()) > longest:
+            return f"object_name is longer than the {longest} bytes Blender keeps"
+    try:
+        check = getattr(_load_module(example), "check", None)
+    except Exception as exc:
+        return f"{example.title} cannot be loaded: {type(exc).__name__}: {exc}"
+    if check is None:
+        return None
+    try:
+        check(**values)
+    except ValueError as exc:
+        return str(exc)
+    return None
+
+
 def _unique_scene_name(base: str) -> str:
     if base not in bpy.data.scenes:
         return base
@@ -238,15 +284,13 @@ def populate_example(context, example: catalog.Example, kwargs: dict,
         raise ValueError(f"target must be NEW or CURRENT, got {target!r}")
     values = {p.name: p.default for p in example.params}
     values.update(kwargs)
-    refusal = catalog.limit_refusal(example, values)
+    refusal = build_refusal(example, values)
     if refusal:
         raise ValueError(refusal)
     # The build replaces objects and meshes by name and clears the solver
     # setup, which a bake, a capture, an encode, Render Animation or a
     # Resolve run is reading across timer ticks.
-    from ..mesh_ops.cleaning_ops import mesh_edit_refusal
-
-    refusal = mesh_edit_refusal()
+    refusal = populate_refusal()
     if refusal:
         raise RuntimeError(refusal)
 
@@ -284,9 +328,11 @@ class EXAMPLES_OT_Populate(Operator):
 
     @classmethod
     def poll(cls, context):
-        from ..mesh_ops.cleaning_ops import poll_mesh_edit
-
-        return poll_mesh_edit(cls)
+        refusal = populate_refusal()
+        if refusal:
+            cls.poll_message_set(refusal)
+            return False
+        return True
 
     # A press asks first. The script writes into this .blend (it replaces any
     # data that carries its own names, in any scene), and Current Scene also

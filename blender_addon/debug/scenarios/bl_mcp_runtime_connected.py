@@ -119,16 +119,16 @@ try:
               {"info": info})
 
     # ----- B -----------------------------------------------------------------
-    real_encode = solver_ui.encode_param_with_hash
+    real_encode = solver_ui.encode_param_steps
 
     def failing_encode(context):
         raise ValueError("rig encode refusal")
 
-    solver_ui.encode_param_with_hash = failing_encode
+    solver_ui.encode_param_steps = failing_encode
     try:
         broken = tool("transfer_data")
     finally:
-        solver_ui.encode_param_with_hash = real_encode
+        solver_ui.encode_param_steps = real_encode
     encode_progress = __import__(pkg + ".core.encode_progress", fromlist=["is_active"])
     dh.record("B_encode_refusal_reaches_the_caller",
               refused(broken, "rig encode refusal") and not dh.com.busy()
@@ -178,7 +178,7 @@ try:
     before = tool("get_fetch_status")
     # What Fetch All prepares before it downloads: the cache modifiers.
     dh.wait_not_busy(timeout=30.0)
-    solver_ui.prepare_animation_targets(bpy.context, clear_existing=False)
+    solver_ui.prepare_animation_targets(bpy.context)
     applied = dh.fetch_and_drain()
     # Added after the run, above the cache, which is where a bake deletes it.
     plane.modifiers.new("Wave", "WAVE")

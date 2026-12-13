@@ -74,6 +74,9 @@ def add_merge_pair(object_a: str, object_b: str) -> dict[str, Any]:
     * both names non-empty
     * both refer to existing objects
     * not a self-merge
+    * both of a kind the Snap pulldowns list (a mesh, or the curve of a ROD
+      group): a camera, an empty or a light can never carry a stitch, and
+      the call must not stamp one with an identity
     * not two group types no snap can stitch (an object in no group yet is
       taken, and Transfer checks the pair once it is)
     """
@@ -81,6 +84,8 @@ def add_merge_pair(object_a: str, object_b: str) -> dict[str, Any]:
         raise MutationError("object_a and object_b are both required")
     if object_a == object_b:
         raise MutationError("cannot merge an object with itself")
+    refuse_unsnappable(object_a, "stitched")
+    refuse_unsnappable(object_b, "stitched")
 
     with _mutation_lock:
         _, uuid_a = _resolve_writable(object_a)
@@ -192,10 +197,11 @@ def clear_merge_pairs() -> dict[str, Any]:
 # -- snap ----------------------------------------------------------------
 
 
-def refuse_unsnappable(name: str) -> None:
+def refuse_unsnappable(name: str, verb: str = "snapped") -> None:
     """Refuse an object the Snap pulldowns can never list, before anything is
     written on it: they list meshes, and the curves of a ROD group. Looked at
-    before the object is given a UUID, which a refused call must not leave."""
+    before the object is given a UUID, which a refused call must not leave.
+    ``verb`` names what was asked of it in the refusal."""
     import bpy  # pyright: ignore
 
     from .uuid_registry import get_object_uuid
@@ -208,7 +214,7 @@ def refuse_unsnappable(name: str) -> None:
     if obj.type == "CURVE" and get_object_uuid(obj):
         return
     raise MutationError(
-        f"object '{name}' cannot be snapped: the Snap pulldowns list "
+        f"object '{name}' cannot be {verb}: the Snap pulldowns list "
         "meshes, and the curves of a ROD group"
     )
 

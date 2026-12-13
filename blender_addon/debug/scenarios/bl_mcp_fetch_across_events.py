@@ -75,7 +75,7 @@ try:
     ran = dh._await_running_then_ready(timeout=120.0)
     dh.force_frame_query(expected_frames=9)
     dh.wait_not_busy(timeout=30.0)
-    solver_ui.prepare_animation_targets(bpy.context, clear_existing=False)
+    solver_ui.prepare_animation_targets(bpy.context)
     dh.fetch_and_drain()
     probe["setup"] = [sent, built, started, ran]
 
@@ -143,7 +143,7 @@ try:
 
     # ----- B: a connection lost while fetching
     dh.settle_idle()
-    solver_ui.prepare_animation_targets(bpy.context, clear_existing=False)
+    solver_ui.prepare_animation_targets(bpy.context)
     op, pressed = press_fetch()
     dh.facade.engine.dispatch(dh.events.ConnectionLost(cause="rig drop"))
     dh.facade.tick()

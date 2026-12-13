@@ -3,21 +3,59 @@
 # Review: Ryoichi Ando (ryoichi.ando@zozo.com)
 # License: GPL-3.0-or-later
 import gpu  # pyright: ignore
+import numpy as np
 
 from gpu_extras.batch import batch_for_shader  # pyright: ignore
 from mathutils import Vector  # pyright: ignore
 
+from ....models.groups import get_addon_data
 from ...state import decode_vertex_group_identifier, iterate_active_object_groups
+from ..utils import assigned_resolver
+from .pins import _pin_members, _vertex_group_members
 
 from .primitives import (
+    _centroid,
     _compute_pca_axes,
     _generate_arrow,
     _generate_circle,
     _generate_rotation_arc,
     _generate_vertex_arrow,
+    _local_positions,
     _max_towards_centroid,
     _max_towards_selected,
+    _mean_distance,
+    _vertex_arrows,
+    _world_positions,
 )
+
+
+# Modifiers that move vertices and keep the mesh's vertices and their groups:
+# under only these the evaluated mesh has the base mesh's group members.
+_DEFORM_ONLY_MODIFIERS = frozenset({
+    "ARMATURE", "CAST", "CLOTH", "CORRECTIVE_SMOOTH", "CURVE", "DISPLACE",
+    "HOOK", "LAPLACIANDEFORM", "LAPLACIANSMOOTH", "LATTICE", "MESH_CACHE",
+    "MESH_DEFORM", "SHRINKWRAP", "SIMPLE_DEFORM", "SMOOTH", "SOFT_BODY",
+    "SURFACE_DEFORM", "WARP", "WAVE",
+})
+
+
+def _group_vertices(
+    obj, mesh, matrix_world, vg_index, overlay_version, defer=False,
+):
+    """``(N, 3)`` world positions of the vertices of the evaluated *mesh* of
+    *obj* that belong to vertex group *vg_index*, in vertex order."""
+    if all(
+        not mod.show_viewport or mod.type in _DEFORM_ONLY_MODIFIERS
+        for mod in obj.modifiers
+    ):
+        members = _pin_members(obj, overlay_version, defer).get(vg_index)
+    else:
+        members = _vertex_group_members(mesh).get(vg_index)
+    if members is None:
+        return np.empty((0, 3), dtype=np.float32)
+    local = _local_positions(mesh)
+    indices = np.asarray(members, dtype=np.intp)
+    return _world_positions(matrix_world, local[indices[indices < len(local)]])
 
 
 _OP_COLORS = {
@@ -31,15 +69,11 @@ _OP_COLORS = {
 def _scale_arrow_tris(vertices, center, factor):
     """Triangles for one arrow per vertex from *vertices* to where scaling by
     *factor* about *center* takes it, skipping a vertex that does not move."""
-    all_tris = []
-    for v in vertices:
-        target = center + (v - center) * factor
-        diff = target - v
-        if diff.length < 1e-6:
-            continue
-        t = max(0.001, diff.length * 0.015)
-        all_tris.extend(_generate_vertex_arrow(v, target, thickness=t))
-    return all_tris
+    starts = np.array(vertices, dtype=np.float64).reshape(-1, 3)
+    origin = np.array(center, dtype=np.float64)
+    ends = origin + (starts - origin) * factor
+    length = np.linalg.norm(ends - starts, axis=1)
+    return _vertex_arrows(starts, ends, np.maximum(0.001, length * 0.015))
 
 
 def _build_static_op_batches(group, depsgraph, shader, batches, labels):
@@ -63,8 +97,7 @@ def _build_static_op_batches(group, depsgraph, shader, batches, labels):
         eval_obj = obj.evaluated_get(depsgraph)
         mesh = eval_obj.data
         world_matrix = eval_obj.matrix_world
-        vertices = [world_matrix @ v.co for v in mesh.vertices]
-        if not vertices:
+        if not len(mesh.vertices):
             continue
 
         for op in assigned.static_ops:
@@ -105,11 +138,10 @@ def _build_static_op_batches(group, depsgraph, shader, batches, labels):
                 axis = axis.normalized()
                 if getattr(op, "spin_flip", False):
                     axis = -axis
-                total = 0.0
-                for v in vertices:
-                    d = v - center
-                    total += (d - axis * d.dot(axis)).length
-                avg_radius = max(total / len(vertices), 0.1)
+                avg_radius = max(_mean_distance(
+                    _world_positions(world_matrix, _local_positions(mesh)),
+                    center, axis,
+                ), 0.1)
                 thickness = max(0.002, avg_radius * 0.01)
                 all_tris = (
                     _generate_circle(center, axis, avg_radius, thickness=thickness)
@@ -134,8 +166,10 @@ def _build_static_op_batches(group, depsgraph, shader, batches, labels):
                 # Static scale pivots around the object origin.
                 center = world_matrix.translation.copy()
                 factor = op.scale_factor
+                vertices = _world_positions(
+                    world_matrix, _local_positions(mesh))
                 all_tris = _scale_arrow_tris(vertices, center, factor)
-                if all_tris:
+                if len(all_tris):
                     batches.append((
                         batch_for_shader(shader, "TRIS", {"pos": all_tris}),
                         "TRIS",
@@ -148,7 +182,7 @@ def _build_static_op_batches(group, depsgraph, shader, batches, labels):
                 })
 
 
-def _build_operation_batches(scene, depsgraph, view_distance=10.0):
+def _build_operation_batches(scene, depsgraph, view_distance=10.0, defer=False):
     """Build GPU batches and labels for pin operation overlays.
 
     Returns list of (batch, primitive_type, color) tuples. POINTS batches
@@ -162,6 +196,7 @@ def _build_operation_batches(scene, depsgraph, view_distance=10.0):
     point_shader = gpu.shader.from_builtin("POINT_UNIFORM_COLOR")
     batches = []
     labels = []
+    overlay_version = get_addon_data(scene).state.overlay_version
 
     for group in iterate_active_object_groups(scene):
         if group.object_type == "STATIC":
@@ -171,11 +206,6 @@ def _build_operation_batches(scene, depsgraph, view_distance=10.0):
             continue
         from ....core.uuid_registry import resolve_pin
         for pin_ref in group.pin_vertex_groups:
-            obj = resolve_pin(pin_ref)
-            _, pin_vg_name = decode_vertex_group_identifier(pin_ref.name)
-            if not obj or not pin_vg_name:
-                continue
-
             has_visible = any(
                 op.show_overlay for op in pin_ref.operations
             )
@@ -189,7 +219,14 @@ def _build_operation_batches(scene, depsgraph, view_distance=10.0):
                 or (op.op_type == "SCALE" and op.scale_center_mode == "VERTEX" and op.show_vertex_scale)
                 for op in pin_ref.operations
             )
+            # A pin with nothing to show is not looked up: a lookup by UUID
+            # scans the file.
             if not has_visible and not has_max_towards and not has_show_vertex:
+                continue
+
+            obj = resolve_pin(pin_ref)
+            _, pin_vg_name = decode_vertex_group_identifier(pin_ref.name)
+            if not obj or not pin_vg_name:
                 continue
 
             if obj.type != "MESH":
@@ -204,17 +241,13 @@ def _build_operation_batches(scene, depsgraph, view_distance=10.0):
                 continue
             vg_index = vg.index
 
-            vertices = []
-            for vert in mesh.vertices:
-                for vg_elem in vert.groups:
-                    if vg_elem.group == vg_index:
-                        vertices.append(world_matrix @ vert.co)
-                        break
+            vertices = _group_vertices(
+                obj, mesh, world_matrix, vg_index, overlay_version, defer)
 
-            if not vertices:
+            if not len(vertices):
                 continue
 
-            centroid = sum(vertices, Vector((0, 0, 0))) / len(vertices)
+            centroid = _centroid(vertices)
 
             for op in pin_ref.operations:
                 if not op.show_overlay:
@@ -238,12 +271,7 @@ def _build_operation_batches(scene, depsgraph, view_distance=10.0):
                     if getattr(op, "spin_flip", False):
                         axis = -axis
 
-                    total_dist = 0
-                    for v in vertices:
-                        diff = v - center
-                        projected = diff - axis * diff.dot(axis)
-                        total_dist += projected.length
-                    avg_radius = total_dist / len(vertices)
+                    avg_radius = _mean_distance(vertices, center, axis)
                     if avg_radius < 1e-4:
                         avg_radius = 0.1
 
@@ -269,12 +297,11 @@ def _build_operation_batches(scene, depsgraph, view_distance=10.0):
                     if delta.length < 1e-6:
                         continue
 
-                    thickness = 0.015
-                    all_tris = []
-                    for v in vertices:
-                        all_tris.extend(_generate_vertex_arrow(v, v + delta, thickness=thickness))
+                    starts = np.array(vertices, dtype=np.float64)
+                    all_tris = _vertex_arrows(
+                        starts, starts + np.array(delta), 0.015)
 
-                    if all_tris:
+                    if len(all_tris):
                         batch = batch_for_shader(shader, "TRIS", {"pos": all_tris})
                         batches.append((batch, "TRIS", (*rgb, 0.6)))
 
@@ -297,7 +324,7 @@ def _build_operation_batches(scene, depsgraph, view_distance=10.0):
 
                     all_tris = _scale_arrow_tris(vertices, center, factor)
 
-                    if all_tris:
+                    if len(all_tris):
                         batch = batch_for_shader(shader, "TRIS", {"pos": all_tris})
                         batches.append((batch, "TRIS", (*rgb, 0.6)))
 
@@ -324,7 +351,7 @@ def _build_operation_batches(scene, depsgraph, view_distance=10.0):
                         continue
                     # Compute everything in solver space to match GPU exactly
                     import numpy as _np
-                    coords = _np.array([[v.x, v.y, v.z] for v in vertices])
+                    coords = _np.array(vertices, dtype=_np.float64)
                     # Blender Z-up -> solver Y-up: [x, z, -y]
                     sv = coords[:, [0, 2, 1]].copy()
                     sv[:, 2] *= -1
@@ -348,12 +375,7 @@ def _build_operation_batches(scene, depsgraph, view_distance=10.0):
                     # Transform back to Blender: solver [x,y,z] -> Blender [x,-z,y]
                     axis = Vector(_to_blender(sax)).normalized()
 
-                    total_dist = 0
-                    for v in vertices:
-                        diff = v - center
-                        projected = diff - axis * diff.dot(axis)
-                        total_dist += projected.length
-                    avg_radius = total_dist / len(vertices)
+                    avg_radius = _mean_distance(vertices, center, axis)
                     if avg_radius < 1e-4:
                         avg_radius = 0.1
 
@@ -392,13 +414,13 @@ def _build_operation_batches(scene, depsgraph, view_distance=10.0):
                 d = direction.normalized()
                 # Same selection rule as the resolved center (eps lives in the helper).
                 selected_verts = _max_towards_selected(vertices, direction)
-                if not selected_verts:
+                if not len(selected_verts):
                     continue
                 # Highlighted points batch (drawn as small spheres via POINTS)
                 point_batch = batch_for_shader(point_shader, "POINTS", {"pos": selected_verts})
                 batches.append((point_batch, "POINTS", (1.0, 0.8, 0.0, 0.9)))
                 # Centroid of selected
-                sel_centroid = sum(selected_verts, Vector((0, 0, 0))) / len(selected_verts)
+                sel_centroid = _centroid(selected_verts)
                 # Direction arrow from centroid (view-scaled)
                 arrow_len = view_distance * 0.06
                 shaft_tris, cone_tris = _generate_arrow(
@@ -453,7 +475,7 @@ def _build_pdrd_hinge_batches(scene, depsgraph, view_distance=10.0):
     Returns ``(batches, labels)`` in the same shape as
     :func:`_build_operation_batches`.
     """
-    from ....core.uuid_registry import resolve_assigned
+    resolve = assigned_resolver()
 
     shader = gpu.shader.from_builtin("UNIFORM_COLOR")
     batches = []
@@ -473,13 +495,13 @@ def _build_pdrd_hinge_batches(scene, depsgraph, view_distance=10.0):
             comp_idx = {"0": 0, "1": 1, "2": 2}.get(
                 str(assigned.pdrd_hinge_axis), 2
             )
-            obj = resolve_assigned(assigned)
+            obj = resolve(assigned)
             if obj is None or obj.type != "MESH":
                 continue
             eval_obj = obj.evaluated_get(depsgraph)
             mesh = eval_obj.data
             world_matrix = eval_obj.matrix_world
-            vertices = [world_matrix @ v.co for v in mesh.vertices]
+            vertices = _world_positions(world_matrix, _local_positions(mesh))
             if len(vertices) < 2:
                 continue
             pca = _compute_pca_axes(vertices)
@@ -496,11 +518,7 @@ def _build_pdrd_hinge_batches(scene, depsgraph, view_distance=10.0):
             axis = axis.normalized()
             # Ring radius = mean perpendicular distance to the axle (matches
             # the TORQUE gizmo so the two read consistently).
-            total = 0.0
-            for v in vertices:
-                diff = v - center
-                total += (diff - axis * diff.dot(axis)).length
-            avg_radius = total / len(vertices)
+            avg_radius = _mean_distance(vertices, center, axis)
             if avg_radius < 1e-4:
                 avg_radius = 0.1
             thickness = max(0.002, avg_radius * 0.01)

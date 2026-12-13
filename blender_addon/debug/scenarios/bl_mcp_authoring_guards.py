@@ -78,7 +78,6 @@ UNBOUNDED = {
     "set_pin_operation.spin_angular_velocity", "set_pin_operation.torque_magnitude",
     "add_static_op.spin_angular_velocity", "set_static_op.spin_angular_velocity",
     "add_velocity_keyframe.angular_speed", "set_velocity_keyframe.angular_speed",
-    "create_curve.bevel_depth",
     # checked by the handler against the object or the setting named
     "add_pin_operation.spin_center_vertex", "add_pin_operation.scale_center_vertex",
     "set_pin_operation.spin_center_vertex", "set_pin_operation.scale_center_vertex",

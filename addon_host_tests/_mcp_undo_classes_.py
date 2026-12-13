@@ -155,7 +155,7 @@ def _failing_push(monkeypatch, undo_steps):
     monkeypatch.setattr(undo_steps, "user_operator_running", lambda: None)
     monkeypatch.setattr(undo_steps, "operator_pushes_undo", lambda tool: False)
     monkeypatch.setattr(undo_steps, "_identifiers", lambda tool: None)
-    monkeypatch.setattr(undo_steps, "scene_not_editable", lambda tool: None)
+    monkeypatch.setattr(undo_steps, "scene_not_editable", lambda tool, args=None: None)
 
 
 def test_a_step_that_cannot_be_recorded_keeps_the_answer(monkeypatch):
@@ -174,7 +174,7 @@ def test_a_recorded_step_adds_nothing(monkeypatch):
     pushed = []
     monkeypatch.setattr(undo_steps, "_record_undo_step", pushed.append)
     monkeypatch.setattr(undo_steps, "user_operator_running", lambda: None)
-    monkeypatch.setattr(undo_steps, "scene_not_editable", lambda tool: None)
+    monkeypatch.setattr(undo_steps, "scene_not_editable", lambda tool, args=None: None)
     monkeypatch.setattr(undo_steps, "operator_pushes_undo", lambda tool: False)
     monkeypatch.setattr(undo_steps, "_identifiers", lambda tool: None)
     tool = _edit_tool(undo_steps)
@@ -201,7 +201,7 @@ def test_a_refused_edit_gives_back_the_identifiers_it_stamped(monkeypatch):
     undo_steps = _undo_steps()
     monkeypatch.setattr(undo_steps, "_record_undo_step", lambda tool: None)
     monkeypatch.setattr(undo_steps, "user_operator_running", lambda: None)
-    monkeypatch.setattr(undo_steps, "scene_not_editable", lambda tool: None)
+    monkeypatch.setattr(undo_steps, "scene_not_editable", lambda tool, args=None: None)
     monkeypatch.setattr(undo_steps, "operator_pushes_undo", lambda tool: False)
     read, restored = [], []
     monkeypatch.setattr(
@@ -243,5 +243,52 @@ def test_a_scene_that_cannot_be_edited_refuses_the_edits_and_not_the_rest(monkey
     for tool in ("get_active_groups", "run_python_script", "abort_bake",
                  "disconnect"):
         assert undo_steps.scene_not_editable(tool) is None, tool
+    # A populate into a new scene writes nothing to the scene shown; into this
+    # one (or with a target that is no text) it does.
+    for args in ({}, {"target": "NEW"}, {"target": " new "}):
+        assert undo_steps.scene_not_editable("populate_example", args) is None, args
+    assert undo_steps.scene_not_editable("populate_example", None)
+    assert undo_steps.scene_not_editable("populate_example", {"target": "CURRENT"})
+    assert undo_steps.scene_not_editable("populate_example", {"target": None})
+    assert undo_steps.scene_not_editable("populate_example", {"target": 1})
     scene.is_editable = True
+    assert undo_steps.scene_not_editable("create_group") is None
+
+
+_KEPT_ON_SCENE = (
+    "clear_local_animation", "debug_transfer_without_build",
+    "delete_jupyter_notebook", "export_jupyter_notebook", "fetch_animation",
+    "resume_simulation", "resume_simulation_from", "run_simulation",
+    "save_profile", "transfer_data", "update_params",
+)
+
+
+def test_every_tool_that_keeps_state_on_the_scene_is_refused_on_a_locked_one(monkeypatch):
+    undo_steps = _undo_steps()
+    # A new member must be listed here, with its refusal tested.
+    assert set(_KEPT_ON_SCENE) == set(undo_steps._RECORDS_ON_SCENE)
+    bpy = types.ModuleType("bpy")
+    scene = types.SimpleNamespace(
+        name="LS", is_editable=False,
+        library=types.SimpleNamespace(filepath="//lib.blend"))
+    bpy.context = types.SimpleNamespace(scene=scene)
+    monkeypatch.setitem(sys.modules, "bpy", bpy)
+    for tool in _KEPT_ON_SCENE:
+        assert undo_steps.scene_not_editable(tool), tool
+    scene.is_editable = True
+    for tool in _KEPT_ON_SCENE:
+        assert undo_steps.scene_not_editable(tool) is None, tool
+
+
+def test_a_locked_scene_that_is_not_linked_says_so_and_no_scene_is_not_locked(monkeypatch):
+    undo_steps = _undo_steps()
+    bpy = types.ModuleType("bpy")
+    scene = types.SimpleNamespace(name="OS", is_editable=False, library=None)
+    bpy.context = types.SimpleNamespace(scene=scene)
+    monkeypatch.setitem(sys.modules, "bpy", bpy)
+    refused = undo_steps.scene_not_editable("create_group")
+    assert refused and "'OS', is not editable" in refused and "linked from" not in refused
+    scene.library = types.SimpleNamespace(filepath="")
+    assert "is not editable" in undo_steps.scene_not_editable("create_group")
+    bpy.context = types.SimpleNamespace(scene=None)
     assert undo_steps.scene_not_editable("create_group") is None

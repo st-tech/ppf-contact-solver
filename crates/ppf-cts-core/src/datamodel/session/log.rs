@@ -50,7 +50,16 @@ pub fn read_log_numbers(path: &Path) -> Vec<(f64, f64)> {
         Ok(s) => s,
         Err(_) => return Vec::new(),
     };
-    raw.lines()
+    // A line the solver is still writing has no newline yet, and a prefix of
+    // "12.5 34.7" read as "12.5 3" parses: the poll that caught it took a
+    // wrong latest value. Only whole lines count; the solver writes each
+    // line with one newline-terminated write.
+    let whole = match raw.rfind('\n') {
+        Some(end) => &raw[..end],
+        None => return Vec::new(),
+    };
+    whole
+        .lines()
         .filter_map(|line| {
             let mut parts = line.split_whitespace();
             let x: f64 = parts.next()?.parse().ok()?;

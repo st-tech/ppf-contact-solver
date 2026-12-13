@@ -141,6 +141,8 @@ def NAMED():
     # (label, tool, args at frame f, read back at the last frame, argument).
     # Each case is refused at the frame past the last, then taken at the
     # last; a velocity keyframe the next case would collide with is removed.
+    # A window must end after it starts, so its start is taken one frame
+    # before the last, where the end can still follow it.
     cases = [
         ("material_key", "set_group_material_keyframe",
          lambda f: {"group_uuid": CTX["shell"], "property_name": "bend", "frame": f, "value": 1.0},
@@ -165,14 +167,16 @@ def NAMED():
          lambda f: dict(pin_args, op_type="MOVE_BY", frame_start=LAST - 1, frame_end=f, delta=[0, 0, 0.5]),
          lambda: any(o.frame_end == LAST for o in pin_a().operations), "frame_end"),
         ("pin_op_set_start", "set_pin_operation",
-         lambda f: dict(pin_args, index=0, frame_start=f, frame_end=LAST),
-         lambda: pin_a().operations[0].frame_start == LAST, "frame_start"),
+         lambda f: dict(pin_args, index=0, frame_start=min(f, LAST - 1), frame_end=LAST)
+         if f <= LAST else dict(pin_args, index=0, frame_start=f, frame_end=LAST),
+         lambda: pin_a().operations[0].frame_start == LAST - 1, "frame_start"),
         ("static_op_add_end", "add_static_op",
          lambda f: dict(static_args, op_type="MOVE_BY", frame_start=LAST - 1, frame_end=f, delta=[0, 0, 0.1]),
          lambda: any(o.frame_end == LAST for o in assigned("static", "Floor").static_ops), "frame_end"),
         ("static_op_set_start", "set_static_op",
-         lambda f: dict(static_args, index=0, frame_start=f, frame_end=LAST),
-         lambda: assigned("static", "Floor").static_ops[0].frame_start == LAST, "frame_start"),
+         lambda f: dict(static_args, index=0, frame_start=min(f, LAST - 1), frame_end=LAST)
+         if f <= LAST else dict(static_args, index=0, frame_start=f, frame_end=LAST),
+         lambda: assigned("static", "Floor").static_ops[0].frame_start == LAST - 1, "frame_start"),
         ("velocity_add", "add_velocity_keyframe",
          lambda f: dict(solid_args, frame=f, direction=[1, 0, 0], speed=1.0),
          lambda: any(k.frame == LAST for k in assigned("solid", "Solid").velocity_keyframes), "frame"),

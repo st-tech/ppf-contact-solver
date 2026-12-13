@@ -58,6 +58,56 @@ async fn tcmd_ping_returns_status_response() {
     let _ = cancel.send(());
 }
 
+// The add-on reads `protocol_version` of an answer before anything else; a
+// refused request that came back as a bare `{"error": ...}` read as a server
+// of another protocol, and the reason was lost.
+#[tokio::test]
+async fn a_refused_tcmd_request_answers_in_the_full_envelope() {
+    let (addr, cancel) = spawn_server().await;
+    for args in [
+        &b"--name demo --request resume --resume_from -5"[..],
+        &b"--name demo --request no_such_request"[..],
+    ] {
+        let r = tcmd(addr, args).await;
+        assert_eq!(r["protocol_version"], PROTOCOL_VERSION, "{r}");
+        assert_eq!(r["status"], "", "{r}");
+        assert_eq!(r["upload_id"], "", "{r}");
+        assert!(r["error"].as_str().is_some_and(|e| !e.is_empty()), "{r}");
+    }
+    let _ = cancel.send(());
+}
+
+// A request over the size limit was closed on, which the add-on reads as a
+// server that is gone. It is answered.
+#[tokio::test]
+async fn an_oversized_tcmd_is_answered_not_closed_on() {
+    let (addr, cancel) = spawn_server().await;
+    let mut s = TcpStream::connect(addr).await.unwrap();
+    use tokio::io::AsyncWriteExt as _;
+    s.write_all(b"TCMD").await.unwrap();
+    s.write_all(&(10_000_000u32).to_be_bytes()).await.unwrap();
+    s.flush().await.unwrap();
+    let bytes = read_to_eof(&mut s).await;
+    let r: Value = serde_json::from_slice(&bytes).expect("an answer");
+    assert_eq!(r["protocol_version"], PROTOCOL_VERSION, "{r}");
+    assert!(r["error"].as_str().is_some_and(|e| e.contains("exceeds")), "{r}");
+    let _ = cancel.send(());
+}
+
+// A `--request` with no value is not a poll: read as absent, it was answered
+// as a status ping and the client waited for an effect that never came.
+#[tokio::test]
+async fn a_request_without_its_value_is_refused_not_answered_as_a_ping() {
+    let (addr, cancel) = spawn_server().await;
+    let mut s = TcpStream::connect(addr).await.unwrap();
+    send_tcmd(&mut s, b"--request --name p").await;
+    let bytes = read_to_eof(&mut s).await;
+    let r: Value = serde_json::from_slice(&bytes).expect("an answer");
+    assert_eq!(r["protocol_version"], PROTOCOL_VERSION, "{r}");
+    assert!(r["error"].as_str().is_some_and(|e| e.contains("--request has no value")), "{r}");
+    let _ = cancel.send(());
+}
+
 #[tokio::test]
 async fn tcmd_no_id_returns_error() {
     let (addr, cancel) = spawn_server().await;

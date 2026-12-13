@@ -2,6 +2,8 @@
 # Code: Claude Code and Codex
 # Review: Ryoichi Ando (ryoichi.ando@zozo.com)
 # License: GPL-3.0-or-later
+import numpy
+
 from ..models.groups import get_addon_data, iterate_active_object_groups
 from .pc2 import cleanup_mesh_cache, has_mesh_cache
 from .utils import get_id_fcurves
@@ -75,7 +77,11 @@ def _iterate_dynamic_objects(scene):
 
 def _capture_object_geometry(obj):
     if obj.type == "MESH":
-        return ("MESH", [vert.co.copy() for vert in obj.data.vertices])
+        # In bulk: read a vertex at a time, the copy Fetch All, Run and Resume
+        # take on the click held the interface for a second at 500k vertices.
+        co = numpy.empty(len(obj.data.vertices) * 3, dtype=numpy.float32)
+        obj.data.vertices.foreach_get("co", co)
+        return ("MESH", co)
     spline_snapshot = []
     for spline in obj.data.splines:
         if spline.type == "BEZIER":
@@ -102,8 +108,17 @@ def _capture_object_geometry(obj):
 def _restore_object_geometry(obj, snapshot):
     obj_type, data = snapshot
     if obj_type == "MESH":
-        for vert, co in zip(obj.data.vertices, data, strict=False):
-            vert.co = co
+        count = len(obj.data.vertices) * 3
+        if count != len(data):
+            # The mesh changed since the capture: the vertices it still has
+            # in common with it are put back.
+            co = numpy.empty(count, dtype=numpy.float32)
+            obj.data.vertices.foreach_get("co", co)
+            common = min(count, len(data))
+            co[:common] = data[:common]
+            data = co
+        obj.data.vertices.foreach_set("co", data)
+        obj.data.update()
         return
     for spline, spline_snapshot in zip(obj.data.splines, data, strict=False):
         snapshot_type, points = spline_snapshot
@@ -180,10 +195,23 @@ def _has_frame_one_geometry_keys(obj):
     return False
 
 
-def prepare_animation_targets(context, *, clear_existing: bool):
-    """Preserve the current visible shape as frame 1 before run/fetch work begins."""
-    apply_animation_targets(context, capture_animation_targets(context),
-                            clear_existing=clear_existing)
+def prepare_animation_targets(context):
+    """Preserve the current visible shape as frame 1 before a Fetch All.
+
+    Nothing is cleared here, so the shape to keep is the one the object holds:
+    only a curve is written back (its handle types are restored with it). A
+    mesh's vertices are already the shape, and reading every one to write it
+    back to itself held the click for a second at 500k vertices; it is only
+    marked as preserved.
+    """
+    from .uuid_registry import get_or_create_object_uuid
+
+    for obj in _iterate_dynamic_objects(context.scene):
+        if not get_or_create_object_uuid(obj) or _has_frame_one_geometry_keys(obj):
+            continue
+        if obj.type != "MESH":
+            _restore_object_geometry(obj, _capture_object_geometry(obj))
+        _insert_frame_one_keys(obj, context)
 
 
 def capture_animation_targets(context) -> dict:

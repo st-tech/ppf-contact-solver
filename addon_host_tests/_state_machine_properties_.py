@@ -203,8 +203,9 @@ def _is_refused(m, s, e):
     if isinstance(e, ev.ConnectRequested):
         return s.phase != st.Phase.OFFLINE
     if isinstance(e, ev.AbortRequested):
-        # Only what is in flight is aborted.
-        return not s.busy
+        # Only what is in flight is aborted, and an abort already waited on
+        # is not asked again.
+        return not s.busy or s.activity == Act.ABORTING
     if isinstance(e, (ev.TerminateRequested, ev.ServerPolled)):
         # Only over a connection.
         return s.phase != st.Phase.ONLINE

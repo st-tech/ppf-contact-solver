@@ -842,7 +842,13 @@ def _transition(state: AppState, event: Event) -> tuple[AppState, list[Effect]]:
             return state, [DoSaveAndQuit()]
 
         # ── Abort ──────────────────────────────────────────
-        case AbortRequested() if state.busy:
+        case AbortRequested() if state.busy and state.activity != Activity.ABORTING:
+            # An abort already waited on is not asked again: the second one
+            # found no build to wait on (the activity was ABORTING, not
+            # BUILDING) and ended the wait at once, with the server still
+            # cancelling or terminating, which the add-on then showed idle and
+            # offered Build, Transfer and Fetch over.
+            #
             # An abort waits for a status answer that shows the solver at
             # rest. With no server running there is none to wait for: a poll
             # of a server not known to run reports nothing when it fails, so
@@ -870,6 +876,12 @@ def _transition(state: AppState, event: Event) -> tuple[AppState, list[Effect]]:
             return (
                 replace(state,
                         activity=Activity.ABORTING if waits else Activity.IDLE,
+                        # An abort that ends the job at once ends what it
+                        # showed: its message, its progress and its rate stayed
+                        # on the panel's status line until a poll replaced them.
+                        message=state.message if waits else "",
+                        progress=state.progress if waits else 0.0,
+                        traffic=state.traffic if waits else "",
                         pending_build=False,
                         pending_build_preserve_output=False),
                 [*_cancel_build(state), DoSetInterrupt(), DoClearAnimation()],
@@ -1377,6 +1389,9 @@ def _transition(state: AppState, event: Event) -> tuple[AppState, list[Effect]]:
                     error=e,
                     activity=Activity.IDLE if ends else state.activity,
                     progress=0.0 if ends else state.progress,
+                    # What the ended job showed goes with it: the panel printed
+                    # its rate beside the next build's message.
+                    traffic="" if ends else state.traffic,
                     pending_build=False if ends else state.pending_build,
                     pending_build_preserve_output=(
                         False if ends else state.pending_build_preserve_output),
@@ -1487,7 +1502,7 @@ def _malformed_answer(
 
 
 _ANSWER_STRINGS = ("status", "error", "root", "info", "run_id", "run_parent_id", "upload_id")
-_ANSWER_LISTS = ("violations", "exemptions", "other_solver_projects")
+_ANSWER_LISTS = ("violations", "exemptions", "other_solver_projects", "saved_states")
 
 
 def _answer_shape_error(r: dict) -> str:
@@ -1502,6 +1517,13 @@ def _answer_shape_error(r: dict) -> str:
     for key in _ANSWER_LISTS:
         if key in r and not isinstance(r[key], (list, tuple)):
             return f"Server response has a malformed {key} ({type(r[key]).__name__}): protocol error."
+    # The checkpoint frames are whole numbers (response/mod.rs): one that is
+    # not would be dropped by the reader, and a checkpoint the server holds
+    # would read as one it does not have.
+    for n in (r["saved_states"] if "saved_states" in r and isinstance(
+            r["saved_states"], (list, tuple)) else ()):
+        if isinstance(n, bool) or not isinstance(n, int) or n < 0:
+            return f"Server response has a malformed saved_states entry ({n!r}): protocol error."
     for key in ("frame", "progress"):
         if key not in r or (key == "progress" and r[key] is None):
             continue
@@ -1583,10 +1605,29 @@ def _interpret_response(
         # flight, the queued commands' answers) asked for another, and the
         # panel offered Stop and Run over a server being stopped.
         if state.server == Server.STOPPING:
-            return replace(state, version_ok=False, error=mismatch), []
+            stopped, stop = replace(state, version_ok=False, error=mismatch), []
+        else:
+            stopped = replace(state, version_ok=False, error=mismatch,
+                              server=Server.STOPPING)
+            stop = [DoLog(mismatch), DoStopServer()]
+        if not (answers_start or answers_build or command_id):
+            return stopped, stop
+        # An answer that was to settle a start, a build or a named query is
+        # the exchange failing, as a malformed one is (`_malformed_answer`).
+        # Left unsettled, the start's guard stayed up through the restart and
+        # discarded every poll after it: Run, Resume and Build stayed refused
+        # and an Abort found no activity, so only Disconnect cleared it.
+        settled, effects = _transition(stopped, ErrorOccurred(
+            error=mismatch,
+            source="server",
+            answers_start=answers_start,
+            answers_build=answers_build,
+            query_failed=True,
+            command_id=command_id,
+        ))
         return (
-            replace(state, version_ok=False, error=mismatch, server=Server.STOPPING),
-            [DoLog(mismatch), DoStopServer()],
+            replace(settled, version_ok=False, server=Server.STOPPING),
+            [*stop, *effects],
         )
 
     # upload_id is mandatory in the current wire protocol; absence
@@ -1744,6 +1785,11 @@ def _interpret_response(
                 other_solver_projects=other_solver_projects,
                 server_error="",
                 crash_kind="",
+                # Nothing about this project is shown while the server is busy
+                # elsewhere: what its last answer carried goes with it.
+                exiting_refusal=None,
+                violations=[],
+                exemptions=[],
                 start_refusal="",
                 message="",
                 progress=0.0,
@@ -1982,9 +2028,15 @@ def _interpret_response(
     # this poll is_sim_running is False so no further auto-fetch fires.
     # Surfaces in bl_live_frame_end_tracking as final_frame_end == 10
     # when FRAME_COUNT is 12.
+    # A run that ends in a crash ends the same way: the frames it wrote after
+    # the last live fetch are of it too. The answer FAILED with no fetch left
+    # the animation short of what the run had written, and the panel said the
+    # run was over. (A start that fails is not one: ``state.solver != STARTING``
+    # below keeps the earlier run's frame from being fetched.)
     just_finished_sim = (
         state.solver in (Solver.RUNNING, Solver.STARTING, Solver.SAVING)
-        and solver in (Solver.READY, Solver.RESUMABLE)
+        and (solver in (Solver.READY, Solver.RESUMABLE)
+             or (solver == Solver.FAILED and state.solver != Solver.STARTING))
     )
 
     # Build-target desync detection.  When Activity.BUILDING is in flight,
@@ -2248,7 +2300,12 @@ def _interpret_response(
         server_error=error_msg,
         crash_kind=crash_kind,
         exiting_refusal=exiting_refusal,
-        violations=violations if violations else ([] if not error_msg else state.violations),
+        # An error that names no violations keeps the last ones only while
+        # it is of the same upload: another upload's refusal is no news of
+        # the last one's faces.
+        violations=violations if violations else (
+            [] if not error_msg or server_upload_id != state.server_upload_id
+            else state.violations),
         exemptions=exemptions,
         # While the solver is starting the status itself says which stage
         # it is in (Loading Solver, Initializing), in the artist's language;
@@ -2334,6 +2391,10 @@ def _server_gone(state: AppState) -> AppState:
         busy_with="",
         other_solvers=0,
         other_solver_projects=(),
+        # What the server last said of a failure is of a server that is gone.
+        server_error="",
+        crash_kind="",
+        exiting_refusal=None,
     )
 
 

@@ -64,7 +64,7 @@ def mcp_module(request):
     # The test's own tools write nothing; a tool in no class is not run.
     undo_steps = load_addon_module("mcp.undo_steps")
     undo_steps.READS = undo_steps.READS | {
-        "_gate_block", "_gate_debug_client", "_gate_echo", "_gate_queued",
+        "_gate_block", "_gate_debug_client", "_gate_echo", "_gate_float", "_gate_queued",
         "_gate_slow", "_gate_slow_broken",
     }
     return module
@@ -227,6 +227,37 @@ def echo_tool(mcp_module):
         return {"echoed": value}
 
     return "_gate_echo"
+
+
+@pytest.fixture(scope="session")
+def float_tool(mcp_module):
+    import struct  # noqa: PLC0415
+
+    from blender_addon.mcp.decorators import mcp_handler  # noqa: PLC0415
+
+    def f32(value):
+        return struct.unpack("f", struct.pack("f", value))[0]
+
+    @mcp_handler
+    def _gate_float():
+        """Return numbers read from float properties."""
+        return {"gap": f32(0.3), "list": [f32(0.002), {"deep": f32(9.8)}],
+                "double": 0.1, "whole": 2.0, "count": 7}
+
+    return "_gate_float"
+
+
+def test_a_tool_reply_shows_the_decimal_a_float_was_written_with(server, float_tool):
+    reply = post_modern(server, {
+        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": {"name": "_gate_float", "arguments": {}}})
+    structured = reply.result["structuredContent"]
+    structured.pop("status")
+    assert structured == {"gap": 0.3, "list": [0.002, {"deep": 9.8}],
+                          "double": 0.1, "whole": 2.0, "count": 7}
+    text = reply.result["content"][0]["text"]
+    assert "0.30000001192092896" not in text and "0.3" in text
+    assert "0.0020000000949949026" not in text and "9.8" in text
 
 
 def test_tools_call_is_not_cacheable(server, echo_tool):
@@ -2120,6 +2151,116 @@ def test_every_verb_refuses_a_repeated_header(server, verb):
     assert status == 400 and "more than once" in text, (status, text)
 
 
+def test_a_204_answer_carries_no_content_length(server):
+    """RFC 9110 8.6: a server MUST NOT send Content-Length in a 204. Ending a
+    session answered 204 with ``Content-Length: 0``; the preflight already did
+    not. A 202 states its empty body."""
+    _, session_id = _initialize(server)
+    reply = _request(server, "DELETE", "/mcp", None, {"Mcp-Session-Id": session_id})
+    assert reply.status == 204 and reply.raw == b"", reply.raw
+    assert "content-length" not in {k.lower() for k in reply.headers}, reply.headers
+    reply = _request(server, "OPTIONS", "/mcp", None, {})
+    assert reply.status == 204
+    assert "content-length" not in {k.lower() for k in reply.headers}, reply.headers
+    _, session_id = _initialize(server)
+    note = {"jsonrpc": "2.0", "method": "notifications/initialized"}
+    reply = post_legacy(server, note, session_id)
+    assert reply.status == 202 and reply.headers.get("Content-Length") == "0", reply
+
+
+def test_the_lines_of_content_encoding_and_expect_are_one_value(server):
+    """A second line is part of the value, not something the first line hides:
+    ``identity`` over one line and ``gzip`` over the next is ``identity, gzip``
+    (a coding this server cannot undo), and a foreign expectation is not
+    answered with an interim 100 because it came second."""
+    plain = [f for f in _STANDARD]
+    status, text = _lines(server, plain + [("Content-Encoding", "identity"),
+                                           ("Content-Encoding", "gzip")])
+    assert status == 415, (status, text)
+    status, text = _lines(server, plain + [("Content-Encoding", "gzip"),
+                                           ("Content-Encoding", "identity")])
+    assert status == 415, (status, text)
+    status, text = _lines(server, plain + [("Content-Encoding", "identity")])
+    assert status == 200, text
+    status, text = _lines(server, plain + [("Expect", "100-continue"),
+                                           ("Expect", "200-ok")])
+    assert status == 417, (status, text)
+    # An empty element is no member (RFC 9110 5.6.1.2): an empty line of
+    # either field adds no coding and no expectation, beside another or alone.
+    for lines in ([("Content-Encoding", "")],
+                  [("Content-Encoding", ""), ("Content-Encoding", "identity")],
+                  [("Content-Encoding", "identity,")]):
+        status, text = _lines(server, plain + lines)
+        assert status == 200, (lines, status, text)
+    status, text = _lines(server, plain + [("Expect", "100-continue,")])
+    assert status == 100, (status, text)  # the interim answer that invites the body
+    status, text = _lines(server, plain + [("Expect", "")])
+    assert status == 417, (status, text)
+
+
+def test_a_repeated_content_type_is_refused_in_either_order(server):
+    """Two readers (a proxy that routes, this server that acts) could each take
+    a different line of it, as for the other single-valued fields."""
+    others = [f for f in _STANDARD if f[0] != "Content-Type"]
+    for lines in (["application/json", "text/plain"], ["text/plain", "application/json"],
+                  ["application/json", "application/json"]):
+        status, text = _lines(server, others + [("Content-Type", v) for v in lines])
+        assert status == 400 and "more than once" in text, (lines, status, text)
+    status, text = _lines(server, others + [("Content-Type", "application/json")])
+    assert status == 200, text
+
+
+@pytest.mark.parametrize("verb", ["POST", "GET", "DELETE", "OPTIONS"])
+def test_an_http11_request_without_a_host_is_refused(server, verb):
+    """RFC 9112 3.2: a request with no Host, or an empty one naming no host, is
+    a 400 (it used to be served, on the reading that only HTTP/1.0 may omit it)."""
+    others = [f for f in _STANDARD if f[0] != "Host"]
+    got, text = _lines(server, others, verb=verb)
+    assert got == 400 and "Missing Host" in text, (got, text)
+    got, text = _lines(server, [("Host", "")] + others, verb=verb)
+    assert got == 400 and "Empty Host" in text, (got, text)
+    got, text = _lines(server, [("Host", " \t")] + others, verb=verb)
+    assert got == 400 and "Empty Host" in text, (got, text)
+    if verb == "POST":
+        got, text = _lines(server, [("Host", "127.0.0.1")] + others)
+        assert got == 200, text
+
+
+def test_an_http10_request_may_leave_host_out(server):
+    """The one version that may: the loopback check cannot be what refuses it."""
+    body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "prompts/list",
+                       "params": {"_meta": _meta()}}).encode()
+    fields = [f for f in _STANDARD if f[0] != "Host"]
+    head = "POST /mcp HTTP/1.0\r\n" + "".join(f"{k}: {v}\r\n" for k, v in fields)
+    client = socket.create_connection(("127.0.0.1", server), timeout=10)
+    try:
+        client.sendall(f"{head}Content-Length: {len(body)}\r\n\r\n".encode() + body)
+        data = b""
+        while chunk := client.recv(65536):
+            data += chunk
+    finally:
+        client.close()
+    assert int(data.split()[1]) == 200, data
+
+
+def test_an_absolute_form_target_needs_a_host_field_but_not_a_filled_one(server):
+    """RFC 9112 3.2.2: the authority of the target stands in for an empty Host."""
+    body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "prompts/list",
+                       "params": {"_meta": _meta()}}).encode()
+    fields = [("Host", "")] + [f for f in _STANDARD if f[0] != "Host"]
+    head = f"POST http://127.0.0.1:{server}/mcp HTTP/1.1\r\n" + "".join(
+        f"{k}: {v}\r\n" for k, v in fields)
+    client = socket.create_connection(("127.0.0.1", server), timeout=10)
+    try:
+        client.sendall(f"{head}Content-Length: {len(body)}\r\n\r\n".encode() + body)
+        data = b""
+        while chunk := client.recv(65536):
+            data += chunk
+    finally:
+        client.close()
+    assert int(data.split()[1]) == 200, data
+
+
 def test_the_lines_of_a_list_header_are_one_value(server):
     for accept in (["text/event-stream", "application/json"],
                    ["application/json", "text/event-stream"]):
@@ -2298,6 +2439,28 @@ def test_a_chunk_size_of_hex_digits_is_read(server, size):
     assert status == 200
 
 
+def _framed_body(framing_bytes: int) -> bytes:
+    """A chunked body whose chunk framing (every chunk-size line and every
+    chunk's closing line, the last size line included) is *framing_bytes*."""
+    # One-byte chunks cost 5 bytes of framing each ("1\r\n" and "\r\n"); the
+    # last size line "0...0\r\n" takes the rest.
+    count = (framing_bytes - 3) // 5
+    last = framing_bytes - 5 * count          # "0" * (last - 2) + CRLF
+    payload = _DISCOVER + b" " * (count - len(_DISCOVER))
+    body = b"".join(b"1\r\n" + payload[i:i + 1] + b"\r\n" for i in range(count))
+    return body + b"0" * (last - 2) + b"\r\n\r\n"
+
+
+def test_chunk_framing_exactly_at_its_limit_is_read_and_one_byte_more_is_not(server, mcp_module):
+    limit = mcp_module._MAX_CHUNK_FRAMING_BYTES
+    head = _post_head(["Transfer-Encoding: chunked"])
+    status, _ = _raw_exchange(server, head, _framed_body(limit))
+    assert status == 200
+    status, body = _raw_exchange(server, head, _framed_body(limit + 1))
+    assert status == 400
+    assert "chunk framing is over" in json.loads(body)["error"]["message"]
+
+
 @pytest.mark.parametrize("tail", [b"\r\n0\r\n", b"\r\n0\r\nX-T: 1"])
 def test_a_trailer_section_that_never_ends_is_truncated(server, tail):
     size = f"{len(_DISCOVER):x}".encode()
@@ -2343,6 +2506,32 @@ def test_wire_integers_are_matched_before_int():
     assert not unguarded, unguarded
 
 
+def test_a_content_length_of_non_ascii_digits_is_refused(server):
+    # "\xb2" (superscript two) is a digit to str.isdigit() and no number to int().
+    head = _post_head([]) + b"\r\nContent-Length: \xb2"
+    status, body = _raw_exchange(server, head, b"hello")
+    assert status == 400
+    assert "Content-Length" in json.loads(body)["error"]["message"]
+
+
+def test_a_content_length_of_thousands_of_digits_is_judged_by_its_digits(server):
+    # int() refuses to read thousands of digits (a ValueError); the length is
+    # judged without it, and leading zeros are no digits of the number.
+    status, body = _raw_exchange(
+        server, _post_head([f"Content-Length: {'9' * 5000}"]), b"x")
+    assert status == 400
+    assert "too large" in json.loads(body)["error"]["message"]
+    status, body = _raw_exchange(
+        server, _post_head([f"Content-Length: {'0' * 5000}{len(_DISCOVER)}"]), _DISCOVER)
+    assert status == 200
+
+
+def test_a_content_length_of_twenty_one_digits_is_too_large(server):
+    status, body = _raw_exchange(
+        server, _post_head(["Content-Length: " + "1" + "0" * 20]), b"x")
+    assert status == 400 and "too large" in json.loads(body)["error"]["message"]
+
+
 def test_both_framings_are_refused(server):
     chunked = f"{len(_DISCOVER):x}".encode() + b"\r\n" + _DISCOVER + b"\r\n0\r\n\r\n"
     status, body = _raw_exchange(
@@ -2383,9 +2572,65 @@ def test_expect_100_continue_is_answered_before_the_body(server):
     assert b" 200 " in rest.split(b"\r\n", 1)[0]
 
 
+@pytest.mark.parametrize("value", ["100-Continue", "100-CONTINUE", "100-continue  "])
+def test_the_expectation_is_read_without_regard_to_case_or_trailing_space(server, value):
+    head = _post_head([f"Expect: {value}"], len(_DISCOVER))
+    with socket.create_connection(("127.0.0.1", server), timeout=5) as sock:
+        sock.sendall(head + b"\r\n\r\n")
+        assert b" 100 " in sock.recv(64).split(b"\r\n", 1)[0]
+        sock.sendall(_DISCOVER)
+        rest = b""
+        while data := sock.recv(65536):
+            rest += data
+    assert b" 200 " in rest.split(b"\r\n", 1)[0]
+
+
+def test_an_http_1_0_request_with_an_expectation_gets_no_interim_answer(server):
+    """Only an HTTP/1.1 client can have an interim response."""
+    head = _post_head(["Expect: 100-continue"], len(_DISCOVER)).replace(
+        b"POST /mcp HTTP/1.1", b"POST /mcp HTTP/1.0", 1)
+    with socket.create_connection(("127.0.0.1", server), timeout=5) as sock:
+        sock.sendall(head + b"\r\n\r\n" + _DISCOVER)
+        raw = b""
+        while data := sock.recv(65536):
+            raw += data
+    assert raw.startswith(b"HTTP/1.") and b" 100 " not in raw.split(b"\r\n", 1)[0]
+    assert raw.count(b"HTTP/1.") == 1 or b" 100 " not in raw.split(b"\r\n\r\n", 1)[0]
+    assert b" 200 " in raw.split(b"\r\n", 1)[0]
+
+
 def test_an_unknown_expectation_is_417(server):
     status, _ = _raw_exchange(server, _post_head(["Expect: 200-ok"], len(_DISCOVER)))
     assert status == 417
+
+
+@pytest.mark.parametrize("framing, status", [
+    (["Content-Length: 99999999999"], 400),
+    (["Content-Length: 10485761"], 400),
+    (["Content-Length: -1"], 400),
+    (["Content-Length: 5", "Transfer-Encoding: chunked"], 400),
+    (["Transfer-Encoding: gzip"], 501),
+    (["Content-Length: 5", "Content-Encoding: gzip"], 415),
+])
+def test_a_body_refused_by_its_headers_is_not_invited_with_100(server, framing, status):
+    """The final answer comes first: a client waiting for the interim 100
+    would otherwise send the whole body of a request that cannot be read."""
+    head = _post_head(["Expect: 100-continue"] + framing)
+    with socket.create_connection(("127.0.0.1", server), timeout=5) as sock:
+        sock.sendall(head + b"\r\n\r\n")
+        first = b""
+        while b"\r\n\r\n" not in first:
+            data = sock.recv(65536)
+            assert data, first
+            first += data
+    assert int(first.split(b" ", 2)[1]) == status, first[:80]
+
+
+def test_an_acceptable_length_with_expect_is_still_invited(server):
+    head = _post_head(["Expect: 100-continue"], 10 * 1024 * 1024)
+    with socket.create_connection(("127.0.0.1", server), timeout=5) as sock:
+        sock.sendall(head + b"\r\n\r\n")
+        assert b" 100 " in sock.recv(64).split(b"\r\n", 1)[0]
 
 
 @pytest.mark.parametrize("host", ["a@127.0.0.1", "127.0.0.1:abc", "127.0.0.1:99999"])
@@ -2618,7 +2863,7 @@ def test_a_stopped_runs_connection_is_answered_503(mcp_module):
     port = httpd.server_address[1]
     threading.Thread(target=httpd.serve_forever, kwargs={"poll_interval": 0.05},
                      daemon=True).start()
-    early = [socket.create_connection(("127.0.0.1", port), timeout=10) for _ in range(4)]
+    early = [socket.create_connection(("127.0.0.1", port), timeout=10) for _ in range(6)]
     later = sessions.create_session(LEGACY, Listener([]))
     try:
         time.sleep(0.3)
@@ -2636,6 +2881,9 @@ def test_a_stopped_runs_connection_is_answered_503(mcp_module):
             f"DELETE /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\n{session}\r\n\r\n".encode(),
             _post_head([f"Content-Length: {len(listing)}"]).replace(
                 b"server/discover", b"tools/list") + b"\r\n\r\n" + listing,
+            # A preflight and a verb the endpoint refuses are answers too.
+            b"OPTIONS /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+            b"HEAD /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
         ]
         for sock, request in zip(early, requests):
             sock.sendall(request)
@@ -2643,9 +2891,10 @@ def test_a_stopped_runs_connection_is_answered_503(mcp_module):
             while chunk := sock.recv(65536):
                 chunks.append(chunk)
             answers.append(b"".join(chunks))
-        for answer in answers:
+        for position, answer in enumerate(answers):
             assert answer.split(b" ", 2)[1] == b"503", answer[:300]
-            assert STOPPED_MESSAGE.encode() in answer, answer[:600]
+            if position != 5:  # a HEAD answer has no body to carry the reason
+                assert STOPPED_MESSAGE.encode() in answer, answer[:600]
         assert b'"id": 1' in answers[0], answers[0][-300:]
         assert b"stale_tool" not in answers[3], answers[3][-300:]
         assert sessions.get_session(later.id) is later, "an old connection ended a later session"
@@ -2654,6 +2903,39 @@ def test_a_stopped_runs_connection_is_answered_503(mcp_module):
         for sock in early:
             sock.close()
         sessions.delete_session(later.id)
+
+
+@pytest.mark.parametrize("verb", ["GET", "DELETE", "POST", "OPTIONS", "HEAD", "PUT", "PATCH", "TRACE"])
+def test_a_path_that_is_not_the_endpoint_is_404_whether_or_not_the_run_stopped(mcp_module, verb):
+    """Every verb orders its refusals the same way: a path nothing serves is
+    404, running or stopped, and only the endpoint's own path tells a stopped
+    run's 503. OPTIONS and the verbs the endpoint refuses once answered 503
+    for a path the run never served, where GET, DELETE and POST said 404."""
+    from blender_addon.mcp.listener import Listener  # noqa: PLC0415
+
+    listener = Listener([])
+    httpd = mcp_module.MCPHTTPServer(("127.0.0.1", 0), listener)
+    port = httpd.server_address[1]
+    threading.Thread(target=httpd.serve_forever, kwargs={"poll_interval": 0.05},
+                     daemon=True).start()
+    try:
+        def status(path):
+            with socket.create_connection(("127.0.0.1", port), timeout=10) as sock:
+                sock.sendall(f"{verb} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+                             "Content-Length: 0\r\nConnection: close\r\n\r\n".encode())
+                data = b""
+                while chunk := sock.recv(65536):
+                    data += chunk
+            return int(data.split(b" ", 2)[1])
+
+        assert status("/elsewhere") == 404, f"{verb} /elsewhere while running"
+        listener.closed = True
+        assert status("/elsewhere") == 404, f"{verb} /elsewhere after Stop"
+        if verb != "POST":  # a POST needs a body to get as far as the stop; test above
+            assert status("/mcp") == 503, f"{verb} /mcp after Stop"
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
 
 
 @pytest.mark.parametrize("accept, served", [
@@ -3063,3 +3345,217 @@ def test_an_initialize_with_a_malformed_identity_or_capabilities_mints_no_sessio
                               "params": params})
     assert reply.error["code"] == INVALID_PARAMS
     assert not reply.headers.get("Mcp-Session-Id")
+
+
+def _send_and_read(port: int, request: bytes, *, half_close: bool = True) -> tuple:
+    with socket.create_connection(("127.0.0.1", port), timeout=20) as sock:
+        sock.sendall(request)
+        if half_close:
+            sock.shutdown(socket.SHUT_WR)
+        raw = b""
+        while data := sock.recv(65536):
+            raw += data
+    status = int(raw.split(b" ", 2)[1])
+    return status, raw.split(b"\r\n\r\n", 1)[1] if b"\r\n\r\n" in raw else b""
+
+
+def _message(body: bytes) -> str:
+    return json.loads(body)["error"]["message"]
+
+
+def test_a_body_shorter_than_its_content_length_is_refused_as_truncated(server):
+    half = _DISCOVER[: len(_DISCOVER) // 2]
+    request = _post_head([], length=len(_DISCOVER)) + b"\r\n\r\n" + half
+    status, body = _send_and_read(server, request)
+    assert status == 400
+    assert _message(body).startswith("Truncated body: Content-Length says")
+    # whole, the same request is served
+    status, _ = _raw_exchange(server, _post_head([], length=len(_DISCOVER)), _DISCOVER)
+    assert status == 200
+
+
+def test_a_body_that_stops_arriving_is_a_408_at_the_read_limit(server, mcp_module, monkeypatch):
+    monkeypatch.setattr(mcp_module, "_REQUEST_READ_SECONDS", 0.4)
+    request = _post_head([], length=len(_DISCOVER)) + b"\r\n\r\n" + _DISCOVER[:5]
+    status, body = _send_and_read(server, request, half_close=False)
+    assert status == 408
+    assert "did not arrive within" in _message(body)
+
+
+def _size_line(total: int) -> bytes:
+    """A chunk-size line of *total* bytes, CRLF included, for the discover body."""
+    size = f"{len(_DISCOVER):x}".encode()
+    return size + b";" + b"x" * (total - len(size) - 3) + b"\r\n"
+
+
+def test_a_chunk_size_line_of_exactly_its_limit_is_read_and_one_byte_more_is_not(server, mcp_module):
+    limit = mcp_module._MAX_CHUNK_LINE_BYTES
+    head = _post_head(["Transfer-Encoding: chunked"]) + b"\r\n\r\n"
+    tail = _DISCOVER + b"\r\n0\r\n\r\n"
+    status, _ = _send_and_read(server, head + _size_line(limit) + tail)
+    assert status == 200
+    status, body = _send_and_read(server, head + _size_line(limit + 1) + tail)
+    assert status == 400
+    assert "chunk-size line is over" in _message(body)
+
+
+def _trailer_lines(*sizes: int) -> bytes:
+    return b"".join(b"X-T: " + b"y" * (n - 7) + b"\r\n" for n in sizes)
+
+
+def test_a_trailer_section_is_bounded_as_a_whole_and_by_its_line(server, mcp_module):
+    limit = mcp_module._MAX_TRAILER_BYTES
+    head = _post_head(["Transfer-Encoding: chunked"]) + b"\r\n\r\n"
+
+    def request(trailer: bytes) -> bytes:
+        return head + f"{len(_DISCOVER):x}".encode() + b"\r\n" + _DISCOVER + b"\r\n0\r\n" + trailer + b"\r\n"
+
+    # at the limit, in one line and in two: read
+    for sizes in ((limit,), (limit // 2, limit // 2)):
+        status, _ = _send_and_read(server, request(_trailer_lines(*sizes)))
+        assert status == 200, sizes
+    # one byte over, in two lines: the section is refused with 431
+    status, body = _send_and_read(server, request(_trailer_lines(limit // 2, limit // 2 + 1)))
+    assert status == 431
+    assert "trailer section is over" in _message(body)
+    # many lines under the line limit, over it together
+    status, body = _send_and_read(server, request(_trailer_lines(5000, 5000)))
+    assert status == 431
+    # one line over the limit: refused as a line, with 431
+    status, body = _send_and_read(server, request(_trailer_lines(limit + 1)))
+    assert status == 431
+    assert "trailer line is over" in _message(body)
+
+
+def test_the_chunks_together_are_bounded_by_the_body_limit(server, mcp_module):
+    limit = mcp_module._MAX_POST_BYTES
+    head = _post_head(["Transfer-Encoding: chunked"]) + b"\r\n\r\n"
+    # a size past the limit is refused before any of it is read
+    status, body = _send_and_read(server, head + f"{limit + 1:x}".encode() + b"\r\n", half_close=False)
+    assert status == 400
+    assert "Request body too large" in _message(body)
+    # two chunks that are over it together: the second is the refused one
+    first = 1024
+    request = (head + f"{first:x}".encode() + b"\r\n" + b" " * first + b"\r\n"
+               + f"{limit - first + 1:x}".encode() + b"\r\n")
+    status, body = _send_and_read(server, request, half_close=False)
+    assert status == 400
+    assert "Request body too large" in _message(body)
+    # a chunk of exactly the limit is not refused for its size
+    request = head + f"{limit:x}".encode() + b"\r\n" + b" " * limit + b"\r\n0\r\n\r\n"
+    status, body = _send_and_read(server, request)
+    assert "too large" not in _message(body)
+
+
+# ---------------------------------------- Host, Origin and list-field edges
+
+
+@pytest.mark.parametrize("host", [
+    "localhost#evil.example", "localhost?x=1", "localhost/mcp", "lo\tcalhost",
+    "localhost:\t80", "localhost:65536", "localhost:+80", "127.0.0.1:8 0",
+    "[::1]x", "::1", "localhost.", "127.0.0.1,evil.example",
+])
+def test_a_host_value_that_is_not_a_loopback_authority_is_refused(server, host):
+    """Only ``host[:port]`` is a Host. A URL parser cut the value at a ``#``,
+    ``?`` or ``/`` and dropped a tab, so ``localhost#evil.example`` read as
+    ``localhost`` and was served."""
+    others = [f for f in _STANDARD if f[0] != "Host"]
+    got, text = _lines(server, [("Host", host)] + others)
+    assert got == 403 and "Host not allowed" in text, (host, got, text)
+
+
+@pytest.mark.parametrize("host", [
+    "localhost", "LocalHost:8080", "127.0.0.1", "127.0.0.1:0", "127.0.0.1:65535",
+    "[::1]", "[::1]:3000", "localhost:",
+])
+def test_a_loopback_authority_is_served(server, host):
+    others = [f for f in _STANDARD if f[0] != "Host"]
+    got, text = _lines(server, [("Host", host)] + others)
+    assert got == 200, (host, got, text)
+
+
+@pytest.mark.parametrize("origin", [
+    "http://localhost/x", "http://localhost?x", "http://localhost#x", "//localhost",
+    "ftp://localhost", "file://localhost", "null", "http://localhost:99999",
+    "http://localhost@evil.example", "http://[::1]x",
+])
+def test_an_origin_that_is_not_scheme_and_loopback_authority_is_refused(server, origin):
+    """An Origin is ``scheme://host[:port]`` and nothing after it, over http or https."""
+    got, text = _lines(server, [("Origin", origin)] + _STANDARD)
+    assert got == 403 and "Origin not allowed" in text, (origin, got, text)
+
+
+@pytest.mark.parametrize("origin", [
+    "http://localhost", "https://localhost:8443", "HTTP://LOCALHOST:80",
+    "http://127.0.0.1:3000", "http://[::1]:3000",
+])
+def test_a_loopback_origin_is_served(server, origin):
+    got, text = _lines(server, [("Origin", origin)] + _STANDARD)
+    assert got == 200, (origin, got, text)
+
+
+@pytest.mark.parametrize("lines", [
+    ["", "identity"], ["identity", ""], ["identity, identity"], [","], ["identity,"],
+    [",identity"], ["identity", "IDENTITY"],
+])
+def test_empty_and_repeated_identity_content_encoding_is_identity(server, lines):
+    """RFC 9110 5.6.1.2: a recipient ignores an empty list element, and
+    ``identity`` named twice is still no coding."""
+    plain = [f for f in _STANDARD]
+    got, text = _lines(server, plain + [("Content-Encoding", v) for v in lines])
+    assert got == 200, (lines, got, text)
+
+
+@pytest.mark.parametrize("lines", [["100-continue", "100-continue"], ["", "100-continue"],
+                                   [",100-continue"], ["100-Continue, 100-continue"]])
+def test_empty_and_repeated_expect_100_continue_is_one_expectation(server, lines):
+    got, text = _lines(server, _STANDARD + [("Expect", v) for v in lines])
+    assert got == 100, (lines, got, text)
+
+
+@pytest.mark.parametrize("lines", [[""], ["100-continue", "200-ok"], ["200-ok"]])
+def test_any_other_expectation_is_refused(server, lines):
+    got, text = _lines(server, _STANDARD + [("Expect", v) for v in lines])
+    assert got == 417, (lines, got, text)
+
+
+@pytest.mark.parametrize("value, ok", [
+    ('application/json; x="a;charset=latin1"', True),
+    ('application/json; x="a\\";charset=latin1"', True),
+    ('application/json; charset="utf-8"', True),
+    ('application/json; charset="utf-8', False),
+    ('application/json; charset=utf-8"', False),
+    ("application/json; charset='utf-8'", False),
+    ('application/json; charset="latin1"; x="a;charset=utf-8"', False),
+    # A closed quoted string ends: what follows its semicolon is a parameter.
+    ('application/json; x="a"; charset=latin1', False),
+    ('application/json; x="a"; charset=utf-8', True),
+])
+def test_content_type_parameters_are_read_as_quoted_strings(server, value, ok):
+    """A semicolon inside a quoted parameter value does not start a parameter,
+    and a charset's quotes are a pair."""
+    others = [f for f in _STANDARD if f[0] != "Content-Type"]
+    got, text = _lines(server, others + [("Content-Type", value)])
+    assert got == (200 if ok else 415), (value, got, text)
+
+
+@pytest.mark.parametrize("verb", ["GET", "DELETE", "OPTIONS", "PUT", "PATCH", "TRACE", "HEAD", "POST"])
+def test_every_verb_answers_a_path_that_is_not_the_endpoint_with_404(server, verb):
+    """GET and DELETE said 404 for another path, while OPTIONS answered 204 (a
+    preflight for a path nothing serves) and the verbs the transport does not
+    define said 405 for it. ``OPTIONS *`` is the one target of the server as a
+    whole."""
+    fields = [("Host", "127.0.0.1"), ("Content-Type", "application/json")]
+    for path in ("/other", "/MCP", "/mcp%2F"):
+        head = f"{verb} {path} HTTP/1.1\r\n" + "".join(f"{k}: {v}\r\n" for k, v in fields)
+        client = socket.create_connection(("127.0.0.1", server), timeout=10)
+        try:
+            client.sendall(f"{head}Content-Length: 0\r\n\r\n".encode())
+            data = b""
+            while chunk := client.recv(65536):
+                data += chunk
+        finally:
+            client.close()
+        assert int(data.split()[1]) == 404, (verb, path, data[:80])
+    reply = _request(server, "OPTIONS", "*", None, {})
+    assert reply.status == 204, reply.status

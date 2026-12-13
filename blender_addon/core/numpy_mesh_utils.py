@@ -18,6 +18,39 @@ def mesh_vertex_positions(mesh):
     return co.reshape(n, 3) if n else co
 
 
+def _int_layer(mesh, name, collection, prop, width=1):
+    """A topology array of *mesh* as ``int32``, ``width`` values per element
+    of *collection*.
+
+    Read from the attribute layer *name*, which is copied as one block; the
+    element collection hands the same values out one element at a time. In
+    Edit Mode Blender exposes no attribute layers, and the collection holds
+    the mesh as it was on entering it.
+    """
+    out = np.empty(len(collection) * width, dtype=np.int32)
+    layer = mesh.attributes.get(name)
+    if layer is None:
+        collection.foreach_get(prop, out)
+    else:
+        layer.data.foreach_get("value", out)
+    return out
+
+
+def loop_vertex_indices(mesh):
+    """The vertex of every face corner (``mesh.loops[i].vertex_index``)."""
+    return _int_layer(mesh, ".corner_vert", mesh.loops, "vertex_index")
+
+
+def loop_edge_indices(mesh):
+    """The edge of every face corner (``mesh.loops[i].edge_index``)."""
+    return _int_layer(mesh, ".corner_edge", mesh.loops, "edge_index")
+
+
+def edge_vertex_indices(mesh):
+    """The two vertices of every edge, as an ``(E, 2)`` array."""
+    return _int_layer(mesh, ".edge_verts", mesh.edges, "vertices", 2).reshape(-1, 2)
+
+
 def loop_triangle_indices(mesh):
     """Triangle vertex indices from Blender's loop-triangle tessellation.
 

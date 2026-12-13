@@ -40,6 +40,13 @@ def step_size_refusal(dt, where=None):
 MAX_TIMELINE_FRAME = 1_048_574
 
 
+# The most rows one get_object_vertices call lists. A row is about 95 bytes of
+# JSON, so a page is about 1 MB; a larger set is read page by page with offset,
+# and count and centroid cover every matching vertex on any page. Unbounded, one
+# call on a million-vertex mesh built a 187 MB reply on Blender's main thread.
+MAX_VERTEX_ROWS = 10_000
+
+
 def frame_past_timeline_refusal(name: str, frame: int):
     """The sentence a frame past the timeline's last is refused with, or None.
 

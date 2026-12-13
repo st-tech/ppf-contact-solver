@@ -1,0 +1,294 @@
+# File: addon_host_tests/_state_smells_.py
+# Code: Claude Code
+# Review: Ryoichi Ando (ryoichi.ando@zozo.com)
+# License: GPL-3.0-or-later
+#
+# Smells check-no-fallback.py does not look for, in the add-on's own code
+# (not the debug rig):
+#
+#   1. A mutable default argument (def f(x=[])): one object shared by every
+#      call, so a tool call leaves its arguments behind for the next.
+#   2. A bare open() that is not the context expression of a `with`: a handle
+#      that stays open when the next line raises, which on Windows also keeps
+#      the file from being replaced or deleted. The few that hand the handle to
+#      a child process or a registry are named below with the reason.
+#   3. A module-level dict, list or set: state that lives as long as Blender
+#      does and so outlives a file load, an undo, a scene switch, an object
+#      rename or delete and an add-on reload unless something drops it. Every
+#      one is named below with how it is kept true; a new one fails until its
+#      author has written down which of those events can make it stale.
+#
+#   python -m pytest addon_host_tests/_state_smells_.py
+
+from __future__ import annotations
+
+import ast
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+ADDON = ROOT / "blender_addon"
+SKIP_DIRS = {"debug", "__pycache__"}
+
+
+def _sources():
+    for path in sorted(ADDON.rglob("*.py")):
+        rel = path.relative_to(ADDON)
+        if rel.parts[0] in SKIP_DIRS:
+            continue
+        yield rel.as_posix(), ast.parse(path.read_text(encoding="utf-8"))
+
+
+_MUTABLE_CALLS = {"list", "dict", "set", "bytearray", "deque", "defaultdict",
+                  "OrderedDict", "Counter"}
+
+
+def _is_mutable_literal(node) -> bool:
+    if isinstance(node, (ast.List, ast.Dict, ast.Set, ast.ListComp,
+                         ast.DictComp, ast.SetComp)):
+        return True
+    if isinstance(node, ast.Call):
+        func = node.func
+        name = func.id if isinstance(func, ast.Name) else (
+            func.attr if isinstance(func, ast.Attribute) else "")
+        return name in _MUTABLE_CALLS
+    return False
+
+
+def test_no_mutable_default_argument():
+    found = []
+    for rel, tree in _sources():
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                 ast.Lambda)):
+                defaults = list(node.args.defaults) + [
+                    d for d in node.args.kw_defaults if d is not None]
+                for default in defaults:
+                    if _is_mutable_literal(default):
+                        found.append(f"{rel}:{default.lineno}")
+    assert not found, (
+        "mutable default argument (one object shared by every call): "
+        + ", ".join(found)
+    )
+
+
+# (file, function) -> why the handle is not closed by a `with` in that function.
+OPEN_WITHOUT_WITH = {
+    ("core/backends.py", "_open_shared_for_read"):
+        "returns the handle to a caller that reads and closes it",
+    ("core/cache_files.py", "writer"):
+        "the registry keeps the handle open for the run and release() closes it",
+    ("core/connection.py", "spawn_win_native_server"):
+        "closed in the finally of the same function once the child holds it",
+    ("core/connection.py", "spawn_mac_native_server"):
+        "closed in the finally of the same function once the child holds it",
+    ("core/connection.py", "spawn_linux_native_server"):
+        "closed in the finally of the same function once the child holds it",
+    ("core/shell_untangle.py", "Run.start"):
+        "the child's log; closed in the finally of the same function once the child holds it",
+}
+
+
+def _open_calls_outside_with(tree):
+    parents = {}
+    for node in ast.walk(tree):
+        for child in ast.iter_child_nodes(node):
+            parents[child] = node
+    out = []
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                and node.func.id == "open"):
+            continue
+        parent = parents.get(node)
+        if isinstance(parent, ast.withitem):
+            continue
+        func = parent
+        while func is not None and not isinstance(
+                func, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            func = parents.get(func)
+        # A class's method is named Class.method in the table.
+        name = func.name if func is not None else "<module>"
+        owner = parents.get(func) if func is not None else None
+        if isinstance(owner, ast.ClassDef):
+            name = f"{owner.name}.{name}"
+        out.append((name, node.lineno))
+    return out
+
+
+def test_open_is_closed_by_with_or_named():
+    seen = set()
+    found = []
+    for rel, tree in _sources():
+        for name, line in _open_calls_outside_with(tree):
+            seen.add((rel, name))
+            if (rel, name) not in OPEN_WITHOUT_WITH:
+                found.append(f"{rel}:{line} in {name}")
+    assert not found, (
+        "open() outside a `with`, a handle left open when a later line raises "
+        "(and on Windows a file that cannot then be replaced or deleted): "
+        + ", ".join(found)
+    )
+    stale = sorted(set(OPEN_WITHOUT_WITH) - seen)
+    assert not stale, f"OPEN_WITHOUT_WITH names code that is gone: {stale}"
+
+
+# file -> {name: how it is kept true}. Reviewed pass 39. "load" = dropped or
+# re-validated against the live data when a file is loaded or an edit is
+# undone; "hit" = every read re-checks the entry against Blender's own data
+# (object session uid, counts, file stat) so a stale entry is never returned;
+# "bounded" = its keys come from a fixed set; "log-once" = only decides whether
+# a message is printed again.
+MODULE_STATE = {
+    "core/client.py": {"_heal_logged": "log-once, bounded by object names"},
+    "core/encode_progress.py": {"_state": "one writer (the staged operator); end() on finish, cancel and every failure"},
+    "core/facade.py": {"_last_tick_status": "one-slot memo of the last status, compared not trusted", "_last_watch": "one-slot timestamp"},
+    "core/cache_files.py": {
+        "_open": "handles of the cache files this run writes; release_all on unregister and file load",
+        "_names": "the spelling each handle in _open was opened under; popped and cleared with it",
+        "_unread": "cleared with _open",
+        "_reading": "a stack, balanced by its context manager",
+    },
+    "core/force_field.py": {
+        "NOT_YET": "constant sentinel",
+        "_RECORDS": "dropped for objects that no longer exist on each pass; cleared on file load",
+        "_ENCODED": "dropped for stale objects; cleared on load",
+        "_REPORT": "cleared on load",
+        "_PARTS": "cleared on load",
+        "_check_state": "one script check at a time; a ticket number drops an answer that is no longer the latest",
+    },
+    "core/gpu_devices.py": {"_devices": "replaced whole by every probe and cleared on disconnect"},
+    "core/hair_curves.py": {"_boundary_memo": "cleared on load; entry dropped when its object changes"},
+    "core/pc2.py": {
+        "_capture_records": "dropped with the cache it describes (unload/clear)",
+        "_real_frames": "cleared on load and per object",
+        "_dropped_files": "cleared with _moved_files on load",
+        "_moved_files": "cleared on load",
+        "_curve_cache": "cleared on load, per key on unload",
+        "_handles_freed": "cleared on load",
+        "_saved_handle_types": "cleared on load",
+        "_curve_handler_error_reported": "log-once",
+        "_static_deform_cache": "per key unload; reloaded from the file on load",
+        "_pin_anim_cache": "per key unload; reloaded from the file on load",
+        "_capture_carry": "a stack pushed and popped around one Save As",
+        "_render_job": "one Render Animation at a time; reset when it starts",
+    },
+    "core/remote_builds.py": {"_builds": "replaced whole by every probe; reset on disconnect"},
+    "core/timer_failures.py": {"_failures": "keyed by timer step name, a fixed set"},
+    "core/uuid_registry.py": {
+        "_cache": "hit: validated against the object's stored uuid on every read; cleared on load",
+        "_prev_names": "pruned for deleted objects on every tick; cleared on load",
+        "_read_watermark": "one slot, set by every load_post",
+        "_duplicate_detected": "one flag, set by the depsgraph pass and cleared by the redraw it asks for",
+        "_settled_key": "one slot compared with the data key; a difference reruns the settle pass",
+    },
+    "mcp/blender_handlers.py": {
+        "_PENDING_CURVE_BUILDERS": "emptied by a file load, undo and redo; entry checked against the curve's session uid",
+        "_DROPPED_CURVE_BUILDERS": "names only, so the next call can say why; cleared when the name is built again",
+    },
+    "mcp/decorators.py": {"_handler_registry": "filled once at import, one entry per tool"},
+    "mcp/sessions.py": {"_sessions": "capped and expired by sessions.py itself, under _sessions_lock"},
+    "mcp/subscriptions.py": {"_subscriptions": "under _lock; emptied when the server stops"},
+    "mcp/task_system.py": {
+        "_mcp_task_queue": "under _mcp_lock",
+        "_mcp_results": "under _mcp_lock; popped by the reader, cancel and orphan",
+        "_mcp_running": "under _mcp_lock",
+        "_cancelled_tasks": "dropped when the task finishes",
+        "_orphaned_tasks": "dropped when the task finishes",
+    },
+    "mesh_ops/cleaning_ops.py": {"_scan_cache": "hit: session uid and counts re-checked on every read; a scan prunes the reports of deleted objects"},
+    "models/console.py": {"_windows_probes": "keyed by the log path asked about, with its own age"},
+    "ops/zozo_contact_solver.py": {"_generated_classes": "filled at register, emptied at unregister"},
+    "ui/debug_ops.py": {
+        "debug_results": "the debug panel's own last answers, overwritten by each run",
+        "_render_anim_state": "one Render Animation at a time; reset when it starts",
+        "_render_anim_last": "one slot, overwritten by each run",
+    },
+    "ui/dynamics/bake_ops.py": {"_bake_job": "one job at a time, reset when it ends"},
+    "ui/dynamics/pin_capture_ops.py": {"_capture_job": "one job at a time, reset when it ends"},
+    "ui/dynamics/static_deform_ops.py": {"_capture_job": "one job at a time, reset when it ends"},
+    "ui/dynamics/job_outcomes.py": {"last_outcomes": "popped when a job starts; cleared on load"},
+    "ui/dynamics/overlay.py": {
+        "_point_batch_cache": "keyed by overlay name (a fixed set), rebuilt when the point list or the clip matrix changes",
+        "_overlay_cache": "versioned: a changed scene key, frame or history epoch rebuilds it",
+        "_history_epoch": "one counter, bumped by every undo and redo",
+        "_object_update_epoch": "one counter, bumped by every object update",
+    },
+    "ui/dynamics/overlay_geometry/pins.py": {
+        "_geometry_epochs": "geometry updates Blender reported, by session_uid; forget_memberships() on undo, redo and file load",
+    },
+    "ui/dynamics/overlay_geometry/force_field.py": {
+        "_preview_errors": "cleared on every rebuild",
+        "_script_memo": "keyed by the script text, its digest and the time",
+    },
+    "ui/dynamics/panels.py": {"_stitch_cache": "hit: keyed by session uid and a data key; cleared on unregister"},
+    "ui/dynamics/profile_ops.py": {"_profile_names_memo": "hit: keyed by the file's stat"},
+    "ui/examples.py": {"_CATALOG": "rebuilt by every catalog load", "_ITEMS": "rebuilt with _CATALOG"},
+    "ui/perf.py": {
+        "_stats": "per panel class",
+        "_panel_originals": "per patched class; emptied by unpatch",
+        "_uilist_originals": "per patched class; emptied by unpatch",
+        "_overlay_originals": "per patched hook; emptied by unpatch",
+    },
+    "ui/profile_selection.py": {
+        "_accepted": "popped when read; cleared with the owner",
+        "_refused": "popped when read or replaced",
+        "_quiet": "a depth counter around the add-on's own writes",
+    },
+    "ui/state.py": {"_carried": "cleared on every load"},
+    "ui/state_types.py": {"NOT_ANIMATABLE": "filled once at import"},
+}
+
+
+def _module_mutables(tree):
+    names = []
+    for node in tree.body:
+        targets = []
+        value = None
+        if isinstance(node, ast.Assign):
+            targets, value = node.targets, node.value
+        elif isinstance(node, ast.AnnAssign) and node.value is not None:
+            targets, value = [node.target], node.value
+        if value is None or not _is_mutable_literal(value):
+            continue
+        for target in targets:
+            if not isinstance(target, ast.Name):
+                continue
+            # A table written out in capitals is a constant; state starts
+            # empty or is named in lower case.
+            if target.id.isupper() and not _is_empty(value):
+                continue
+            if target.id in ("classes", "_classes", "__all__"):
+                continue  # the registration list, rebuilt by register()
+            names.append(target.id)
+    return names
+
+
+def _is_empty(node) -> bool:
+    if isinstance(node, (ast.List, ast.Set)):
+        return not node.elts
+    if isinstance(node, ast.Dict):
+        return not node.keys
+    return isinstance(node, ast.Call) and not node.args
+
+
+def test_module_level_mutable_state_is_accounted_for():
+    seen = {}
+    for rel, tree in _sources():
+        if rel.split("/")[0] not in {"core", "mcp", "ops", "models",
+                                     "mesh_ops", "ui"}:
+            continue
+        for name in _module_mutables(tree):
+            seen.setdefault(rel, set()).add(name)
+    new = []
+    for rel, names in sorted(seen.items()):
+        known = MODULE_STATE.get(rel, {})
+        for name in sorted(names - set(known)):
+            new.append(f"{rel}:{name}")
+    assert not new, (
+        "module-level mutable state that lives as long as Blender does: say, in "
+        "MODULE_STATE, which of file load, undo, scene switch, rename/delete and "
+        "add-on reload can make it stale and what drops or re-checks it: "
+        + ", ".join(new)
+    )
+    gone = [f"{rel}:{name}" for rel, known in MODULE_STATE.items()
+            for name in known if name not in seen.get(rel, set())]
+    assert not gone, f"MODULE_STATE names state that is gone: {gone}"

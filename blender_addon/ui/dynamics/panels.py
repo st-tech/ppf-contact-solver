@@ -20,7 +20,8 @@ from ...models.groups import (
 from ..profile_selection import draw_refusal
 from ..state import iterate_active_object_groups
 from . import status_notes
-from .utils import get_assigned_by_selection_uuid
+from ...core.uuid_registry import with_object_index
+from .utils import assigned_resolver, get_assigned_by_selection_uuid
 from ...models.material_locks import is_locked, lock_name
 
 
@@ -1054,11 +1055,11 @@ def _mesh_has_loose_edge(mesh) -> bool:
 
 def group_has_stitch(group) -> bool:
     """Check if any assigned object in the group has stitch (loose) edges."""
-    from ...core.uuid_registry import resolve_assigned
+    resolve = assigned_resolver()
     for obj_ref in group.assigned_objects:
         if not obj_ref.included:
             continue
-        obj = resolve_assigned(obj_ref)
+        obj = resolve(obj_ref)
         if not obj or obj.type != "MESH":
             continue
         if _mesh_has_loose_edge(obj.data):
@@ -1265,6 +1266,7 @@ class MAIN_PT_SceneConfiguration(Panel):
     def poll(cls, context):
         return has_addon_data(context.scene)
 
+    @with_object_index
     def draw(self, context):
         layout = self.layout
 
@@ -1557,6 +1559,7 @@ class DYNAMICS_PT_Groups(Panel):
     bl_region_type = "UI"
     bl_category = get_category_name()
 
+    @with_object_index
     def draw(self, context):
         layout = self.layout
 
@@ -1707,8 +1710,9 @@ class DYNAMICS_PT_Groups(Panel):
                         # check (no depsgraph round-trip) since this
                         # runs on every panel redraw.
                         from ...core.utils import has_deforming_modifier_stack
+                        resolve_member = assigned_resolver()
                         any_deforms = any(
-                            has_deforming_modifier_stack(_resolve_sd(a))
+                            has_deforming_modifier_stack(resolve_member(a))
                             for a in group.assigned_objects
                         )
                         if any_deforms:
@@ -2423,6 +2427,7 @@ class SNAPMERGE_PT_SnapAndMerge(Panel):
     def poll(cls, context):
         return has_addon_data(context.scene)
 
+    @with_object_index
     def draw(self, context):
         layout = self.layout
 

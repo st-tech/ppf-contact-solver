@@ -82,6 +82,14 @@ try:
               and "marker-8842" in (ok_script.get("output") or ""),
               {"reply": ok_script})
 
+    silent, _ = call("run_python_script", {"code": "x = 1"})
+    words, _ = call("run_python_script", {"code": "print('No output')"})
+    mcp_check(result, "A2_silent_script_is_told_from_one_printing_no_output",
+              silent.get("output") == "" and silent.get("has_output") is False
+              and words.get("output") == "No output\n"
+              and words.get("has_output") is True,
+              {"silent": silent, "words": words})
+
     # ----- B --------------------------------------------------------
     _rid[0] += 1
     envelope_b, resp_b = mcp_call(

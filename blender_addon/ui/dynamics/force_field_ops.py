@@ -149,6 +149,13 @@ class SOLVER_OT_ForceFieldCheck(AsyncOperator):
         ff.abandon_check("the server did not answer the check in time")
         super().on_timeout(context)
 
+    def on_failure(self, context, message):
+        from ...core import force_field as ff
+
+        # The modal raised: a check still marked running refuses every later one.
+        ff.abandon_check(message)
+        AsyncOperator.on_failure(self, context, message)
+
     def on_complete(self, context):
         from ...core import force_field as ff
 

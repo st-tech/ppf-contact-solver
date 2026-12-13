@@ -76,6 +76,32 @@ def _remove_example_objects(pattern: str) -> None:
         bpy.data.meshes.remove(mesh)
 
 
+def _cylinder_sides(r: float, dx: float) -> int:
+    """How many sides a cylinder of radius *r* has at axial step *dx*, or
+    ``ValueError`` when that is too few to be a cylinder."""
+    ny = int(2.0 * math.pi * r / dx)
+    if ny < 3:
+        raise ValueError(
+            f"the cylinder has {ny} sides: raise n or cylinder_radius, or "
+            "shorten half_length, until it has at least 3")
+    return ny
+
+
+def _pin_frames(t_wait: float, t_move_end: float, t_spin2_end: float, fps: int):
+    """The frames a pin operation starts and ends on, or ``ValueError`` when a
+    time in seconds is no number or lands past the last frame a pin holds."""
+    frames = []
+    for name, seconds in (("t_wait", t_wait), ("t_move_end", t_move_end),
+                          ("t_spin2_end", t_spin2_end)):
+        if not math.isfinite(seconds * fps) or abs(seconds * fps) > 2 ** 31 - 4:
+            raise ValueError(
+                f"{name} {seconds} s at {fps} fps is not a frame a pin can "
+                f"hold (at most {2 ** 31 - 4} frames): lower it")
+        frames.append(int(round(seconds * fps)))
+    f_wait = max(2, frames[0])
+    return f_wait, max(f_wait + 1, frames[1]), max(f_wait + 1, frames[2])
+
+
 def _cylinder_mesh_arrays(r: float, min_x: float, max_x: float, n: int):
     """Mirror frontend's app.mesh.cylinder(r, min_x, max_x, n) topology
     but emit quads instead of triangles.
@@ -87,11 +113,7 @@ def _cylinder_mesh_arrays(r: float, min_x: float, max_x: float, n: int):
     the cylinder, so face normals point outward.
     """
     dx = (max_x - min_x) / n
-    ny = int(2.0 * math.pi * r / dx)
-    if ny < 3:
-        raise ValueError(
-            f"the cylinder has {ny} sides: raise n or cylinder_radius, or "
-            "shorten half_length, until it has at least 3")
+    ny = _cylinder_sides(r, dx)
     dy = 2.0 * math.pi / ny
 
     V = np.zeros(((n + 1) * ny, 3), dtype=np.float64)
@@ -183,6 +205,25 @@ BUDGET = ("vertices",
           3_000_000)
 
 
+def check(n: int, cylinder_radius: float, half_length: float,
+          t_wait: float, t_move_end: float, t_spin2_end: float, fps: int,
+          density: float, group_name: str, rng_seed: int, **_):
+    """Refuse, before anything is built or cleared, a set of values the build
+    would stop on part way: each is inside its LIMITS, which cannot say that
+    together they leave a cylinder with fewer than three sides, nor that a
+    time in seconds times the frame rate is a frame a pin can hold. The bend
+    is divided by the density, a group is named by something, and a seed is
+    zero or more."""
+    _cylinder_sides(cylinder_radius, 2.0 * half_length / n)
+    _pin_frames(t_wait, t_move_end, t_spin2_end, fps)
+    if not (math.isfinite(density) and density != 0.0):
+        raise ValueError(f"density must be a number other than 0, got {density!r}")
+    if not group_name.strip():
+        raise ValueError("group_name cannot be blank")
+    if rng_seed < 0:
+        raise ValueError(f"rng_seed must be zero or more, got {rng_seed}")
+
+
 def build(n: int = 180, n_cylinders: int = 5, ring_radius: float = 1.0,
           cylinder_radius: float = 0.55, half_length: float = 2.6,
           angular_velocity: float = 360.0, move_delta: float = 1.0,
@@ -240,9 +281,7 @@ def build(n: int = 180, n_cylinders: int = 5, ring_radius: float = 1.0,
     grp.param.bend = bend / density
     grp.param.friction = friction
 
-    f_wait = max(2, int(round(t_wait * fps)))
-    f_move = max(f_wait + 1, int(round(t_move_end * fps)))
-    f_spin2 = max(f_wait + 1, int(round(t_spin2_end * fps)))
+    f_wait, f_move, f_spin2 = _pin_frames(t_wait, t_move_end, t_spin2_end, fps)
 
     # The addon's pin op builders move each new op to position 0, so the
     # stored (= solver-evaluated) order is the REVERSE of the call order.

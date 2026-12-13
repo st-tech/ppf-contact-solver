@@ -4,7 +4,9 @@
 # License: GPL-3.0-or-later
 import json
 
+import bpy  # pyright: ignore
 import gpu  # pyright: ignore
+import numpy as np
 
 from gpu_extras.batch import batch_for_shader  # pyright: ignore
 from mathutils import Vector  # pyright: ignore
@@ -12,11 +14,60 @@ from mathutils import Vector  # pyright: ignore
 from ...state import decode_vertex_group_identifier, iterate_active_object_groups
 from ....models.groups import get_addon_data
 
-from .primitives import _line_to_tris, _orthonormal_basis
+from ..utils import assigned_resolver
+from .member_reader import MemberReader
+from .primitives import (
+    _lines_to_tris,
+    _local_positions,
+    _world_positions,
+)
 
 # On-screen point sizes baked into the snap_points data tuples at build time.
 _SNAP_SRC_POINT_SIZE = 7.0
 _SNAP_DST_POINT_SIZE = 5.0
+# Pin dot colors: a pin that the simulation or an operation moves, and one it
+# holds.
+_MOVING_PIN = (0.5, 0.5, 1.0, 0.8)
+_HELD_PIN = (1.0, 1.0, 1.0, 0.8)
+
+
+class PointSet:
+    """The dots of one point overlay, held as arrays.
+
+    Each ``add`` keeps one run of dots sharing a size and a color, so a
+    redraw groups and culls them without a Python step per dot. Iterating
+    yields ``(world position, size, color)`` in the order added.
+    """
+
+    def __init__(self):
+        self._chunks: list = []
+        self._groups = None
+
+    def add(self, positions, size, color):
+        positions = np.asarray(positions, dtype=np.float32).reshape(-1, 3)
+        if len(positions):
+            self._chunks.append((float(size), tuple(color), positions))
+            self._groups = None
+
+    def groups(self) -> dict:
+        """``{(size, color): (N, 3) array}`` in the order first added."""
+        if self._groups is None:
+            parts: dict = {}
+            for size, color, positions in self._chunks:
+                parts.setdefault((size, color), []).append(positions)
+            self._groups = {
+                key: arrays[0] if len(arrays) == 1 else np.concatenate(arrays)
+                for key, arrays in parts.items()
+            }
+        return self._groups
+
+    def __len__(self):
+        return sum(len(chunk[2]) for chunk in self._chunks)
+
+    def __iter__(self):
+        for size, color, positions in self._chunks:
+            for position in positions.tolist():
+                yield (Vector(position), size, color)
 
 
 def _build_rod_batches(scene, depsgraph):
@@ -26,6 +77,7 @@ def _build_rod_batches(scene, depsgraph):
 
     # Collect triangles grouped by color
     color_triangles = {}
+    resolve = assigned_resolver()
 
     for group in iterate_active_object_groups(scene):
         if group.object_type == "ROD" and group.show_overlay_color:
@@ -34,44 +86,23 @@ def _build_rod_batches(scene, depsgraph):
             for obj_ref in group.assigned_objects:
                 if not obj_ref.included:
                     continue
-                from ....core.uuid_registry import resolve_assigned
-                obj = resolve_assigned(obj_ref)
+                obj = resolve(obj_ref)
                 if obj and obj.type == "MESH":
                     eval_obj = obj.evaluated_get(depsgraph)
                     mesh = eval_obj.data
-                    world_matrix = eval_obj.matrix_world
+                    ends = np.empty(len(mesh.edges) * 2, dtype=np.int32)
+                    mesh.edges.foreach_get("vertices", ends)
+                    world = _world_positions(
+                        eval_obj.matrix_world, _local_positions(mesh))
+                    # Every edge is drawn, a zero-length one included.
+                    tris, _ = _lines_to_tris(
+                        world[ends[0::2]], world[ends[1::2]], thickness)
+                    color_triangles.setdefault(color, []).append(
+                        tris.reshape(-1, 3).astype(np.float32))
 
-                    if color not in color_triangles:
-                        color_triangles[color] = []
-                    tris = color_triangles[color]
-
-                    for edge in mesh.edges:
-                        v1 = world_matrix @ mesh.vertices[edge.vertices[0]].co
-                        v2 = world_matrix @ mesh.vertices[edge.vertices[1]].co
-
-                        edge_dir = (v2 - v1).normalized()
-
-                        perp1, perp2 = _orthonormal_basis(edge_dir)
-
-                        offset1 = perp1 * thickness
-                        offset2 = perp2 * thickness
-
-                        p1 = v1 + offset1
-                        p2 = v1 - offset1
-                        p3 = v2 - offset1
-                        p4 = v2 + offset1
-
-                        tris.extend([p1, p2, p3, p1, p3, p4])
-
-                        p5 = v1 + offset2
-                        p6 = v1 - offset2
-                        p7 = v2 - offset2
-                        p8 = v2 + offset2
-
-                        tris.extend([p5, p6, p7, p5, p7, p8])
-
-    for color, tris in color_triangles.items():
-        if tris:
+    for color, parts in color_triangles.items():
+        tris = np.concatenate(parts)
+        if len(tris):
             batch = batch_for_shader(
                 gpu.shader.from_builtin("UNIFORM_COLOR"), "TRIS", {"pos": tris}
             )
@@ -83,7 +114,7 @@ def _build_rod_batches(scene, depsgraph):
 def _pc2_frame_positions(obj, scene):
     """Read the current frame's vertex positions from the addon's PC2 cache.
 
-    Returns a list of ``Vector`` (one per base-mesh vertex) when the PC2
+    Returns an ``(N, 3)`` array (one row per base-mesh vertex) when the PC2
     file is present, holds this mesh's vertex count and the current frame
     falls inside it; otherwise (a mesh edited since the solve plays as itself)
     None so the caller falls back to ``obj.data`` rest positions. PC2 is
@@ -122,13 +153,13 @@ def _pc2_frame_positions(obj, scene):
         return None
     if read_pc2_n_verts(pc2) != n_verts:
         return None
-    verts = read_pc2_frame(pc2, frame_idx, n_verts)
-    return [Vector(v) for v in verts]
+    return read_pc2_frame(pc2, frame_idx, n_verts)
 
 
 def _evaluated_pin_positions(obj, depsgraph, vert_indices):
-    """Return ``{vert_index: world_co}`` for *vert_indices* sampled from
-    the depsgraph-evaluated mesh of *obj*.
+    """Return ``(sampled, world)`` for the index array *vert_indices* sampled
+    from the depsgraph-evaluated mesh of *obj*: which of the indices the
+    evaluated mesh has, and the world positions of those.
 
     Used when the object's modifier stack deforms the cloth (Armature,
     Lattice, Mesh Deform, Hook, shape keys, ...) and no simulation PC2
@@ -137,9 +168,7 @@ def _evaluated_pin_positions(obj, depsgraph, vert_indices):
     deformation in the viewport.
 
     Returns ``None`` if the evaluated mesh isn't available; callers
-    fall through to ``obj.data.vertices[i].co``. Limits the iteration
-    to ``vert_indices`` so we never pay the per-redraw cost of walking
-    every vertex when only a small pin group needs sampling.
+    fall through to ``obj.data.vertices[i].co``.
     """
     if depsgraph is None:
         return None
@@ -152,13 +181,10 @@ def _evaluated_pin_positions(obj, depsgraph, vert_indices):
     except Exception:
         return None
     try:
-        n_eval = len(eval_mesh.vertices)
-        eval_world = eval_obj.matrix_world
-        out = {}
-        for vi in vert_indices:
-            if 0 <= vi < n_eval:
-                out[vi] = eval_world @ eval_mesh.vertices[vi].co
-        return out
+        local = _local_positions(eval_mesh)
+        sampled = vert_indices < len(local)
+        return sampled, _world_positions(
+            eval_obj.matrix_world, local[vert_indices[sampled]])
     finally:
         try:
             eval_obj.to_mesh_clear()
@@ -167,8 +193,9 @@ def _evaluated_pin_positions(obj, depsgraph, vert_indices):
 
 
 def _edit_mode_pin_positions(obj, vg_index):
-    """Return ``{vert_index: world_co}`` for verts in vg ``vg_index`` on
-    a mesh object that is currently in Edit Mode. Reads positions from
+    """Return ``(indices, world positions)`` of the verts in vg
+    ``vg_index`` on a mesh object that is currently in Edit Mode, as arrays
+    in vertex order. Reads positions from
     the live BMesh so vertex drags update the pin overlay in real time
     instead of staying at the object-mode snapshot. Returns ``None`` if
     the object isn't in edit mode or its bmesh has no deform layer.
@@ -182,23 +209,32 @@ def _edit_mode_pin_positions(obj, vg_index):
         return None
     dl = bm.verts.layers.deform.active
     if dl is None:
-        return {}
-    world_matrix = obj.matrix_world
-    out = {}
+        return np.empty(0, dtype=np.intp), np.empty((0, 3), dtype=np.float32)
+    indices: list = []
+    coords: list = []
     # Membership alone, whatever the weight, as the encoder pins and the
     # object-mode overlay draws: a member with weight 0 is still pinned.
     for bv in bm.verts:
         if vg_index in bv[dl]:
-            out[bv.index] = world_matrix @ bv.co
-    return out
+            indices.append(bv.index)
+            coords.extend(bv.co)
+    # Transformed as one array: a matrix product per vertex costs more than
+    # reading the vertex.
+    return np.array(indices, dtype=np.intp), _world_positions(
+        obj.matrix_world, np.array(coords, dtype=np.float32).reshape(-1, 3))
 
 
-def _vertex_group_members(mesh):
-    """``{group index: [vertex index, ...]}`` over *mesh*'s vertices, each
-    list ascending and holding a vertex once, as testing every vertex for
+def _vertex_group_members(mesh, start=0, stop=None, members=None):
+    """``{group index: [vertex index, ...]}`` over the vertices *start* to
+    *stop* of *mesh* (all of them by default), added to *members*, each list
+    ascending and holding a vertex once, as testing every vertex for
     membership of one group at a time would list them."""
-    members: dict[int, list[int]] = {}
-    for vert in mesh.vertices:
+    if members is None:
+        members = {}
+    vertices = mesh.vertices
+    if stop is not None:
+        vertices = vertices[start:stop]
+    for vert in vertices:
         vi = vert.index
         for g in vert.groups:
             listed = members.get(g.group)
@@ -209,9 +245,134 @@ def _vertex_group_members(mesh):
     return members
 
 
-def _build_pin_data(scene, depsgraph):
-    """Build pin vertex data. Returns list of (vertex, size, color) tuples."""
-    pin_data = []
+# Vertex group members kept across redraws: reading them is a Python step per
+# vertex, and a played-back frame rebuilds the dots without changing any. A
+# draw reads a large mesh over several timer ticks (``member_reader``).
+_members = MemberReader()
+# session_uid of an object or mesh -> how many geometry updates Blender has
+# reported for it. Every edit of a vertex group's members is one.
+_geometry_epochs: dict = {}
+
+
+def note_geometry_update(data_block) -> None:
+    """Blender reported a geometry update of this object or mesh."""
+    uid = data_block.session_uid
+    _geometry_epochs[uid] = _geometry_epochs.get(uid, 0) + 1
+
+
+def forget_memberships() -> None:
+    """Drop the kept members: an undo, a redo or a file load replaced the
+    data they were read from."""
+    _members.clear()
+    _geometry_epochs.clear()
+
+
+def members_epoch() -> int:
+    """Grows when a sliced read has something for the next draw."""
+    return _members.epoch
+
+
+def begin_members_draw(reread=True) -> None:
+    """A draw starts: it may read one slice itself. *reread* False for the
+    draw a finished read asked for."""
+    _members.begin_draw(reread)
+
+
+def _data_key(obj) -> tuple:
+    """What a read of *obj*'s members depends on, besides the add-on's overlay
+    version."""
+    mesh = obj.data
+    return (
+        _geometry_epochs.get(obj.session_uid, 0),
+        _geometry_epochs.get(mesh.session_uid, 0),
+        len(mesh.vertices),
+        len(obj.vertex_groups),
+    )
+
+
+def _slice_reader(mesh):
+    def read(start, stop, members):
+        _vertex_group_members(mesh, start, stop, members)
+
+    return read
+
+
+def _pin_members(obj, overlay_version, defer=False) -> dict:
+    """``_vertex_group_members`` of *obj*'s mesh as index arrays, kept until
+    the mesh, the object or the add-on's overlay version changes.
+
+    An object the view layer does not show gets no updates from Blender, and a
+    linked mesh can be reloaded, so those are read every time.
+
+    With *defer*, for a draw, a large mesh is read over several timer ticks,
+    and this answers with the last read meanwhile, or with none.
+    """
+    mesh = obj.data
+    kept = mesh.library is None and obj.visible_get()
+    found = _members.request(
+        (mesh.session_uid, overlay_version, _data_key(obj)),
+        len(mesh.vertices),
+        _slice_reader(mesh),
+        where=obj.name_full,
+        kept=kept,
+        sliced=defer,
+    )
+    if _members.jobs and not bpy.app.timers.is_registered(_read_members_tick):
+        bpy.app.timers.register(_read_members_tick, first_interval=0.0)
+    return {} if found is None else found
+
+
+def _read_members_tick():
+    """Read the next slice of the meshes a draw left unread, and redraw once
+    a draw has something new to show."""
+    try:
+        epoch = _members.epoch
+        objects = None
+
+        def current(mesh_id, name):
+            nonlocal objects
+            if objects is None:
+                objects = {obj.name_full: obj for obj in bpy.data.objects}
+            obj = objects.get(name)
+            # In Edit Mode the mesh data is a snapshot, and the draw reads the
+            # BMesh instead.
+            if obj is None or obj.type != "MESH" or obj.mode == "EDIT":
+                return None
+            if obj.data.session_uid != mesh_id:
+                return None
+            return _data_key(obj), _slice_reader(obj.data)
+
+        left = _members.tick(current)
+        if _members.epoch != epoch:
+            from ....core.utils import redraw_all_windows
+
+            redraw_all_windows("VIEW_3D")
+    except Exception as e:
+        from ....core.timer_failures import report_timer_failure
+
+        report_timer_failure("pin overlay read", e)
+        _members.clear()
+        return None
+    from ....core.timer_failures import timer_step_ok
+
+    timer_step_ok("pin overlay read")
+    return 0.005 if left else None
+
+
+def stop_members_read() -> None:
+    """Unregister the read timer and forget what was read (add-on
+    unregister)."""
+    if bpy.app.timers.is_registered(_read_members_tick):
+        bpy.app.timers.unregister(_read_members_tick)
+    _members.clear()
+
+
+def _build_pin_data(scene, depsgraph, defer=False):
+    """Build pin vertex data. Returns a ``PointSet``. *defer*, for a draw,
+    leaves the rest of a large mesh's read to timer ticks."""
+    pin_data = PointSet()
+    overlay_version = get_addon_data(scene).state.overlay_version
+    resolve = assigned_resolver()
 
     for group in iterate_active_object_groups(scene):
         if group.object_type != "STATIC":
@@ -223,32 +384,27 @@ def _build_pin_data(scene, depsgraph):
             # solver's.
             from ....core.encoder import resolve_start_frame_or_default
             current_frame = scene.frame_current - resolve_start_frame_or_default(scene)
-            # UUIDs of objects that have at least one pin to draw this
-            # frame. Only these objects can contribute a pin dot, so
-            # objects with no matching visible pin are skipped before the
-            # per-object setup below (PC2 read, moving-index scan,
-            # modifier-stack probe) ever runs. Without this gate that
-            # setup executes for every assigned object even in a group
-            # with no pins, which is ~1.8s on a 1.6k-object net.
-            pinned_obj_uuids = {
-                pin_ref.object_uuid
-                for pin_ref in group.pin_vertex_groups
-                if pin_ref.show_overlay
-                and pin_ref.object_uuid
-                and not (
-                    pin_ref.use_pin_duration
-                    and current_frame >= pin_ref.pin_duration
-                )
-            }
-            if not pinned_obj_uuids:
+            # The pins to draw this frame, by the object they are on. Only
+            # these objects can contribute a pin dot, so the others are
+            # skipped before the per-object setup below (PC2 read,
+            # modifier-stack probe) ever runs, and each object goes through
+            # its own pins rather than through every pin of the group.
+            pins_of: dict = {}
+            for pin_ref in group.pin_vertex_groups:
+                if not pin_ref.show_overlay or not pin_ref.object_uuid:
+                    continue
+                if pin_ref.use_pin_duration and current_frame >= pin_ref.pin_duration:
+                    continue
+                pins_of.setdefault(pin_ref.object_uuid, []).append(pin_ref)
+            if not pins_of:
                 continue
             for obj_ref in group.assigned_objects:
                 if not obj_ref.included:
                     continue
-                if obj_ref.uuid not in pinned_obj_uuids:
+                if obj_ref.uuid not in pins_of:
                     continue
-                from ....core.uuid_registry import resolve_assigned, resolve_pin
-                obj = resolve_assigned(obj_ref)
+                from ....core.uuid_registry import resolve_pin
+                obj = resolve(obj_ref)
                 if not obj:
                     continue
                 _obj_uuid = obj_ref.uuid
@@ -289,87 +445,94 @@ def _build_pin_data(scene, depsgraph):
                         and has_deforming_modifier_stack(obj)
                     )
                     # Members of every vertex group of the base cage, in
-                    # vertex order, read in one walk the first time a pin
-                    # of this object needs them and shared by the rest, so
-                    # several pins on one object cost one walk, not one each.
+                    # vertex order, read the first time a pin of this object
+                    # needs them and shared by the rest.
                     members_by_group = None
+                    local = None
 
-                    for pin_ref in group.pin_vertex_groups:
-                        if not pin_ref.show_overlay:
-                            continue
-                        if pin_ref.use_pin_duration and current_frame >= pin_ref.pin_duration:
-                            continue
+                    for pin_ref in pins_of[_obj_uuid]:
                         resolve_pin(pin_ref)
                         _, pin_vg_name = decode_vertex_group_identifier(
                             pin_ref.name
                         )
-                        if pin_ref.object_uuid == _obj_uuid:
-                            vg = obj.vertex_groups.get(pin_vg_name)
-                            if vg:
-                                has_ops = any(
-                                    op.op_type in ("SPIN", "SCALE", "MOVE_BY", "TORQUE")
-                                    for op in pin_ref.operations
-                                )
-                                vg_index = vg.index
-                                # While the user is editing this mesh,
-                                # the live vertex positions live in
-                                # BMesh; ``base_mesh.vertices[i].co``
-                                # still holds the pre-edit snapshot
-                                # until mode exit, so the overlay would
-                                # lag behind a vertex drag. Read live
-                                # positions from BMesh here. PC2-driven
-                                # animated positions are skipped while
-                                # in edit mode because the pin handler
-                                # cannot rewrite the BMesh-owned data
-                                # anyway and the user expects to see
-                                # what they're dragging.
-                                edit_positions = _edit_mode_pin_positions(
-                                    obj, vg_index,
-                                )
-                                if edit_positions is not None:
-                                    for vi, world_co in edit_positions.items():
-                                        if has_ops or 0 <= vi < n_animated:
-                                            color = (0.5, 0.5, 1.0, 0.8)
-                                        else:
-                                            color = (1.0, 1.0, 1.0, 0.8)
-                                        pin_data.append((
-                                            world_co,
+                        vg = obj.vertex_groups.get(pin_vg_name)
+                        if vg:
+                            has_ops = any(
+                                op.op_type in ("SPIN", "SCALE", "MOVE_BY", "TORQUE")
+                                for op in pin_ref.operations
+                            )
+                            vg_index = vg.index
+                            # While the user is editing this mesh,
+                            # the live vertex positions live in
+                            # BMesh; ``base_mesh.vertices[i].co``
+                            # still holds the pre-edit snapshot
+                            # until mode exit, so the overlay would
+                            # lag behind a vertex drag. Read live
+                            # positions from BMesh here. PC2-driven
+                            # animated positions are skipped while
+                            # in edit mode because the pin handler
+                            # cannot rewrite the BMesh-owned data
+                            # anyway and the user expects to see
+                            # what they're dragging.
+                            edit_positions = _edit_mode_pin_positions(
+                                obj, vg_index,
+                            )
+                            if edit_positions is not None:
+                                # A vertex added while editing is past the
+                                # mesh data the cache animates.
+                                indices, world = edit_positions
+                                moving = has_ops | (
+                                    (indices >= 0) & (indices < n_animated))
+                                # One run of dots per stretch that moves or
+                                # holds, in vertex order.
+                                edges = [0, *(np.flatnonzero(
+                                    np.diff(moving)) + 1), len(moving)]
+                                for start, stop in zip(edges, edges[1:]):
+                                    if start < stop:
+                                        pin_data.add(
+                                            world[start:stop],
                                             group.pin_overlay_size,
-                                            color,
-                                        ))
-                                    continue
-                                # First pass: collect pinned indices off
-                                # the base cage (vertex-group membership
-                                # lives on obj.data, not the eval mesh).
-                                if members_by_group is None:
-                                    members_by_group = _vertex_group_members(base_mesh)
-                                pinned_idx = members_by_group.get(vg_index, [])
-                                # If the cloth deforms via modifiers and
-                                # has no PC2 yet, sample those indices
-                                # from the depsgraph; otherwise this is
-                                # None and we keep the rest-pose path.
-                                eval_positions = (
-                                    _evaluated_pin_positions(
-                                        obj, depsgraph, pinned_idx,
-                                    )
-                                    if deforms_via_modifiers else None
+                                            _MOVING_PIN if moving[start]
+                                            else _HELD_PIN,
+                                        )
+                                continue
+                            # First pass: collect pinned indices off
+                            # the base cage (vertex-group membership
+                            # lives on obj.data, not the eval mesh).
+                            if members_by_group is None:
+                                members_by_group = _pin_members(
+                                    obj, overlay_version, defer)
+                            pinned_idx = members_by_group.get(vg_index)
+                            if pinned_idx is None:
+                                continue
+                            # If the cloth deforms via modifiers and
+                            # has no PC2 yet, sample those indices
+                            # from the depsgraph; otherwise this is
+                            # None and we keep the rest-pose path.
+                            eval_positions = (
+                                _evaluated_pin_positions(
+                                    obj, depsgraph, pinned_idx,
                                 )
-                                for vi in pinned_idx:
-                                    if animated_positions is not None:
-                                        world_co = world_matrix @ animated_positions[vi]
-                                    elif eval_positions is not None and vi in eval_positions:
-                                        world_co = eval_positions[vi]
-                                    else:
-                                        world_co = world_matrix @ base_mesh.vertices[vi].co
-                                    if has_ops or 0 <= vi < n_animated:
-                                        color = (0.5, 0.5, 1.0, 0.8)
-                                    else:
-                                        color = (1.0, 1.0, 1.0, 0.8)
-                                    pin_data.append((
-                                        world_co,
-                                        group.pin_overlay_size,
-                                        color,
-                                    ))
+                                if deforms_via_modifiers else None
+                            )
+                            if animated_positions is not None:
+                                world = _world_positions(
+                                    world_matrix,
+                                    animated_positions[pinned_idx],
+                                )
+                            else:
+                                if local is None:
+                                    local = _local_positions(base_mesh)
+                                world = _world_positions(
+                                    world_matrix, local[pinned_idx])
+                                if eval_positions is not None:
+                                    sampled, evaluated = eval_positions
+                                    world[sampled] = evaluated
+                            pin_data.add(
+                                world, group.pin_overlay_size,
+                                _MOVING_PIN if has_ops or n_animated
+                                else _HELD_PIN,
+                            )
 
                 elif obj.type == "CURVES":
                     # Hair Curves: a pin holds points, and a dot sits where
@@ -381,88 +544,77 @@ def _build_pin_data(scene, depsgraph):
                     )
                     world_matrix = obj.matrix_world
                     hair_local = displayed_local_positions(obj)
-                    for pin_ref in group.pin_vertex_groups:
-                        if not pin_ref.show_overlay:
-                            continue
-                        if pin_ref.use_pin_duration and current_frame >= pin_ref.pin_duration:
-                            continue
+                    for pin_ref in pins_of[_obj_uuid]:
                         resolve_pin(pin_ref)
                         _, pin_vg_name = decode_vertex_group_identifier(
                             pin_ref.name
                         )
-                        if pin_ref.object_uuid != _obj_uuid:
-                            continue
                         moves = pin_ref.has_captured_anim or any(
                             op.op_type in ("SPIN", "SCALE", "MOVE_BY", "TORQUE")
                             for op in pin_ref.operations
                         )
-                        color = (0.5, 0.5, 1.0, 0.8) if moves else (1.0, 1.0, 1.0, 0.8)
-                        for point in hair_pin_indices(obj, pin_vg_name):
-                            if point < len(hair_local):
-                                pin_data.append((
-                                    world_matrix @ Vector(hair_local[point]),
-                                    group.pin_overlay_size,
-                                    color,
-                                ))
+                        color = _MOVING_PIN if moves else _HELD_PIN
+                        points = np.asarray(
+                            hair_pin_indices(obj, pin_vg_name), dtype=np.intp)
+                        pin_data.add(
+                            _world_positions(
+                                world_matrix,
+                                hair_local[points[points < len(hair_local)]],
+                            ),
+                            group.pin_overlay_size, color,
+                        )
 
                 elif obj.type == "CURVE":
                     world_matrix = obj.matrix_world
-                    for pin_ref in group.pin_vertex_groups:
-                        if not pin_ref.show_overlay:
-                            continue
-                        if pin_ref.use_pin_duration and current_frame >= pin_ref.pin_duration:
-                            continue
+                    for pin_ref in pins_of[_obj_uuid]:
                         resolve_pin(pin_ref)
                         _, pin_vg_name = decode_vertex_group_identifier(
                             pin_ref.name
                         )
-                        if pin_ref.object_uuid == _obj_uuid:
-                            key = f"_pin_{pin_vg_name}"
-                            raw = obj.get(key)
-                            if not raw:
-                                continue
-                            cp_indices = set(json.loads(raw))
-                            has_ops = any(
-                                op.op_type in ("SPIN", "SCALE", "MOVE_BY", "TORQUE")
-                                for op in pin_ref.operations
-                            )
-                            color = (0.5, 0.5, 1.0, 0.8) if has_ops else (1.0, 1.0, 1.0, 0.8)
-                            idx = 0
-                            for spline in obj.data.splines:
-                                if spline.type == "BEZIER":
-                                    for bp in spline.bezier_points:
-                                        if idx in cp_indices:
-                                            pin_data.append((
-                                                world_matrix @ bp.co,
-                                                group.pin_overlay_size,
-                                                color,
-                                            ))
-                                        idx += 1
-                                else:
-                                    for pt in spline.points:
-                                        if idx in cp_indices:
-                                            pin_data.append((
-                                                world_matrix @ Vector((pt.co[0], pt.co[1], pt.co[2])),
-                                                group.pin_overlay_size,
-                                                color,
-                                            ))
-                                        idx += 1
+                        key = f"_pin_{pin_vg_name}"
+                        raw = obj.get(key)
+                        if not raw:
+                            continue
+                        cp_indices = set(json.loads(raw))
+                        has_ops = any(
+                            op.op_type in ("SPIN", "SCALE", "MOVE_BY", "TORQUE")
+                            for op in pin_ref.operations
+                        )
+                        color = _MOVING_PIN if has_ops else _HELD_PIN
+                        idx = 0
+                        found: list = []
+                        for spline in obj.data.splines:
+                            if spline.type == "BEZIER":
+                                for bp in spline.bezier_points:
+                                    if idx in cp_indices:
+                                        found.append(world_matrix @ bp.co)
+                                    idx += 1
+                            else:
+                                for pt in spline.points:
+                                    if idx in cp_indices:
+                                        found.append(world_matrix @ Vector(
+                                            (pt.co[0], pt.co[1], pt.co[2])))
+                                    idx += 1
+                        pin_data.add(found, group.pin_overlay_size, color)
 
+    _members.prune()
     return pin_data
 
 
 def _overlay_object_points(scene, obj_uuid, depsgraph):
+    """``(N, 3)`` world positions of the object's vertices as drawn, or
+    ``None`` when there is no such object."""
     from ....core.uuid_registry import get_object_by_uuid
     obj = get_object_by_uuid(obj_uuid) if obj_uuid else None
     if obj is None:
         return None
     if obj.type == "MESH":
         # Prefer the simulation PC2 cache (animated output positions).
-        # _pc2_frame_positions returns local-space Vectors or None on a cache
+        # _pc2_frame_positions returns local-space rows or None on a cache
         # miss / out-of-range frame.
         positions = _pc2_frame_positions(obj, scene)
         if positions is not None:
-            return [obj.matrix_world @ p for p in positions]
+            return _world_positions(obj.matrix_world, positions)
         # No PC2: sample the EVALUATED mesh so a modifier-deformed target
         # (Armature, Lattice, Mesh Deform, shape keys, ...) draws its stitch
         # endpoints on the DEFORMED surface the snap targeted and the solver
@@ -481,27 +633,27 @@ def _overlay_object_points(scene, obj_uuid, depsgraph):
                 eval_mesh = None
             if eval_mesh is not None:
                 try:
-                    eval_world = eval_obj.matrix_world
-                    pts = [eval_world @ v.co for v in eval_mesh.vertices]
+                    pts = _world_positions(
+                        eval_obj.matrix_world, _local_positions(eval_mesh))
                 finally:
                     try:
                         eval_obj.to_mesh_clear()
                     except Exception:
                         pass
                 return pts
-        return [obj.matrix_world @ v.co for v in obj.data.vertices]
+        return _world_positions(obj.matrix_world, _local_positions(obj.data))
     if obj.type == "CURVE":
         from ....core.curve_rod import sample_curve
 
         vert, _, _ = sample_curve(obj, obj.matrix_world)
-        return [Vector(v) for v in vert]
+        return np.asarray(vert, dtype=np.float32).reshape(-1, 3)
     return None
 
 
 def _build_snap_batches(scene, depsgraph):
     state = get_addon_data(scene).state
     all_tris = []
-    snap_points = []
+    snap_points = PointSet()
     thickness = 0.0018
 
     for pair in state.merge_pairs:
@@ -529,17 +681,21 @@ def _build_snap_batches(scene, depsgraph):
         if source_points is None or target_points is None:
             continue
 
+        # Each drawn row's source vertex, target triangle and weights.
+        sources: list = []
+        corners: list = []
+        weights: list = []
         for row, weight in zip(ind, w, strict=False):
             # The source is a single Blender vertex (degenerate
             # [si, si, si]); target bary is slots 3..5 in the 6-wide layout
             # and slots 1..3 in the legacy 4-wide layout. Accept both.
             if len(row) >= 6 and len(weight) >= 6:
                 src_i = int(row[0])
-                target_indices = [int(row[3]), int(row[4]), int(row[5])]
+                target_indices = (int(row[3]), int(row[4]), int(row[5]))
                 wts = (float(weight[3]), float(weight[4]), float(weight[5]))
             elif len(row) >= 4 and len(weight) >= 4:
                 src_i = int(row[0])
-                target_indices = [int(row[1]), int(row[2]), int(row[3])]
+                target_indices = (int(row[1]), int(row[2]), int(row[3]))
                 wts = (float(weight[1]), float(weight[2]), float(weight[3]))
             else:
                 continue
@@ -547,20 +703,27 @@ def _build_snap_batches(scene, depsgraph):
                 continue
             if any(idx < 0 or idx >= len(target_points) for idx in target_indices):
                 continue
+            sources.append(src_i)
+            corners.append(target_indices)
+            weights.append(wts)
+        if not sources:
+            continue
 
-            source_pos = source_points[src_i]
-            target_pos = (
-                wts[0] * target_points[target_indices[0]]
-                + wts[1] * target_points[target_indices[1]]
-                + wts[2] * target_points[target_indices[2]]
-            )
-            all_tris.extend(_line_to_tris(source_pos, target_pos, thickness))
-            snap_points.append((source_pos, _SNAP_SRC_POINT_SIZE, (1.0, 0.7, 0.2, 1.0)))
-            snap_points.append((target_pos, _SNAP_DST_POINT_SIZE, (1.0, 1.0, 0.2, 1.0)))
+        source_pos = np.asarray(source_points, dtype=np.float32)[sources]
+        target_pos = np.einsum(
+            "ij,ijk->ik",
+            np.array(weights, dtype=np.float64),
+            np.asarray(target_points, dtype=np.float64)[np.array(corners)],
+        ).astype(np.float32)
+        tris, drawn = _lines_to_tris(source_pos, target_pos, thickness)
+        all_tris.append(tris[drawn].reshape(-1, 3).astype(np.float32))
+        snap_points.add(source_pos, _SNAP_SRC_POINT_SIZE, (1.0, 0.7, 0.2, 1.0))
+        snap_points.add(target_pos, _SNAP_DST_POINT_SIZE, (1.0, 1.0, 0.2, 1.0))
 
-    if not all_tris:
-        return [], []
+    triangles = np.concatenate(all_tris) if all_tris else ()
+    if not len(triangles):
+        return [], PointSet()
 
     shader = gpu.shader.from_builtin("UNIFORM_COLOR")
-    batch = batch_for_shader(shader, "TRIS", {"pos": all_tris})
+    batch = batch_for_shader(shader, "TRIS", {"pos": triangles})
     return [(batch, (1.0, 0.9, 0.2, 0.95))], snap_points

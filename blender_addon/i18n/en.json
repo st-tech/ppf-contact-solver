@@ -1,4 +1,12 @@
 {
+  "Waiting for the server...": "Waiting for the server...",
+  "Opening checkpoints...": "Opening checkpoints...",
+  "Canceled before the run was started.": "Canceled before the run was started.",
+  "Canceled before resuming.": "Canceled before resuming.",
+  "Canceled before the parameters were uploaded.": "Canceled before the parameters were uploaded.",
+  "The file was saved while preparing; run it again": "The file was saved while preparing; run it again",
+  "The scene was edited while preparing; run it again": "The scene was edited while preparing; run it again",
+  "Stop preparing the scene; nothing is sent": "Stop preparing the scene; nothing is sent",
   "The scene is being encoded; wait for it to finish": "The scene is being encoded; wait for it to finish",
   "_meta": {
     "note": "Master list of every translatable English string. Identity map. Kept complete by addon_host_tests/_i18n_catalog_coverage_.py. Locale files map these keys to translations; an empty value means untranslated (falls back to English)."
@@ -175,6 +183,7 @@
   "Build": "Build",
   "Build completed successfully.": "Build completed successfully.",
   "Canceled before the scene was uploaded.": "Canceled before the scene was uploaded.",
+  "Installation failed: {error}": "Installation failed: {error}",
   "Build failed: {error}": "Build failed: {error}",
   "Build ended without a result: {status}": "Build ended without a result: {status}",
   "Building Scene...": "Building Scene...",
@@ -774,6 +783,7 @@
   "Pin Size": "Pin Size",
   "Pin cache: {count} frame(s)": "Pin cache: {count} frame(s)",
   "Pin capture aborted": "Pin capture aborted",
+  "Bake failed: {error}": "Bake failed: {error}",
   "Pin capture failed: {error}": "Pin capture failed: {error}",
   "Pin capture: invalid or STATIC group": "Pin capture: invalid or STATIC group",
   "Pin capture: only mesh and Hair Curves pins can be captured": "Pin capture: only mesh and Hair Curves pins can be captured",
@@ -874,6 +884,7 @@
   "Remote Path": "Remote Path",
   "Remote data already exists. Deleting first.": "Remote data already exists. Deleting first.",
   "Remote data deleted successfully.": "Remote data deleted successfully.",
+  "The server did not delete the data.": "The server did not delete the data.",
   "Remote: {error}": "Remote: {error}",
   "Start refused: {reason}": "Start refused: {reason}",
   "Remove": "Remove",
@@ -2187,5 +2198,19 @@
   "A {object_type} group takes no angular velocity: the solver receives a spin for SOLID, SHELL and PDRD objects only.": "A {object_type} group takes no angular velocity: the solver receives a spin for SOLID, SHELL and PDRD objects only.",
   "the script defines no build()": "the script defines no build()",
   "build() parameter '{name}' has no default": "build() parameter '{name}' has no default",
-  "{title}: {error}": "{title}: {error}"
+  "{title}: {error}": "{title}: {error}",
+  "'{name}' changed while it was being repaired": "'{name}' changed while it was being repaired",
+  "The frame changed; nothing was moved": "The frame changed; nothing was moved",
+  "{operation} is running; wait for it to finish or press Esc": "{operation} is running; wait for it to finish or press Esc",
+  "{operation} canceled.": "{operation} canceled.",
+  "{operation} canceled. What it had already done stays; undo takes it back.": "{operation} canceled. What it had already done stays; undo takes it back.",
+  "{operation}: {percent}% (Esc to cancel)": "{operation}: {percent}% (Esc to cancel)",
+  "the vertex group '{vg_name}' holds {chars}, which a Windows file name cannot, and the pin's captured deformation is a file named after it; rename the group without < > : \" | ? * and backslash": "the vertex group '{vg_name}' holds {chars}, which a Windows file name cannot, and the pin's captured deformation is a file named after it; rename the group without < > : \" | ? * and backslash",
+  "Pin '{pin}' on '{object}': {why}": "Pin '{pin}' on '{object}': {why}",
+  "Cannot rename to '{new_name}': {why}": "Cannot rename to '{new_name}': {why}",
+  "Repairs run in Object Mode": "Repairs run in Object Mode",
+  "Object '{object}' in group '{group}' cannot be found: it was deleted, or its UUID property was removed. Remove it from the group.": "Object '{object}' in group '{group}' cannot be found: it was deleted, or its UUID property was removed. Remove it from the group.",
+  "Object '{object}' is a {kind} and group '{group}' is {group_type}, which does not take it. Remove the object from the group or change the group type back.": "Object '{object}' is a {kind} and group '{group}' is {group_type}, which does not take it. Remove the object from the group or change the group type back.",
+  "No statistics are recorded for this object yet": "No statistics are recorded for this object yet",
+  "{count} mesh(es) with a solver cache modifier were not exported, since the cache file is missing or holds no frame: {names}": "{count} mesh(es) with a solver cache modifier were not exported, since the cache file is missing or holds no frame: {names}"
 }

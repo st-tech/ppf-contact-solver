@@ -10,7 +10,8 @@
 # CONSTANT and left its own BEZIER, a capture's frame range followed another
 # object's last key. Every read and removal now goes through the slot-scoped
 # helpers in core/utils.py (slot_fcurve_bags, id_fcurve_bags, get_id_fcurves,
-# remove_id_fcurves). This check refuses a channel-bag, fcurves or action
+# remove_id_fcurves). The removal in slices, remove_id_fcurve_steps, and the
+# slot_channelbags it takes the groups from are two of them. This check refuses a channel-bag, fcurves or action
 # layer access anywhere else in the add-on, so a new site has to use them.
 #
 #   python -m pytest addon_host_tests/_fcurves_read_only_own_slot_.py
@@ -23,7 +24,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1] / "blender_addon"
 
 # (file relative to ROOT, function) allowed to touch the layered action.
-VETTED = {("core/utils.py", "slot_fcurve_bags")}
+VETTED = {("core/utils.py", name) for name in (
+    "slot_fcurve_bags", "slot_channelbags", "remove_id_fcurve_steps")}
 
 # Scenarios and Blender-side tests read back what they set up themselves;
 # the add-on's own code is what must stay slot-scoped.

@@ -218,7 +218,7 @@ try:
     dh.force_frame_query(expected_frames=FRAMES - 1)
     dh.wait_not_busy(timeout=30.0)
     solver_ui = __import__(pkg + ".ui.solver", fromlist=["SOLVER_OT_FetchData"])
-    solver_ui.prepare_animation_targets(bpy.context, clear_existing=False)
+    solver_ui.prepare_animation_targets(bpy.context)
 
     class Fetch:
         _fetch_id = 0

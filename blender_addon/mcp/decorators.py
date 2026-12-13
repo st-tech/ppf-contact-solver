@@ -74,6 +74,22 @@ def english_text():
             setattr(view, name, True)
 
 
+def _poll_reason(exc: BaseException) -> str:
+    """The reason in bpy.ops' refusal of an operator at its poll, or "".
+
+    Blender raises ``Operator bpy.ops.<module>.<name>.poll() <reason>`` where
+    the poll set a message; one that set none reads ``poll() failed, context
+    is incorrect``, which carries no reason and is left as it is."""
+    text = str(exc)
+    if not isinstance(exc, RuntimeError) or not text.startswith("Operator bpy.ops."):
+        return ""
+    head, sep, reason = text.partition(".poll() ")
+    reason = reason.strip()
+    if not sep or not reason or reason.startswith("failed, context is incorrect"):
+        return ""
+    return reason
+
+
 def refuse_long_name(label: str, value: str, struct: str) -> None:
     """Refuse a name Blender would cut short, for a ``bpy.types`` *struct*.
 
@@ -179,9 +195,17 @@ def _whole_number(name: str, value: Any) -> int:
     number = whole_number_text(value)
     if number is None:
         raise ValidationError(
-            f"Parameter '{name}' must be an integer, got {value[:40]!r}"
+            f"Parameter '{name}' must be an integer, got {clipped_repr(value)}"
         )
     return number
+
+
+def clipped_repr(value: str, limit: int = 40) -> str:
+    """*value* quoted for a refusal, cut at *limit* characters with the cut
+    said (a quoted text that stops short reads as the whole value)."""
+    if len(value) <= limit:
+        return repr(value)
+    return f"{value[:limit]!r}... ({len(value)} characters in all)"
 
 
 def parse_docstring(func: Callable) -> dict[str, Any]:
@@ -350,7 +374,7 @@ PROVEN_ANNOTATIONS: dict[str, dict[str, bool]] = {
     "set_collider_properties": _IDEMPOTENT_PROVEN,
     "set_console_max_lines": _IDEMPOTENT_PROVEN,
     "set_console_log_path": _IDEMPOTENT_PROVEN,
-    "set_force_field_settings": _IDEMPOTENT_PROVEN,
+    # No idempotentHint: new_script=true makes another Text on every call.
     "set_object_included": _IDEMPOTENT_PROVEN,
     "set_group_overlay_color": _IDEMPOTENT_PROVEN,
     "set_group_material_properties": _IDEMPOTENT_PROVEN,
@@ -843,6 +867,13 @@ def mcp_handler(
         except Exception as e:
             from ..i18n.text import join
 
+            # An operator the tool pressed turned it down at its poll:
+            # bpy.ops words that as "Operator bpy.ops.x.y.poll() <reason>",
+            # which names an API function in front of the reason the panel
+            # shows on the greyed button. The reason is the answer.
+            reason = _poll_reason(e)
+            if reason:
+                return {"status": "error", "message": reason}
             return {"status": "error",
                     "message": join("", [f"{func.__name__} failed: ", str(e)])}
 

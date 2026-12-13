@@ -111,7 +111,7 @@ class _Stub:
 stub = _Stub()
 saved = {"name": runner.project_name, "backend": runner._backend,
          "field": scene_state.project_name,
-         "hashes": (ui_solver.compute_data_hash, ui_solver.compute_param_hash)}
+         "hashes": (ui_solver.data_hash_steps, ui_solver.param_hash_steps)}
 
 bpy.ops.mesh.primitive_plane_add()
 plane = bpy.context.active_object
@@ -158,14 +158,21 @@ def snapshot():
 runner.project_name = PROJECT
 scene_state.project_name = PROJECT
 runner._backend = stub
-ui_solver.compute_data_hash = lambda context: "rig"
-ui_solver.compute_param_hash = lambda context: "rig"
+
+
+def rig_hash_steps(context):
+    yield
+    return "rig"
+
+
+ui_solver.data_hash_steps = rig_hash_steps
+ui_solver.param_hash_steps = rig_hash_steps
 
 st = {"step": 0, "t": 0.0, "pressed": None}
 
 
 def restore():
-    ui_solver.compute_data_hash, ui_solver.compute_param_hash = saved["hashes"]
+    ui_solver.data_hash_steps, ui_solver.param_hash_steps = saved["hashes"]
     stub.running = False
     engine.reset()
     runner._backend = saved["backend"]

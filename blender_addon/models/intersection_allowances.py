@@ -129,6 +129,22 @@ def unoffered_switch_stuck_on(group, name: str) -> bool:
     )
 
 
+def unoffered_switch_refuses_value(group, name: str, value) -> bool:
+    """Whether writing *value* to *name* on *group* would turn on one of the
+    checkboxes a SAND group is never offered.
+
+    A profile load and a paste carry such a switch as true from a group of
+    another Type, and the encoder then refuses the SAND group. They leave it
+    as it is instead; turning it off stays possible. A switch takes true or
+    1 alike (a file may hold either), so a 1 is a true here.
+    """
+    return (
+        group.object_type == "SAND"
+        and name in SAND_UNOFFERED_SWITCHES
+        and (value is True or (type(value) is int and value == 1))
+    )
+
+
 # What the panel and the MCP surface say about an allowance that is fixed on.
 STATIC_SELF_ALWAYS_ALLOWED = (
     "A static object's self-intersections, and its intersections with other "
