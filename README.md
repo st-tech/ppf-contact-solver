@@ -834,6 +834,7 @@ Deploying on vast.ai, Scaleway, Amazon Web Services and Google Compute Engine [(
 - [*Testing ZoZo's contact solver in blender*](https://www.youtube.com/watch?v=DkIWXsxFJLs) by [Colin T](https://www.youtube.com/@ManiacalV).
 - [*Zozo's Contact Solver | Blender Test*](https://www.youtube.com/watch?v=EcTBUaeOu2U) by [YEETboys_666](https://www.youtube.com/@YEETboys_555).
 - [*Zozo's Multi-Cloth Simulation | Blender Test*](https://www.youtube.com/watch?v=VVphAZokcjs) by [YEETboys_666](https://www.youtube.com/@YEETboys_555).
+- [*Nedo, ZOZO の衣装シミュレーションを試す*](https://www.youtube.com/watch?v=hNYzc1h37f4) by [kiwi](https://www.youtube.com/@kiwi_10101).
 
 ### 🎬 Shorts and Reels
 
