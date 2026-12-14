@@ -29,6 +29,7 @@ from ..models.defaults import (
     DEFAULT_SERVER_PORT,
 )
 from ..models.enum_props import EnumProperty, dynamic_enum_items, kept_by_name
+from . import profile_selection
 from .profile_selection import gate as profile_gate
 # `decode_vertex_group_identifier`, `assign_display_indices`,
 # `find_available_group_slot` are imported here because ui.dynamics
@@ -1884,6 +1885,7 @@ def _undo_handlers():
     return (
         (handlers.undo_pre, _carry_records), (handlers.redo_pre, _carry_records),
         (handlers.undo_post, _restore_records), (handlers.redo_post, _restore_records),
+        (handlers.load_post, profile_selection.forget_selection_records),
     )
 
 

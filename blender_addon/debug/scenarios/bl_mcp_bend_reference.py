@@ -80,6 +80,16 @@
 #   O. ``shape_key_mix_assigned_and_reported`` --
 #      set_bend_reference_shape_key_mix makes the whole shape-key mix the
 #      source, and get_group_objects reports it.
+#   P. ``shape_keys_are_listed`` -- get_group_objects lists each object's own
+#      shape keys (the panel's shape-key search choices), equal to what
+#      Blender holds in order, empty for an object with none, and a key added
+#      afterwards appears.
+#   Q. ``eyedropper_takes_a_curve_reference`` -- the panel's eyedropper
+#      (object.pick_bend_reference) is offered for a curve as well as a mesh,
+#      as set_bend_reference takes a curve reference for a curve rod: its poll
+#      holds with the reference curve active, running it stores the same
+#      reference as the tool does, a curve picked for a mesh object is
+#      refused by name, and a camera is not offered.
 
 from __future__ import annotations
 
@@ -649,6 +659,106 @@ try:
         and stored_o.get("bend_ref_source") == "SHAPE_KEY_MIX"
         and reported_o.get("source") == "SHAPE_KEY_MIX",
         {"reply": set_o, "stored": stored_o, "reported": reported_o},
+    )
+
+    # ----- P. the choices the shape-key search offers ---------------
+    def listed_keys(listing, object_name):
+        for entry in listing.get("objects") or []:
+            if entry.get("name") == object_name:
+                return entry.get("shape_keys")
+        raise RuntimeError("get_group_objects did not report " + object_name)
+
+    sheet_obj = bpy.data.objects[SHEET]
+    block_obj = bpy.data.objects[BLOCK]
+    keys_before = listed_keys(group_objects(27, shell_uuid), SHEET)
+    block_keys = listed_keys(group_objects(28, solid_uuid), BLOCK)
+    sheet_obj.shape_key_add(name="Twisted", from_mix=False)
+    keys_after = listed_keys(group_objects(29, shell_uuid), SHEET)
+    held_after = [kb.name for kb in sheet_obj.data.shape_keys.key_blocks]
+    mcp_check(
+        result, "P_shape_keys_are_listed",
+        keys_before == ["Basis", "Curled"]
+        and block_obj.data.shape_keys is None
+        and block_keys == []
+        and keys_after == held_after
+        and keys_after == ["Basis", "Curled", "Twisted"],
+        {"before": keys_before, "block": block_keys, "after": keys_after,
+         "held": held_after},
+    )
+
+    # ----- Q. the eyedropper takes the curve reference of a curve rod ----
+    def make_curve(name, rise):
+        curve = bpy.data.curves.new(name, "CURVE")
+        spline = curve.splines.new("POLY")
+        spline.points.add(4)
+        for i, point in enumerate(spline.points):
+            point.co = (0.2 * i, 0.0, rise * i, 1.0)
+        obj = bpy.data.objects.new(name, curve)
+        bpy.context.scene.collection.objects.link(obj)
+        return obj
+
+    rod_obj = make_curve("BendRod", 0.0)
+    rod_ref = make_curve("BendRodRef", 0.1)
+    rod_created, _ = call(30, "create_group", {"name": "Rods", "type": "ROD"})
+    rod_uuid = rod_created["group_uuid"]
+    call(31, "add_objects_to_group",
+         {"group_uuid": rod_uuid, "object_names": [rod_obj.name]})
+    call(32, "set_group_material_properties",
+         {"group_uuid": rod_uuid,
+          "properties": {"bend_rest_angle_source": "FROM_REFERENCE"}})
+    rod_group = groups.get_active_group_by_uuid(bpy.context.scene, rod_uuid)
+    rod_index = [
+        i for i, g in enumerate(groups.iterate_active_object_groups(bpy.context.scene))
+        if g.uuid == rod_uuid
+    ][0]
+    rod_assigned = rod_group.assigned_objects[0]
+
+    def activate(obj):
+        for other in bpy.context.view_layer.objects:
+            other.select_set(False)
+        obj.select_set(True)
+        bpy.context.view_layer.objects.active = obj
+
+    camera = bpy.data.objects.new("BendCam", bpy.data.cameras.new("BendCam"))
+    bpy.context.scene.collection.objects.link(camera)
+    activate(camera)
+    camera_offered = bpy.ops.object.pick_bend_reference.poll()
+    activate(rod_ref)
+    curve_offered = bpy.ops.object.pick_bend_reference.poll()
+    button = bpy.ops.object.pick_bend_reference(
+        group_index=rod_index, object_uuid=rod_assigned.uuid
+    )
+    by_button = rna_reference(rod_uuid, rod_obj.name)
+    call(33, "set_bend_reference", bend_args(rod_uuid, rod_obj.name, ""))
+    call(34, "set_bend_reference", bend_args(rod_uuid, rod_obj.name, rod_ref.name))
+    by_tool = rna_reference(rod_uuid, rod_obj.name)
+    # A curve for a mesh object: offered, then refused by name in execute.
+    shell_assigned = groups.get_active_group_by_uuid(
+        bpy.context.scene, shell_uuid).assigned_objects[0]
+    shell_index = [
+        i for i, g in enumerate(groups.iterate_active_object_groups(bpy.context.scene))
+        if g.uuid == shell_uuid
+    ][0]
+    before_wrong = rna_reference(shell_uuid, SHEET)
+    try:
+        bpy.ops.object.pick_bend_reference(
+            group_index=shell_index, object_uuid=shell_assigned.uuid
+        )
+        wrong = "accepted"
+    except RuntimeError as exc:
+        wrong = str(exc)
+    after_wrong = rna_reference(shell_uuid, SHEET)
+    mcp_check(
+        result, "Q_eyedropper_takes_a_curve_reference",
+        not camera_offered and curve_offered
+        and button == {"FINISHED"}
+        and by_button == by_tool and by_tool["bend_ref_name"] == rod_ref.name
+        and by_tool["bend_ref_uuid"] != ""
+        and wrong != "accepted" and after_wrong == before_wrong,
+        {"camera_offered": camera_offered, "curve_offered": curve_offered,
+         "button": sorted(button), "by_button": by_button, "by_tool": by_tool,
+         "wrong": wrong[:300], "before_wrong": before_wrong,
+         "after_wrong": after_wrong},
     )
 
     mcp_mod.stop_mcp_server()

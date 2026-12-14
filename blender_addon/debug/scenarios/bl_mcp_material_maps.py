@@ -311,7 +311,9 @@ try:
     row = rows[0] if rows else {}
     mcp_check(
         result, "G_duplicate_sample_frame_is_refused",
-        "already exists" in message
+        "Weight sample at frame" in message
+        and "already exists" in message
+        and "Keyframe" not in message
         and str(sample_frame) in message
         and row.get("samples") == expected_samples,
         {

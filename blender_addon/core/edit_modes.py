@@ -6,6 +6,9 @@
 # Leaving a mode for a moment and coming back, for everything that shares it.
 
 
+from .selection import set_mode
+
+
 def objects_sharing_mode(obj) -> list:
     """*obj* first, then every other object of the shown view layer in the same
     mode and of the same type.
@@ -63,7 +66,7 @@ def reenter_mode(objects: list, mode: str) -> None:
             with contextlib.suppress(RuntimeError, ReferenceError):
                 other.select_set(True)
         view_layer.objects.active = objects[0]
-        bpy.ops.object.mode_set(mode=mode)
+        set_mode(mode=mode)
     finally:
         for other, was_selected in saved:
             with contextlib.suppress(RuntimeError, ReferenceError):

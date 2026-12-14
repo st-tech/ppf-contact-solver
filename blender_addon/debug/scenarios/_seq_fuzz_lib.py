@@ -81,7 +81,10 @@ READ_VOLATILE = {"get_modal_job_status", "get_console_lines",
                  # By design: the last Resolve Intersections reports are not
                  # kept in the file ("opening a file drops both", the tool's
                  # description), and a disabled add-on forgets them too.
-                 "get_resolve_intersections_report"}
+                 "get_resolve_intersections_report",
+                 # Likewise held in memory only (the panel's scan reports),
+                 # so an add-on cycle starts without them.
+                 "get_mesh_scan_reports"}
 ODD = [None, "", " ", "x" * 200, -1, 0, 2 ** 31, 2 ** 63, 1e30, -1e30, 0.5, True, False, [], {}, [0], [[]],
        "‮", "Bad\nName", "../x", -0.0, "NOT_A_MEMBER", [None], {"a": 1}, 1e-30]
 ODD_NONJSON = [float("nan"), float("inf")]
@@ -3456,7 +3459,7 @@ def SEQ_MAIN():
     SEQ_SKIP = set(NEVER) | {"populate_example"}
     if SEQ.get("strict_reads"):
         # Challenge the volatile list: only the two reads that are not kept in the file by design.
-        READ_VOLATILE.intersection_update({"get_modal_job_status", "get_console_lines", "get_resolve_intersections_report"})
+        READ_VOLATILE.intersection_update({"get_modal_job_status", "get_console_lines", "get_resolve_intersections_report", "get_mesh_scan_reports"})
     refresh_modules()
     checks = result.setdefault("checks", {})
     out = SEQ.get("out")

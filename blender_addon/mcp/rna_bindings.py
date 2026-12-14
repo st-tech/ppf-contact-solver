@@ -34,7 +34,7 @@ import inspect
 import math
 import struct
 
-from ..core.limits import MAX_TIMELINE_FRAME, MAX_VERTEX_ROWS
+from ..core.limits import MAX_SAMPLE_ROWS, MAX_TIMELINE_FRAME, MAX_VERTEX_ROWS
 
 # Tool name -> (RNA struct, {argument: property, or None}).
 #
@@ -604,6 +604,8 @@ ARGUMENT_BOUNDS: dict[str, dict[str, dict]] = {
     "get_object_statistics_series": {
         "frame_start": {"maximum": MAX_TIMELINE_FRAME},
         "frame_end": {"maximum": MAX_TIMELINE_FRAME},
+        "offset": _INDEX,
+        "limit": {"minimum": 0, "maximum": MAX_SAMPLE_ROWS},
     },
     "resume_simulation_from": {"frame": {"maximum": MAX_TIMELINE_FRAME}},
     "set_collision_window": {"index": _INDEX},

@@ -17,6 +17,7 @@ from bpy.types import Operator  # pyright: ignore
 from mathutils import Vector  # pyright: ignore
 from mathutils.bvhtree import BVHTree  # pyright: ignore
 from ...core.availability import refuse_when_unavailable
+from ...core.selection import active_object
 
 
 # Poisson-disk seeding constants. Grains are placed by blue-noise elimination
@@ -398,7 +399,7 @@ class OBJECT_OT_ConvertToParticleMesh(Operator):
 
         # The conversion discards the faces, which a bake or a capture reading
         # the mesh across timer ticks would record as another topology.
-        return _is_convertible_solid_mesh(context.active_object) and poll_mesh_edit(cls)
+        return _is_convertible_solid_mesh(active_object(context)) and poll_mesh_edit(cls)
 
     def invoke(self, context, event):
         return context.window_manager.invoke_props_dialog(self)
@@ -418,7 +419,7 @@ class OBJECT_OT_ConvertToParticleMesh(Operator):
         warn.label(text="and replaced by a loose-vertex particle cloud.")
 
     def execute(self, context):
-        obj = context.active_object
+        obj = active_object(context)
         if not _is_convertible_solid_mesh(obj):
             self.report({"ERROR"}, iface_("Active object must be a solid mesh with faces"))
             return {"CANCELLED"}

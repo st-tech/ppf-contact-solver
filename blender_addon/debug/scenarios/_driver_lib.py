@@ -1079,8 +1079,10 @@ class StagedStub:
         return self._aop.AsyncOperator.start_stages(
             self, context, stages, at_once=at_once)
 
-    def _end_stages(self):
-        return self._aop.AsyncOperator._end_stages(self)
+    _stage_owner = None
+
+    def _end_stages(self, failure=""):
+        return self._aop.AsyncOperator._end_stages(self, failure)
 
     def cleanup_modal(self, context):
         return self._aop.AsyncOperator.cleanup_modal(self, context)

@@ -14,6 +14,7 @@ import textwrap
 
 import bmesh
 import bpy  # pyright: ignore
+from ..core.selection import mode as context_mode, set_mode
 from ..i18n.text import iface_, join
 from bpy.props import BoolProperty, StringProperty  # pyright: ignore
 
@@ -108,9 +109,9 @@ class MESH_OT_RemoveIsolatedVertices(bpy.types.Operator):
     def _repair(self, context):
         # bmesh from_mesh/to_mesh read/write the mesh datablock, which is
         # stale while an object is in Edit Mode; leave it first.
-        if context.mode != "OBJECT":
+        if context_mode(context) != "OBJECT":
             try:
-                bpy.ops.object.mode_set(mode="OBJECT")
+                set_mode(mode="OBJECT")
             except RuntimeError:
                 pass
 
@@ -200,9 +201,9 @@ class MESH_OT_TriangulateDegenerateFaces(bpy.types.Operator):
     def _repair(self, context):
         # bmesh from_mesh/to_mesh read and write the mesh datablock, which is
         # stale while an object is in Edit Mode; leave it first.
-        if context.mode != "OBJECT":
+        if context_mode(context) != "OBJECT":
             try:
-                bpy.ops.object.mode_set(mode="OBJECT")
+                set_mode(mode="OBJECT")
             except RuntimeError as exc:
                 # bmesh writes the mesh datablock, which Blender discards on
                 # leaving Edit Mode, so a repair applied from there is lost

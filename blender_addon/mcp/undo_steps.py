@@ -35,7 +35,7 @@ READS = frozenset({
     "get_connection_info", "get_connection_settings", "get_console_lines",
     "get_debug_operation_results", "get_fetch_status",
     "get_force_field_settings", "get_group", "get_group_material_properties",
-    "get_group_objects", "get_install_status", "get_latest_error",
+    "get_group_objects", "get_install_status", "get_latest_error", "get_mesh_scan_reports",
     "get_modal_job_status", "get_object_bounding_box_diagonal",
     "get_object_statistics", "get_object_statistics_series",
     "get_object_vertices", "get_pin_deformation_status",
@@ -510,7 +510,9 @@ def run_recorded(tool: str, handler: Callable, args: dict) -> dict:
         # redo side.
         unrecorded = None
         if _history_moves == moves:
-            succeeded = result is not None and result.get("status") != "error"
+            # A call that answers later is one of no class that records a
+            # step here, so its reply is not read.
+            succeeded = isinstance(result, dict) and result.get("status") != "error"
             if tool in EDITS:
                 changed = succeeded or _wrote
             elif tool in FIELDS_THEN_ACTS:

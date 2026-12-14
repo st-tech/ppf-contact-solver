@@ -12,6 +12,7 @@ from gpu_extras.batch import batch_for_shader  # pyright: ignore
 from mathutils import Vector  # pyright: ignore
 
 from ...state import decode_vertex_group_identifier, iterate_active_object_groups
+from ....core import stitch_cache
 from ....models.groups import get_addon_data
 
 from ..utils import assigned_resolver
@@ -75,8 +76,9 @@ def _build_rod_batches(scene, depsgraph):
     batches = []
     thickness = 0.003
 
-    # Collect triangles grouped by color
-    color_triangles = {}
+    # Edge ends grouped by color. They are thickened in one call per color: a
+    # call per object cost more than reading the object.
+    color_ends = {}
     resolve = assigned_resolver()
 
     for group in iterate_active_object_groups(scene):
@@ -90,18 +92,23 @@ def _build_rod_batches(scene, depsgraph):
                 if obj and obj.type == "MESH":
                     eval_obj = obj.evaluated_get(depsgraph)
                     mesh = eval_obj.data
+                    # A rod shown through its Wireframe modifier evaluates to
+                    # faces only, so there is nothing to thicken.
+                    if not len(mesh.edges):
+                        continue
                     ends = np.empty(len(mesh.edges) * 2, dtype=np.int32)
                     mesh.edges.foreach_get("vertices", ends)
                     world = _world_positions(
                         eval_obj.matrix_world, _local_positions(mesh))
-                    # Every edge is drawn, a zero-length one included.
-                    tris, _ = _lines_to_tris(
-                        world[ends[0::2]], world[ends[1::2]], thickness)
-                    color_triangles.setdefault(color, []).append(
-                        tris.reshape(-1, 3).astype(np.float32))
+                    starts, stops = color_ends.setdefault(color, ([], []))
+                    starts.append(world[ends[0::2]])
+                    stops.append(world[ends[1::2]])
 
-    for color, parts in color_triangles.items():
-        tris = np.concatenate(parts)
+    for color, (starts, stops) in color_ends.items():
+        # Every edge is drawn, a zero-length one included.
+        tris, _ = _lines_to_tris(
+            np.concatenate(starts), np.concatenate(stops), thickness)
+        tris = tris.reshape(-1, 3)
         if len(tris):
             batch = batch_for_shader(
                 gpu.shader.from_builtin("UNIFORM_COLOR"), "TRIS", {"pos": tris}
@@ -655,25 +662,32 @@ def _build_snap_batches(scene, depsgraph):
     all_tris = []
     snap_points = PointSet()
     thickness = 0.0018
+    stitch_cache.retain({
+        stitch_cache.slot_of(other, pair)
+        for other in bpy.data.scenes
+        for pair in get_addon_data(other).state.merge_pairs
+    })
 
     for pair in state.merge_pairs:
         if not pair.show_stitch:
             continue
-        if not pair.cross_stitch_json:
+        text = pair.cross_stitch_json
+        if not text:
             continue
-        try:
-            stitch = json.loads(pair.cross_stitch_json)
-        except json.JSONDecodeError as e:
+        stitch = stitch_cache.stitch_of(stitch_cache.slot_of(scene, pair), text)
+        if stitch.error is not None:
             raise ValueError(
                 f"merge pair {pair.object_a} <-> {pair.object_b}: its stored "
-                f"stitch cannot be read ({e}); click Re-snap"
-            ) from e
+                f"stitch cannot be read ({stitch.error}); click Re-snap"
+            )
+        if not stitch.is_object:
+            raise ValueError(
+                f"merge pair {pair.object_a} <-> {pair.object_b}: its stored "
+                "stitch is not an object; click Re-snap"
+            )
 
-        source_uuid = stitch.get("source_uuid", "")
-        target_uuid = stitch.get("target_uuid", "")
-        ind = stitch.get("ind", [])
-        w = stitch.get("w", [])
-        if not source_uuid or not target_uuid or not ind or not w:
+        source_uuid, target_uuid = stitch.source_uuid, stitch.target_uuid
+        if not source_uuid or not target_uuid or not stitch.drawable:
             continue
 
         source_points = _overlay_object_points(scene, source_uuid, depsgraph)
@@ -681,42 +695,26 @@ def _build_snap_batches(scene, depsgraph):
         if source_points is None or target_points is None:
             continue
 
-        # Each drawn row's source vertex, target triangle and weights.
-        sources: list = []
-        corners: list = []
-        weights: list = []
-        for row, weight in zip(ind, w, strict=False):
-            # The source is a single Blender vertex (degenerate
-            # [si, si, si]); target bary is slots 3..5 in the 6-wide layout
-            # and slots 1..3 in the legacy 4-wide layout. Accept both.
-            if len(row) >= 6 and len(weight) >= 6:
-                src_i = int(row[0])
-                target_indices = (int(row[3]), int(row[4]), int(row[5]))
-                wts = (float(weight[3]), float(weight[4]), float(weight[5]))
-            elif len(row) >= 4 and len(weight) >= 4:
-                src_i = int(row[0])
-                target_indices = (int(row[1]), int(row[2]), int(row[3]))
-                wts = (float(weight[1]), float(weight[2]), float(weight[3]))
-            else:
-                continue
-            if src_i < 0 or src_i >= len(source_points):
-                continue
-            if any(idx < 0 or idx >= len(target_points) for idx in target_indices):
-                continue
-            sources.append(src_i)
-            corners.append(target_indices)
-            weights.append(wts)
-        if not sources:
+        # Each drawn row's source vertex, target triangle and weights: the
+        # source is a single Blender vertex (degenerate [si, si, si]), and a
+        # row naming a vertex the objects no longer have is not drawn.
+        sources, corners, weights = stitch.rows()
+        drawn = (
+            (sources >= 0) & (sources < len(source_points))
+            & ((corners >= 0) & (corners < len(target_points))).all(axis=1)
+        )
+        if not drawn.any():
             continue
+        sources, corners, weights = sources[drawn], corners[drawn], weights[drawn]
 
         source_pos = np.asarray(source_points, dtype=np.float32)[sources]
         target_pos = np.einsum(
             "ij,ijk->ik",
-            np.array(weights, dtype=np.float64),
-            np.asarray(target_points, dtype=np.float64)[np.array(corners)],
+            weights,
+            np.asarray(target_points, dtype=np.float64)[corners],
         ).astype(np.float32)
-        tris, drawn = _lines_to_tris(source_pos, target_pos, thickness)
-        all_tris.append(tris[drawn].reshape(-1, 3).astype(np.float32))
+        tris, has_length = _lines_to_tris(source_pos, target_pos, thickness)
+        all_tris.append(tris[has_length].reshape(-1, 3).astype(np.float32))
         snap_points.add(source_pos, _SNAP_SRC_POINT_SIZE, (1.0, 0.7, 0.2, 1.0))
         snap_points.add(target_pos, _SNAP_DST_POINT_SIZE, (1.0, 1.0, 0.2, 1.0))
 

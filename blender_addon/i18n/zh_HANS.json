@@ -6,6 +6,7 @@
   "Canceled before the parameters were uploaded.": "在上传参数之前已取消。",
   "The file was saved while preparing; run it again": "准备过程中保存了文件；请重新运行",
   "The scene was edited while preparing; run it again": "准备过程中场景被编辑；请重新运行",
+  "The operation ended before the scene was prepared": "操作在场景准备完成之前已结束",
   "Stop preparing the scene; nothing is sent": "停止准备场景；不发送任何内容",
   "The scene is being encoded; wait for it to finish": "场景正在编码中；请等待其完成",
   "_meta": {

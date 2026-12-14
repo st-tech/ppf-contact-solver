@@ -33,12 +33,17 @@ PLATFORMS = ("linux", "win32")
 NEEDS_EVENT_LOOP = True
 
 
+# ``get_mesh_scan_reports`` is volatile here by design: it reads the reports
+# the panel holds in memory, and ``scan_meshes`` (a read-only tool in this
+# sweep, since it changes no mesh) leaves its report there, so the read differs
+# by whether the scan ran since; a load drops them.
 def build_driver(ctx: r.ScenarioContext) -> str:
     cfg = (
         "import tempfile\n"
         'FUZZ_CFG = {"tools": None, "out": None, "trim": True, "reads": True, "reload": 8,\n'
         '            "volatile": ["get_console_lines", "get_scene_info", "get_scene_parameters",\n'
-        '                         "list_dynamic_params", "list_scene_keyframes"],\n'
+        '                         "list_dynamic_params", "list_scene_keyframes",\n'
+        '                         "get_mesh_scan_reports"],\n'
         '            "dir": tempfile.mkdtemp(prefix="ppf_reads_")}\n'
     )
     return cfg + ac.ACCEPT_CASES_SRC + _EXTRA_CASES + fl.FUZZ_LIB

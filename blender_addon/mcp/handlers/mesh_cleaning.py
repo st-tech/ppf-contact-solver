@@ -30,6 +30,7 @@ import contextlib
 from typing import Optional
 
 import bpy  # pyright: ignore
+from ...core.selection import mode as context_mode, set_mode
 
 from ...mesh_ops.cleaning_ops import (
     MemberLookup,
@@ -147,9 +148,9 @@ def _selected_exactly(objects):
     # one goes back, not only the active object.
     sharing = (objects_sharing_mode(saved_active)
                if saved_mode != "OBJECT" else [])
-    if bpy.context.mode != "OBJECT":
+    if context_mode(bpy.context) != "OBJECT":
         try:
-            bpy.ops.object.mode_set(mode="OBJECT")
+            set_mode(mode="OBJECT")
         except RuntimeError as exc:
             raise MCPError(f"Could not leave the current mode: {exc}") from exc
 
@@ -696,9 +697,9 @@ def _object_mode():
     saved_mode = saved_active.mode if saved_active is not None else "OBJECT"
     sharing = (objects_sharing_mode(saved_active)
                if saved_mode != "OBJECT" else [])
-    if bpy.context.mode != "OBJECT":
+    if context_mode(bpy.context) != "OBJECT":
         try:
-            bpy.ops.object.mode_set(mode="OBJECT")
+            set_mode(mode="OBJECT")
         except RuntimeError as exc:
             raise MCPError(
                 f"Could not leave the current mode: {exc}. This repair writes "
@@ -938,6 +939,43 @@ def get_resolve_intersections_report():
         "resolve_all_intersections": (
             None if everything is None else _all_report_result(everything)
         ),
+    }
+
+
+@mcp_handler
+def get_mesh_scan_reports(object_names: list[str]):
+    """Read the Mesh Repair panel's stored scan reports without scanning.
+
+    The panel draws, for each selected mesh, the report its last Scan left, or
+    "not scanned yet". scan_meshes always scans again and replaces the report;
+    this reads what is held, as the panel draws it, and changes nothing. A
+    report is held in memory (never saved in the .blend) and is dropped when
+    the object is deleted or replaced under its name, or when its vertex or
+    face count no longer matches the scanned one, which every repair changes.
+    A move of vertices that keeps both counts does not drop it, so a report
+    can describe a mesh edited since: scan_meshes again after such an edit.
+
+    Each entry of `reports` is the object's report as scan_meshes returns it,
+    for an object whose report is held. `unscanned` names the objects with no
+    held report, which the panel counts as "not scanned yet".
+
+    Args:
+        object_names: Mesh objects to read; a name given twice is read once
+    """
+    objects = _resolve_meshes(object_names)
+    reports, unscanned = [], []
+    for obj in objects:
+        report = get_scan_report(obj.name)
+        if report is None:
+            unscanned.append(obj.name)
+        else:
+            reports.append(_compact(report))
+    return {
+        "reports": reports,
+        "unscanned": unscanned,
+        "objects_needing_attention": [r["object"] for r in reports if r["n_errors"]],
+        "total_errors": sum(r["n_errors"] for r in reports),
+        "total_notes": sum(r["n_notes"] for r in reports),
     }
 
 

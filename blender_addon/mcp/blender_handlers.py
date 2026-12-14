@@ -18,6 +18,7 @@ from mathutils import Vector  # pyright: ignore
 
 from ..core.image_check import incomplete_image
 from ..core.replace_file import replacing
+from ..core.utils import redraw_all_windows
 from ..models.groups import get_addon_data
 from .decorators import MCPError, ValidationError, mcp_handler, refuse_long_name, refuse_unreadable_name
 from .undo_steps import mark_written, note_history_moved
@@ -108,9 +109,13 @@ def run_python_script(code: str):
     Args:
         code: Python code to execute in Blender context
 
-    Returns `output` (everything the code printed, an empty string when it
-    printed nothing) and `has_output` (false for a script that printed nothing,
-    so a script printing the words "No output" is told apart from a silent one).
+    The names bpy, bmesh, mathutils and Vector are already bound. Returns
+    `output` (everything the code wrote to standard output with print, an
+    empty string when it wrote nothing; standard error is not captured, so
+    text sent there is lost) and `has_output` (false for a script that wrote
+    nothing, so a script printing the words "No output" is told apart from a
+    silent one). A script that raises, or calls sys.exit, is an error reply
+    naming the exception, whose `output` still holds what it printed before.
     """
     # Compiled before anything runs: code that does not parse is refused, and
     # a refused call leaves no undo step.
@@ -171,8 +176,15 @@ _CAPTURE_FORMATS = {".png": "PNG", ".jpg": "JPEG", ".jpeg": "JPEG"}
 
 
 def _find_viewport_area():
-    """The first 3D viewport area of the active screen, or None."""
-    for area in bpy.context.screen.areas:
+    """The first 3D viewport area of the active screen, or None. With no
+    window (``bpy.context.screen`` is None) the first window's screen."""
+    screen = bpy.context.screen
+    if screen is None:
+        windows = bpy.context.window_manager.windows
+        if not windows:
+            return None
+        screen = windows[0].screen
+    for area in screen.areas:
         if area.type == "VIEW_3D":
             return area
     return None
@@ -922,6 +934,10 @@ def get_average_edge_length(object_name: str):
     }
 
 
+# The object types the encoder measures a contact length over.
+_MEASURED_TYPES = ("MESH", "CURVE", "CURVES")
+
+
 @mcp_handler
 def get_object_bounding_box_diagonal(object_name: str):
     """Compute the bounding box of an object and return the largest diagonal distance.
@@ -936,13 +952,22 @@ def get_object_bounding_box_diagonal(object_name: str):
     either distance, use ``contact_length_diagonal``.
 
     Args:
-        object_name: Name of the object to analyze
+        object_name: Name of the mesh, curve or hair curves object to measure;
+            any other kind of object (a camera, light or empty) has no extent
+            and is refused
     """
     # Get the object from the scene
     obj = bpy.data.objects.get(object_name)
 
     if not obj:
         raise MCPError(f"Object '{object_name}' not found in scene")
+    # What no group can hold has no extent to measure: its box is its own
+    # location, and the encoder's contact length for it is only the floor.
+    if obj.type not in _MEASURED_TYPES:
+        raise MCPError(
+            f"Object '{object_name}' is not a mesh, curve or hair curves "
+            f"object (type: {obj.type}), so it has no extent to measure"
+        )
 
     from ..core.uuid_registry import get_object_uuid
     obj_uuid = get_object_uuid(obj)  # read-only: timer context forbids ID writes
@@ -1005,8 +1030,7 @@ def refresh_ui():
     """
     import bpy  # pyright: ignore
 
-    # Refresh all areas in the current screen
-    for area in bpy.context.screen.areas:
-        area.tag_redraw()
+    # Every area of every window: the current screen is None with no window.
+    redraw_all_windows()
 
     return "UI refresh completed successfully"

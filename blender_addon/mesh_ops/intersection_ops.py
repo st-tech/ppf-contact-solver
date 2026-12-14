@@ -43,6 +43,7 @@ import numpy as np
 
 from ..core.limits import MAX_INTERSECTION_CLEARANCE
 import bpy  # pyright: ignore
+from ..core.selection import mode as context_mode
 from ..i18n.text import iface_, join
 from bpy.props import BoolProperty, FloatProperty, IntProperty  # pyright: ignore
 from bpy.types import Operator  # pyright: ignore
@@ -371,7 +372,7 @@ class OBJECT_OT_ResolveIntersections(Operator):
 
     @classmethod
     def poll(cls, context):
-        return context.mode == "OBJECT" and _busy is None and _no_scene_job()
+        return context_mode(context) == "OBJECT" and _busy is None and _no_scene_job()
 
     def invoke(self, context, event):
         push_undo_before("Resolve Intersections (before)")
@@ -449,7 +450,7 @@ def draw_intersection_correction(layout, context):
 
     count = sum(1 for _entry in volumetric_entries(scene))
     col = box.column()
-    col.enabled = (context.mode == "OBJECT" and count >= 2 and _busy is None
+    col.enabled = (context_mode(context) == "OBJECT" and count >= 2 and _busy is None
                    and _no_scene_job())
     op = col.operator(
         "object.resolve_intersections",
@@ -465,7 +466,7 @@ def draw_intersection_correction(layout, context):
         row = box.row()
         row.enabled = not _busy["canceling"]
         row.operator("object.resolve_all_intersections_abort", text="Abort", icon="CANCEL")
-    elif context.mode != "OBJECT":
+    elif context_mode(context) != "OBJECT":
         box.label(text="Switch to Object Mode", icon="INFO")
     elif count < 2:
         box.label(

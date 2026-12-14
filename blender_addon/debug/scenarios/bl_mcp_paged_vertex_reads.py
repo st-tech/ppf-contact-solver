@@ -126,6 +126,15 @@ try:
               reply.get("status") == "success" and abs(got - expected) < 1e-4 * expected,
               {"got": got, "expected": expected})
 
+    # ----- E: a repeated index is one vertex ---------------------
+    once = call("get_object_vertices", {"object_name": "Paged", "indices": [5, 9]})
+    twice = call("get_object_vertices", {"object_name": "Paged", "indices": [5, 9, 5, 5]})
+    mcp_check(result, "E_a_repeated_index_is_one_vertex",
+              once.get("status") == "success" and twice.get("status") == "success"
+              and twice["count"] == 2 and twice["vertices"] == once["vertices"]
+              and twice["centroid"] == once["centroid"],
+              {"once": once, "twice": twice})
+
     mcp_mod.stop_mcp_server()
 
 except Exception as exc:

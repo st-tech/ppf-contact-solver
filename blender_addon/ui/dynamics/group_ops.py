@@ -25,6 +25,7 @@ from .utils import (
     unregister_classes,
 )
 from ...core.availability import refuse_when_unavailable
+from ...core.selection import selected_objects
 from ...core.stepped_op import SteppedOperator
 
 
@@ -277,7 +278,7 @@ class OBJECT_OT_AddObjectsToGroup(SteppedOperator, Operator):
 
     @classmethod
     def poll(cls, context):
-        return len(context.selected_objects) > 0
+        return len(selected_objects(context)) > 0
 
     def steps(self, context, job):
         from .overlay import apply_object_overlays
@@ -296,7 +297,7 @@ class OBJECT_OT_AddObjectsToGroup(SteppedOperator, Operator):
         # The members of the other active groups, read once for every
         # selected object, on the first one that gets that far.
         other_members = None
-        selected = list(context.selected_objects)
+        selected = list(selected_objects(context))
         # Each object is assigned whole in one step, so a canceled run leaves
         # the ones before it in the group and the rest as they were.
         try:

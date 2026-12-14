@@ -262,9 +262,6 @@ fn supervise_build(engine: ServerEngine, ticket: u64, task: tokio::task::JoinHan
 /// Same record shape as `build_violations.json`, under the key `exemptions`.
 pub(crate) const BUILD_EXEMPTIONS: &str = "build_exemptions.json";
 
-/// Remove a stale `<root>/build_violations.json` before a build runs so
-/// a later failure that produces no structured violations can't inherit
-/// the geometry from a previous self-intersection failure.
 /// Remove what the build before this one left at `root`, the marker FIRST.
 /// The marker is what reads the project as built: removed last, a record
 /// that failed to go (and the marker with it, or after it) left a project
@@ -291,6 +288,9 @@ fn clear_earlier_build(root: &str) -> std::io::Result<()> {
     clear_sidecar(root, ppf_cts_formats::files::SCENE_INFO_JSON)
 }
 
+/// Remove a stale `<root>/build_violations.json` before a build runs so
+/// a later failure that produces no structured violations can't inherit
+/// the geometry from a previous self-intersection failure.
 fn clear_build_violations(root: &str) -> std::io::Result<()> {
     clear_sidecar(root, "build_violations.json")
 }

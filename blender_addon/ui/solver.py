@@ -1236,18 +1236,23 @@ def _refuse_drifted_resume(op, context) -> bool:
     return False
 
 
-def _drift_message(local_data: str, local_param: str) -> str:
+_DRIFTED_GEOMETRY = ("Geometry has changed; resume is not possible. Click "
+                     "\"Transfer\" and \"Run\" for a fresh simulation.")
+_DRIFTED_PARAMS = ("Parameters have changed since the last transfer. Click "
+                   "\"Update Params\" before resuming.")
+
+
+def _drift_message(local_data: str, local_param: str, texts=None) -> str:
     """Why hashes *local_data* and *local_param* of the live scene may not
-    resume what the server holds, or ""."""
+    resume what the server holds, or "". *texts*, a pair (geometry,
+    parameters), words the two refusals in place of the panel's."""
     from ..core.facade import engine
     server_data = engine.state.server_data_hash
     server_param = engine.state.server_param_hash
     if server_data and local_data != server_data:
-        return iface_("Geometry has changed; resume is not possible. Click "
-                      "\"Transfer\" and \"Run\" for a fresh simulation.")
+        return texts[0] if texts else iface_(_DRIFTED_GEOMETRY)
     if server_param and local_param != server_param:
-        return iface_("Parameters have changed since the last transfer. Click "
-                      "\"Update Params\" before resuming.")
+        return texts[1] if texts else iface_(_DRIFTED_PARAMS)
     return ""
 
 
@@ -1268,14 +1273,36 @@ def _drift_refusal_steps(op, context):
     slice at a time: why the scene may not be resumed, or "". A topology
     warning is reported on *op*."""
     yield from _warn_if_mesh_topology_stale_steps(op, context)
+    # A tool that words the two refusals its own way also takes a scene that
+    # does not encode as its reply alone, not as the panel's error and dialog.
+    owner = op._stage_owner
+    texts = owner.drift_texts if owner is not None else None
     try:
         local_data = yield from data_hash_steps(context)
         local_param = yield from param_hash_steps(context)
     except (Cbor2NotInstalledError, ValueError) as e:
-        com.set_error(str(e))
-        popup_transfer_error(e)
-        return str(e)
-    return _drift_message(local_data, local_param)
+        refusal = str(e)
+        if not texts:
+            com.set_error(refusal)
+            popup_transfer_error(e)
+    else:
+        refusal = _drift_message(local_data, local_param, texts)
+    if refusal and texts:
+        owner.own_refusal = refusal
+    return refusal
+
+
+def _resume_check_stages(op, context):
+    """The stages of a Resume's guards."""
+    def check(context):
+        error = yield from _drift_refusal_steps(op, context)
+        if error:
+            raise StageAbort(error)
+
+    return [
+        ("Waiting for the server...", _stage_project_answer),
+        ("Checking scene geometry...", check, _geometry_units(context)),
+    ]
 
 
 @refuse_when_unavailable
@@ -1284,6 +1311,10 @@ class SOLVER_OT_Resume(AsyncOperator):
 
     bl_idname = "solver.resume"
     bl_label = "Resume"
+    cancel_message = "Canceled before resuming."
+
+    # Run the drift guards a slice per tick: the MCP tool sets it.
+    staged: BoolProperty(options={"HIDDEN", "SKIP_SAVE"})  # pyright: ignore
 
     timeout: float = 86400.0  # 24 hours for long simulations
     auto_redraw: bool = True
@@ -1312,6 +1343,14 @@ class SOLVER_OT_Resume(AsyncOperator):
         )
 
     def execute(self, context):
+        if self.staged:
+            error = _check_project_name_sync(context, wait=False)
+            if error:
+                self.report({"ERROR"}, error)
+                return {"CANCELLED"}
+            return self.start_stages(context, _resume_check_stages(self, context) + [
+                ("Starting solver...", self._stage_resume),
+            ])
         if _refuse_drifted_resume(self, context):
             return {"CANCELLED"}
         if context.screen and context.screen.is_animation_playing:
@@ -1323,6 +1362,15 @@ class SOLVER_OT_Resume(AsyncOperator):
             return not_taken_up(self)
         self.setup_modal(context)
         return {"RUNNING_MODAL"}
+
+    def _stage_resume(self, context):
+        if context.screen and context.screen.is_animation_playing:
+            bpy.ops.screen.animation_cancel(restore_frame=False)
+        if not com.resume(context):
+            raise StageAbort(iface_(com.info.status.value))
+
+    def is_cancelled(self) -> bool:
+        return self.staged and com.is_aborting()
 
     def is_complete(self) -> bool:
         status = com.info.status
@@ -1445,20 +1493,9 @@ class SOLVER_OT_ResumeFrom(AsyncOperator):
         def open_picker(_context):
             self._open_picker = True
 
-        return self.start_stages(context, self._check_stages(context) + [
+        return self.start_stages(context, _resume_check_stages(self, context) + [
             ("Opening checkpoints...", open_picker),
         ])
-
-    def _check_stages(self, context):
-        def check(context):
-            error = yield from _drift_refusal_steps(self, context)
-            if error:
-                raise StageAbort(error)
-
-        return [
-            ("Waiting for the server...", _stage_project_answer),
-            ("Checking scene geometry...", check, _geometry_units(context)),
-        ]
 
     def draw(self, context):
         state = get_addon_data(context.scene).state
@@ -1500,7 +1537,7 @@ class SOLVER_OT_ResumeFrom(AsyncOperator):
             if self._resume_frame(context, chosen) == {"CANCELLED"}:
                 raise StageAbort(self._refused)
 
-        return self.start_stages(context, self._check_stages(context) + [
+        return self.start_stages(context, _resume_check_stages(self, context) + [
             ("Starting solver...", resume),
         ])
 
@@ -1568,6 +1605,9 @@ class SOLVER_OT_UpdateParams(AsyncOperator):
     bl_label = "Update Params on Remote"
     cancel_message = "Canceled before the parameters were uploaded."
 
+    # A script's call that answers later: the MCP tool sets it.
+    staged: BoolProperty(options={"HIDDEN", "SKIP_SAVE"})  # pyright: ignore
+
     _mode = None
     timeout: float = 120.0
     auto_redraw: bool = True
@@ -1619,8 +1659,8 @@ class SOLVER_OT_UpdateParams(AsyncOperator):
         return self._start(context, at_once=False)
 
     def execute(self, context):
-        # A script or an MCP call needs the refusal from this call.
-        return self._start(context, at_once=True)
+        # A script needs the refusal from this call.
+        return self._start(context, at_once=not self.staged)
 
     def _start(self, context, at_once):
         error = _check_project_name_sync(context, wait=at_once)
@@ -2012,7 +2052,15 @@ class SOLVER_OT_RecaptureAllDeformations(Operator):
             return {"CANCELLED"}
         clear_outcome(RECAPTURE_ALL)
         self._scene_uid = context.scene.session_uid
-        self._timer = attach_modal(self, context, 0.01)
+        try:
+            self._timer = attach_modal(self, context, 0.01)
+        except BaseException:
+            # No modal exists to end the capture job it started: the job flag
+            # would stay set (refusing Bake, Capture and Resolve for the
+            # session) and the solver caches stay hidden. The static, pin and
+            # bake captures do the same.
+            self._cleanup_active(context)
+            raise
         redraw_all_areas(context)
         return {"RUNNING_MODAL"}
 

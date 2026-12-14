@@ -1631,6 +1631,9 @@ def capture_cache_load_handler(*_args):
     unload_static_deform_cache()
     unload_pin_anim_cache()
     clear_gap_tracking()
+    # Keyed by object address, which the load frees and hands out again.
+    from .hair_curves import forget_cache_boundary
+    forget_cache_boundary()
     _dropped_files.clear()
     _moved_files.clear()
 
@@ -1777,6 +1780,8 @@ def release_hair_playback_before_step(*_args):
             continue
         modifier = obj.modifiers.get(MODIFIER_NAME)
         if modifier is not None:
+            from .client import note_released_hair
+            note_released_hair()
             remove_cache_visibility_keys(obj)
             obj.modifiers.remove(modifier)
     release_cache_node_group()

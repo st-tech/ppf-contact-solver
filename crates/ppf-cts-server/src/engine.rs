@@ -550,7 +550,20 @@ impl ServerEngine {
                 let mut now = guard.state.clone();
                 now.data_hash = read("data", crate::upload::read_data_hash(project));
                 now.param_hash = read("param", crate::upload::read_param_hash(project));
-                if now.data_hash != guard.state.data_hash || now.param_hash != guard.state.param_hash {
+                // The id goes with the hashes in a commit, and a restart
+                // reads it back as the disk holds it.
+                now.upload_id = match crate::upload::read_upload_id(project) {
+                    Ok(id) => id,
+                    Err(crate::upload::UploadError::MissingId(_)) => String::new(),
+                    Err(crate::upload::UploadError::Unreadable(err)) => {
+                        log::error!("the upload id of {root} could not be read after a failed upload: {err}");
+                        String::new()
+                    }
+                };
+                if now.data_hash != guard.state.data_hash
+                    || now.param_hash != guard.state.param_hash
+                    || now.upload_id != guard.state.upload_id
+                {
                     guard.replace(now);
                 }
             }
@@ -1020,7 +1033,8 @@ mod tests {
         let root = dir.path().to_string_lossy().into_owned();
         let engine = ServerEngine::new(EngineConfig::default());
         let mut selected = select_project("p", &root);
-        if let Event::ProjectSelected { data_hash, param_hash, .. } = &mut selected {
+        if let Event::ProjectSelected { data_hash, param_hash, upload_id, .. } = &mut selected {
+            *upload_id = "old-id".into();
             *data_hash = "old-data".into();
             *param_hash = "old-param".into();
         }
@@ -1032,6 +1046,7 @@ mod tests {
         assert!(matches!(refused, Err(LandRefused::Commit(_))), "{refused:?}");
         let s = engine.state();
         assert_eq!((s.data_hash.as_str(), s.param_hash.as_str()), ("", ""));
+        assert_eq!(s.upload_id, "", "the id the disk no longer holds");
     }
 
     #[test]

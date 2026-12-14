@@ -119,6 +119,23 @@ def log_path_refusal(path: str) -> str:
     return ""
 
 
+# The longest console line kept whole. Blender's Text.write is quadratic in the
+# length of the line it writes into (a 400 000 character line takes a second, a
+# 5 MB one four minutes of the main thread), and the console is read line by
+# line, so one line from a remote command or an echoed value could freeze the
+# interface. A longer line is cut and says how much was left out.
+MAX_CONSOLE_LINE_CHARS = 4000
+
+
+def limit_line(line: str) -> str:
+    """*line* itself, or its first MAX_CONSOLE_LINE_CHARS characters followed
+    by a note of how many were left out."""
+    if len(line) <= MAX_CONSOLE_LINE_CHARS:
+        return line
+    left = len(line) - MAX_CONSOLE_LINE_CHARS
+    return f"{line[:MAX_CONSOLE_LINE_CHARS]} ... [{left} more characters not shown]"
+
+
 class Console:
     """Class to manage the console text editor."""
 
@@ -182,9 +199,11 @@ class Console:
                 timestamp_str = datetime.now().strftime("[%Y-%m-%d %H:%M:%S]")
                 for line in message.splitlines():
                     if line:
-                        self.messages.append(f"{timestamp_str} {line}")
+                        self.messages.append(f"{timestamp_str} {limit_line(line)}")
             else:
-                self.messages.append(message)
+                self.messages.append(
+                    "\n".join(limit_line(line) for line in message.split("\n"))
+                )
 
     def write_once(self, message):
         """Add a message unless this exact message was already written.

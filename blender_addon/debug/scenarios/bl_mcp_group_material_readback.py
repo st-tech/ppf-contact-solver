@@ -57,6 +57,10 @@
 #   G. ``withdrawn_enum_identifier_is_refused`` -- writing that identifier is
 #      refused, naming the accepted ones and why the property still holds it,
 #      and the parameter keeps the value C wrote.
+#   Q. ``a_value_of_the_wrong_kind_is_refused_by_name`` -- a bool or a string
+#      for a number, a number past 0/1 or a string for a switch, and a bool
+#      for an enum are each refused naming the parameter and the kind it
+#      takes, with nothing written and no word of Blender's own struct.
 #   H. ``pins_list_in_the_order_they_were_added`` -- the three pins the setup
 #      made are reported in that order.
 #   I. ``rename_changes_the_listed_name`` -- the pin reports its new name, is
@@ -771,6 +775,43 @@ try:
         and "stitch-stiffness" not in rod_keys
         and "young-mod" in rod_keys,
         {"message": message_p, "offered": offered_p, "encoded": rod_keys},
+    )
+
+    # ----- Q. a value of a kind the property cannot take ----------
+    before_q = rna_value("friction")
+    wrong_q = {}
+    for label, props in (
+        ("bool_for_number", {"friction": True}),
+        ("string_for_number", {"friction": "0.3"}),
+        ("two_for_switch", {"enable_strain_limit": 2}),
+        ("string_for_switch", {"enable_strain_limit": "true"}),
+        ("bool_for_enum", {"shell_model": True}),
+    ):
+        # A valid friction rides along, which must not land either.
+        sent = dict(props)
+        if "friction" not in sent:
+            sent["friction"] = 0.125
+        reply_q, raw_q = refusal(
+            "set_group_material_properties",
+            {"group_uuid": group_uuid, "properties": sent},
+        )
+        wrong_q[label] = (reply_q, raw_q.get("isError"))
+    after_q = rna_value("friction")
+    mcp_check(
+        result, "Q_a_value_of_the_wrong_kind_is_refused_by_name",
+        before_q == after_q
+        and all(
+            reply.get("status") == "error" and is_error is True
+            and "takes" in reply.get("message", "")
+            and "bpy_struct" not in reply.get("message", "")
+            and "Nothing was written" in reply.get("message", "")
+            for reply, is_error in wrong_q.values())
+        and "'friction'" in wrong_q["bool_for_number"][0].get("message", "")
+        and "a number" in wrong_q["string_for_number"][0].get("message", "")
+        and "'enable_strain_limit'" in wrong_q["two_for_switch"][0].get("message", "")
+        and "'shell_model'" in wrong_q["bool_for_enum"][0].get("message", ""),
+        {"before": before_q, "after": after_q,
+         "replies": {k: v[0].get("message") for k, v in wrong_q.items()}},
     )
 
     mcp_mod.stop_mcp_server()

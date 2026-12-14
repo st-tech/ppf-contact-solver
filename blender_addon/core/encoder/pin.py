@@ -211,22 +211,25 @@ def _max_towards_center(obj, vg_name, state, direction, frame=None, eps=1e-3):
         )
     d = d / d_norm
     saved_frame = frame_mark(bpy.context.scene)
-    if frame is not None:
-        bpy.context.scene.frame_set(frame)
-    # Select vertices in Blender world space (direction is Blender space)
-    blender_mat = obj.matrix_world
-    positions = np.array([list(blender_mat @ _get_point_co(obj, i)) for i in pin_indices])
-    projections = positions @ d
-    max_val = projections.max()
-    mask = projections > max_val - eps
-    selected_indices = [pin_indices[i] for i in range(len(pin_indices)) if mask[i]]
-    # Compute centroid in solver space without translation (solver adds
-    # displacement separately, so positions must be in untranslated space).
-    solver_mat = _solver_rot_matrix(obj)
-    solver_positions = np.array([list(solver_mat @ _get_point_co(obj, i)) for i in selected_indices])
-    centroid = solver_positions.mean(axis=0)
-    if frame is not None:
-        restore_mark(bpy.context.scene, saved_frame)
+    try:
+        if frame is not None:
+            bpy.context.scene.frame_set(frame)
+        # Select vertices in Blender world space (direction is Blender space)
+        blender_mat = obj.matrix_world
+        positions = np.array([list(blender_mat @ _get_point_co(obj, i)) for i in pin_indices])
+        projections = positions @ d
+        max_val = projections.max()
+        mask = projections > max_val - eps
+        selected_indices = [pin_indices[i] for i in range(len(pin_indices)) if mask[i]]
+        # Compute centroid in solver space without translation (solver adds
+        # displacement separately, so positions must be in untranslated space).
+        solver_mat = _solver_rot_matrix(obj)
+        solver_positions = np.array([list(solver_mat @ _get_point_co(obj, i)) for i in selected_indices])
+        centroid = solver_positions.mean(axis=0)
+    finally:
+        # A raise between the two frame sets left the timeline on the op's frame.
+        if frame is not None:
+            restore_mark(bpy.context.scene, saved_frame)
     return centroid.tolist()
 
 

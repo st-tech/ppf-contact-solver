@@ -40,6 +40,7 @@ import os
 import struct
 
 import bpy  # pyright: ignore
+from ...core.selection import mode as context_mode
 from bpy.props import StringProperty  # pyright: ignore
 from bpy.types import Operator  # pyright: ignore
 from bpy_extras.io_utils import ExportHelper  # pyright: ignore
@@ -188,7 +189,7 @@ def preflight_error(context):
     """
     if _busy(context):
         return iface_("Another solver activity is in progress")
-    if context.mode != "OBJECT":
+    if context_mode(context) != "OBJECT":
         return iface_("Exit Edit/Sculpt mode before exporting")
     if _has_unfetched_frames(context.scene):
         return iface_(

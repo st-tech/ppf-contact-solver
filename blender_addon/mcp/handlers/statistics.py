@@ -13,6 +13,7 @@
 import bpy  # pyright: ignore
 
 from ...core.encoder import resolve_start_frame
+from ...core.limits import MAX_SAMPLE_ROWS
 from ...core.statistics_cache import (
     CHANNEL_BY_ID,
     CHANNELS,
@@ -227,6 +228,8 @@ def get_object_statistics_series(
     channel: str,
     frame_start: int | None = None,
     frame_end: int | None = None,
+    offset: int = 0,
+    limit: int = MAX_SAMPLE_ROWS,
 ):
     """Read one channel of one object across frames, as the CSV export does.
 
@@ -242,6 +245,11 @@ def get_object_statistics_series(
     both out returns every frame in the cache. An empty ``samples`` list means
     no frame in the window has been recorded yet.
 
+    One call lists at most 10000 samples (``limit``). ``matching_count`` is how
+    many recorded frames the window holds, ``offset`` the first one listed and
+    ``next_offset`` the offset of the next page, null when this page reaches the
+    end; read a longer series by calling again with ``offset`` advanced.
+
     Args:
         object_name: Blender object name, or the object_uuid from
             list_statistics_objects when the object is gone from the scene.
@@ -250,7 +258,18 @@ def get_object_statistics_series(
             for the earliest recorded frame.
         frame_end: Last Blender frame to include, at most 1048574; omit for
             the latest recorded frame.
+        offset: First sample of the window to list, counting from 0.
+        limit: Most samples to list, 0 to list none, at most 10000;
+            matching_count always covers the whole window.
     """
+    if offset < 0 or limit < 0:
+        raise MCPError(
+            f"offset and limit cannot be negative, got offset={offset}, limit={limit}")
+    if limit > MAX_SAMPLE_ROWS:
+        raise MCPError(
+            f"limit is {limit}, and one call lists at most {MAX_SAMPLE_ROWS} "
+            "samples; read the rest by calling again with offset advanced by "
+            "the samples already read (matching_count says how many there are)")
     for name, given in (("frame_start", frame_start), ("frame_end", frame_end)):
         if given is not None:
             _refuse_past_timeline(name, given)
@@ -278,6 +297,7 @@ def get_object_statistics_series(
 
     start_frame = resolve_start_frame(_scene_state())
     samples = []
+    matching = 0
     for solver_frame, time_seconds, value in iter_scalar_records(
         object_uuid, channel_id
     ):
@@ -286,13 +306,15 @@ def get_object_statistics_series(
             continue
         if frame_end is not None and blender_frame > frame_end:
             continue
-        samples.append(
-            {
-                "frame": blender_frame,
-                "time_s": time_seconds,
-                "value": value,
-            }
-        )
+        if offset <= matching < offset + limit:
+            samples.append(
+                {
+                    "frame": blender_frame,
+                    "time_s": time_seconds,
+                    "value": value,
+                }
+            )
+        matching += 1
 
     return {
         "object_name": _current_name(object_uuid),
@@ -305,6 +327,9 @@ def get_object_statistics_series(
         "start_frame": start_frame,
         "samples": samples,
         "sample_count": len(samples),
+        "matching_count": matching,
+        "offset": offset,
+        "next_offset": offset + len(samples) if offset + len(samples) < matching else None,
     }
 
 

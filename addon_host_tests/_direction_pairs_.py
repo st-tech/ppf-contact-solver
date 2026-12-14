@@ -38,6 +38,25 @@ def test_a_zero_magnitude_or_a_nonzero_direction_is_accepted(dp):
     assert dp.pair_refusal("w", "d", (), "s", 0) is None
 
 
+def test_a_direction_below_single_precision_is_the_zero_it_is_stored_as(dp):
+    # The settings hold single-precision floats: 1e-160 reads back as 0, so a
+    # magnitude over it is the zero-direction shape. 1e-300 squares to zero in
+    # double precision, 1e-160 does not, 1e-40 is a denormal the setting keeps.
+    for tiny in (1e-160, 1e-300, 1e-50):
+        assert dp.pair_refusal("w", "d", (0, 0, tiny), "s", 5), tiny
+        assert dp.pair_refusal("w", "d", (tiny, -tiny, tiny), "s", 5), tiny
+    assert dp.pair_refusal("w", "d", (0, 0, 1e-40), "s", 5) is None
+    assert dp.pair_refusal("w", "d", (0, 0, 1e-160), "s", 0) is None
+
+
+def test_a_wall_normal_below_single_precision_is_refused(dp):
+    mutation = load_addon_module("core.mutation")
+    for normal in ((0, 0, 0), (0, 0, 1e-160), (1e-300, 0, -1e-50)):
+        assert mutation.wall_normal_refusal(normal), normal
+    for normal in ((0, 0, 1), (0, 0, 1e-40), (0, 0, 5)):
+        assert mutation.wall_normal_refusal(normal) is None, normal
+
+
 def test_a_max_towards_direction_below_the_vertex_threshold_is_refused(dp):
     assert dp.max_towards_refusal("p", "dir", (0, 0, 0))
     assert dp.max_towards_refusal("p", "dir", (0, 0, 1e-13))

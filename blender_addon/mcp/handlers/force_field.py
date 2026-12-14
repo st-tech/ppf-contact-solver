@@ -272,6 +272,16 @@ def set_force_field_settings(
         preview_resolution: Arrows drawn along X, Y and Z (drawing only), at
             the timeline's current frame. Refused while visualize is off
     """
+    if (
+        collection is None and script_text is None and script_source is None
+        and visualize is None and preview_resolution is None
+        and not new_script
+    ):
+        raise MCPError(
+            "Nothing to set: pass one or more of collection, script_text, "
+            "script_source, new_script, visualize, preview_resolution "
+            "(get_force_field_settings reads them)"
+        )
     state = get_addon_data(bpy.context.scene).state
 
     def lookup(kind, name):

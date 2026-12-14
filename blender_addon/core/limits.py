@@ -46,6 +46,13 @@ MAX_TIMELINE_FRAME = 1_048_574
 # call on a million-vertex mesh built a 187 MB reply on Blender's main thread.
 MAX_VERTEX_ROWS = 10_000
 
+# The most samples one get_object_statistics_series call lists. A sample is
+# about 70 bytes of JSON, sent twice in a reply, so a page is about 1.4 MB. A
+# run's cache holds a sample per solver frame; a 300 000 frame cache answered
+# with a 41 MB reply built in one go on Blender's main thread. A longer series
+# is read page by page with offset, and matching_count covers every sample.
+MAX_SAMPLE_ROWS = 10_000
+
 
 def frame_past_timeline_refusal(name: str, frame: int):
     """The sentence a frame past the timeline's last is refused with, or None.

@@ -84,6 +84,7 @@ from . import rig_autosave_resume
 from . import rig_sand_rod_point_edge
 from . import rig_collider_vertex_rigid_body
 from . import rig_degenerate_rest_shape
+from . import bl_fetch_asks_for_frames_once
 from . import bl_fetch_frame_discovery
 from . import rig_degenerate_tet_rest_shape
 from . import rig_coincident_contact_pair
@@ -225,6 +226,7 @@ from . import bl_mcp_linked_scene_refused
 from . import bl_modal_failures_end_their_job
 from . import bl_mcp_curve_cache_rename
 from . import bl_mcp_unevaluated_objects
+from . import bl_mcp_object_reach_refusals
 from . import bl_frame_pump_unregister_timer
 from . import bl_mcp_refusal_writes_nothing
 from . import bl_mcp_show_console_headless
@@ -234,6 +236,8 @@ from . import bl_mcp_unregistered_modal_operator
 from . import bl_encoder_unresolved_assigned_object
 from . import bl_legacy_dyn_params_settle_values
 from . import bl_mcp_accepted_effects
+from . import bl_mcp_accepted_without_a_window
+from . import bl_mcp_reads_without_a_window
 from . import bl_ambient_state_restored
 from . import bl_mcp_ambient_accepted
 from . import bl_mcp_ambient_refusals
@@ -339,6 +343,8 @@ from . import bl_pin_create_clears_stale_membership
 from . import bl_overlay_invalidation
 from . import bl_overlay_redraw_work
 from . import bl_overlay_large_scene
+from . import bl_stitch_parsed_once
+from . import bl_fetch_gap_poses_before_caches
 from . import bl_overlay_respects_shading
 from . import bl_overlay_respects_user_obj_color
 from . import bl_cleanup_respects_user_obj_color
@@ -353,6 +359,7 @@ from . import bl_save_resume
 from . import bl_resume_from_frame
 from . import bl_save_state_on_finish
 from . import bl_load_disconnect
+from . import bl_file_load_forgets_address_keyed_records
 from . import bl_open_mainfile_disconnect
 from . import bl_param_dirty
 from . import bl_run_consistency
@@ -390,6 +397,7 @@ from . import bl_degenerate_tessellation_repair
 from . import bl_mesh_cleaning
 from . import bl_bulk_edits_walk_once
 from . import bl_stepped_ops_yield
+from . import bl_bake_yields
 from . import bl_upload_id_desync_recovery
 from . import bl_mesh_cache_self_heal
 from . import bl_live_frame_end_tracking
@@ -438,6 +446,8 @@ from . import bl_geometry_bulk_reads
 from . import bl_vertex_group_reads
 from . import bl_encode_pins_linear
 from . import bl_cbor_arrays
+from . import bl_mcp_staged_tools_headless
+from . import bl_mcp_staged_tools_yield
 from . import bl_staged_encode_same_bytes
 from . import bl_staged_encode_yields
 from . import bl_pc2_append_truncates
@@ -561,6 +571,7 @@ from . import bl_mcp_real_solve_runtime
 from . import bl_mcp_resume_drops_statistics
 from . import bl_mcp_selected_rows
 from . import bl_mcp_capture_available_and_poll_reason
+from . import bl_mcp_empty_setters_refuse
 from . import bl_mcp_greyed_fields
 from . import bl_mcp_object_settings
 from . import bl_mcp_authoring_writes
@@ -630,6 +641,7 @@ from . import bl_mcp_motion_keys_stay_per_owner
 from . import bl_mcp_shared_action_slots
 from . import bl_mcp_pin_motion_and_selection
 from . import bl_mcp_bend_reference
+from . import bl_mcp_scan_reports_readback
 from . import bl_mcp_rest_shape
 from . import bl_mcp_modal_jobs
 from . import bl_mcp_connection_surface
@@ -853,6 +865,7 @@ REGISTRY = {
     # rigid body FACE is the kind that carries no mass of its own.
     "rig_collider_vertex_rigid_body": rig_collider_vertex_rigid_body,
     "rig_degenerate_rest_shape": rig_degenerate_rest_shape,
+    "bl_fetch_asks_for_frames_once": bl_fetch_asks_for_frames_once,
     "bl_fetch_frame_discovery": bl_fetch_frame_discovery,
     "rig_degenerate_tet_rest_shape": rig_degenerate_tet_rest_shape,
     "rig_coincident_contact_pair": rig_coincident_contact_pair,
@@ -1037,6 +1050,7 @@ REGISTRY = {
     "bl_modal_failures_end_their_job": bl_modal_failures_end_their_job,
     "bl_mcp_curve_cache_rename": bl_mcp_curve_cache_rename,
     "bl_mcp_unevaluated_objects": bl_mcp_unevaluated_objects,
+    "bl_mcp_object_reach_refusals": bl_mcp_object_reach_refusals,
     "bl_frame_pump_unregister_timer": bl_frame_pump_unregister_timer,
     "bl_mcp_refusal_writes_nothing": bl_mcp_refusal_writes_nothing,
     "bl_mcp_show_console_headless": bl_mcp_show_console_headless,
@@ -1046,6 +1060,8 @@ REGISTRY = {
     "bl_encoder_unresolved_assigned_object": bl_encoder_unresolved_assigned_object,
     "bl_legacy_dyn_params_settle_values": bl_legacy_dyn_params_settle_values,
     "bl_mcp_accepted_effects": bl_mcp_accepted_effects,
+    "bl_mcp_accepted_without_a_window": bl_mcp_accepted_without_a_window,
+    "bl_mcp_reads_without_a_window": bl_mcp_reads_without_a_window,
     "bl_ambient_state_restored": bl_ambient_state_restored,
     "bl_mcp_ambient_accepted": bl_mcp_ambient_accepted,
     "bl_mcp_ambient_refusals": bl_mcp_ambient_refusals,
@@ -1149,6 +1165,8 @@ REGISTRY = {
     "bl_overlay_invalidation": bl_overlay_invalidation,
     "bl_overlay_redraw_work": bl_overlay_redraw_work,
     "bl_overlay_large_scene": bl_overlay_large_scene,
+    "bl_stitch_parsed_once": bl_stitch_parsed_once,
+    "bl_fetch_gap_poses_before_caches": bl_fetch_gap_poses_before_caches,
     "bl_overlay_respects_shading": bl_overlay_respects_shading,
     "bl_overlay_respects_user_obj_color": bl_overlay_respects_user_obj_color,
     "bl_cleanup_respects_user_obj_color": bl_cleanup_respects_user_obj_color,
@@ -1164,6 +1182,7 @@ REGISTRY = {
     "bl_resume_from_frame": bl_resume_from_frame,
     "bl_save_state_on_finish": bl_save_state_on_finish,
     "bl_load_disconnect": bl_load_disconnect,
+    "bl_file_load_forgets_address_keyed_records": bl_file_load_forgets_address_keyed_records,
     "bl_open_mainfile_disconnect": bl_open_mainfile_disconnect,
     "bl_param_dirty": bl_param_dirty,
     "bl_run_consistency": bl_run_consistency,
@@ -1203,6 +1222,7 @@ REGISTRY = {
     "bl_mesh_cleaning": bl_mesh_cleaning,
     "bl_bulk_edits_walk_once": bl_bulk_edits_walk_once,
     "bl_stepped_ops_yield": bl_stepped_ops_yield,
+    "bl_bake_yields": bl_bake_yields,
 
     # Tier 1: bug-fix-driven coverage (commits ea4303cb, 92546e18, a8766a08,
     # ff0d20ca, ...).
@@ -1259,6 +1279,8 @@ REGISTRY = {
     "bl_vertex_group_reads": bl_vertex_group_reads,
     "bl_encode_pins_linear": bl_encode_pins_linear,
     "bl_cbor_arrays": bl_cbor_arrays,
+    "bl_mcp_staged_tools_headless": bl_mcp_staged_tools_headless,
+    "bl_mcp_staged_tools_yield": bl_mcp_staged_tools_yield,
     "bl_staged_encode_same_bytes": bl_staged_encode_same_bytes,
     "bl_staged_encode_yields": bl_staged_encode_yields,
     "bl_pc2_append_truncates": bl_pc2_append_truncates,
@@ -1404,6 +1426,7 @@ REGISTRY = {
     "bl_mcp_resume_drops_statistics": bl_mcp_resume_drops_statistics,
     "bl_mcp_selected_rows": bl_mcp_selected_rows,
     "bl_mcp_capture_available_and_poll_reason": bl_mcp_capture_available_and_poll_reason,
+    "bl_mcp_empty_setters_refuse": bl_mcp_empty_setters_refuse,
     "bl_mcp_greyed_fields": bl_mcp_greyed_fields,
     "bl_mcp_object_settings": bl_mcp_object_settings,
     "bl_mcp_authoring_writes": bl_mcp_authoring_writes,
@@ -1471,6 +1494,7 @@ REGISTRY = {
     "bl_mcp_shared_action_slots": bl_mcp_shared_action_slots,
     "bl_mcp_pin_motion_and_selection": bl_mcp_pin_motion_and_selection,
     "bl_mcp_bend_reference": bl_mcp_bend_reference,
+    "bl_mcp_scan_reports_readback": bl_mcp_scan_reports_readback,
     "bl_mcp_rest_shape": bl_mcp_rest_shape,
     "bl_mcp_modal_jobs": bl_mcp_modal_jobs,
     "bl_mcp_connection_surface": bl_mcp_connection_surface,

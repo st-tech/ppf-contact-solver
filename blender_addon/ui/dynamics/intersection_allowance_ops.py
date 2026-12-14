@@ -21,6 +21,7 @@ from ...models.intersection_allowances import (
 )
 from .utils import get_group_from_index
 from ...core.availability import refuse_when_unavailable
+from ...core.selection import selected_objects
 
 
 def _resolve(self, context):
@@ -56,7 +57,7 @@ class OBJECT_OT_AddIntersectionAllowanceObjects(Operator):
 
     @classmethod
     def poll(cls, context):
-        return len(context.selected_objects) > 0
+        return len(selected_objects(context)) > 0
 
     def execute(self, context):
         resolved = _resolve(self, context)
@@ -76,7 +77,7 @@ class OBJECT_OT_AddIntersectionAllowanceObjects(Operator):
 
         added = 0
         outsiders = []
-        for obj in context.selected_objects:
+        for obj in selected_objects(context):
             obj_uuid = get_object_uuid(obj)
             if not obj_uuid or obj_uuid not in member_uuids:
                 outsiders.append(obj.name)

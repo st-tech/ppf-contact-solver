@@ -10,6 +10,7 @@ from bpy.types import Panel  # pyright: ignore
 from ...i18n.text import iface_
 
 from ...core.utils import get_category_name
+from ...core.selection import selected_objects, active_object, mode as context_mode, edit_object as context_edit_object
 from ...models.groups import (
     CONTACT_GAP_LIMIT_TYPES,
     GROUP_TYPE_ICONS,
@@ -842,10 +843,10 @@ def _draw_pdrd_pins(pin_box, group, actual_index, context):
 
     # Edit-mode Select/Deselect while the pin's own object is open in Edit Mode.
     _pin_obj_uuid = pin_item.object_uuid or ""
-    if (context.mode in ("EDIT_MESH", "EDIT_CURVE")
-            and context.edit_object is not None
+    if (context_mode(context) in ("EDIT_MESH", "EDIT_CURVE")
+            and context_edit_object(context) is not None
             and _pin_obj_uuid
-            and get_object_uuid(context.edit_object) == _pin_obj_uuid):
+            and get_object_uuid(context_edit_object(context)) == _pin_obj_uuid):
         srow = col.row(align=True)
         s = srow.operator("object.select_pin_vertices", icon="RESTRICT_SELECT_OFF")
         s.group_index = actual_index
@@ -1730,7 +1731,7 @@ class DYNAMICS_PT_Groups(Panel):
                 if group.object_type == "SAND":
                     from ...mesh_ops.cleaning_ops import mesh_edit_refusal
                     from .sand_ops import _is_convertible_solid_mesh
-                    _sand_obj = context.active_object
+                    _sand_obj = active_object(context)
                     _convertible = _is_convertible_solid_mesh(_sand_obj)
                     conv_box = box.box()
                     col = conv_box.column()
@@ -1839,12 +1840,12 @@ class DYNAMICS_PT_Groups(Panel):
                         _pin_obj_uuid = group.pin_vertex_groups[_pin_idx].object_uuid or ""
                     _editing_pin_obj = False
                     if (
-                        context.mode in ("EDIT_MESH", "EDIT_CURVE", "EDIT_CURVES")
-                        and context.edit_object
+                        context_mode(context) in ("EDIT_MESH", "EDIT_CURVE", "EDIT_CURVES")
+                        and context_edit_object(context)
                     ):
                         _editing_pin_obj = (
                             _pin_obj_uuid != ""
-                            and get_object_uuid(context.edit_object) == _pin_obj_uuid
+                            and get_object_uuid(context_edit_object(context)) == _pin_obj_uuid
                         )
                     if _editing_pin_obj:
                         row = col.row(align=True)
@@ -1855,7 +1856,7 @@ class DYNAMICS_PT_Groups(Panel):
                         row = col.row(align=True)
                         # Hair Curves points take no keyframes, so a hair
                         # pin moves through Capture Deformation alone.
-                        row.enabled = context.edit_object.type != "CURVES"
+                        row.enabled = context_edit_object(context).type != "CURVES"
                         mk_op = row.operator("object.make_pin_keyframe", icon="KEYFRAME")
                         mk_op.group_index = actual_index
                         dk_op = row.operator("object.delete_pin_keyframes", icon="KEYFRAME_HLT")
@@ -2532,17 +2533,17 @@ class UTILITY_PT_UtilityTools(Panel):
         tri_box.label(
             text="Poke each quad into a 4-triangle fan (mirror-symmetric)."
         )
-        n_mesh = sum(1 for o in context.selected_objects if o.type == "MESH")
+        n_mesh = sum(1 for o in selected_objects(context) if o.type == "MESH")
         from ...mesh_ops.cleaning_ops import mesh_edit_refusal
 
         col = tri_box.column()
-        col.enabled = context.mode == "OBJECT" and n_mesh > 0 and not mesh_edit_refusal()
+        col.enabled = context_mode(context) == "OBJECT" and n_mesh > 0 and not mesh_edit_refusal()
         col.operator(
             "object.symmetric_triangulate",
             text="Symmetric Triangulate Selected",
             icon="MOD_TRIANGULATE",
         )
-        if context.mode != "OBJECT":
+        if context_mode(context) != "OBJECT":
             tri_box.label(text="Switch to Object Mode", icon="INFO")
         elif n_mesh == 0:
             tri_box.label(text="Select one or more mesh objects", icon="INFO")

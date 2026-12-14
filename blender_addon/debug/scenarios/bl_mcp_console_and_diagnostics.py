@@ -10,6 +10,11 @@
 # Assertions:
 #   A. ``script_runs_and_returns_its_output`` -- run_python_script executes in
 #      Blender and hands back what the code printed.
+#   A3. ``script_text_states_what_is_captured`` -- the description says only
+#      standard output is captured and the bound names, and the behavior is
+#      that: text sent to standard error is not in `output`, a script that
+#      raises still returns what it printed first, and bpy, bmesh, mathutils
+#      and Vector are bound.
 #   B. ``script_failure_is_a_tool_error_not_a_protocol_error`` -- a script
 #      that raises comes back as a well-formed result carrying isError and the
 #      exception text, so the model can see it and correct, and the transport
@@ -89,6 +94,26 @@ try:
               and words.get("output") == "No output\n"
               and words.get("has_output") is True,
               {"silent": silent, "words": words})
+
+    # ----- A3 -------------------------------------------------------
+    listing, _ = mcp_call(pkg, url, "tools/list", {}, request_id=_rid[0] + 1)
+    _rid[0] += 1
+    described = next(
+        (t.get("description", "") for t in (listing.get("result") or {}).get("tools", [])
+         if t.get("name") == "run_python_script"), "")
+    split, _ = call("run_python_script", {"code": (
+        "import sys\nprint('to-out')\nprint('to-err', file=sys.stderr)\n"
+        "print(bpy.__name__, bmesh.__name__, mathutils.__name__, Vector((1, 0, 0)).x)")})
+    early, _ = call("run_python_script", {"code": "print('before-raise')\nraise ValueError('boom')"})
+    mcp_check(result, "A3_script_text_states_what_is_captured",
+              "standard error is not captured" in described
+              and "Vector" in described
+              and split.get("output") == "to-out\nbpy bmesh mathutils 1.0\n"
+              and "to-err" not in (split.get("output") or "")
+              and early.get("status") == "error"
+              and early.get("output") == "before-raise\n"
+              and "ValueError" in early.get("message", ""),
+              {"described": described[-300:], "split": split, "early": early})
 
     # ----- B --------------------------------------------------------
     _rid[0] += 1

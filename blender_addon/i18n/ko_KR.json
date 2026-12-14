@@ -6,6 +6,7 @@
   "Canceled before the parameters were uploaded.": "매개변수를 업로드하기 전에 취소되었습니다.",
   "The file was saved while preparing; run it again": "준비 중에 파일이 저장되었습니다. 다시 실행하세요",
   "The scene was edited while preparing; run it again": "준비 중에 씬이 편집되었습니다. 다시 실행하세요",
+  "The operation ended before the scene was prepared": "씬 준비가 끝나기 전에 작업이 종료되었습니다",
   "Stop preparing the scene; nothing is sent": "씬 준비를 중지합니다. 아무것도 전송되지 않습니다",
   "The scene is being encoded; wait for it to finish": "장면을 인코딩하는 중입니다. 완료될 때까지 기다리세요",
   "_meta": {

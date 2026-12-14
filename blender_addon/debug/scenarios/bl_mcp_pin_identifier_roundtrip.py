@@ -61,9 +61,22 @@ try:
     G.create_vertex_group({"object_name": "Plain", "name": "pinA", "indices": [0, 1]})
     G.create_vertex_group({"object_name": "Cl::oth", "name": "oth::pin", "indices": [0, 1]})
     G.create_vertex_group({"object_name": "Cl", "name": "oth::oth::pin", "indices": [2, 3]})
+    added_idents = []
     for ident in ("Plain::pinA", "[Cl::oth][oth::pin]", "[Cl][oth::oth::pin]"):
         added = G.add_pin_vertex_group({"group_uuid": uuid, "vertex_group_identifier": ident})
         assert added["status"] == "success", added
+        added_idents.append((ident, added.get("vertex_group_identifier"), added["message"]))
+    # D: the reply to the add names the pin by an identifier the tools take,
+    # in the message too, and a plain-form read of a '::' name says what to use.
+    expected = ["Plain::pinA", "[Cl::oth][oth::pin]", "Cl::oth::oth::pin"]
+    malformed = G.add_pin_vertex_group({"group_uuid": uuid, "vertex_group_identifier": "nocolons"})
+    result["checks"]["D_add_replies_with_the_identifier_to_pass_back"] = {
+        "ok": all(want == got and "'%s'" % want in msg
+                  for want, (_sent, got, msg) in zip(expected, added_idents))
+        and malformed["status"] == "error"
+        and "[object_name][vertex_group_name]" in malformed["message"],
+        "details": {"added": added_idents, "malformed": malformed},
+    }
 
     pins = G.list_pins({"group_uuid": uuid})["pins"]
     ident = {(p["object_name"], p["vertex_group_name"]): p["vertex_group_identifier"] for p in pins}

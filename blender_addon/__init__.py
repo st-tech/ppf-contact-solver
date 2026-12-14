@@ -260,7 +260,14 @@ def _reconcile_manifest_on_load(*_args):
     _migrated_scene_uids.clear()
     failures = _migrate_new_scenes(console)
     from .core.manifest import reconcile_on_load
-    reconcile_on_load()
+    try:
+        reconcile_on_load()
+    except Exception as exc:
+        # An unreadable manifest must not hide the scenes that failed to
+        # migrate: both are reported.
+        if failures:
+            raise RuntimeError("; ".join(failures) + f"; manifest: {exc}") from exc
+        raise
     if failures:
         raise RuntimeError("; ".join(failures))
 
@@ -612,6 +619,14 @@ def unregister():
     # A Debug Render's frame timer outlives the add-on's classes.
     from .ui.debug_ops import end_render_anim_on_unregister
     end_render_anim_on_unregister()
+    # A bake past its keyframes finishes rather than being cut short between
+    # two objects.
+    try:
+        from .ui.dynamics.bake_ops import finish_bake_finalize
+        finish_bake_finalize()
+    except Exception as e:
+        from .core.timer_failures import report_timer_failure
+        report_timer_failure("finishing the bake", e, repeating=False)
     # The jobs it cuts short, recorded before any is taken down: the resolve
     # run's state goes with mesh_ops.
     from .ui.dynamics.job_outcomes import record_cut_short_by_reload

@@ -21,7 +21,7 @@ from ...core.direction_pairs import (
     velocity_keyframe_refusals,
 )
 from ...core.selected_row import selected_row
-from ...models.collection_utils import safe_update_index, sort_keyframes_by_frame
+from ...models.collection_utils import index_range, safe_update_index, sort_keyframes_by_frame
 from ...models.defaults import MAX_COLLISION_WINDOWS
 from ..decorators import (
     MCPError,
@@ -65,7 +65,9 @@ def _resolve_pin(group, vertex_group_identifier: str):
         raise MCPError(f"Object '{obj_name}' not found in scene")
     obj_uuid = get_object_uuid(obj)
     if not obj_uuid:
-        raise MCPError(f"Object '{obj_name}' has no UUID")
+        from .group import _unidentified_reason
+
+        raise MCPError(_unidentified_reason(obj_name, group.uuid))
 
     from .group import _sync_pin_names
     _sync_pin_names(group)
@@ -316,6 +318,12 @@ def set_pin_settings(
         "track_rest_pose_deformation": track_rest_pose_deformation,
         "allow_intersection": allow_intersection,
     }
+    if all(v is None for v in updates.values()):
+        raise MCPError(
+            "Nothing to set: pass one or more of use_pin_duration, "
+            "pin_duration, use_pull, pull_strength, fix_weight_threshold, "
+            "track_rest_pose_deformation, allow_intersection"
+        )
     applied = {}
     for k, v in updates.items():
         if v is None:
@@ -407,7 +415,7 @@ def _check_move_indices(index: int, new_index: int, count: int, label: str) -> N
     upper = count - 1
     for name, value in (("index", index), ("new_index", new_index)):
         if value < 0 or value > upper:
-            raise ValidationError(f"{name} {value} out of range (0..{upper})")
+            raise ValidationError(f"{name} {value} out of range ({index_range(count)})")
     if index == new_index:
         raise ValidationError(
             f"index and new_index are both {index}; a move has to name a "
@@ -799,7 +807,7 @@ def remove_pin_operation(
     pin, _, vg_name = _resolve_pin(group, vertex_group_identifier)
     if index < 0 or index >= len(pin.operations):
         raise ValidationError(
-            f"Index {index} out of range (0..{len(pin.operations) - 1})"
+            f"Index {index} out of range ({index_range(len(pin.operations))})"
         )
     _refuse_captured_row(pin, [pin.operations[index].op_type])
     pin.operations.remove(index)
@@ -898,7 +906,7 @@ def set_pin_operation(
     pin, obj_uuid, vg_name = _resolve_pin(group, vertex_group_identifier)
     if index < 0 or index >= len(pin.operations):
         raise ValidationError(
-            f"Index {index} out of range (0..{len(pin.operations) - 1})"
+            f"Index {index} out of range ({index_range(len(pin.operations))})"
         )
 
     op = pin.operations[index]
@@ -1493,7 +1501,7 @@ def remove_static_op(group_uuid: str, object_name: str, index: int):
     _, assigned, obj_uuid = _resolve_assigned(group_uuid, object_name)
     if index < 0 or index >= len(assigned.static_ops):
         raise ValidationError(
-            f"Index {index} out of range (0..{len(assigned.static_ops) - 1})"
+            f"Index {index} out of range ({index_range(len(assigned.static_ops))})"
         )
     assigned.static_ops.remove(index)
     assigned.static_ops_index = safe_update_index(index, len(assigned.static_ops))
@@ -1559,7 +1567,7 @@ def set_static_op(
         )
     if index < 0 or index >= len(assigned.static_ops):
         raise ValidationError(
-            f"Index {index} out of range (0..{len(assigned.static_ops) - 1})"
+            f"Index {index} out of range ({index_range(len(assigned.static_ops))})"
         )
 
     op = assigned.static_ops[index]
@@ -1959,6 +1967,10 @@ def set_object_locks(
             label, axis_field, all_field, tuple(_resulting(axis_field))
         )
 
+    if all(value is None for value in updates.values()):
+        raise MCPError(
+            "Nothing to set: pass one or more of the lock_* arguments"
+        )
     applied = {}
     for field, value in updates.items():
         if value is None:
@@ -2624,7 +2636,7 @@ def set_velocity_keyframe(
     keyframes = assigned.velocity_keyframes
     if index < 0 or index >= len(keyframes):
         raise ValidationError(
-            f"Index {index} out of range (0..{len(keyframes) - 1})"
+            f"Index {index} out of range ({index_range(len(keyframes))})"
         )
 
     updates: dict = {}
@@ -2864,7 +2876,7 @@ def remove_collision_window(group_uuid: str, object_name: str, index: int):
     _, assigned, _ = _resolve_listed(group_uuid, object_name)
     if index < 0 or index >= len(assigned.collision_windows):
         raise ValidationError(
-            f"Index {index} out of range (0..{len(assigned.collision_windows) - 1})"
+            f"Index {index} out of range ({index_range(len(assigned.collision_windows))})"
         )
     assigned.collision_windows.remove(index)
     assigned.collision_windows_index = safe_update_index(
@@ -2914,7 +2926,7 @@ def set_collision_window(
     windows = assigned.collision_windows
     if index < 0 or index >= len(windows):
         raise ValidationError(
-            f"Index {index} out of range (0..{len(windows) - 1})"
+            f"Index {index} out of range ({index_range(len(windows))})"
         )
     if frame_start is None and frame_end is None:
         raise ValidationError(
@@ -3627,6 +3639,12 @@ def set_object_tet_settings(
         "pass that backend as tet_backend, which the same call may",
     )
 
+    if backend is None and not cleared and all(
+            value is None for value in values.values()):
+        raise MCPError(
+            "Nothing to set: pass tet_backend, a tetrahedralizer value or "
+            "clear_overrides"
+        )
     if backend is not None:
         assigned.tet_backend = backend
         updated["tet_backend"] = backend
@@ -3765,10 +3783,14 @@ def convert_to_particle_mesh(
     grains (estimated from the volume before any work starts). Refused while
     a bake, a capture, an encode, Render Animation or Resolve Intersections
     runs, or a Run waits for the server to take it up (it then puts every
-    shape back), as the panel's button is greyed then.
+    shape back), as the panel's button is greyed then. An object linked from
+    another .blend or a library override is refused, as is one the button
+    cannot reach: outside the active view layer, hidden in the viewport or
+    by its collection, or carrying Disable Selection.
 
     Args:
-        object_name: Solid mesh object with faces, not already a particle mesh
+        object_name: Solid mesh object with faces, not already a particle mesh,
+            local to this file and selectable in the active view layer
         grain_radius: Physical grain radius, which is also the contact skin
         extra_spacing: Gap added between grains beyond touching. 0 packs them
             as densely as non-overlap allows
@@ -3791,6 +3813,16 @@ def convert_to_particle_mesh(
         )
     if obj.get("particle_mesh"):
         raise ValidationError(f"Object '{object_name}' is already a particle mesh")
+    # The conversion swaps the object's mesh and modifiers and stamps its
+    # custom properties, none of which a .blend keeps on an object linked
+    # from another file or on a library override.
+    if obj.library is not None or obj.override_library is not None:
+        raise ValidationError(
+            f"Object '{object_name}' is linked from another .blend (or is a "
+            "library override), so the conversion would be lost when the file "
+            "is reopened. Make it local first (Object > Relations > Make "
+            "Local > Selected Objects and Data)."
+        )
     if grain_radius <= 0.0:
         raise ValidationError(f"grain_radius must be positive, got {grain_radius}")
     # The button's poll: no conversion under a bake, a capture, an encode,
@@ -3801,6 +3833,24 @@ def convert_to_particle_mesh(
     refusal = particle_mesh_refusal(obj, grain_radius, extra_spacing)
     if refusal:
         raise ValidationError(f"'{object_name}' was not converted. {refusal}")
+    # The button converts the selected active object, so an object outside
+    # the active view layer, hidden, or carrying Disable Selection is out of
+    # its reach. Read after the shape check, which words an
+    # unevaluated object's refusal; the view layer is settled first, since a
+    # link made earlier in this tick has no base until it resyncs.
+    view_layer = bpy.context.view_layer
+    view_layer.update()
+    if (
+        obj.name not in view_layer.objects
+        or obj.hide_select
+        or not obj.visible_get(view_layer=view_layer)
+    ):
+        raise ValidationError(
+            f"Object '{object_name}' is not selectable in the active view "
+            "layer. An object outside the view layer, hidden in the viewport, "
+            "hidden by its collection or carrying Disable Selection cannot be "
+            "converted from the panel; nothing was changed."
+        )
 
     n = build_and_commit_particle_mesh(
         obj, grain_radius, extra_spacing, rng_seed=rng_seed

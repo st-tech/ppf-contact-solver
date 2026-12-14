@@ -474,7 +474,13 @@ def stop_remote_server():
 
 @connection_handler
 def is_remote_server_running():
-    """Check if remote server is running."""
+    """Report whether the solver server on the open connection is running.
+
+    Refused while there is no connection, like get_remote_status. `server_running`
+    is the add-on's own record of it, the same value get_remote_status carries:
+    false while the server is launching or stopping, and when it was never
+    started. Nothing is sent to the server; update_remote_status asks it.
+    """
     running = com.is_server_running()
     return {
         "server_running": running,
@@ -505,6 +511,9 @@ def _error_as_panel_shows() -> tuple[str, str | None]:
 @connection_handler
 def get_remote_status():
     """Get detailed remote server status.
+
+    Refused while there is no connection (get_connection_info reports a
+    disconnected add-on).
 
     `violations` is what a refused Transfer found, as the viewport overlay
     draws it: each entry names a kind (a self-intersection, a contact closer

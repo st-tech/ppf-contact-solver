@@ -175,17 +175,20 @@ def test_a_launch_that_found_its_port_taken_does_not_kill_what_holds_it():
     assert handler.index("raise") < handler.index("self._end_failed_remote_launch(backend, launch_gen, port, in_container)")
 
 
-def test_the_heal_binds_every_hair_object_the_undo_released_not_only_active_groups():
+def test_the_heal_binds_the_hair_objects_the_undo_released_before_the_groups_pass():
     from pathlib import Path
 
-    src = (Path(__file__).resolve().parents[1] / "blender_addon" / "core" / "client.py").read_text(encoding="utf-8")
-    body = src[src.index("def heal_mesh_caches_if_stale"):src.index("# How long one frame-pump tick may spend")]
-    assert "healed_hair.add(obj.session_uid)" in body
-    tail = body[body.index("for obj in bpy.data.objects:"):]
-    assert 'obj.type == "CURVES"' in tail and "_heal_hair_cache(obj)" in tail
-    pc2 = (Path(__file__).resolve().parents[1] / "blender_addon" / "core" / "pc2.py").read_text(encoding="utf-8")
+    root = Path(__file__).resolve().parents[1] / "blender_addon" / "core"
+    src = (root / "client.py").read_text(encoding="utf-8")
+    heal = src[src.index("def heal_mesh_caches_if_stale"):src.index("# How long one frame-pump tick may spend")]
+    # Before the groups' loop, so a pass that raises there cannot leave it undone.
+    assert heal.index("_heal_released_hair()") < heal.index("for g in iterate_active_object_groups(scene):")
+    released = src[src.index("def _heal_released_hair"):src.index("def _heal_hair_cache")]
+    assert released.index("_heal_hair_cache(obj)") < released.index("_hair_released = False")
+    assert "name_full" not in released
+    pc2 = (root / "pc2.py").read_text(encoding="utf-8")
     release = pc2[pc2.index("def release_hair_playback_before_step"):pc2.index("def request_heal_after_step")]
-    assert "for obj in bpy.data.objects:" in release and 'obj.type != "CURVES"' in release
+    assert "note_released_hair()" in release and 'obj.type != "CURVES"' in release
 
 
 def test_populate_refuses_while_frames_arrive_in_poll_tool_and_function():
@@ -208,3 +211,59 @@ def test_the_fetch_watchdog_keys_its_stall_by_fetch():
     src = (Path(__file__).resolve().parents[1] / "blender_addon" / "core" / "facade.py").read_text(encoding="utf-8")
     body = src[src.index("def _watchdog_check"):src.index("def _persistent_tick")]
     assert "key = (s.fetch_id, s.activity, round(s.progress, 3))" in body
+
+
+def test_a_manifest_error_on_load_still_reports_the_scenes_that_failed_to_migrate():
+    from pathlib import Path
+
+    src = (Path(__file__).resolve().parents[1] / "blender_addon" / "__init__.py").read_text(encoding="utf-8")
+    body = src[src.index("def _reconcile_manifest_on_load"):src.index("def _request_cache_heal_on_load")]
+    assert 'raise RuntimeError("; ".join(failures) + f"; manifest: {exc}") from exc' in body
+    assert body.index("reconcile_on_load()") < body.index('raise RuntimeError("; ".join(failures))')
+
+
+def test_all_frames_applied_is_sent_only_while_a_fetch_is_applying():
+    from pathlib import Path
+
+    src = (Path(__file__).resolve().parents[1] / "blender_addon" / "core" / "client.py").read_text(encoding="utf-8")
+    at = src.index("if last_applied >= last_total:")
+    block = src[at:at + 900]
+    assert "if engine.state.activity == Activity.APPLYING:" in block
+    assert block.index("Activity.APPLYING") < block.index("engine.dispatch(AllFramesApplied())")
+
+
+def test_recapture_all_ends_the_job_it_started_when_its_modal_cannot_attach():
+    from pathlib import Path
+
+    src = (Path(__file__).resolve().parents[1] / "blender_addon" / "ui" / "solver.py").read_text(encoding="utf-8")
+    cls = src[src.index("class SOLVER_OT_RecaptureAllDeformations"):]
+    execute = cls[cls.index("def execute"):cls.index("def _start_next")]
+    attach = execute.index("self._timer = attach_modal(self, context, 0.01)")
+    assert execute[attach - 20:attach].strip() == "try:"
+    handler = execute[attach:]
+    assert "except BaseException:" in handler and "self._cleanup_active(context)" in handler
+    assert handler.index("self._cleanup_active(context)") < handler.index("raise")
+
+
+def test_max_towards_center_restores_the_frame_when_its_math_raises():
+    from pathlib import Path
+
+    src = (Path(__file__).resolve().parents[1] / "blender_addon" / "core" / "encoder" / "pin.py").read_text(encoding="utf-8")
+    fn = src[src.index("saved_frame = frame_mark(bpy.context.scene)\n    try:"):src.index("return centroid.tolist()")]
+    assert fn.index("frame_set(frame)") < fn.index("finally:") < fn.index("restore_mark(")
+
+
+def test_capture_cleanup_always_resumes_the_caches_and_ends_the_job():
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1] / "blender_addon" / "ui" / "dynamics"
+    for name in ("static_deform_ops.py", "pin_capture_ops.py"):
+        src = (root / name).read_text(encoding="utf-8")
+        fn = src[src.index("def _cleanup_after_job"):]
+        fn = fn[:fn.index("\n\n\n")]
+        # The frame set can raise; the resume and the job reset are in finally blocks.
+        assert fn.index("_restore_frame(context)") < fn.index("finally:") < fn.index("resume_mesh_cache_display") < fn.rindex("finally:") < fn.index("_reset_job()"), name
+        # A raise while suspending resumes the ones already hidden.
+        start = src[src.index("    suspended: dict = {}"):]
+        start = start[:start.index("_capture_job.update(")]
+        assert "except BaseException:" in start and "resume_mesh_cache_display" in start, name

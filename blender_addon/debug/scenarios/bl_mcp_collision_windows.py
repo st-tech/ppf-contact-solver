@@ -138,6 +138,18 @@ try:
                    {"group_uuid": shell, "object_name": "Sheet"})
     final = call("list_collision_windows",
                  {"group_uuid": shell, "object_name": "Sheet"}).get("windows")
+    # With nothing left, no index is valid, and the refusal does not name the
+    # range 0..-1.
+    empty_oor = call("remove_collision_window",
+                     {"group_uuid": shell, "object_name": "Sheet", "index": 0})
+    empty_set = call("set_collision_window",
+                     {"group_uuid": shell, "object_name": "Sheet", "index": 0,
+                      "frame_start": 2})
+    mcp_check(result, "D2_an_empty_list_names_no_range",
+              all(r_.get("status") == "error" and "out of range" in r_.get("message", "")
+                  and "-1" not in r_.get("message", "") and "empty" in r_.get("message", "")
+                  for r_ in (empty_oor, empty_set)),
+              {"remove": empty_oor, "set": empty_set})
     mcp_check(result, "D_window_remove_and_clear",
               oor.get("status") == "error" and "out of range" in oor.get("message", "")
               and rm.get("status") == "success" and rm.get("window_count") == 1

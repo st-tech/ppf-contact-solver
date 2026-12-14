@@ -480,10 +480,12 @@ def parse_pin_identifier(
         return pair
     if identifier.startswith("["):
         raise error_cls(
-            "Invalid identifier format. Use 'object_name::vertex_group_name'"
+            "Invalid identifier format. Use 'object_name::vertex_group_name', or "
+            "'[object_name][vertex_group_name]' when a name holds '::'"
         )
     raise error_cls(
-        "vertex_group_identifier must be in format 'object_name::vertex_group_name'"
+        "vertex_group_identifier must be in format 'object_name::vertex_group_name', "
+        "or '[object_name][vertex_group_name]' when a name holds '::'"
     )
 
 

@@ -58,6 +58,7 @@ from dataclasses import dataclass, field, replace
 
 from ..core.limits import MAX_INTERSECTION_CLEARANCE
 import bpy  # pyright: ignore
+from ..core.selection import mode as context_mode
 import numpy as np
 
 from ..i18n.text import iface_, join
@@ -601,7 +602,7 @@ class OBJECT_OT_ResolveAllIntersections(Operator):
 
     @classmethod
     def poll(cls, context):
-        return (context.mode == "OBJECT" and get_busy() is None
+        return (context_mode(context) == "OBJECT" and get_busy() is None
                 and _no_scene_job())
 
     # -- Setup ---------------------------------------------------------------
@@ -999,7 +1000,7 @@ def draw_shell_intersection_correction(layout, context):
     volumetric = sum(1 for _entry in volumetric_entries(scene))
     busy = get_busy()
     col = box.column()
-    col.enabled = (context.mode == "OBJECT" and (shells >= 1 or volumetric >= 2)
+    col.enabled = (context_mode(context) == "OBJECT" and (shells >= 1 or volumetric >= 2)
                    and busy is None and _no_scene_job())
     op = col.operator(
         "object.resolve_all_intersections",
@@ -1012,7 +1013,7 @@ def draw_shell_intersection_correction(layout, context):
 
     if busy is not None:
         _draw_progress(box, busy)
-    elif context.mode != "OBJECT":
+    elif context_mode(context) != "OBJECT":
         box.label(text="Switch to Object Mode", icon="INFO")
     elif shells == 0 and volumetric < 2:
         box.label(

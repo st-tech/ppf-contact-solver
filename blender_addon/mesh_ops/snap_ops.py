@@ -12,10 +12,12 @@ from bpy.types import Operator  # pyright: ignore
 from ..i18n.text import iface_, tip_
 from mathutils import Vector, kdtree  # pyright: ignore
 
+from ..core import stitch_cache
 from ..models.collection_utils import find_merge_pair_index
 from ..models.groups import get_addon_data, iterate_active_object_groups, pair_supports_cross_stitch
 from ..ui.state import get_snap_objects
 from ..core.availability import refuse_when_unavailable
+from ..core.selection import active_object
 from ..core.stepped import Job, drain
 from ..core.stepped_op import SteppedOperator
 
@@ -665,6 +667,9 @@ def _snap_pair_steps(operator, context, obj_a, obj_b, job):
             if obj_b.type == "MESH":
                 explicit_cross_stitch["b_vert_count"] = len(obj_b.data.vertices)
             stitch_json = yield from _stitch_json_steps(explicit_cross_stitch)
+            # Kept for the panel and the overlay, which would otherwise parse
+            # the string whole in the draw that follows.
+            facts = yield from stitch_cache.facts_steps(explicit_cross_stitch)
         job.progress = 0.9
         yield
 
@@ -689,6 +694,10 @@ def _snap_pair_steps(operator, context, obj_a, obj_b, job):
             pair_item.object_b_uuid = uuid_b
             state.merge_pairs_index = len(state.merge_pairs) - 1
         pair_item.cross_stitch_json = stitch_json
+        if stitch_json:
+            stitch_cache.keep(
+                stitch_cache.slot_of(context.scene, pair_item), stitch_json, facts,
+            )
         written = job.wrote = True
     finally:
         if not written and not job.stale:
@@ -805,12 +814,12 @@ class OBJECT_OT_PickSnapObject(Operator):
 
     @classmethod
     def poll(cls, context):
-        return context.active_object is not None
+        return active_object(context) is not None
 
     def execute(self, context):
         from ..core.uuid_registry import get_object_uuid, get_or_create_object_uuid
 
-        obj = context.active_object
+        obj = active_object(context)
         state = get_addon_data(context.scene).state
         # The snap enum identifies items by UUID (see ui/state.py::get_snap_objects),
         # and lists every mesh that has one: a mesh is eligible before it is

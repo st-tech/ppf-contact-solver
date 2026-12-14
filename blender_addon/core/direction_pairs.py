@@ -24,16 +24,34 @@
 from __future__ import annotations
 
 import math
+import struct
 
 # The encoder's own thresholds: a direction or axis is normalized when its
 # norm is above zero, and a Max Towards direction picks a vertex when its norm
 # reaches 1e-12 (``encoder.pin._max_towards_center``).
 _ZERO = 0.0
 _MAX_TOWARDS_MIN_NORM = 1e-12
+_FLOAT32_OVERFLOW = 3.4028235677973366e38
 
 
-def _norm(vector) -> float:
-    return math.sqrt(sum(float(c) * float(c) for c in vector))
+def stored_float32(value) -> float:
+    """*value* as a Blender float setting holds it: rounded to single
+    precision, so a component too small for it is the zero it will read back
+    as (1e-160 is a nonzero number in a call and a zero in the setting)."""
+    number = float(value)
+    # Past the largest single-precision number (its midpoint to the next one
+    # is where rounding stops landing on it) the setting holds no finite value.
+    if abs(number) >= _FLOAT32_OVERFLOW:
+        return math.copysign(math.inf, number)
+    return struct.unpack("f", struct.pack("f", number))[0]
+
+
+def _norm(vector, stored: bool = True) -> float:
+    """The length of *vector*, as the settings will hold it unless *stored*
+    is off. ``hypot`` does not underflow where a sum of squares does."""
+    if stored:
+        return math.hypot(*(stored_float32(c) for c in vector))
+    return math.hypot(*(float(c) for c in vector))
 
 
 def _fmt(vector) -> str:
@@ -55,7 +73,7 @@ def pair_refusal(what: str, direction_name: str, direction,
 
 def max_towards_refusal(what: str, direction_name: str, direction) -> str | None:
     """Why a Max Towards *direction* picks no vertex, or None."""
-    if _norm(direction) >= _MAX_TOWARDS_MIN_NORM:
+    if _norm(direction, stored=False) >= _MAX_TOWARDS_MIN_NORM:
         return None
     return (
         f"{what}: the Max Towards center reads {direction_name} "

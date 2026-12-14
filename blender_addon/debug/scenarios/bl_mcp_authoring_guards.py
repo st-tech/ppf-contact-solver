@@ -238,7 +238,9 @@ try:
                               "lock_translation_all": True}),
         ("set_pdrd_hinge", {}),
         ("set_rest_shape_source", {"source": "INITIAL"}),
-        ("set_object_tet_settings", {}),
+        # The default backend, named: an empty call is refused, and a value
+        # the object already holds is no change a RIGID group refuses.
+        ("set_object_tet_settings", {"tet_backend": "FTETWILD"}),
     )
     call("set_object_included", dict(spare, included=False))
     excluded = {tool: call(tool, dict(spare, **args)) for tool, args in writes}

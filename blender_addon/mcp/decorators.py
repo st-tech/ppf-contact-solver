@@ -19,6 +19,8 @@ import types
 from collections.abc import Callable
 from typing import Any, Literal, Union, get_type_hints
 
+from .deferred import Deferred
+
 # Registry for all decorated handlers
 _handler_registry: dict[str, dict[str, Any]] = {}
 
@@ -753,6 +755,22 @@ def validate_and_convert_args(func: Callable, args: dict[str, Any]) -> dict[str,
     return validated_args
 
 
+def _formatted(result) -> dict[str, Any]:
+    """A handler's return value as a tool reply."""
+    if isinstance(result, dict) and "status" in result:
+        # Already formatted response
+        return result
+    elif isinstance(result, str):
+        # Simple string response
+        return {"status": "success", "message": result}
+    elif isinstance(result, dict):
+        # Dict response - add success status
+        return {"status": "success", **result}
+    else:
+        # Other types - convert to string
+        return {"status": "success", "result": result}
+
+
 def mcp_handler(
     func: Callable | None = None,
     *,
@@ -815,7 +833,10 @@ def mcp_handler(
         # English, whichever language the text was made in.
         from ..i18n.text import english
 
-        return english(_call(args))
+        result = _call(args)
+        if isinstance(result, Deferred):
+            return result.map(english)
+        return english(result)
 
     def _call(args: dict[str, Any]) -> dict[str, Any]:
         try:
@@ -848,19 +869,9 @@ def mcp_handler(
             with english_text():
                 result = func(**validated_args)
 
-            # Format response
-            if isinstance(result, dict) and "status" in result:
-                # Already formatted response
-                return result
-            elif isinstance(result, str):
-                # Simple string response
-                return {"status": "success", "message": result}
-            elif isinstance(result, dict):
-                # Dict response - add success status
-                return {"status": "success", **result}
-            else:
-                # Other types - convert to string
-                return {"status": "success", "result": result}
+            if isinstance(result, Deferred):
+                return result.map(_formatted)
+            return _formatted(result)
 
         except MCPError as e:
             return {"status": "error", "message": str(e)}

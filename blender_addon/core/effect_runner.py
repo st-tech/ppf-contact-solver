@@ -2747,7 +2747,10 @@ class EffectRunner:
                         fetch_id=fetch_id))
                 return
 
-            to_fetch = [i for i in frames if i not in fetched]
+            # A set: every frame is asked about, and the list holds up to
+            # every frame.
+            have = set(fetched)
+            to_fetch = [i for i in frames if i not in have]
             if not only_latest:
                 with self._anim_lock:
                     self._anim_total = len(to_fetch)

@@ -6,6 +6,7 @@ import struct
 from typing import Literal
 
 import bpy  # pyright: ignore
+from ...core.selection import set_mode
 import mathutils  # pyright: ignore
 
 from ...models.collection_utils import safe_update_index
@@ -82,12 +83,24 @@ def get_group_index_by_uuid(group_uuid: str):
     return slot
 
 
+def _unidentified_reason(object_name: str, group_uuid: str) -> str:
+    """Why an object that carries no UUID cannot be in *group_uuid*: the add-on
+    stamps one when it assigns the object, so none means it was never added to
+    a group (or it is linked from another .blend and takes none)."""
+    return (
+        f"Object '{object_name}' has no UUID, so it is not in group "
+        f"{group_uuid}: it was never added to a group (or is linked from "
+        "another .blend)"
+    )
+
+
 def resolve_assigned_with_index(group_uuid: str, object_name: str):
     """Return (group, assigned, idx, obj_uuid) for an object in a group.
 
     Resolves the group by UUID, the object by name -> UUID, then locates the
     assigned-object row by a single scan. Raises MCPError if the group is
-    unknown, the object is missing/has no UUID, or it is not a member.
+    unknown, the object is missing or was never added to a group, or it is
+    not a member.
     """
     group = get_active_group_by_uuid_helper(group_uuid)
     from ...core.uuid_registry import get_object_uuid
@@ -97,7 +110,7 @@ def resolve_assigned_with_index(group_uuid: str, object_name: str):
         raise MCPError(f"Object '{object_name}' not found in scene")
     obj_uuid = get_object_uuid(obj)
     if not obj_uuid:
-        raise MCPError(f"Object '{object_name}' has no UUID")
+        raise MCPError(_unidentified_reason(object_name, group_uuid))
     for i, assigned in enumerate(group.assigned_objects):
         if assigned.uuid == obj_uuid:
             return group, assigned, i, obj_uuid
@@ -253,7 +266,7 @@ def _add_pin_vertex_group_impl(
     )
     if already and indices is None:
         raise MCPError(
-            f"Nothing was added: '{obj_name}::{vg_name}' is already a pin of "
+            f"Nothing was added: '{pin_identifier(obj_name, vg_name)}' is already a pin of "
             f"group {group_uuid}"
         )
     try:
@@ -267,13 +280,15 @@ def _add_pin_vertex_group_impl(
 
         refresh_pin_hashes(obj, vg_name)
 
+    identifier = pin_identifier(obj_name, vg_name)
     return {
         "message": (
-            f"Rewrote the points of pin '{obj_name}::{vg_name}' of group {group_uuid}"
+            f"Rewrote the points of pin '{identifier}' of group {group_uuid}"
             if already
-            else f"Added pin '{obj_name}::{vg_name}' to group {group_uuid}"
+            else f"Added pin '{identifier}' to group {group_uuid}"
         ),
         "group_uuid": group_uuid,
+        "vertex_group_identifier": identifier,
         "object_name": obj_name,
         "object_uuid": result["object_uuid"],
         "vertex_group_name": vg_name,
@@ -596,7 +611,7 @@ def set_object_included(group_uuid: str, object_name: str, included: bool):
         raise MCPError(f"Object '{object_name}' not found in scene")
     obj_uuid = get_object_uuid(obj)
     if not obj_uuid:
-        raise MCPError(f"Object '{object_name}' has no UUID")
+        raise MCPError(_unidentified_reason(object_name, group_uuid))
 
     for assigned in group.assigned_objects:
         if assigned.uuid == obj_uuid:
@@ -896,10 +911,7 @@ def remove_object_from_group(group_uuid: str, object_name: str):
         if not obj:
             raise MCPError(f"Object '{object_name}' not found in scene")
         if not obj_uuid:
-            raise MCPError(
-                f"Object '{object_name}' has no UUID, so it is not in group "
-                f"{group_uuid}"
-            )
+            raise MCPError(_unidentified_reason(object_name, group_uuid))
         raise MCPError(
             f"Object '{object_name}' (uuid={obj_uuid}) not found in group {group_uuid}"
         )
@@ -997,6 +1009,16 @@ def _bend_reference(assigned) -> dict:
     }
 
 
+def _shape_key_names(obj) -> list[str]:
+    """The names of a mesh's shape keys in the order Blender lists them,
+    Basis first: the choices the panel's shape-key search field offers for
+    the bending reference. Empty for an object without shape keys, and for a
+    curve or Hair Curves object, which takes none."""
+    if obj.type != "MESH" or obj.data.shape_keys is None:
+        return []
+    return [block.name for block in obj.data.shape_keys.key_blocks]
+
+
 def _tet_settings(assigned) -> dict:
     """The per-object tetrahedralizer backend and the overrides switched on."""
     # Which flag switches on which value is set_object_tet_settings's own
@@ -1084,6 +1106,7 @@ def _serialize_assigned_object(group, assigned, obj) -> dict:
             "enabled": bool(assigned.pdrd_hinge_enable),
             "pca_axis": int(assigned.pdrd_hinge_axis),
         },
+        "shape_keys": _shape_key_names(obj),
         "bend_reference": _bend_reference(assigned),
         "rest_shape_source": assigned.rest_shape_source,
         "intersection_allowances": _intersection_allowances(group, assigned),
@@ -1119,6 +1142,10 @@ def get_group_objects(group_uuid: str):
     the scene build reads it only where it applies: a hinge on PDRD, a
     tetrahedralizer setting on SOLID, a bending reference on SHELL and ROD.
     So a value reported for a type that does not use it is stored and unread.
+
+    "shape_keys" lists the object's own shape keys, Basis first, which are the
+    names set_bend_reference_shape_key takes (the choices the panel's shape-key
+    search field offers); it is empty for an object with none.
 
     "bend_reference" is this object's own bending rest angle reference,
     which the scene build reads only while the group's
@@ -1367,7 +1394,7 @@ def _object_mode(obj):
             view_layer.objects.active = saved_active
 
     try:
-        bpy.ops.object.mode_set(mode="OBJECT")
+        set_mode(mode="OBJECT")
     except RuntimeError as exc:
         _restore_active()
         raise MCPError(
@@ -1644,7 +1671,8 @@ def get_object_vertices(
             property (curve) or point attribute pin (Hair Curves)
         selected: Read the vertices, control points or hair points selected
             in the object's Edit Mode session
-        indices: Read these vertex indices
+        indices: Read these vertex indices, in this order; a vertex named
+            twice is listed and counted once
         offset: First row of the matching vertices to list
         limit: Most rows to list, 0 to list none, at most 10000; count and
             centroid always cover every matching vertex. Read a larger set page
@@ -1690,7 +1718,9 @@ def get_object_vertices(
             raise MCPError(f"'{object_name}' has no vertex group or pin '{vertex_group}'")
         wanted = sorted(found)
     elif indices is not None:
-        wanted = [integer_argument("indices", i) for i in indices]
+        # A vertex named twice is one vertex: listed once, where it first
+        # appears, and counted once in count and the centroid.
+        wanted = list(dict.fromkeys(integer_argument("indices", i) for i in indices))
         beyond = [i for i in wanted if not 0 <= i < len(positions)]
         if beyond:
             raise MCPError(
@@ -1872,7 +1902,7 @@ def add_pin_vertex_group(
 
     Args:
         group_uuid: UUID of group
-        vertex_group_identifier: Identifier in format "object_name::vertex_group_name"
+        vertex_group_identifier: Pin id in 'object::vertex_group' form, as list_pins reports it ('[object][vertex_group]' when a name holds '::')
         indices: Control-point indices of a CURVE, or point indices of a
             Hair Curves object; refused for a mesh
         weights: One weight per entry of indices, above 0 and at most 1,
@@ -1922,12 +1952,11 @@ def _find_pin(group, group_uuid: str, vertex_group_identifier: str):
 
     _sync_pin_names(group)
     obj = bpy.data.objects.get(obj_name)
-    obj_uuid = get_object_uuid(obj) if obj else None
+    if obj is None:
+        raise ValidationError(f"Object '{obj_name}' not found in scene")
+    obj_uuid = get_object_uuid(obj)
     if not obj_uuid:
-        raise ValidationError(
-            f"Object '{obj_name}' not found or has no UUID; "
-            "cannot identify pin without a valid object UUID"
-        )
+        raise ValidationError(_unidentified_reason(obj_name, group_uuid))
 
     for index, item in enumerate(group.pin_vertex_groups):
         if item.object_uuid != obj_uuid:
@@ -1960,7 +1989,7 @@ def remove_pin_vertex_group(group_uuid: str, vertex_group_identifier: str):
 
     Args:
         group_uuid: UUID of group
-        vertex_group_identifier: Identifier in format "object_name::vertex_group_name"
+        vertex_group_identifier: Pin id in 'object::vertex_group' form, as list_pins reports it ('[object][vertex_group]' when a name holds '::')
     """
     group = get_active_group_by_uuid_helper(group_uuid)
     try:
@@ -2088,8 +2117,7 @@ def rename_pin_vertex_group(
 
     Args:
         group_uuid: UUID of the group holding the pin.
-        vertex_group_identifier: The pin to rename, in the format
-            "object_name::vertex_group_name".
+        vertex_group_identifier: Pin id in 'object::vertex_group' form, as list_pins reports it ('[object][vertex_group]' when a name holds '::')
         new_name: New name for the vertex group half of the identifier.
     """
     group = get_active_group_by_uuid_helper(group_uuid)
@@ -2198,8 +2226,7 @@ def move_pin_vertex_group(
 
     Args:
         group_uuid: UUID of the group holding the pin.
-        vertex_group_identifier: The pin to move, in the format
-            "object_name::vertex_group_name".
+        vertex_group_identifier: Pin id in 'object::vertex_group' form, as list_pins reports it ('[object][vertex_group]' when a name holds '::')
         direction: "UP" to move it one place toward the start of the list,
             "DOWN" to move it one place toward the end.
     """
@@ -2622,6 +2649,28 @@ def _property_image(prop, value: float) -> float:
         return float(value)
 
 
+def _material_value_taken(prop, value):
+    """What the property takes, in words, when *value* is of a kind it cannot
+    take, else None. A bool is not a number here, as it is for every number
+    argument, and the assignment itself would read True as 1.0 and a number
+    as a switch; a refusal from the assignment would name Blender's own
+    struct and attribute instead of the parameter."""
+    if prop.type == "FLOAT":
+        ok = isinstance(value, (int, float)) and not isinstance(value, bool)
+        return None if ok else "a number"
+    if prop.type == "INT":
+        ok = (isinstance(value, int) and not isinstance(value, bool)) or (
+            isinstance(value, float) and value.is_integer())
+        return None if ok else "a whole number"
+    if prop.type == "BOOLEAN":
+        ok = isinstance(value, bool) or (
+            isinstance(value, int) and value in (0, 1))
+        return None if ok else "true or false"
+    if prop.type in ("ENUM", "STRING"):
+        return None if isinstance(value, str) else "a string"
+    return None
+
+
 def _check_material_value(group, name: str, value) -> None:
     """Refuse a value the property itself would not store as written.
 
@@ -2636,6 +2685,12 @@ def _check_material_value(group, name: str, value) -> None:
     from ..rna_bindings import float32_decimal
 
     prop = _material_property(group, name)
+    taken = _material_value_taken(prop, value)
+    if taken is not None:
+        raise MCPError(
+            f"Property '{name}' on a {group.object_type} group takes {taken}, "
+            f"got {value!r}. Nothing was written."
+        )
     if prop.type in ("FLOAT", "INT") and isinstance(value, (int, float)):
         low = float(prop.hard_min)
         high = float(prop.hard_max)
@@ -3171,8 +3226,13 @@ def set_group_material_properties(group_uuid: str, properties: dict):
     from ..rna_bindings import canonical_property_value
 
     for prop_name, value in props_to_set.items():
-        props_to_set[prop_name] = canonical_property_value(
-            _material_property(group, prop_name), value)
+        prop = _material_property(group, prop_name)
+        value = canonical_property_value(prop, value)
+        # JSON does not tell 3.0 from 3, so a whole number sent as a float is
+        # that integer, as it is for every integer argument of every tool.
+        if prop.type == "INT" and type(value) is float and value.is_integer():
+            value = int(value)
+        props_to_set[prop_name] = value
 
     # Refuse every value the properties would not store as written before
     # writing any of them, so a refused call leaves the group as it was.

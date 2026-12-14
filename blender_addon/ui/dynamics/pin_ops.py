@@ -14,6 +14,7 @@ from bpy.types import Operator  # pyright: ignore
 from ...i18n.text import iface_
 
 from ...core.edit_modes import objects_sharing_mode, reenter_mode
+from ...core.selection import active_object, mode as context_mode, edit_object as context_edit_object, set_mode
 from ...core.utils import get_vertices_in_group, redraw_all_areas
 from ...models.collection_utils import safe_update_index
 from ...models.enum_props import EnumProperty
@@ -119,16 +120,16 @@ class OBJECT_OT_CreatePinVertexGroup(Operator):
 
     @classmethod
     def poll(cls, context):
-        if context.mode == "EDIT_MESH":
-            obj = context.edit_object
+        if context_mode(context) == "EDIT_MESH":
+            obj = context_edit_object(context)
             if obj is None or obj.type != "MESH":
                 return False
             import bmesh
             bm = bmesh.from_edit_mesh(obj.data)
             if not any(v.select for v in bm.verts):
                 return False
-        elif context.mode == "EDIT_CURVE":
-            obj = context.edit_object
+        elif context_mode(context) == "EDIT_CURVE":
+            obj = context_edit_object(context)
             if obj is None or obj.type != "CURVE":
                 return False
             # Check if any control points are selected
@@ -144,8 +145,8 @@ class OBJECT_OT_CreatePinVertexGroup(Operator):
                         break
             if not has_selected:
                 return False
-        elif context.mode == "EDIT_CURVES":
-            obj = context.edit_object
+        elif context_mode(context) == "EDIT_CURVES":
+            obj = context_edit_object(context)
             if obj is None or obj.type != "CURVES":
                 return False
             from ...core.hair_curves import selected_point_mask
@@ -153,7 +154,7 @@ class OBJECT_OT_CreatePinVertexGroup(Operator):
                 return False
         else:
             return False
-        obj = context.edit_object
+        obj = context_edit_object(context)
         # Check the object belongs to at least one active group
         from ...core.uuid_registry import get_object_uuid
         obj_uuid = get_object_uuid(obj)
@@ -177,7 +178,7 @@ class OBJECT_OT_CreatePinVertexGroup(Operator):
     def execute(self, context):
         from .overlay import apply_object_overlays
 
-        obj = context.edit_object
+        obj = context_edit_object(context)
         if obj is None:
             self.report({"ERROR"}, iface_("No active edit object"))
             return {"CANCELLED"}
@@ -221,7 +222,7 @@ class OBJECT_OT_CreatePinVertexGroup(Operator):
         # Switch to object mode, which takes every object of the Edit Mode
         # session out of it; every one goes back below.
         sharing = objects_sharing_mode(obj)
-        bpy.ops.object.mode_set(mode="OBJECT")
+        set_mode(mode="OBJECT")
 
         if obj.type == "MESH":
             # Use Blender vertex groups for meshes
@@ -554,7 +555,7 @@ def _pin_select(operator, context, select):
         operator.report({"ERROR"}, iface_("Invalid pin identifier"))
         return {"CANCELLED"}
 
-    obj = context.edit_object
+    obj = context_edit_object(context)
     if obj is None or get_object_uuid(obj) != pin_item.object_uuid:
         expected = get_object_by_uuid(pin_item.object_uuid)
         expected_name = expected.name if expected else "<unknown>"
@@ -620,7 +621,7 @@ class OBJECT_OT_SelectPinVertices(Operator):
 
     @classmethod
     def poll(cls, context):
-        return context.mode in ("EDIT_MESH", "EDIT_CURVE", "EDIT_CURVES")
+        return context_mode(context) in ("EDIT_MESH", "EDIT_CURVE", "EDIT_CURVES")
 
     def execute(self, context):
         return _pin_select(self, context, select=True)
@@ -637,7 +638,7 @@ class OBJECT_OT_DeselectPinVertices(Operator):
 
     @classmethod
     def poll(cls, context):
-        return context.mode in ("EDIT_MESH", "EDIT_CURVE", "EDIT_CURVES")
+        return context_mode(context) in ("EDIT_MESH", "EDIT_CURVE", "EDIT_CURVES")
 
     def execute(self, context):
         return _pin_select(self, context, select=False)
@@ -736,9 +737,9 @@ class OBJECT_OT_MakePinKeyframe(SteppedOperator, Operator):
 
         # Flush edit-mode edits to mesh data before sampling positions.
         sharing = []
-        if context.active_object and context.active_object.mode == "EDIT":
-            sharing = objects_sharing_mode(context.active_object)
-            bpy.ops.object.mode_set(mode="OBJECT")
+        if active_object(context) and active_object(context).mode == "EDIT":
+            sharing = objects_sharing_mode(active_object(context))
+            set_mode(mode="OBJECT")
 
         # Pin keyframes are stored as native vertex-co fcurves on the
         # mesh's action. The DopeSheet / Graph Editor surface them as
@@ -1235,7 +1236,7 @@ class OBJECT_OT_PickCenterFromSelected(Operator):
 
     @classmethod
     def poll(cls, context):
-        obj = context.active_object
+        obj = active_object(context)
         return (
             obj is not None
             and obj.type == "MESH"
@@ -1245,9 +1246,9 @@ class OBJECT_OT_PickCenterFromSelected(Operator):
     def execute(self, context):
         import numpy as np
 
-        obj = context.active_object
+        obj = active_object(context)
         sharing = objects_sharing_mode(obj)
-        bpy.ops.object.mode_set(mode="OBJECT")
+        set_mode(mode="OBJECT")
         selected = [v for v in obj.data.vertices if v.select]
         reenter_mode(sharing, "EDIT")
 
@@ -1293,7 +1294,7 @@ class OBJECT_OT_PickVertexCenter(Operator):
 
     @classmethod
     def poll(cls, context):
-        obj = context.active_object
+        obj = active_object(context)
         return (
             obj is not None
             and obj.type == "MESH"
@@ -1301,9 +1302,9 @@ class OBJECT_OT_PickVertexCenter(Operator):
         )
 
     def execute(self, context):
-        obj = context.active_object
+        obj = active_object(context)
         sharing = objects_sharing_mode(obj)
-        bpy.ops.object.mode_set(mode="OBJECT")
+        set_mode(mode="OBJECT")
         selected = [v for v in obj.data.vertices if v.select]
         reenter_mode(sharing, "EDIT")
 

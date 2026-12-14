@@ -19,6 +19,9 @@
 #   F. ``remove_keyframe_and_param`` -- removing frame 5 leaves the seed key,
 #      removing a frame that is not keyed is refused by name, and removing
 #      the parameter empties the list.
+#   G. ``scalar_keyframe_holds_the_settings_range`` -- an AIR_DENSITY keyframe
+#      past the scene setting's own range is refused, and nothing is stored;
+#      one inside it is stored as given.
 
 from __future__ import annotations
 
@@ -115,6 +118,23 @@ try:
               and [k.get("frame") for k in after] == [1]
               and rmp.get("status") == "success" and final == [],
               {"remove_key": rmk, "missing": missing, "after": after, "final": final})
+
+    # ----- G --------------------------------------------------------
+    call("add_dynamic_param", {"param_type": "AIR_DENSITY"})
+    over = call("add_dynamic_param_keyframe",
+                {"param_type": "AIR_DENSITY", "frame": 9, "value": 1.0})
+    mid = (call("list_dynamic_params").get("dynamic_params") or [{}])[0].get("keyframes") or []
+    ok = call("add_dynamic_param_keyframe",
+              {"param_type": "AIR_DENSITY", "frame": 9, "value": 0.005})
+    got = (call("list_dynamic_params").get("dynamic_params") or [{}])[0].get("keyframes") or []
+    mcp_check(result, "G_scalar_keyframe_holds_the_settings_range",
+              over.get("status") == "error" and "0.01" in over.get("message", "")
+              and [k.get("frame") for k in mid] == [1]
+              and ok.get("status") == "success"
+              and [k.get("frame") for k in got] == [1, 9]
+              and abs(got[1].get("value") - 0.005) < 1e-6,
+              {"over": over, "mid": mid, "ok": ok, "got": got})
+    call("remove_dynamic_param", {"param_type": "AIR_DENSITY"})
 
     mcp_mod.stop_mcp_server()
 

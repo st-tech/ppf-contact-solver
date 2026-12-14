@@ -6,8 +6,10 @@ import bpy  # pyright: ignore
 from ...core.client import communicator as com
 from ...core import services
 from ...core.selected_row import selected_row
+from .. import deferred
 from ._helpers import output_path
 from ..decorators import (
+    english_text,
     MCPError,
     mcp_handler,
     simulation_handler,
@@ -247,18 +249,58 @@ def _topology_warnings() -> list[str]:
     return [message] if message else []
 
 
-def _press_staged(op, action: str) -> None:
-    """Press Transfer or Run, its stages run inside this call.
+def _press_staged(op, name: str, reply, action: str = "", drift_texts=None,
+                  at_once: dict | None = None, **staged):
+    """Press a staged operator (Transfer, Run, Update Params, Resume) and
+    return the tool's reply, or a ``Deferred`` of it.
 
-    The panel runs them one per timer tick to paint a progress bar, and a
-    stage that refuses (a scene that does not encode, one changed since the
-    last transfer, a request the add-on turns down) then says so only in the
-    status bar, after the call returned. Run here, the refusal is this call's.
+    The stages encode the scene. Where Blender's event loop turns between the
+    calls (``deferred.allowed``), they run as the panel's do, a slice per
+    tick, with *staged* passed to the operator, and the reply waits for them.
+    Without one (a background Blender, a script or driver calling the tool)
+    they run inside this call, with *at_once* passed.
+
+    Either way a stage that refuses (a scene that does not encode, one changed
+    since the last transfer, a request the add-on turns down) is this call's
+    refusal, which *action* words as "Cannot <action>: ...", and *name* as the
+    failure of the tool.
     """
-    try:
-        op("EXEC_DEFAULT", at_once=True)
-    except RuntimeError as exc:
-        raise MCPError(f"Cannot {action}: {str(exc).strip()}") from None
+    def refused(text: str) -> str:
+        if action:
+            return f"Cannot {action}: {text.strip()}"
+        return f"{name} failed: {text}"
+
+    def press(**kwargs) -> None:
+        try:
+            op("EXEC_DEFAULT", **kwargs)
+        except RuntimeError as exc:
+            # Without *action* the decorator words it, a poll's refusal as
+            # its reason alone.
+            if not action:
+                raise
+            raise MCPError(refused(str(exc))) from None
+
+    if not deferred.allowed():
+        press(**(at_once or {}))
+        return reply()
+
+    def failed(level, text, own) -> dict:
+        if own:
+            message = str(text)
+        else:
+            if level == "ERROR":
+                text = f"Error: {text}\n"
+            message = refused(text)
+        return {"status": "error", "message": message}
+
+    def press_from_window() -> None:
+        # The pump runs from a timer, whose context names no window.
+        window = bpy.context.window or bpy.context.window_manager.windows[0]
+        with bpy.context.temp_override(window=window):
+            press(**staged)
+
+    return deferred.press_staged(
+        press_from_window, reply, failed, english_text, drift_texts)
 
 
 @simulation_handler
@@ -271,13 +313,16 @@ def transfer_data():
     encode steps the timeline through them, and a Fluid Flow's volume
     travels for every one (get_force_field_settings bounds its size).
 
-    The encode happens inside this call, which is refused with the reason
-    when the scene does not encode or the upload cannot start, and while a
-    bake, a deformation capture or a Resolve Intersections run is going
-    (get_modal_job_status) or Render Animation steps the frame
-    (get_render_animation_status), and while the scene has no dynamics to
-    simulate, which the Solver panel says. The upload and
-    the build go on after it returns; poll get_remote_status, and read
+    The scene is encoded before this call returns, while Blender's interface
+    keeps running: a scene edited, saved, undone or regrouped meanwhile, or
+    Cancel pressed on the panel, refuses the call with nothing sent, as it
+    does for run_simulation, update_params and the resume tools. The call is
+    refused with the reason when the scene does not encode or the upload
+    cannot start, while a bake, a deformation capture or a Resolve
+    Intersections run is going (get_modal_job_status) or Render Animation
+    steps the frame (get_render_animation_status), and while the scene has no
+    dynamics to simulate, which the Solver panel says. The upload and the
+    build go on after it returns; poll get_remote_status, and read
     `error` and `violations` there for a refusal by the server.
     """
     from ...ui.solver import SOLVER_OT_Transfer, has_simulatable_dynamics
@@ -289,11 +334,13 @@ def transfer_data():
         "SHELL, ROD, PDRD or SAND group holds an object",
     )
     _require_operator_poll(SOLVER_OT_Transfer, "transfer data", also)
-    _press_staged(bpy.ops.solver.transfer, "transfer data")
-    return {
-        "message": "Data transfer initiated",
-        "current_status": com.info.status.value,
-    }
+    return _press_staged(
+        bpy.ops.solver.transfer, "transfer_data",
+        lambda: {
+            "message": "Data transfer initiated",
+            "current_status": com.info.status.value,
+        },
+        action="transfer data", at_once={"at_once": True})
 
 
 @simulation_handler
@@ -324,12 +371,14 @@ def run_simulation():
     _require_operator_poll(SOLVER_OT_Run, "start simulation",
                            statuses=_RUNNABLE)
     warnings = _topology_warnings()
-    _press_staged(bpy.ops.solver.run, "start simulation")
-    return {
-        "message": "Simulation started",
-        "current_status": com.info.status.value,
-        "warnings": warnings,
-    }
+    return _press_staged(
+        bpy.ops.solver.run, "run_simulation",
+        lambda: {
+            "message": "Simulation started",
+            "current_status": com.info.status.value,
+            "warnings": warnings,
+        },
+        action="start simulation", at_once={"at_once": True})
 
 
 @simulation_handler
@@ -352,13 +401,14 @@ def resume_simulation():
     _require_operator_poll(SOLVER_OT_Resume, "resume simulation",
                            statuses=_RESUMABLE, needs=_NEEDS_CHECKPOINT)
     warnings = _topology_warnings()
-    # Use bpy.ops for the modal timer loop
-    bpy.ops.solver.resume()
-    return {
-        "message": "Simulation resumed",
-        "current_status": com.info.status.value,
-        "warnings": warnings,
-    }
+    return _press_staged(
+        bpy.ops.solver.resume, "resume_simulation",
+        lambda: {
+            "message": "Simulation resumed",
+            "current_status": com.info.status.value,
+            "warnings": warnings,
+        },
+        staged=True)
 
 
 @simulation_handler
@@ -465,12 +515,13 @@ def update_params():
     _refuse_scene_job("update parameters")
     _require_operator_poll(SOLVER_OT_UpdateParams, "update parameters",
                            statuses=_UPLOADED)
-    # Use bpy.ops for the modal timer loop
-    bpy.ops.solver.update_params()
-    return {
-        "message": "Parameter update initiated",
-        "current_status": com.info.status.value,
-    }
+    return _press_staged(
+        bpy.ops.solver.update_params, "update_params",
+        lambda: {
+            "message": "Parameter update initiated",
+            "current_status": com.info.status.value,
+        },
+        staged=True)
 
 
 @simulation_handler
@@ -645,22 +696,25 @@ def resume_simulation_from(frame: int):
         )
 
     # Resume never re-uploads or rebuilds, so refuse when the live encoding
-    # has drifted from what the server last echoed.
-    try:
-        local_data = compute_data_hash(context)
-        local_param = compute_param_hash(context)
-    except ValueError as e:
-        raise MCPError(str(e))
-    if engine.state.server_data_hash and local_data != engine.state.server_data_hash:
-        raise MCPError(
-            "Geometry has changed; resume is not possible. Transfer and run "
-            "for a fresh simulation."
-        )
-    if engine.state.server_param_hash and local_param != engine.state.server_param_hash:
-        raise MCPError(
-            "Parameters have changed since the last transfer. Call update_params "
-            "before resuming."
-        )
+    # has drifted from what the server last echoed. The operator's staged
+    # press asks that itself, a slice per tick.
+    later = deferred.allowed()
+    drifted = (
+        "Geometry has changed; resume is not possible. Transfer and run "
+        "for a fresh simulation.",
+        "Parameters have changed since the last transfer. Call update_params "
+        "before resuming.",
+    )
+    if not later:
+        try:
+            local_data = compute_data_hash(context)
+            local_param = compute_param_hash(context)
+        except ValueError as e:
+            raise MCPError(str(e))
+        if engine.state.server_data_hash and local_data != engine.state.server_data_hash:
+            raise MCPError(drifted[0])
+        if engine.state.server_param_hash and local_param != engine.state.server_param_hash:
+            raise MCPError(drifted[1])
 
     # Populate the checkpoint-picker state the operator's execute() reads,
     # selecting the requested frame, then drive execute() (com.resume +
@@ -674,13 +728,21 @@ def resume_simulation_from(frame: int):
         item.frame = saved_frame
         if saved_frame == target:
             target_index = i
+
+    def reply():
+        return {
+            "message": f"Resuming simulation from checkpoint frame {target}",
+            "current_status": com.info.status.value,
+            "warnings": warnings,
+        }
+
+    # The operator reads the row as it is pressed.
     with selected_row(state, "checkpoint_frames_index", target_index):
-        bpy.ops.solver.resume_from("EXEC_DEFAULT")
-    return {
-        "message": f"Resuming simulation from checkpoint frame {target}",
-        "current_status": com.info.status.value,
-        "warnings": warnings,
-    }
+        # ``checked``: the press the dialog's OK makes, which runs the
+        # guards before resuming.
+        return _press_staged(
+            bpy.ops.solver.resume_from, "resume_simulation_from", reply,
+            drift_texts=drifted, **({"checked": True} if later else {}))
 
 
 def _export_sim_cache(op, filepath: str, kind: str, suffixes: tuple) -> dict:
@@ -978,16 +1040,22 @@ def _bake_job_state() -> dict:
     from ...ui.dynamics.bake_ops import (
         SOLVER_OT_BakeAbort,
         bake_progress_snapshot,
+        is_bake_finalizing,
         is_bake_running,
     )
 
-    return _job_state(
+    state = _job_state(
         _BAKE_JOB,
         "abort_bake",
         is_bake_running,
         bake_progress_snapshot,
         SOLVER_OT_BakeAbort,
     )
+    # Abort is not offered while the caches are being removed, which is no
+    # abort in flight.
+    if is_bake_finalizing():
+        state["abort_requested"] = False
+    return state
 
 
 def _static_capture_job_state() -> dict:
@@ -1104,13 +1172,23 @@ def abort_bake():
     so a single-frame bake is never in flight, there is nothing to poll for and
     nothing here to abort.
 
-    Refused when no bake is running, and refused again while an abort of the
-    same bake is already in flight. Call get_modal_job_status for the jobs
-    running now, and poll it afterwards until the bake reports running false.
+    Refused when no bake is running, refused again while an abort of the
+    same bake is already in flight, and refused once every frame is keyed and
+    the job is removing the solver caches, which it then finishes. Call
+    get_modal_job_status for the jobs running now, and poll it afterwards
+    until the bake reports running false.
 
     This stops the bake inside Blender. abort_operation stops an operation on
     the solver server, which is a different job.
     """
+    from ...ui.dynamics.bake_ops import is_bake_finalizing
+
+    if is_bake_finalizing():
+        raise MCPError(
+            "The bake has keyed every frame and is removing the solver caches, "
+            "so it can no longer be aborted. Call get_modal_job_status until it "
+            "reports running false."
+        )
     return _request_abort(_bake_job_state(), bpy.ops.solver.bake_abort, "bake")
 
 

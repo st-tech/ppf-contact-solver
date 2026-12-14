@@ -25,6 +25,7 @@ from __future__ import annotations
 import atexit
 import os
 import select
+import signal
 import shutil
 import socket
 import subprocess
@@ -371,6 +372,7 @@ def _spawn_xvfb(exe: str, number: int, screen_w: int,
             buf += chunk
             if b"\n" in buf:
                 _xvfb_log = log.name
+                proc._ppf_log = log.name  # type: ignore[attr-defined]
                 return proc, ""
     finally:
         os.close(read_fd)
@@ -378,6 +380,59 @@ def _spawn_xvfb(exe: str, number: int, screen_w: int,
     _terminate(proc)
     os.unlink(log.name)
     return None, f"Xvfb :{number} did not report readiness within 20s"
+
+
+# Names the display this rig started, in the environment so that a worker
+# process, however it was created, can tell it from an ambient one.
+_OWNED_DISPLAY_VAR = "PPF_RIG_OWNED_DISPLAY"
+
+# Display numbers a Blender's private server may take, far from the shared
+# one's range and from a desktop's.
+_PRIVATE_DISPLAY_BASE = 1000
+_PRIVATE_DISPLAY_SPAN = 20000
+_PRIVATE_DISPLAY_TRIES = 60
+
+
+def _start_private_xvfb() -> subprocess.Popen:
+    """Start an Xvfb that one Blender alone will use.
+
+    THE X SELECTIONS (clipboard) BELONG TO THE SERVER, SO WORKERS THAT SHARE A
+    SERVER SHARE A CLIPBOARD. Reading ``wm.clipboard`` asks the process that
+    owns the selection and waits, with no limit, until that process answers,
+    and a Blender answers only between event-loop turns. A scenario driver
+    holds the main thread for minutes, so a reader whose owner is another
+    worker's driver stalls until that driver ends, and two stalled on each
+    other never wake: three scenarios of every parallel sweep wrote no result
+    and each passed alone. A server per Blender makes the clipboard its own.
+    """
+    import random
+    exe = shutil.which("Xvfb")
+    if not exe:
+        raise RuntimeError("Xvfb is not installed, so a Blender of the rig "
+                           "cannot have a display (and clipboard) of its own")
+    x, y, w, h = window_geometry() or (0, 0, 1280, 1024)
+    screen_w, screen_h = max(1280, x + w), max(1024, y + h)
+    rng = random.Random(f"{os.getpid()}-{time.monotonic_ns()}")
+    last = ""
+    for _ in range(_PRIVATE_DISPLAY_TRIES):
+        number = _PRIVATE_DISPLAY_BASE + rng.randrange(_PRIVATE_DISPLAY_SPAN)
+        proc, err = _spawn_xvfb(exe, number, screen_w, screen_h)
+        if proc is not None:
+            proc._ppf_display = f":{number}"  # type: ignore[attr-defined]
+            return proc
+        last = err
+    raise RuntimeError(
+        f"could not start a private Xvfb for a Blender; last error: {last}")
+
+
+def _stop_private_xvfb(proc: subprocess.Popen) -> None:
+    _terminate(proc)
+    log = getattr(proc, "_ppf_log", "")
+    if log:
+        try:
+            os.unlink(log)
+        except OSError:
+            pass
 
 
 def ensure_display() -> Optional[str]:
@@ -414,6 +469,7 @@ def ensure_display() -> Optional[str]:
     display = _start_xvfb()
     if display:
         os.environ["DISPLAY"] = display
+        os.environ[_OWNED_DISPLAY_VAR] = display
         print(f"[blender] rig display: Xvfb on {display}", flush=True)
         return display
 
@@ -461,6 +517,20 @@ def shutdown_display() -> None:
 # bpy.app.timers callback after launch reliably fires.
 _BOOTSTRAP_TEMPLATE = """\
 import bpy, sys, json, traceback
+
+# A scenario that never writes its result leaves a Blender with nothing to
+# say: no exit, no output. faulthandler's watchdog is C code that needs no
+# GIL, so it can still print every thread's Python stack when the main thread
+# sits inside a native call. It writes to stderr (blender_stderr.log, which a
+# failing result carries): on a fatal signal, every {dump_every:g} s of the
+# process's life (the only way on Windows), and on SIGUSR1 (POSIX), which the
+# harness sends when its wait for the result runs out.
+import faulthandler
+faulthandler.enable(all_threads=True)
+faulthandler.dump_traceback_later({dump_every!r}, repeat=True)
+if hasattr(faulthandler, "register"):
+    import signal
+    faulthandler.register(signal.SIGUSR1, all_threads=True)
 
 PROBE_DIR = {probe_dir!r}
 RESULT_PATH = {result_path!r}
@@ -688,11 +758,16 @@ else:
 """
 
 
+# Seconds between the stack dumps a running Blender prints on its own.
+THREAD_DUMP_EVERY_S = 300.0
+
+
 def _bootstrap_source(spec: BlenderSpec) -> str:
     return _BOOTSTRAP_TEMPLATE.format(
         probe_dir=spec.probe_dir,
         result_path=spec.result_path,
         driver_path=spec.driver_path,
+        dump_every=THREAD_DUMP_EVERY_S,
     )
 
 
@@ -814,12 +889,25 @@ def spawn(spec: BlenderSpec) -> subprocess.Popen:
         "--python", bootstrap_path,
     ])
 
+    private_x = None
+    if env.get("DISPLAY") and env.get("DISPLAY") == env.get(_OWNED_DISPLAY_VAR):
+        # The rig owns this display and every worker would share its
+        # clipboard: see _start_private_xvfb.
+        private_x = _start_private_xvfb()
+        env["DISPLAY"] = private_x._ppf_display  # type: ignore[attr-defined]
+
     stdout = open(spec.stdout_path, "wb")
     stderr = open(spec.stderr_path, "wb")
-    proc = subprocess.Popen(
-        args, env=env, stdout=stdout, stderr=stderr,
-        cwd=spec.workspace, start_new_session=True,
-    )
+    try:
+        proc = subprocess.Popen(
+            args, env=env, stdout=stdout, stderr=stderr,
+            cwd=spec.workspace, start_new_session=True,
+        )
+    except BaseException:
+        if private_x is not None:
+            _stop_private_xvfb(private_x)
+        raise
+    proc._ppf_xvfb = private_x  # type: ignore[attr-defined]
     proc._ppf_stdout = stdout  # type: ignore[attr-defined]
     proc._ppf_stderr = stderr  # type: ignore[attr-defined]
     return proc
@@ -878,9 +966,57 @@ def wait_for_result(spec: BlenderSpec, proc: subprocess.Popen, *,
                 ],
             }
         time.sleep(0.2)
+    _explain_hang(proc, spec)
     raise TimeoutError(
         f"Blender did not write {spec.result_path} within {timeout}s"
+        f"{'; its thread stacks are at the end of ' + spec.stderr_path if os.name != 'nt' else ''}"
     )
+
+
+def _explain_hang(proc: subprocess.Popen, spec: BlenderSpec) -> None:
+    """Make a Blender that missed its deadline say where it is.
+
+    SIGUSR1 makes its bootstrap print every thread's Python stack to stderr
+    (Windows has no such signal; the periodic dump covers it). The kernel's
+    view of each thread (state, and the call it sleeps in) is appended after
+    it: a stack that ends in a bpy call does not say whether that call is
+    spinning, waiting on a lock or stopped by a signal, and /proc does.
+    """
+    if os.name == "nt" or proc.poll() is not None:
+        return
+    try:
+        os.kill(proc.pid, signal.SIGUSR1)
+    except OSError:
+        return
+    time.sleep(1.0)
+    lines = [f"--- harness: threads of pid {proc.pid} at the deadline ---"]
+    # The main thread by itself, the rest counted by what they sleep in: a
+    # Blender has dozens of idle workers, and a line each would push the
+    # stacks above out of the tail a failing result carries.
+    others: dict[tuple[str, str], int] = {}
+    try:
+        for tid in sorted(os.listdir(f"/proc/{proc.pid}/task"), key=int):
+            base = f"/proc/{proc.pid}/task/{tid}"
+            with open(f"{base}/stat", encoding="utf-8", errors="replace") as f:
+                stat = f.read()
+            # The name is parenthesised and may hold spaces; the state is the
+            # field after the closing parenthesis.
+            state = stat[stat.rindex(")") + 2:].split()[0]
+            try:
+                with open(f"{base}/wchan", encoding="utf-8") as f:
+                    wchan = f.read().strip()
+            except OSError:
+                wchan = "?"
+            if int(tid) == proc.pid:
+                lines.append(f"main thread: state {state} wchan {wchan}")
+            else:
+                others[(state, wchan)] = others.get((state, wchan), 0) + 1
+    except OSError as exc:
+        lines.append(f"unreadable: {exc}")
+    for (state, wchan), count in sorted(others.items()):
+        lines.append(f"{count} other thread(s): state {state} wchan {wchan}")
+    with open(spec.stderr_path, "ab") as f:
+        f.write(("\n".join(lines) + "\n").encode("utf-8"))
 
 
 def _kill_tree(proc: subprocess.Popen, *, timeout: float) -> None:
@@ -952,6 +1088,16 @@ def _kill_tree(proc: subprocess.Popen, *, timeout: float) -> None:
 
 
 def shutdown(proc: subprocess.Popen, *, timeout: float = 10.0) -> None:
+    try:
+        _shutdown_blender(proc, timeout=timeout)
+    finally:
+        private_x = getattr(proc, "_ppf_xvfb", None)
+        if private_x is not None:
+            proc._ppf_xvfb = None  # type: ignore[attr-defined]
+            _stop_private_xvfb(private_x)
+
+
+def _shutdown_blender(proc: subprocess.Popen, *, timeout: float) -> None:
     if proc.poll() is not None:
         return
     try:

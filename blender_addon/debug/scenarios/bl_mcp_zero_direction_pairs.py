@@ -175,6 +175,10 @@ try:
     accepted("velocity_add_zero_direction_zero_speed", "add_velocity_keyframe", kfs,
              [(2, [0, 0, 0], 0.0, "PC3", [0, 0, 1], 0.0, False)],
              frame=2, direction=[0, 0, 0], speed=0.0, **VK)
+    # A direction too small for the setting's single precision is the zero it
+    # is stored as: 1e-160 squares to a nonzero double but reads back as 0.
+    refused("velocity_add_subnormal_direction", "add_velocity_keyframe", "direction",
+            frame=4, direction=[1e-160, 0, 0], speed=1.0, **VK)
     refused("velocity_set_speed_over_zero_direction", "set_velocity_keyframe",
             "direction", index=0, speed=2.0, **VK)
     accepted("velocity_set_direction_and_speed", "set_velocity_keyframe", kfs,
@@ -352,6 +356,22 @@ try:
             kind="SCENE", name="wall", path=scene_path)
     accepted("profile_scene_wind", "load_profile", wind, ([0, 0, 1], 4.0),
              kind="SCENE", name="good", path=scene_path)
+
+    # ----- a wall normal below single precision ---------------------
+    walls_before = len(state().invisible_colliders)
+    for label, normal in (("zero", [0, 0, 0]), ("subnormal", [0, 0, 1e-160])):
+        reply = call("add_invisible_wall", position=[0, 0, 0], normal=normal)
+        mcp_check(result, "refuse_wall_" + label,
+                  reply.get("status") == "error" and "zero vector" in (reply.get("message") or "")
+                  and len(state().invisible_colliders) == walls_before,
+                  {"reply": reply, "walls": len(state().invisible_colliders)})
+    made(call("add_invisible_wall", position=[0, 0, 0], normal=[0, 0, 1]), "wall")
+    reply = call("set_collider_properties", index=walls_before, normal=[0, 0, 1e-160])
+    mcp_check(result, "refuse_wall_set_subnormal",
+              reply.get("status") == "error"
+              and list(state().invisible_colliders[walls_before].normal) == [0, 0, 1],
+              {"reply": reply})
+    made(call("remove_invisible_collider", index=walls_before), "unwall")
 
     # ----- the audit the fuzzer reads ------------------------------
     audit_clean = pairs.scene_refusals(bpy.context.scene)

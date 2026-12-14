@@ -164,6 +164,17 @@ def reload_selected(op, context, owner, prop: str, pin_item=None) -> set:
     return {"FINISHED"}
 
 
+@bpy.app.handlers.persistent
+def forget_selection_records(*_args):
+    """load_post hook: the records are keyed by the owner's address, which a
+    file load frees and hands out again to another owner. A refusal kept
+    across the load was drawn under, and re-tried by Reload for, the row of
+    the file just opened that sat at the same address and named the same
+    path."""
+    _accepted.clear()
+    _refused.clear()
+
+
 def forget_refusal(owner, prop: str) -> None:
     """Drop the refusal drawn under *owner*'s *prop* row."""
     _refused.pop(_key(owner, prop), None)

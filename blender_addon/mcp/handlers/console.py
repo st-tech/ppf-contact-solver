@@ -47,7 +47,16 @@ def get_latest_error():
 
 @mcp_handler
 def show_console():
-    """Show console window."""
+    """Show the add-on console in a Blender window, as the panel's Show Console
+    does.
+
+    The console is a Text Editor window showing the console's text block,
+    scrolled to its last lines; a window already showing it is only scrolled.
+    The text block is created if the console never wrote anything, and a new
+    window opens where none shows it. Refused when Blender runs with
+    --background, which has no window. Read the lines themselves with
+    get_console_lines.
+    """
     services.show_console()
     return "Console window shown"
 

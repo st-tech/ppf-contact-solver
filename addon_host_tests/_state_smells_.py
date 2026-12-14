@@ -138,7 +138,9 @@ def test_open_is_closed_by_with_or_named():
 # "bounded" = its keys come from a fixed set; "log-once" = only decides whether
 # a message is printed again.
 MODULE_STATE = {
-    "core/client.py": {"_heal_logged": "log-once, bounded by object names"},
+    "core/client.py": {
+        "_heal_logged": "log-once, bounded by object names",
+    },
     "core/encode_progress.py": {"_state": "one writer (the staged operator); end() on finish, cancel and every failure"},
     "core/facade.py": {"_last_tick_status": "one-slot memo of the last status, compared not trusted", "_last_watch": "one-slot timestamp"},
     "core/cache_files.py": {
@@ -211,6 +213,9 @@ MODULE_STATE = {
         "_overlay_cache": "versioned: a changed scene key, frame or history epoch rebuilds it",
         "_history_epoch": "one counter, bumped by every undo and redo",
         "_object_update_epoch": "one counter, bumped by every object update",
+    },
+    "core/stitch_cache.py": {
+        "_entries": "answers only for the stored string it was parsed from; retained to live pairs by the overlay build, cleared on file load",
     },
     "ui/dynamics/overlay_geometry/pins.py": {
         "_geometry_epochs": "geometry updates Blender reported, by session_uid; forget_memberships() on undo, redo and file load",

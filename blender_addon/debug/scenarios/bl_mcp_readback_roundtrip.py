@@ -464,6 +464,7 @@ try:
         "get_install_status": "status",
         "get_latest_error": "status",
         "get_modal_job_status": "status",
+        "get_mesh_scan_reports": "the panel's held scan reports, which scan_meshes writes (read back in bl_mcp_scan_reports_readback)",
         "get_object_bounding_box_diagonal": "a measurement",
         "get_object_statistics": "a recorded result",
         "get_object_statistics_series": "a recorded result",

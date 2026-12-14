@@ -16,7 +16,7 @@ from .utils import attach_modal, redraw_all_areas
 
 # The events that only move the view. Everything else a user does is held back
 # while a run is going, so that nothing is edited under it.
-_NAVIGATION = frozenset({
+NAVIGATION = frozenset({
     "MOUSEMOVE", "INBETWEEN_MOUSEMOVE", "MIDDLEMOUSE", "WHEELUPMOUSE",
     "WHEELDOWNMOUSE", "WHEELINMOUSE", "WHEELOUTMOUSE", "TRACKPADPAN",
     "TRACKPADZOOM", "MOUSEROTATE", "MOUSESMARTZOOM", "NDOF_MOTION",
@@ -24,10 +24,10 @@ _NAVIGATION = frozenset({
 })
 
 
-def _history_moves() -> int:
+def history_moves() -> int:
     """How many undos, redos and file loads there have been."""
-    from ..mcp.undo_steps import history_moves
-    return history_moves()
+    from ..mcp.undo_steps import history_moves as moves
+    return moves()
 
 
 class SteppedOperator:
@@ -46,6 +46,8 @@ class SteppedOperator:
     _from_ui = False
     _runner = None
     _timer = None
+    #: Whether the run stopped a playing timeline, to start it again.
+    _played = False
     #: ``_timer.time_duration`` at the last slice.
     _fired = 0.0
     _history = 0
@@ -77,7 +79,7 @@ class SteppedOperator:
         # A step before the first yield may have left Edit Mode, and the
         # modal's own events carry what the context then is.
         self._runner = runner
-        self._history = _history_moves()
+        self._history = history_moves()
         self._ended = time.monotonic()
         stepped.claim(job)
         try:
@@ -86,6 +88,11 @@ class SteppedOperator:
             self._release(context)
             runner.cancel()
             raise
+        # The steps read and key at the current frame, which playback would
+        # move between two slices.
+        if context.screen.is_animation_playing:
+            bpy.ops.screen.animation_cancel(restore_frame=False)
+            self._played = True
         context.window_manager.progress_begin(0, 100)
         self._show(context)
         return {"RUNNING_MODAL"}
@@ -110,6 +117,13 @@ class SteppedOperator:
                 context.workspace.status_text_set(None)
         redraw_all_areas(context)
 
+    def _resume_playback(self, context):
+        """Start the timeline again if the run stopped it."""
+        if self._played:
+            self._played = False
+            if not context.screen.is_animation_playing:
+                bpy.ops.screen.animation_play()
+
     def _stop(self, context):
         """Cancel the run: what the steps' ``finally`` leaves is what stays."""
         runner = self._runner
@@ -117,6 +131,7 @@ class SteppedOperator:
             result = runner.cancel()
         finally:
             self._release(context)
+            self._resume_playback(context)
         if runner.job.stale:
             result = {"CANCELLED"}
         message = iface_("{operation} canceled.").format(operation=runner.job.label)
@@ -132,7 +147,7 @@ class SteppedOperator:
         runner = self._runner
         if runner is None or not runner.running:
             return {"CANCELLED"}
-        if _history_moves() != self._history:
+        if history_moves() != self._history:
             # The data the steps hold is gone, with what they had written.
             runner.job.stale = True
             return self._stop(context)
@@ -147,6 +162,7 @@ class SteppedOperator:
                 done, result = runner.advance(budget)
             except Exception as error:  # noqa: BLE001 - reported below
                 self._release(context)
+                self._resume_playback(context)
                 report_timer_failure(
                     f"{type(self).__name__} modal", error, repeating=False)
                 self.report({"ERROR"}, iface_("{operation} failed: {error}").format(
@@ -155,6 +171,7 @@ class SteppedOperator:
                 return {"FINISHED"} if runner.job.wrote else {"CANCELLED"}
             if done:
                 self._release(context)
+                self._resume_playback(context)
                 return result
             self._show(context)
             self._ended = time.monotonic()
@@ -162,7 +179,7 @@ class SteppedOperator:
             return {"PASS_THROUGH"}
         if event.type in {"ESC", "RIGHTMOUSE"} and event.value == "PRESS":
             return self._stop(context)
-        if event.type in _NAVIGATION or event.type.startswith("TIMER"):
+        if event.type in NAVIGATION or event.type.startswith("TIMER"):
             return {"PASS_THROUGH"}
         return {"RUNNING_MODAL"}
 
@@ -170,7 +187,7 @@ class SteppedOperator:
         # Blender ended the modal from outside (a file load, a closing window,
         # the add-on unregistering).
         if self._runner is not None and self._runner.running:
-            if _history_moves() != self._history:
+            if history_moves() != self._history:
                 # An undo no modal event has followed yet.
                 self._runner.job.stale = True
             try:

@@ -19,6 +19,12 @@ from bpy.types import Operator  # pyright: ignore
 
 from ..ui.dynamics.utils import get_assigned_by_selection_uuid, get_group_from_index
 from ..core.availability import refuse_when_unavailable
+from ..core.selection import active_object
+
+
+# The object types a bending reference can be: the types validate_bend_reference
+# compares (a mesh, and the curve of a curve rod).
+BEND_REFERENCE_TYPES = frozenset({"MESH", "CURVE"})
 
 
 def _resolve_target_assigned(self, context):
@@ -61,7 +67,13 @@ class OBJECT_OT_PickBendReference(Operator):
 
     @classmethod
     def poll(cls, context):
-        return context.active_object is not None and context.active_object.type == "MESH"
+        # A mesh is the reference of a SHELL or a mesh rod, a curve that of a
+        # curve rod, which set_bend_reference takes and validate_bend_reference
+        # compares by sampling. The button must offer what the tool takes; a
+        # reference of the wrong type for the focused object is refused by
+        # name in execute.
+        obj = active_object(context)
+        return obj is not None and obj.type in BEND_REFERENCE_TYPES
 
     def execute(self, context):
         from ..core.uuid_registry import get_object_by_uuid, get_or_create_object_uuid
@@ -76,7 +88,7 @@ class OBJECT_OT_PickBendReference(Operator):
             self.report({"WARNING"}, iface_("Source object could not be resolved."))
             return {"CANCELLED"}
 
-        ref_obj = context.active_object
+        ref_obj = active_object(context)
         # Checked before the reference is given an identifier, so a refused
         # pick leaves it as it was.
         ok, msg = validate_bend_reference(

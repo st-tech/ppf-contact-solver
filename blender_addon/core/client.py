@@ -22,7 +22,7 @@ import numpy
 
 from ..models.console import console
 from ..models.groups import get_addon_data, iterate_active_object_groups
-from . import cache_files
+from . import cache_files, stitch_cache
 from .frame_mark import at_mark, frame_mark, restore_mark
 from .facade import communicator, engine
 from .pc2 import (
@@ -167,62 +167,53 @@ def _apply_post_snap_closure(context, world_by_uuid):
     surface embedding upstream) and the intra-object loose-edge stitches.
     The caller gates this on the global ``post_snap_exactly`` toggle.
     """
-    import json
-
     # Snapshot so chained stitches read original (pre-move) targets.
     snap = {uid: arr.copy() for uid, arr in world_by_uuid.items()}
 
     # Cross-object stitches (snap/merge pairs, all supported type pairs).
     state = get_addon_data(context.scene).state
     for pair in state.merge_pairs:
-        if not pair.cross_stitch_json:
+        text = pair.cross_stitch_json
+        if not text:
             continue
-        try:
-            data = json.loads(pair.cross_stitch_json)
-        except ValueError as e:
+        stitch = stitch_cache.stitch_of(
+            stitch_cache.slot_of(context.scene, pair), text,
+        )
+        if stitch.error is not None:
             raise ValueError(
                 f"client: the stored stitch of merge pair {pair.object_a} <-> "
-                f"{pair.object_b} cannot be read ({e}); click Re-snap"
-            ) from e
-        if not isinstance(data, dict):
+                f"{pair.object_b} cannot be read ({stitch.error}); click Re-snap"
+            )
+        if not stitch.is_object:
             raise ValueError(
                 f"client: the stored stitch of merge pair {pair.object_a} <-> "
                 f"{pair.object_b} is not an object; click Re-snap"
             )
-        src_uid = data.get("source_uuid")
-        tgt_uid = data.get("target_uuid")
+        src_uid = stitch.source_uuid
+        tgt_uid = stitch.target_uuid
         if src_uid not in world_by_uuid or tgt_uid not in snap:
             continue
         src_arr = world_by_uuid[src_uid]
         tgt = snap[tgt_uid]
         n_src, n_tgt = len(src_arr), len(tgt)
-        if "ind" not in data or "w" not in data:
+        if not stitch.has_ind or not stitch.has_w:
             raise ValueError(
                 f"client: the stored stitch of merge pair {pair.object_a} <-> "
                 f"{pair.object_b} has no index or weight rows; click Re-snap"
             )
-        for row, wt in zip(data["ind"], data["w"]):
-            # The snap-time JSON keeps the source as a single Blender
-            # vertex (the SOLID-source tet re-projection is solver-only),
-            # so this Blender-space closure snaps that source vertex onto
-            # the target barycentric point. New rows are 6-wide
-            # [s, s, s, t0, t1, t2] / [1, 0, 0, a, b, c] (target bary in
-            # slots 3..5); legacy rows are 4-wide [s, t0, t1, t2] /
-            # [1, a, b, c]. Accept both so pre-migration scenes still
-            # snap until they are re-snapped.
-            if len(row) >= 6 and len(wt) >= 6:
-                si = int(row[0])
-                t0, t1, t2 = int(row[3]), int(row[4]), int(row[5])
-                a, b, c = float(wt[3]), float(wt[4]), float(wt[5])
-            elif len(row) >= 4 and len(wt) >= 4:
-                si = int(row[0])
-                t0, t1, t2 = int(row[1]), int(row[2]), int(row[3])
-                a, b, c = float(wt[1]), float(wt[2]), float(wt[3])
-            else:
-                continue
-            if si >= n_src or t0 >= n_tgt or t1 >= n_tgt or t2 >= n_tgt:
-                continue
-            src_arr[si] = a * tgt[t0] + b * tgt[t1] + c * tgt[t2]
+        # The snap-time JSON keeps the source as a single Blender vertex (the
+        # SOLID-source tet re-projection is solver-only), so this Blender-space
+        # closure snaps that source vertex onto the target barycentric point.
+        # Where two rows name one vertex the last one holds.
+        sources, corners, weights = stitch.rows()
+        inside = (sources < n_src) & (corners < n_tgt).all(axis=1)
+        sources, corners, weights = (
+            sources[inside], corners[inside], weights[inside])
+        src_arr[sources] = (
+            weights[:, 0:1] * tgt[corners[:, 0]]
+            + weights[:, 1:2] * tgt[corners[:, 1]]
+            + weights[:, 2:3] * tgt[corners[:, 2]]
+        )
 
     # Intra-object loose-edge stitches. Skip ROD: every rod edge is
     # "loose", so averaging endpoints would corrupt the rod.
@@ -408,9 +399,21 @@ def _evaluates_to_its_mesh(obj, hidden) -> bool:
 
 
 def _append_leading_gap_frames(pc2_path, frame_idx, n_verts, obj, start_frame,
-                               carry=None):
+                               carry=None, rows=None):
     """Append gap frames covering PC2 indices ``[0, frame_idx)`` so the
-    next appended real frame lands at PC2 index ``frame_idx``.
+    next appended real frame lands at PC2 index ``frame_idx``. *rows* is what
+    :func:`_leading_gap_rows` gave for them, when the caller read it earlier.
+    """
+    if rows is None:
+        rows = _leading_gap_rows(
+            frame_idx, n_verts, obj, start_frame, carry=carry)
+    for row in rows:
+        append_pc2_frame(pc2_path, row, n_verts)
+
+
+def _leading_gap_rows(frame_idx, n_verts, obj, start_frame, carry=None) -> list:
+    """The poses of the gap frames ``[0, frame_idx)`` of *obj*, one array per
+    frame (a pose that repeats is the same array each time).
 
     Uses the Case-3 captured-deformation pose per frame when available,
     falling back to the deform-evaluated pose re-read at each gap frame.
@@ -441,15 +444,14 @@ def _append_leading_gap_frames(pc2_path, frame_idx, n_verts, obj, start_frame,
     fallback pose needs no carry: MESH_CACHE already shows it at the object.
     """
     if frame_idx <= 0:
-        return
+        return []
+    rows = []
     rest_co, sd_cache_world = _gap_fill_poses(obj, n_verts)
     if sd_cache_world is None:
         if obj.type not in ("MESH", "CURVES"):
             # CURVE gap frames use the rest CVs; rod playback has no
             # depsgraph-evaluated per-frame local pose to draw from.
-            for _ in range(frame_idx):
-                append_pc2_frame(pc2_path, rest_co, n_verts)
-            return
+            return [rest_co] * frame_idx
         from .pc2 import display_only_modifier_names
         from .utils import eval_deform_local_positions
         hidden = display_only_modifier_names(obj, _group_type_of(obj))
@@ -458,9 +460,7 @@ def _append_leading_gap_frames(pc2_path, frame_idx, n_verts, obj, start_frame,
         # the object before it, and Blender rebuilds its whole dependency
         # graph for that, once per object.
         if _evaluates_to_its_mesh(obj, hidden):
-            for _ in range(frame_idx):
-                append_pc2_frame(pc2_path, rest_co, n_verts)
-            return
+            return [rest_co] * frame_idx
         scene = bpy.context.scene
         saved_frame = frame_mark(scene)
         # The scene is moved only when it is not already at the gap frame,
@@ -476,13 +476,11 @@ def _append_leading_gap_frames(pc2_path, frame_idx, n_verts, obj, start_frame,
                 )
                 if co is None or len(co) != n_verts:
                     co = rest_co
-                append_pc2_frame(
-                    pc2_path, numpy.asarray(co, dtype=numpy.float64), n_verts,
-                )
+                rows.append(numpy.asarray(co, dtype=numpy.float64))
         finally:
             if not at_mark(scene, saved_frame):
                 restore_mark(scene, saved_frame)
-        return
+        return rows
 
     # A collider whose matrix_world is the same on every frame (no animation,
     # parent, constraint or driver) needs the matrix read only once.
@@ -496,7 +494,7 @@ def _append_leading_gap_frames(pc2_path, frame_idx, n_verts, obj, start_frame,
     try:
         for gap_i in range(frame_idx):
             if gap_i >= sd_cache_world.shape[0]:
-                append_pc2_frame(pc2_path, rest_co, n_verts)
+                rows.append(rest_co)
                 continue
             if per_frame:
                 scene.frame_set(gap_i + start_frame)
@@ -508,10 +506,23 @@ def _append_leading_gap_frames(pc2_path, frame_idx, n_verts, obj, start_frame,
             if carry is not None:
                 inv = inv @ carry
             local = sd_cache_world[gap_i] @ inv[:3, :3].T + inv[:3, 3]
-            append_pc2_frame(pc2_path, local, n_verts)
+            rows.append(local)
     finally:
         if per_frame and not at_mark(scene, saved_frame):
             restore_mark(scene, saved_frame)
+    return rows
+
+
+def _starts_a_cache(obj, n_verts) -> bool:
+    """True when the next frame written for *obj* creates its cache file, so
+    the gap frames in front of it are read first."""
+    key = object_pc2_key_readonly(obj)
+    if not key:
+        return True
+    pc2_path = get_pc2_path(key)
+    return (not os.path.exists(pc2_path)
+            or read_pc2_n_verts(pc2_path) != n_verts
+            or read_pc2_frame_count(pc2_path) < 1)
 
 
 # Credit: EntityinArray reported fetched results ignoring a moved parent
@@ -519,7 +530,7 @@ def _append_leading_gap_frames(pc2_path, frame_idx, n_verts, obj, start_frame,
 def _write_mesh_frame_to_pc2(obj, map_vert, blender_frame, start_frame,
                               n_verts_override=None,
                               place_after_deformers=False,
-                              carry=None):
+                              carry=None, gap_rows=None):
     """Write a single frame to the object's PC2 file.
 
     Works for both mesh objects (vertex positions) and curve objects
@@ -594,7 +605,7 @@ def _write_mesh_frame_to_pc2(obj, map_vert, blender_frame, start_frame,
         create_pc2_file(pc2_path, n_verts, start=0.0, sampling=1.0)
         # Fill gap frames [0, frame_idx).
         _append_leading_gap_frames(pc2_path, frame_idx, n_verts, obj, start_frame,
-                                   carry=carry)
+                                   carry=carry, rows=gap_rows)
         # Write the actual simulation frame
         append_pc2_frame(pc2_path, map_vert, n_verts)
         mark_real_frame(key, frame_idx)
@@ -860,6 +871,28 @@ def _apply_single_frame_steps(context, n, vert, map_by_uuid, surface_map_by_uuid
     if get_addon_data(context.scene).state.post_snap_exactly:
         _apply_post_snap_closure(context, world_by_uuid)
 
+    # The gap frames of every mesh whose cache this frame creates are read
+    # before any of those caches is written. Writing one adds a modifier, and
+    # the next pose evaluated after that has Blender rebuild its dependency
+    # graph, once per object: read in between, a first frame took a time that
+    # grew with the square of the object count.
+    alive, read_at = None, None
+    frame_idx = blender_frame - start_frame
+    for rec in records:
+        if rec["kind"] != "mesh" or frame_idx <= 0:
+            continue
+        if read_at != _apply_resumes:
+            alive = _still_assigned(context.scene, [r["uuid"] for r in records])
+            read_at = _apply_resumes
+        if rec["uuid"] not in alive:
+            continue
+        obj = rec["obj"]
+        n_verts = _simulated_point_count(obj)
+        if _starts_a_cache(obj, n_verts):
+            rec["gap_rows"] = _leading_gap_rows(
+                frame_idx, n_verts, obj, start_frame, carry=rec["carry"])
+            yield
+
     # Everything read from Blender is in hand; the caller may stop here.
     yield
 
@@ -868,7 +901,7 @@ def _apply_single_frame_steps(context, n, vert, map_by_uuid, surface_map_by_uuid
     # group meanwhile, which deletes its cache: written here, it would get a
     # new cache file and modifier while no group holds it. Such an object is
     # skipped, as the next frame leaves it out, and so is one deleted.
-    alive, read_at = None, None
+    read_at = None
     for rec in records:
         if read_at != _apply_resumes:
             alive = _still_assigned(context.scene, [r["uuid"] for r in records])
@@ -901,13 +934,47 @@ def _apply_single_frame_steps(context, n, vert, map_by_uuid, surface_map_by_uuid
             map_vert = _apply_matrix_np(mat, rec["world"])
             _write_mesh_frame_to_pc2(obj, map_vert, blender_frame, start_frame,
                                      place_after_deformers=rec["after"],
-                                     carry=rec["carry"])
+                                     carry=rec["carry"],
+                                     gap_rows=rec.pop("gap_rows", None))
             yield
 
     return blender_frame
 
 
 _heal_logged: set = set()
+
+
+_hair_released = False
+
+
+def note_released_hair() -> None:
+    """Record that an undo or redo took the playback modifier off Hair Curves
+    objects: the next heal pass that runs to its end binds again every one
+    with a solve on disk, wherever it is (not by name, which the step may
+    have changed back)."""
+    global _hair_released
+    _hair_released = True
+
+
+def _heal_released_hair() -> None:
+    """Bind again the Hair Curves objects an undo or a redo released.
+
+    The undo takes the playback modifier off EVERY Hair Curves object (see
+    ``release_hair_playback_before_step``: the modifier names a node group the
+    step frees), so every one with a solve on disk is bound again here, not
+    only those of the shown scene's active groups: one in another scene or an
+    inactive group stayed without it, with its cache on disk, until something
+    touched it. It runs before the groups' own pass, so that a pass that
+    raises cannot leave it undone, and clears the flag only when it ran to its
+    end. An object already bound is left alone.
+    """
+    global _hair_released
+    if not _hair_released:
+        return
+    for obj in bpy.data.objects:
+        if obj.type == "CURVES" and obj.library is None:
+            _heal_hair_cache(obj)
+    _hair_released = False
 
 
 def _heal_hair_cache(obj):
@@ -982,7 +1049,7 @@ def heal_mesh_caches_if_stale():
     # per tick rather than once per object. Defaulted rather than raised:
     # the timer can tick during addon register, before a start frame exists.
     heal_frame_start = float(resolve_start_frame_or_default(scene))
-    healed_hair = set()
+    _heal_released_hair()
     for g in iterate_active_object_groups(scene):
         for assigned in g.assigned_objects:
             if not assigned.included:
@@ -990,7 +1057,6 @@ def heal_mesh_caches_if_stale():
             obj = resolve_assigned(assigned)
             if obj is not None and obj.type == "CURVES":
                 _heal_hair_cache(obj)
-                healed_hair.add(obj.session_uid)
                 continue
             if obj is None or obj.type != "MESH":
                 continue
@@ -1082,15 +1148,6 @@ def heal_mesh_caches_if_stale():
                         f"[heal_mesh_caches] could not bind {obj.name} to "
                         f"{pc2}: {e}"
                     )
-    # An undo or a redo takes the playback modifier off EVERY Hair Curves
-    # object (see ``release_hair_playback_before_step``: the modifier names a
-    # node group the step frees), so every one with a solve on disk is bound
-    # again here, not only those of the shown scene's active groups: one in
-    # another scene or an inactive group stayed without it, with its cache
-    # on disk, until something touched it.
-    for obj in bpy.data.objects:
-        if obj.type == "CURVES" and obj.library is None and obj.session_uid not in healed_hair:
-            _heal_hair_cache(obj)
 
 
 # How long one frame-pump tick may spend applying frames before it hands
@@ -1478,8 +1535,16 @@ def _apply_animation_steps():
 
         if last_total > 0:
             if last_applied >= last_total:
-                from .events import AllFramesApplied
-                engine.dispatch(AllFramesApplied())
+                # Only while the fetch is applying: the counters stay at N/N
+                # after it ends, and an event queued on every 0.1 s tick for
+                # the reducer to ignore kept the engine from ever going idle,
+                # so the frame pump stayed resident and autosave was deferred.
+                # The next tick says it again if the state moves to APPLYING
+                # after this one looked.
+                from .state import Activity
+                if engine.state.activity == Activity.APPLYING:
+                    from .events import AllFramesApplied
+                    engine.dispatch(AllFramesApplied())
             else:
                 # Each phase (FETCHING, APPLYING) owns its own 0→1 bar.
                 # The apply side must only drive progress while activity

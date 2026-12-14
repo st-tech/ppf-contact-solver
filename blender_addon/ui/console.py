@@ -33,7 +33,7 @@ def timer_callback():
     try:
         from ..mcp.task_system import process_mcp_tasks, timer_wait_time
 
-        process_mcp_tasks()
+        process_mcp_tasks(deferrable=True)
         wait = timer_wait_time(wait)
     except Exception as e:
         report_timer_failure("MCP task pump", e)

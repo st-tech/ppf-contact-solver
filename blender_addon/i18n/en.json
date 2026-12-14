@@ -6,6 +6,7 @@
   "Canceled before the parameters were uploaded.": "Canceled before the parameters were uploaded.",
   "The file was saved while preparing; run it again": "The file was saved while preparing; run it again",
   "The scene was edited while preparing; run it again": "The scene was edited while preparing; run it again",
+  "The operation ended before the scene was prepared": "The operation ended before the scene was prepared",
   "Stop preparing the scene; nothing is sent": "Stop preparing the scene; nothing is sent",
   "The scene is being encoded; wait for it to finish": "The scene is being encoded; wait for it to finish",
   "_meta": {

@@ -168,6 +168,16 @@ try:
                "edge_missing": edge_missing.get("message"),
                "diag_missing": diag_missing.get("message")})
 
+    # An object with no geometry has no extent, so no diagonal is made up for it.
+    bpy.data.objects.new("Marker", None)
+    bpy.context.scene.collection.objects.link(bpy.data.objects["Marker"])
+    marker = call("get_object_bounding_box_diagonal", {"object_name": "Marker"})
+    mcp_check(result, "E2_object_without_extent_is_refused",
+              marker.get("status") == "error" and "Marker" in marker.get("message", "")
+              and "EMPTY" in marker.get("message", "")
+              and "largest_diagonal_distance" not in marker,
+              {"reply": marker})
+
     # ----- F --------------------------------------------------------
     copy = call("duplicate_group", {"group_uuid": group})
     copy_uuid = copy.get("group_uuid")

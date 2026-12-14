@@ -203,6 +203,7 @@ def inject():
     for attribute in ("_snap_point_steps", "_closest_pair_steps",
                       "_stitch_json_steps"):
         patch(so, attribute, generator=True)
+    patch(mod("core.stitch_cache"), "facts_steps", generator=True)
     patch(pins, "_linear_fcurve_steps", generator=True)
     patch(pins, "_remove_pin_vertex_co_fcurve_steps", generator=True)
     patch(pins, "_drop_unkeyed_markers")

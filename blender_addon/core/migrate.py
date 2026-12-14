@@ -13,6 +13,7 @@ import json
 
 import bpy  # pyright: ignore
 
+from . import stitch_cache
 from .uuid_registry import compute_vg_hash, get_or_create_object_uuid
 from ..i18n.text import iface_
 
@@ -58,13 +59,16 @@ def needs_migration(scene=None) -> str:
                (pair.object_b and not pair.object_b_uuid):
                 counts["pairs"] += 1
             elif pair.cross_stitch_json:
-                try:
-                    cs = json.loads(pair.cross_stitch_json)
-                except ValueError as e:
-                    return _unreadable_stitch(pair, e)
-                if not isinstance(cs, dict):
+                # Through the cache, so the load that asks this leaves the
+                # panel and the overlay nothing to parse.
+                facts = stitch_cache.stitch_of(
+                    stitch_cache.slot_of(scene, pair), pair.cross_stitch_json,
+                )
+                if facts.error is not None:
+                    return _unreadable_stitch(pair, facts.error)
+                if not facts.is_object:
                     return _unreadable_stitch(pair, iface_("not an object"))
-                if "source_name" in cs or "target_name" in cs:
+                if facts.legacy_names:
                     counts["pairs"] += 1
 
     total = sum(counts.values())

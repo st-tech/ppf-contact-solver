@@ -307,6 +307,10 @@ impl Staged {
     pub(crate) fn upload_id(&mut self, root: &Path, id: &str) -> io::Result<()> {
         let path = upload_id_path(root);
         let tmp = write_temp(&path, id)?;
+        // Removed with the hashes, before the payloads: a stop between the
+        // payload's rename and the id's would leave the new payload under
+        // the id of the one it replaced. A missing id reads as the empty id.
+        self.replaced_hashes.push(path.clone());
         self.required.push((tmp, path));
         Ok(())
     }
@@ -498,6 +502,25 @@ mod tests {
         assert!(!ppf_cts_disk::exists(&tmp1), "the failed one stayed");
         assert!(!ppf_cts_disk::exists(&tmp2), "the one not reached stayed");
         assert!(!ppf_cts_disk::exists(dir.path().join("b.final")));
+    }
+
+    // The id of the payload an upload replaces goes before the payloads are
+    // put in place, as the hashes do: a commit that stops after them reads as
+    // the old upload otherwise.
+    #[test]
+    fn a_commit_that_stops_at_a_payload_leaves_no_upload_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        ppf_cts_disk::write(upload_id_path(root), b"old").unwrap();
+        let blocked = root.join("blocked");
+        ppf_cts_disk::create_dir_all(blocked.join("inside")).unwrap();
+        let tmp = root.join("data.tmp");
+        ppf_cts_disk::write(&tmp, b"1").unwrap();
+        let mut staged = Staged::default();
+        staged.payload(tmp, blocked);
+        staged.upload_id(root, "new").unwrap();
+        assert!(staged.commit().is_err());
+        assert!(matches!(read_upload_id(root), Err(UploadError::MissingId(_))));
     }
 
     #[test]

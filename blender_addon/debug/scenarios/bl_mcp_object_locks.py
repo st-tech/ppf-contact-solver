@@ -215,9 +215,17 @@ try:
         lock_translation_axis=[0.0, 0.0, 1.0],
     )
     stored_b = rna_locks()
-    # An argument-free call applies nothing and reports the whole state,
-    # which is the only read-back this surface offers.
-    read_b, _ = locks_call(5)
+    # The read-back is the group listing; an argument-free set_object_locks
+    # names nothing to set and is refused.
+    empty_b, _ = locks_call(5)
+    listing_b, _ = call(905, "get_group_objects", {"group_uuid": group_uuid})
+    read_b = {
+        "status": listing_b.get("status")
+        if empty_b.get("status") == "error"
+        and "Nothing to set" in (empty_b.get("message") or "") else "empty call not refused",
+        "updates": {},
+        "locks": ((listing_b.get("objects") or [{}])[0]).get("locks"),
+    }
     mcp_check(
         result, "B_translation_lock_round_trips",
         set_b.get("status") == "success"

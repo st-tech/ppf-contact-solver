@@ -62,9 +62,14 @@ def clear_solver():
 def add_invisible_wall(position: list[float], normal: list[float]):
     """Add an invisible wall collider at a given position and normal.
 
+    The new wall is the last entry of list_invisible_colliders.
+
     Args:
         position: Wall origin in Blender world space [x, y, z].
-        normal: Outward-facing normal vector [x, y, z].
+        normal: Outward-facing normal vector [x, y, z]; the solver
+            normalizes it, so its length does not matter. Refused when every
+            component is zero or too small for the setting's single
+            precision, which reads back as zero.
     """
     _call(mutation.add_invisible_wall, position, normal)
     return "Invisible wall added"

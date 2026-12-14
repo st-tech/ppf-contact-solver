@@ -77,9 +77,21 @@ LOCAL_PATH = "<<LOCAL_PATH>>"
 SERVER_PORT = <<SERVER_PORT>>
 
 
+class _WindowTimer:
+    # Has fired again each time it is asked how long it has run.
+
+    def __init__(self):
+        self._asked = 0
+
+    @property
+    def time_duration(self):
+        self._asked += 1
+        return self._asked
+
+
 class _WindowManager:
     def event_timer_add(self, *a, **kw):
-        return object()
+        return _WindowTimer()
 
     def event_timer_remove(self, timer):
         pass

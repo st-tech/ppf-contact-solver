@@ -590,6 +590,13 @@ def migrate_statistics_on_save() -> None:
     source_dir = os.path.join(tempfile.gettempdir(), "data")
     if same_file(target_dir, source_dir) or not os.path.isdir(source_dir):
         return
+    # A file that already keeps statistics of its own (the manifest is the
+    # inventory of them) is not the file the unsaved session's statistics
+    # belong to: a save of it (Ctrl+S, or Open then Save) moved them in over
+    # its own manifest and values, and the panel then showed another
+    # project's channels for its objects. They stay where they are.
+    if os.path.exists(os.path.join(target_dir, MANIFEST_FILENAME)):
+        return
     for name in os.listdir(source_dir):
         if name != MANIFEST_FILENAME and not name.endswith(".stats"):
             continue

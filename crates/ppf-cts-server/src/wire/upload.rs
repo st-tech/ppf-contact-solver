@@ -173,6 +173,10 @@ where
         return write_response(writer, &resp).await;
     }
 
+    // The same for the answer: only a half carried has a hash to report.
+    let data_hash = if data_size > 0 { data_hash } else { String::new() };
+    let param_hash = if param_size > 0 { param_hash } else { String::new() };
+
     // What is on disk once the staged files are in place.
     let has_data = data_size > 0 || data_final.disk_exists();
     let has_param = param_size > 0 || param_final.disk_exists();
@@ -375,7 +379,14 @@ where
         let resp = ServerError::Internal(format!("write_upload_id: {e}")).into_response();
         return write_response(writer, &resp).await;
     }
-    if let Err(e) = stage_hashes(&mut staged, &project_root, has_data, &data_hash, has_param, &param_hash) {
+    // A hash names the payload this notice moved in. One sent beside a payload
+    // it did not carry named an old file the upload never replaced: it was
+    // written next to it and read back as that file's, so a later compare
+    // skipped a re-upload the scene needed (the streamed path stages only the
+    // half it carried).
+    let data_hash = if sent_data { data_hash } else { String::new() };
+    let param_hash = if sent_param { param_hash } else { String::new() };
+    if let Err(e) = stage_hashes(&mut staged, &project_root, sent_data, &data_hash, sent_param, &param_hash) {
         let resp = ServerError::Internal(format!("write_hash: {e}")).into_response();
         return write_response(writer, &resp).await;
     }
@@ -559,6 +570,26 @@ mod tests {
 
     // An upload of a project whose folder is being removed is refused before
     // it makes a file there or reads the payload.
+    // A hash sent beside a payload the upload did not carry names a file it
+    // never replaced: the old scene's hash stays, and the state reports it.
+    #[tokio::test]
+    async fn a_hash_without_its_payload_does_not_replace_the_old_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = crate::EngineConfig {
+            data_root: Some(dir.path().to_path_buf()),
+            ..Default::default()
+        };
+        let engine = ServerEngine::new(config);
+        assert_eq!(upload(&engine, "p", b"old", b"old").await, "OK\n");
+        let root = dir.path().join("p");
+        let hash = |f: &str| ppf_cts_disk::read_to_string(root.join(f)).unwrap();
+        assert_eq!(hash(ppf_cts_formats::files::DATA_HASH_FILE), "d-old");
+        assert_eq!(upload(&engine, "p", b"", b"new").await, "OK\n");
+        assert_eq!(hash(ppf_cts_formats::files::DATA_HASH_FILE), "d-old", "the request's d- hash replaced the old scene's");
+        assert_eq!(hash(ppf_cts_formats::files::PARAM_HASH_FILE), "p-new");
+        assert_eq!(engine.state().data_hash, "d-old", "the state took a hash for a payload not sent");
+    }
+
     #[tokio::test]
     async fn an_upload_of_a_project_being_deleted_is_refused_at_once() {
         let dir = tempfile::tempdir().unwrap();

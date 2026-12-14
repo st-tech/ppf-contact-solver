@@ -18,6 +18,10 @@
 #      lowers the maximum below the line count, get_console_lines returns no
 #      more than that many lines (plus the one the text always ends with).
 #   C. a_maximum_that_holds_everything_keeps_it: a raised maximum drops none.
+#   D. a_huge_line_is_cut_and_says_so: Blender's Text.write is quadratic in the
+#      length of a line (5 MB took four minutes of the main thread), so a line
+#      past MAX_CONSOLE_LINE_CHARS is cut with a note of what was left out and
+#      is flushed in well under a second.
 
 from __future__ import annotations
 
@@ -69,6 +73,19 @@ try:
     check("C_a_maximum_that_holds_everything_keeps_it",
           again["line_count"] >= 9 and "one more" in again["console_lines"][-2:],
           {"count": again["line_count"]})
+
+    import time as _time
+    limit = models_console.MAX_CONSOLE_LINE_CHARS
+    console.write("z" * 500000, timestamp=False)
+    started = _time.perf_counter()
+    huge = tool("get_console_lines")["console_lines"]
+    spent = _time.perf_counter() - started
+    cut = [line for line in huge if line.startswith("zzzz")]
+    check("D_a_huge_line_is_cut_and_says_so",
+          len(cut) == 1 and len(cut[0]) < limit + 100
+          and cut[0].endswith("[%d more characters not shown]" % (500000 - limit))
+          and spent < 2.0,
+          {"lengths": [len(line) for line in cut], "seconds": spent})
 except Exception as exc:
     result["errors"].append(type(exc).__name__ + ": " + str(exc))
     result["errors"].append(traceback.format_exc())

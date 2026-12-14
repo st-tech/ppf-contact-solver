@@ -288,6 +288,7 @@ try:
         def setup_modal(self, context):
             pass
 
+        _stage_owner = None
         _end_stages = async_op.AsyncOperator._end_stages
         cleanup_modal = async_op.AsyncOperator.cleanup_modal
 

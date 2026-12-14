@@ -290,9 +290,11 @@ def set_scene_parameters(
     Two of them are enums that reject anything else: friction_mode accepts
     "MIN", "MAX" or "MEAN", and precond accepts "BLOCK_JACOBI", "SCHWARZ" or
     "MULTIGRID".
-    post_snap_exactly is the one parameter here that is not sent to the
-    solver: it controls how already-simulated frames are written back on
-    fetch, so changing it takes effect on the next fetch and needs no new run.
+    post_snap_exactly and jupyter_port are the two parameters here that are
+    not sent to the solver. post_snap_exactly controls how already-simulated
+    frames are written back on fetch, so changing it takes effect on the next
+    fetch and needs no new run; jupyter_port only builds the notebook URL
+    get_connection_info reports.
 
     Args:
         step_size: Simulation step size (seconds)
@@ -443,6 +445,15 @@ def set_scene_parameters(
         "project_name": project_name,
         "jupyter_port": jupyter_port,
     }
+
+    if all(value is None for value in param_map.values()):
+        # The sibling setters (set_visualization_settings,
+        # set_viewport_preview, set_connection_settings) refuse an empty
+        # call; success with nothing written reads as a change that happened.
+        raise MCPError(
+            "Nothing to set: pass one or more of the arguments "
+            "get_scene_parameters reports under `parameters`"
+        )
 
     from ...core.encoder.scene_anim import keyed_write_refusal
 

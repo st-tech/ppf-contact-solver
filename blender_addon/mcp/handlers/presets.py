@@ -551,7 +551,7 @@ def _resolve_pin_argument(kind: str, group, vertex_group_identifier: str | None)
         raise MCPError(
             "A PIN profile holds the operations of one pin, so "
             "vertex_group_identifier is required, in "
-            "'object_name::vertex_group_name' form. Call list_pins for the "
+            "'object::vertex_group' form, as list_pins reports it. Call list_pins for the "
             "pins the group carries."
         )
     _refuse_rigid_pin(group, "operation profile")
@@ -816,8 +816,9 @@ def save_profile(
             in the dropdowns, as is one holding a line break, a control
             character or a bidirectional control, as the panel's Save does.
         group_uuid: UUID of the group to read, for MATERIAL and PIN.
-        vertex_group_identifier: Pin to read, in
-            'object_name::vertex_group_name' form, for PIN. The pin also
+        vertex_group_identifier: Pin to read, for PIN, as list_pins
+            reports it ('object::vertex_group', or '[object][vertex_group]'
+            when a name holds '::'). The pin also
             becomes the one selected in the panel, which is how the pin
             profile picker addresses a pin.
         path: Profile file to write instead of the bound one. Absolute, or
@@ -950,8 +951,9 @@ def load_profile(
         kind: SCENE, MATERIAL, PIN or CONNECTION.
         name: Entry name, as reported by list_profiles.
         group_uuid: UUID of the group to write, for MATERIAL and PIN.
-        vertex_group_identifier: Pin to write, in
-            'object_name::vertex_group_name' form, for PIN. The pin also
+        vertex_group_identifier: Pin to write, for PIN, as list_pins
+            reports it ('object::vertex_group', or '[object][vertex_group]'
+            when a name holds '::'). The pin also
             becomes the one selected in the panel, which is how the pin
             profile picker addresses a pin.
         path: Profile file to read instead of the bound one. Absolute, or
@@ -1232,8 +1234,7 @@ def copy_pin_operations(group_uuid: str, vertex_group_identifier: str):
 
     Args:
         group_uuid: UUID of the group that owns the pin.
-        vertex_group_identifier: Pin in 'object_name::vertex_group_name' form,
-            as reported by list_pins.
+        vertex_group_identifier: Pin id in 'object::vertex_group' form, as list_pins reports it ('[object][vertex_group]' when a name holds '::')
     """
     group = get_active_group_by_uuid_helper(group_uuid)
     _refuse_rigid_pin(group, "operation clipboard")
@@ -1285,8 +1286,7 @@ def paste_pin_operations(group_uuid: str, vertex_group_identifier: str):
 
     Args:
         group_uuid: UUID of the group that owns the pin.
-        vertex_group_identifier: Pin in 'object_name::vertex_group_name' form,
-            as reported by list_pins.
+        vertex_group_identifier: Pin id in 'object::vertex_group' form, as list_pins reports it ('[object][vertex_group]' when a name holds '::')
     """
     group = get_active_group_by_uuid_helper(group_uuid)
     _refuse_rigid_pin(group, "operation clipboard")

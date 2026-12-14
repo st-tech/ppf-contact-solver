@@ -17,6 +17,9 @@
 #      the file, not one scan of it per object.
 #   D. the_one_walk_answers_as_the_scan_does: present, missing, renamed,
 #      deleted, shared and linked identities.
+#   E. rod_edges_are_thickened_in_one_call: the rod overlay does one thicken
+#      call per color however many rods there are, over every edge, and none
+#      for rods shown through their Wireframe modifier.
 #
 # Pure UI scenario: no server, no solver, no transfer. Headless, the slices are
 # driven by hand and no panel is drawn.
@@ -322,6 +325,85 @@ def flow():
           and answers[ids["Collider4"]][1] == ("Collider4", False)
           and (kept, again, fresh) == ([1], [1], [3]),
           {"answers": {k: str(v) for k, v in answers.items()}})
+
+    # ----- E -----
+    rods = api.create_group("Rods", "ROD")
+    real_gpu, real_batch = pins.gpu, pins.batch_for_shader
+    real_thicken = pins._lines_to_tris
+    thickened = []
+    batches = []
+
+    class Gpu:
+        class shader:
+            @staticmethod
+            def from_builtin(name):
+                return name
+
+    def thicken(starts, ends, thickness):
+        thickened.append(len(starts))
+        return real_thicken(starts, ends, thickness)
+
+    def batch(shader, kind, data):
+        batches.append(np.asarray(data["pos"], dtype=np.float32))
+        return kind
+
+    pins.gpu, pins.batch_for_shader = Gpu, batch
+    pins._lines_to_tris = thicken
+    made = []
+    rows = []
+    try:
+        for size in (3, 9):
+            while len(made) < size:
+                i = len(made)
+                mesh = bpy.data.meshes.new("Rod%d" % i)
+                mesh.from_pydata(
+                    [(i, 0.0, 0.0), (i, 1.0, 0.5 * i), (i, 2.0, 0.0)],
+                    [(0, 1), (1, 2)], [])
+                ob = bpy.data.objects.new("Rod%d" % i, mesh)
+                bpy.context.scene.collection.objects.link(ob)
+                rods.add(ob.name)
+                made.append(ob.name)
+            live = next(
+                g for g in (getattr(groups_mod.get_addon_data(scene),
+                                    "object_group_%d" % i) for i in range(8))
+                if g.active and g.object_type == "ROD")
+            live.show_overlay_color = True
+            counts = []
+            for wired in (True, False):
+                for name in made:
+                    ob = bpy.data.objects[name]
+                    for m in list(ob.modifiers):
+                        ob.modifiers.remove(m)
+                    if wired:
+                        ob.modifiers.new("Wire", "WIREFRAME")
+                bpy.context.view_layer.update()
+                thickened.clear()
+                batches.clear()
+                pins._build_rod_batches(scene, depsgraph())
+                counts.append((list(thickened), len(batches)))
+            corners = []
+            for name in made:
+                ob = bpy.data.objects[name]
+                world = [ob.matrix_world @ v.co for v in ob.data.vertices]
+                for edge in ob.data.edges:
+                    a, b = edge.vertices
+                    tris, _ = real_thicken(
+                        np.array([tuple(world[a])], dtype=np.float32),
+                        np.array([tuple(world[b])], dtype=np.float32), 0.003)
+                    corners.append(tris.reshape(-1, 3))
+            corners = np.concatenate(corners)
+            rows.append({
+                "rods": size, "wired": counts[0], "bare": counts[1],
+                "same": bool(len(batches) == 1
+                             and np.array_equal(batches[0], corners))})
+    finally:
+        pins.gpu, pins.batch_for_shader = real_gpu, real_batch
+        pins._lines_to_tris = real_thicken
+    check("E_rod_edges_are_thickened_in_one_call",
+          all(row["wired"] == ([], 0)
+              and row["bare"] == ([2 * row["rods"]], 1)
+              and row["same"] for row in rows),
+          {"rows": rows})
 
 
 def failed(exc):

@@ -88,14 +88,14 @@ try:
             self.sent.append((tuple(level), text))
 
     event = types.SimpleNamespace(type="TIMER")
-    real = (bake._tick_job, bake._finalize_job, bake._abort_job)
+    real = (bake._tick_job, bake._finalize_steps, bake._abort_job)
 
     def run_modal(tick, finalize, abort, aborted):
         bake._reset_job()
         jobs.clear_outcome(jobs.BAKE)
         bake._bake_job["active"] = True
         bake._bake_job["aborted"] = aborted
-        bake._tick_job, bake._finalize_job, bake._abort_job = tick, finalize, abort
+        bake._tick_job, bake._finalize_steps, bake._abort_job = tick, finalize, abort
         op = FakeBake()
         try:
             out = op.modal(bpy.context, event)
@@ -103,7 +103,7 @@ try:
         except Exception as exc:
             out, raised = None, "%s: %s" % (type(exc).__name__, exc)
         finally:
-            bake._tick_job, bake._finalize_job, bake._abort_job = real
+            bake._tick_job, bake._finalize_steps, bake._abort_job = real
         outcome = jobs.outcomes_on("").get(jobs.BAKE)
         running = bake.is_bake_running()
         bake._reset_job()
@@ -112,9 +112,17 @@ try:
     def boom(*_a):
         raise RuntimeError("injected failure")
 
-    # B. the finalize raises.
+    # B. the finalize raises, between two objects.
+    def finalize_boom(*_args):
+        yield
+        boom()
+
+    def finalize_nothing(*_args):
+        yield
+        return (0, 0)
+
     out, raised, running, outcome = run_modal(
-        lambda: False, boom, real[2], False)
+        lambda: False, finalize_boom, real[2], False)
     mcp_check(result, "B_bake_finalize_raise_ends_the_job",
               raised is None and out == {"CANCELLED"} and not running
               and (outcome or {}).get("level") == "ERROR"
@@ -134,7 +142,7 @@ try:
 
     # D. a clean finish is as it was.
     out, raised, running, outcome = run_modal(
-        lambda: False, lambda _c: (0, 0), real[2], False)
+        lambda: False, finalize_nothing, real[2], False)
     mcp_check(result, "D_bake_clean_finish_is_unchanged",
               raised is None and out == {"FINISHED"} and not running
               and (outcome or {}).get("level") == "INFO",

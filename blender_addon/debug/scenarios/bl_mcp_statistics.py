@@ -445,6 +445,28 @@ try:
         },
     )
 
+    # ----- G2. the series pages: one call never lists the whole cache ---
+    max_rows = __import__(pkg + ".core.limits", fromlist=["MAX_SAMPLE_ROWS"]).MAX_SAMPLE_ROWS
+    page1, _e1, _m1 = call(
+        "get_object_statistics_series",
+        {"object_name": probe.name, "channel": "SPEED", "offset": 1, "limit": 1}, 190)
+    page2, _e2, _m2 = call(
+        "get_object_statistics_series",
+        {"object_name": probe.name, "channel": "SPEED", "offset": 2, "limit": 5}, 191)
+    over, over_error, over_message = call(
+        "get_object_statistics_series",
+        {"object_name": probe.name, "channel": "SPEED", "limit": max_rows + 1}, 192)
+    mcp_check(
+        result, "G2_series_pages_and_refuses_a_page_over_the_cap",
+        [i.get("frame") for i in page1.get("samples", [])] == [expected_start + 1]
+        and page1.get("matching_count") == 3 and page1.get("next_offset") == 2
+        and [i.get("frame") for i in page2.get("samples", [])] == [expected_start + 3]
+        and page2.get("next_offset") is None and page2.get("matching_count") == 3
+        and whole.get("next_offset") is None
+        and over_error and str(max_rows) in over_message and "samples" not in over,
+        {"page1": page1, "page2": page2, "over": over_message},
+    )
+
     # ----- H. targets that name nothing ---------------------------
     unknown_object, unknown_object_error, unknown_object_message = call(
         "get_object_statistics",

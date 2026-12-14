@@ -1615,7 +1615,7 @@ pub(crate) fn render_crash(kind: CrashKind, detail: &str, root: &Path) -> String
 /// Last `CRASH_TAIL_LINES` lines of a session log, or empty if absent.
 fn read_log_tail(root: &Path, filename: &str) -> String {
     let path = session_dir(root).join(filename);
-    let lines = read_lines_if_exists(&path).unwrap_or_default();
+    let lines = log_lines(&path);
     let start = lines.len().saturating_sub(CRASH_TAIL_LINES);
     lines[start..].join("\n")
 }
@@ -1634,7 +1634,7 @@ fn read_log_tail(root: &Path, filename: &str) -> String {
 /// quoted once rather than twice.
 fn read_log_head_and_tail(root: &Path, filename: &str) -> (String, String) {
     let path = session_dir(root).join(filename);
-    let lines = read_lines_if_exists(&path).unwrap_or_default();
+    let lines = log_lines(&path);
     let head_end = lines.len().min(CRASH_HEAD_LINES);
     let tail_start = lines
         .len()
@@ -1724,16 +1724,41 @@ struct IntersectionFile {
     records: Vec<serde_json::Value>,
 }
 
-fn read_lines_if_exists(path: &Path) -> std::io::Result<Vec<String>> {
-    match ppf_cts_disk::read_to_string(path) {
-        Ok(s) => Ok(s.lines().map(str::to_owned).collect()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(vec![]),
-        Err(e) => Err(e),
+/// The lines of a session log for a crash report: none when it is absent, the
+/// bytes it holds read lossily (a solver on a Japanese Windows prints cp932,
+/// and one such byte made `read_to_string` fail, so the whole log read as
+/// empty and the report went out with no log at all), and one line saying
+/// so when it cannot be read.
+fn log_lines(path: &Path) -> Vec<String> {
+    match ppf_cts_disk::read(path) {
+        Ok(bytes) => String::from_utf8_lossy(&bytes).lines().map(str::to_owned).collect(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => vec![],
+        Err(e) => vec![format!("(the log {} could not be read: {e})", path.display())],
     }
 }
 
 #[cfg(test)]
 mod tests {
+    // One byte that is not UTF-8 (cp932 from a solver on Japanese Windows)
+    // made the whole log read as empty, and the crash report went out without
+    // it. The log is read lossily; an unreadable one says so.
+    #[test]
+    fn a_log_with_a_byte_that_is_not_utf8_still_reaches_the_crash_report() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        ppf_cts_disk::create_dir_all(session_dir(root)).unwrap();
+        let mut bytes = b"before\n".to_vec();
+        bytes.extend_from_slice(&[0x83, 0x65]);
+        bytes.extend_from_slice(b"\nafter\n");
+        ppf_cts_disk::write(session_dir(root).join(ERROR_LOG), bytes).unwrap();
+        let tail = read_log_tail(root, ERROR_LOG);
+        assert!(tail.contains("before") && tail.contains("after"), "{tail:?}");
+        // A directory where the log should be cannot be read: said, not empty.
+        ppf_cts_disk::create_dir_all(session_dir(root).join("stdout.log")).unwrap();
+        let (head, _tail) = read_log_head_and_tail(root, "stdout.log");
+        assert!(head.contains("could not be read"), "{head:?}");
+    }
+
     // A panic ends only the task it was in: the supervisor starts it again.
     #[tokio::test(start_paused = true)]
     async fn a_panic_in_the_monitor_task_starts_it_again() {

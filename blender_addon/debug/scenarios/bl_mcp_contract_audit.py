@@ -611,7 +611,9 @@ try:
         "lock_translation_axis": [0.0, 1.0, 0.0]})
     locks_after = call("get_group_objects", {"group_uuid": static})["objects"][0]["locks"]
     check("L2_reported_locks_are_taken_back_on_static",
-          ok(held_back) and ok(empty_call)
+          ok(held_back)
+          and empty_call.get("status") == "error"
+          and "Nothing to set" in empty_call.get("message", "")
           and changed_lock.get("status") == "error"
           and axis_lock.get("status") == "error"
           and "dynamic group" in changed_lock.get("message", "")

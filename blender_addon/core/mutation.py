@@ -249,7 +249,11 @@ def wall_normal_refusal(normal) -> str | None:
     The solver normalizes a wall's normal and refuses a zero one when the run
     starts, long after the call that stored it.
     """
-    if all(float(c) == 0.0 for c in normal):
+    from .direction_pairs import stored_float32
+
+    # The wall stores single-precision floats: a component below their
+    # range is the zero it will read back as.
+    if all(stored_float32(c) == 0.0 for c in normal):
         return "normal must not be the zero vector: it names no side of the wall"
     return None
 
@@ -309,7 +313,9 @@ def remove_invisible_collider(index: int) -> dict[str, Any]:
         state = get_addon_data(bpy.context.scene).state
         n = len(state.invisible_colliders)
         if n == 0 or idx < 0 or idx >= n:
-            raise MutationError(f"collider index {idx} out of range (0..{n - 1})")
+            from ..models.collection_utils import index_range
+
+            raise MutationError(f"collider index {idx} out of range ({index_range(n)})")
         _raw_remove_invisible_collider(idx)
         return {"removed": idx}
 

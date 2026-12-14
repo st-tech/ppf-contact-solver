@@ -624,14 +624,17 @@ keep theirs.
 
 ## Python / MCP API
 
-The whole surface is available to an MCP client as twelve tools. Eight of
+The whole surface is available to an MCP client as thirteen tools. Eight of
 them take an explicit list of object names rather than acting on the
 viewport selection: `scan_meshes`, `merge_by_distance`,
 `remove_loose_vertices`, `dissolve_degenerate_faces`,
 `delete_duplicate_faces`, `triangulate_for_solver`,
 `recalculate_normals_outside` and `symmetric_triangulate`.
 `scan_meshes` returns the same per-object report the panel draws,
-including the list of what a vertex-count change would invalidate. Over MCP
+including the list of what a vertex-count change would invalidate.
+`get_mesh_scan_reports` reads the reports the panel holds for the named
+meshes without scanning again, and names the ones the panel counts as "not
+scanned yet" in `unscanned`. Over MCP
 the three repairs that change the vertex count stand in for the panel's
 confirmation dialog, so each takes `acknowledge: true`; without it the call
 is refused, and the refusal names what the change would have invalidated.

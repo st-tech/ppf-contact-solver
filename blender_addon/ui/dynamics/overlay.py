@@ -10,6 +10,7 @@ from gpu_extras.batch import batch_for_shader  # pyright: ignore
 from mathutils import Vector  # pyright: ignore
 
 from ..state import iterate_active_object_groups
+from ...core import stitch_cache
 from ...core.uuid_registry import object_index
 from ...models.groups import get_addon_data
 
@@ -860,6 +861,8 @@ def _on_undo_redo(scene):
 def _on_file_loaded(*_):
     _history_epoch[0] += 1
     forget_memberships()
+    # The other file's stitches, which a large seam makes tens of megabytes.
+    stitch_cache.clear()
 
 
 # Counts depsgraph updates that moved or reshaped an object. It is part of the

@@ -66,6 +66,7 @@ try:
         def report(self, kind, text):
             self.reports.append(text)
 
+        _stage_owner = None
         _end_stages = async_op.AsyncOperator._end_stages
         cleanup_modal = async_op.AsyncOperator.cleanup_modal
 

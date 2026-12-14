@@ -141,7 +141,7 @@ class OBJECT_OT_AddMaterialMapSample(Operator):
                 ).format(frame=frame),
             )
         try:
-            validate_no_duplicate_frame(entry.samples, frame)
+            validate_no_duplicate_frame(entry.samples, frame, "Weight sample")
         except ValueError as exc:
             self.report({"WARNING"}, str(exc))
             return {"CANCELLED"}

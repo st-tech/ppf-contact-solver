@@ -490,7 +490,7 @@ def add_material_map_sample(
             "or change the map's own source_name."
         )
     try:
-        validate_no_duplicate_frame(entry.samples, frame)
+        validate_no_duplicate_frame(entry.samples, frame, "Weight sample")
     except ValueError as exc:
         raise MCPError(str(exc)) from exc
 

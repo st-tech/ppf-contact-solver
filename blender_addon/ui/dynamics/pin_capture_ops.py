@@ -376,12 +376,18 @@ def _start_job(context, entries: list) -> tuple[bool, str]:
     # (OVERWRITE) result. Restored in _teardown on every exit path.
     from ...core.uuid_registry import get_object_by_uuid
     suspended: dict = {}
-    for entry in entries:
-        uid = entry["obj_uuid"]
-        if uid in suspended:
-            continue
-        obj = get_object_by_uuid(uid)
-        suspended[uid] = suspend_mesh_cache_display(obj)
+    try:
+        for entry in entries:
+            uid = entry["obj_uuid"]
+            if uid in suspended:
+                continue
+            obj = get_object_by_uuid(uid)
+            suspended[uid] = suspend_mesh_cache_display(obj)
+    except BaseException:
+        # No job exists yet to resume the ones already hidden.
+        for uid, prior in suspended.items():
+            resume_mesh_cache_display(get_object_by_uuid(uid), prior)
+        raise
     _capture_job.update({
         "active": True,
         "aborted": False,
@@ -584,10 +590,17 @@ def _cleanup_after_job(context) -> None:
     teardown, shared with the all-pins coordinator)."""
     from ...core.uuid_registry import get_object_by_uuid
 
-    _restore_frame(context)
-    for uid, prior in _capture_job.get("suspended_caches", {}).items():
-        resume_mesh_cache_display(get_object_by_uuid(uid), prior)
-    _reset_job()
+    # The frame is set first and can raise (a tick that failed inside
+    # frame_set fails again here): the caches still come back and the job
+    # still ends, or Bake, Capture and Resolve stay refused for the session.
+    try:
+        _restore_frame(context)
+    finally:
+        try:
+            for uid, prior in _capture_job.get("suspended_caches", {}).items():
+                resume_mesh_cache_display(get_object_by_uuid(uid), prior)
+        finally:
+            _reset_job()
 
 
 # ---------------------------------------------------------------------------

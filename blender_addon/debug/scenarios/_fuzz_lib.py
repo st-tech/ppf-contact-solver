@@ -55,6 +55,18 @@ grp = __import__(pkg + ".models.groups", fromlist=["get_addon_data"])
 _pairs = __import__(pkg + ".core.direction_pairs", fromlist=["scene_refusals"])
 
 
+def NOWIN():
+    """The context a headless Blender has once a file is open: no screen, so
+    no ``selected_objects``, ``active_object``, ``object`` or ``edit_object``
+    and a ``mode`` that always reads OBJECT. ``CFG["nowindow"]`` runs the
+    calls under it (Windows --background has it after a load; Linux keeps its
+    window, so the override is how a Linux run reaches the same state)."""
+    import contextlib as _cl
+    if CFG.get("nowindow"):
+        return bpy.context.temp_override(screen=None)
+    return _cl.nullcontext()
+
+
 def zero_directions():
     """The sites of the current scene holding a zero-length direction with a
     magnitude, which Transfer refuses and no accepted call may add."""
@@ -1622,11 +1634,12 @@ def undo_main():
             return True
         if path.startswith("/anim/") and path[len("/anim/"):] in unused:
             return True
-        # Not in a .blend by design: the window manager's properties are
+        # Not in a .blend by design: the mode (a file opens in Object Mode,
+        # whatever mode it was saved in), the window manager's properties are
         # runtime state, the add-on's log text gains a line when a file loads,
         # and Blender creates a scene's paint settings (the tool settings)
         # the first time it needs them.
-        if path.startswith(("/extra/wm/", "/extra/ids/text")) or (
+        if path == "/ctx_mode" or path.startswith(("/extra/wm/", "/extra/ids/text")) or (
                 path.startswith("/ambient/scenes/") and "/tool" in path):
             return True
         return any(path.endswith(tail) for tail in keyed.get(current_tool[0], ()))
@@ -1762,6 +1775,7 @@ def reads_main():
                 steps_dirs.append(d)
             # Save as another file (not a copy: the open file's path changes).
             path = os.path.join(steps_dirs[0], "case.blend")
+            saved_mode = bpy.context.mode
             with bpy.context.temp_override(window=bpy.context.window_manager.windows[0]):
                 bpy.ops.wm.save_as_mainfile(filepath=path)
             second = read_everything()
@@ -1770,6 +1784,7 @@ def reads_main():
             with bpy.context.temp_override(window=bpy.context.window_manager.windows[0]):
                 bpy.ops.wm.open_mainfile(filepath=moved)
             yield
+            opened_mode = bpy.context.mode
             third = read_everything()
             fourth = None
             if CFG.get("reload") and n_run % CFG["reload"] == 0:
@@ -1805,10 +1820,55 @@ def reads_main():
                                        ("addon_reload", third, fourth)):
                 if other is None:
                     continue
+                # A file opens in Object Mode (windowless Blender: always), so
+                # what a read says of the mode differs for a file saved in
+                # Edit Mode: the export block and the buttons' availability.
+                if stage == "moved_open" and opened_mode != saved_mode and tool_name in (
+                        "get_fetch_status", "get_ui_element_status"):
+                    continue
                 if json.dumps(mine[tool_name], sort_keys=True) != json.dumps(other.get(tool_name), sort_keys=True):
                     lost.append(stage + ":" + tool_name + ":" + "; ".join(diff(mine[tool_name], other.get(tool_name), lim=12))[:900])
         checks["reads_" + label] = {"ok": not lost, "details": {"changed": lost[:8]}}
     checks["reads_ran"] = {"ok": n_run > 0, "details": {"cases": n_run}}
+
+
+def reads_without_a_window_main():
+    """Every read-only tool answers the same with no window as with one, after
+    each accepted write (``ACCEPT_CASES``), including ``get_ui_element_status``
+    (the buttons' availability, which is the panel's poll)."""
+    skip = set(CFG.get("volatile", ()))
+    checks = result.setdefault("checks", {})
+    n_run = 0
+    for case in ACCEPT_CASES:  # noqa: F821
+        tool = case["tool"]
+        label = case.get("label", tool)
+        reset_file()
+        yield
+        build_fixture()
+        yield
+        try:
+            pre = case.get("prep")
+            if pre:
+                pre()
+                yield
+            case.get("before", lambda: None)()
+            reply = REG[tool]["func"](case["args"]())
+            if not (isinstance(reply, dict) and reply.get("status") == "success"):
+                checks["nowin_" + label] = {"ok": False, "details": "refused: " + str(reply)[:200]}
+                continue
+            with_window = read_everything()
+            with bpy.context.temp_override(screen=None):
+                without = read_everything()
+        except Exception:
+            checks["nowin_" + label] = {"ok": False, "details": traceback.format_exc()[-500:]}
+            continue
+        n_run += 1
+        lost = [name + ": " + "; ".join(diff(with_window[name], without.get(name), lim=12))[:600]
+                for name in with_window
+                if name not in skip and json.dumps(with_window[name], sort_keys=True)
+                != json.dumps(without.get(name), sort_keys=True)]
+        checks["nowin_" + label] = {"ok": not lost, "details": {"differs": lost[:8]}}
+    checks["nowin_ran"] = {"ok": n_run > 0, "details": {"cases": n_run}}
 
 
 def reply_field_checks(f):
@@ -2292,9 +2352,126 @@ def _s_far_frame(args):
     return True
 
 
+def _s_linked_dup(args):
+    """Each named mesh gains a Linked Duplicate: a second object on the same
+    mesh datablock, as Alt-D makes after the first was assigned."""
+    objs = [o for o in _named_objects(args) if o.type == "MESH"]
+    for o in objs:
+        twin = bpy.data.objects.new(o.name + "_twin", o.data)
+        (o.users_collection[0] if o.users_collection else bpy.context.scene.collection).objects.link(twin)
+    return bool(objs)
+
+
+def _into_child_collection(objs, name):
+    """Move *objs* into a new child collection of the scene; its layer collection."""
+    sc = bpy.context.scene
+    col = bpy.data.collections.new(name)
+    sc.collection.children.link(col)
+    for o in objs:
+        for c in list(o.users_collection):
+            c.objects.unlink(o)
+        col.objects.link(o)
+    bpy.context.view_layer.update()
+    return col, bpy.context.view_layer.layer_collection.children[col.name]
+
+
+def _s_excluded(args):
+    objs = _named_objects(args)
+    if not objs:
+        return False
+    _col, lc = _into_child_collection(objs, "ExcludedByState")
+    lc.exclude = True
+    return True
+
+
+def _s_hidden_collection(args):
+    objs = _named_objects(args)
+    if not objs:
+        return False
+    _col, lc = _into_child_collection(objs, "HiddenByState")
+    lc.hide_viewport = True
+    return True
+
+
+def _s_disable_select(args):
+    objs = _named_objects(args)
+    for o in objs:
+        o.hide_select = True
+    return bool(objs)
+
+
+def _s_rename_collide(args):
+    """The named object renamed away and another object (a mesh of its own, no
+    identifier) takes its name."""
+    objs = [o for o in _named_objects(args) if o.type == "MESH"]
+    reg = __import__(pkg + ".core.uuid_registry", fromlist=["x"])
+    for o in objs:
+        old = o.name
+        o.name = old + "_moved"
+        # The add-on follows a rename at its next lookup of the object; follow
+        # it here, so the snapshot a call is judged against already holds the
+        # new name and only a write the call itself makes shows.
+        uid = reg.get_object_uuid(o)
+        if uid:
+            reg._sync_names({uid: o.name})
+        me = bpy.data.meshes.new(old + "_impostor")
+        me.from_pydata([(0, 0, 0), (1, 0, 0), (0, 1, 0)], [], [(0, 1, 2)])
+        imp = bpy.data.objects.new(old, me)
+        bpy.context.scene.collection.objects.link(imp)
+    return bool(objs)
+
+
+def _s_parented(args):
+    objs = _named_objects(args)
+    anchor = bpy.data.objects.get("Extra")
+    if anchor is None:
+        return False
+    n = 0
+    for o in objs:
+        if o is not anchor:
+            o.parent = anchor
+            n += 1
+    return n > 0
+
+
+def _s_shape_keys(args):
+    objs = [o for o in _named_objects(args) if o.type == "MESH"]
+    for o in objs:
+        o.shape_key_add(name="Basis")
+        o.shape_key_add(name="Extra")
+    return bool(objs)
+
+
+def _s_two_collections(args):
+    """The named objects also linked to a second collection of the scene."""
+    objs = _named_objects(args)
+    if not objs:
+        return False
+    sc = bpy.context.scene
+    col = bpy.data.collections.new("SecondByState")
+    sc.collection.children.link(col)
+    for o in objs:
+        col.objects.link(o)
+    return True
+
+
+def _s_instanced(args):
+    """The named objects moved into a collection that an Empty instances."""
+    objs = _named_objects(args)
+    if not objs:
+        return False
+    col, _child_layer = _into_child_collection(objs, "InstancedByState")
+    inst = bpy.data.objects.new("InstancerByState", None)
+    inst.instance_type = "COLLECTION"
+    inst.instance_collection = col
+    bpy.context.scene.collection.objects.link(inst)
+    return True
+
+
 _STATE_NAMES = {"delete_named", "delete_members", "unlink_named", "other_scene", "drop_vgs", "empty_mesh",
                 "edit_mode", "hidden", "modifier", "selected_other", "locked_all", "keyed", "short_timeline",
-                "far_frame"}
+                "far_frame", "linked_dup", "excluded", "hidden_collection", "disable_select", "rename_collide",
+                "parented", "shape_keys", "two_collections", "instanced"}
 
 
 STALE_STATES = (("delete_named", _s_delete_named), ("delete_members", _s_delete_members),
@@ -2303,7 +2480,12 @@ STALE_STATES = (("delete_named", _s_delete_named), ("delete_members", _s_delete_
                 ("edit_mode", _s_edit_mode), ("hidden", _s_hidden),
                 ("modifier", _s_modifier), ("selected_other", _s_selected_other),
                 ("locked_all", _s_locked_all), ("keyed", _s_keyed),
-                ("short_timeline", _s_short_timeline), ("far_frame", _s_far_frame))
+                ("short_timeline", _s_short_timeline), ("far_frame", _s_far_frame),
+                ("linked_dup", _s_linked_dup), ("excluded", _s_excluded),
+                ("hidden_collection", _s_hidden_collection), ("disable_select", _s_disable_select),
+                ("rename_collide", _s_rename_collide), ("parented", _s_parented),
+                ("shape_keys", _s_shape_keys), ("two_collections", _s_two_collections),
+                ("instanced", _s_instanced))
 
 
 def _retarget(key, value):
@@ -2367,7 +2549,7 @@ def stale_main():
         want = (lambda m: mode is True or m in (mode if isinstance(mode, (list, tuple)) else (mode,)))
         states = []
         if want("objects"):
-            states += list(STALE_STATES)
+            states += [x for x in STALE_STATES if not CFG.get("states") or x[0] in CFG["states"]]
         if want("jobs"):
             states += [("job_" + j, (lambda a, _s=sf: (_s(True), True)[1])) for j, _w, sf in tuple(JOBS) + COM_STATES]
         if want("retarget"):
@@ -2452,7 +2634,8 @@ def accept_main():
             before = snapshot()
             mem = case.get("before", lambda: None)()
             args = case["args"]()
-            reply = REG[tool]["func"](args)
+            with NOWIN():
+                reply = REG[tool]["func"](args)
         except Exception as e:
             reply = {"status": "RAISED", "message": traceback.format_exc()[-600:]}
         after = snapshot()
@@ -2482,7 +2665,8 @@ def accept_main():
                 result["checks"]["hint_additive_" + label] = {"ok": not rewrote, "details": rewrote[:8]}
             if hints.get("idempotentHint") and not hints.get("readOnlyHint"):
                 try:
-                    REG[tool]["func"](case["args"]())
+                    with NOWIN():
+                        REG[tool]["func"](case["args"]())
                 except Exception as e:
                     pass
                 again = [c for c in changes(after, snapshot(), lim=500)
@@ -2647,6 +2831,9 @@ def main():
         with (open(OUT, "w") if OUT else _cl.nullcontext()) as f:
             _OUTF[0] = f
             yield from stale_main()
+        return
+    if "ACCEPT_CASES" in globals() and CFG.get("nowindow_reads"):
+        yield from reads_without_a_window_main()
         return
     if "ACCEPT_CASES" in globals() and CFG.get("reads"):
         yield from reads_main()

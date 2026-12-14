@@ -18,6 +18,7 @@ import bpy  # pyright: ignore
 from ..i18n.text import iface_, tip_
 from bpy.types import Operator  # pyright: ignore
 from ..core.availability import refuse_when_unavailable
+from ..core.selection import selected_objects, mode as context_mode
 
 
 @refuse_when_unavailable
@@ -38,22 +39,22 @@ class OBJECT_OT_SymmetricTriangulate(Operator):
 
         # Poking adds a vertex per face, which a bake or a capture reading the
         # mesh across timer ticks would record as another topology.
-        return context.mode == "OBJECT" and any(
-            o.type == "MESH" for o in context.selected_objects
+        return context_mode(context) == "OBJECT" and any(
+            o.type == "MESH" for o in selected_objects(context)
         ) and poll_mesh_edit(cls)
 
     def execute(self, context):
         from .cleaning_ops import edit_mode_refusal
 
         refusal = edit_mode_refusal(
-            [o for o in context.selected_objects if o.type == "MESH"]
+            [o for o in selected_objects(context) if o.type == "MESH"]
         )
         if refusal:
             self.report({"ERROR"}, refusal)
             return {"CANCELLED"}
         seen_data = set()
         n_obj = 0
-        for obj in context.selected_objects:
+        for obj in selected_objects(context):
             if obj.type != "MESH":
                 continue
             n_obj += 1

@@ -6,6 +6,7 @@ import bpy  # pyright: ignore
 
 from bpy.types import Operator  # pyright: ignore
 
+from ..core import stitch_cache
 from ..models.collection_utils import safe_update_index
 from ..models.groups import get_addon_data
 from ..models.groups import iterate_active_object_groups, unstitchable_pair_refusal
@@ -68,8 +69,6 @@ def merge_pair_problem(scene, pair, member_types=None):
     saying why. A pair is removed when an object's membership ends
     (``cleanup_group_references_for_object``), not by scanning for it later.
     """
-    import json
-
     from ..core.uuid_registry import get_object_by_uuid
 
     if member_types is None:
@@ -107,17 +106,17 @@ def merge_pair_problem(scene, pair, member_types=None):
     )
     if refusal is not None:
         return iface_("{refusal}; remove the pair").format(refusal=refusal)
-    if not pair.cross_stitch_json:
+    text = pair.cross_stitch_json
+    if not text:
         return iface_("it has no stitch points; click Re-snap or remove the pair")
-    try:
-        data = json.loads(pair.cross_stitch_json)
-    except (ValueError, json.JSONDecodeError):
+    facts = stitch_cache.stitch_of(stitch_cache.slot_of(scene, pair), text)
+    if facts.error is not None:
         return iface_("its stored stitch cannot be read; click Re-snap")
-    if not isinstance(data, dict) or not data:
+    if not facts.is_object or facts.is_empty:
         return iface_("it has no stitch points; click Re-snap or remove the pair")
     for uuid, key in ((pair.object_a_uuid, "a_vert_count"),
                       (pair.object_b_uuid, "b_vert_count")):
-        expected = data.get(key)
+        expected = getattr(facts, key)
         obj = get_object_by_uuid(uuid)
         if (expected is not None and obj is not None
                 and obj.type == "MESH" and len(obj.data.vertices) != expected):
@@ -131,32 +130,28 @@ def merge_pair_problem(scene, pair, member_types=None):
                     now=len(obj.data.vertices),
                 )
             )
-    source, target = data.get("source_uuid"), data.get("target_uuid")
+    source, target = facts.source_uuid, facts.target_uuid
     if not source or not target:
         return iface_("its stored stitch names no source or target; click Re-snap")
     if source not in member_types or target not in member_types:
         return iface_(
             "its stored stitch names an object outside the pair; click Re-snap"
         )
-    ind, w = data.get("ind") or [], data.get("w") or []
-    if not ind or not w:
+    if facts.shape == "empty":
         return iface_("it has no stitch points; click Re-snap or remove the pair")
-    if len(ind) != len(w):
+    if facts.shape == "unequal":
         return iface_(
             "its stored stitch has unequal index and weight rows; click Re-snap"
         )
-    width = len(ind[0])
-    if width not in (4, 6) or any(
-        len(r) != width for r in ind
-    ) or any(len(r) != width for r in w):
+    if facts.shape == "malformed":
         return iface_("its stored stitch rows are malformed; click Re-snap")
-    for uuid, key in ((source, "source_points"), (target, "target_points")):
+    for uuid, points in ((source, facts.source_points),
+                         (target, facts.target_points)):
         if member_types.get(uuid) != "SOLID":
             continue
         # A SOLID side is placed on its tetrahedral surface from the points
         # recorded at snap time, which the Blender indices cannot replace.
-        points = data.get(key) or []
-        if width == 4 or len(points) != len(ind):
+        if facts.shape == 4 or points != facts.row_count:
             return (
                 iface_(
                     "it was snapped before a SOLID side recorded its stitch "
@@ -174,24 +169,23 @@ def pair_stitch_row_count(pair) -> int:
     :func:`merge_pair_problem`'s question. A stored stitch that is not a JSON
     object raises ``ValueError`` naming the pair; an empty one has no rows.
     """
-    import json
-
-    if not pair.cross_stitch_json:
+    text = pair.cross_stitch_json
+    if not text:
         return 0
-    try:
-        data = json.loads(pair.cross_stitch_json)
-    except ValueError as e:
+    facts = stitch_cache.stitch_of(
+        stitch_cache.slot_of(pair.id_data, pair), text,
+    )
+    if facts.error is not None:
         raise ValueError(
             f"merge pair {pair_label(pair)}: its stored stitch cannot be "
-            f"read ({e}); click Re-snap"
-        ) from e
-    if not isinstance(data, dict):
+            f"read ({facts.error}); click Re-snap"
+        )
+    if not facts.is_object:
         raise ValueError(
             f"merge pair {pair_label(pair)}: its stored stitch is not an "
             "object; click Re-snap"
         )
-    ind = data.get("ind")
-    return len(ind) if ind else 0
+    return facts.row_count
 
 
 def pair_has_stitch(pair) -> bool:

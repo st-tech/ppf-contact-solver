@@ -2,6 +2,7 @@
 # Code: Claude Code and Codex
 # Review: Ryoichi Ando (ryoichi.ando@zozo.com)
 # License: GPL-3.0-or-later
+import contextlib
 import inspect
 import time
 
@@ -25,6 +26,39 @@ from .utils import (
 _SLICE_TIMER_SECONDS = 0.01
 # How often the progress bar is redrawn between slices.
 _PROGRESS_REDRAW_SECONDS = 0.25
+
+
+class StageOwner:
+    """Who pressed a staged operator from outside the panel and waits for how
+    its stages end.
+
+    ``done`` is called once with None when every stage has run, or with why
+    they did not, as ``(level, message)``. ``around`` is entered around each
+    tick of the stages. ``drift_texts``, a pair (geometry, parameters), words
+    a Resume's drift refusals; a stage that refuses in the owner's words says
+    so in ``own_refusal``.
+    """
+
+    own_refusal = None
+
+    def __init__(self, done, around=contextlib.nullcontext, drift_texts=None):
+        self.done = done
+        self.around = around
+        self.drift_texts = drift_texts
+
+
+_owner = None
+
+
+@contextlib.contextmanager
+def owned_by(owner: StageOwner):
+    """Make *owner* the owner of the staged run started inside."""
+    global _owner
+    before, _owner = _owner, owner
+    try:
+        yield
+    finally:
+        _owner = before
 
 
 def _history_moves() -> int:
@@ -85,6 +119,8 @@ class AsyncOperator(Operator):
     # The current stage's SlicedRun, while it is a generator not yet at its end.
     _run = None
     _watch = None
+    # The StageOwner of this staged run, when somebody waits for its end.
+    _stage_owner = None
     _slice_ended = 0.0
     _drawn = 0.0
     _at_once = False
@@ -138,6 +174,7 @@ class AsyncOperator(Operator):
         result.
         """
         self._stages = list(stages)
+        self._stage_owner = _owner
         self._stage_index = 0
         self._at_once = at_once
         self._run = None
@@ -180,7 +217,9 @@ class AsyncOperator(Operator):
             raise
         return {"RUNNING_MODAL"}
 
-    def _end_stages(self):
+    def _end_stages(self, failure=""):
+        """Drop the staged run. *failure* is None when every stage ran, else
+        why it ended; an owner is told."""
         # Only clear the shared snapshot when THIS operator owns an active
         # staged run, so a non-staging operator's teardown can't wipe a bar
         # another operator is publishing.
@@ -194,6 +233,11 @@ class AsyncOperator(Operator):
         watch, self._watch = self._watch, None
         if watch is not None:
             watch.close()
+        owner, self._stage_owner = self._stage_owner, None
+        if owner is not None:
+            owner.done(failure if failure != "" else
+                       ("ERROR", iface_(
+                           "The operation ended before the scene was prepared")))
 
     def _set_timer(self, context, interval):
         """Replace the modal's event timer by one of *interval* seconds."""
@@ -270,13 +314,12 @@ class AsyncOperator(Operator):
                     return {"PASS_THROUGH"}
                 self._run = None
         except StageAbort as exc:
-            self._end_stages()
             self.cleanup_modal(context)
             self.report({exc.level}, str(exc))
+            self._end_stages((exc.level, str(exc)))
             redraw_all_areas(context)
             return {"CANCELLED"}
         except Exception as exc:  # noqa: BLE001 - surface any encode failure
-            self._end_stages()
             self.cleanup_modal(context)
             # Record it on the connection as well, not only in the status bar.
             # ``self.report`` writes a line that the next redraw clears, so an
@@ -286,7 +329,9 @@ class AsyncOperator(Operator):
             # means every encode failure is visible in the same place.
             from .client import communicator
             communicator.set_error(str(exc))
-            self.report({"ERROR"}, iface_("Encoding failed: {error}").format(error=exc))
+            message = iface_("Encoding failed: {error}").format(error=exc)
+            self.report({"ERROR"}, message)
+            self._end_stages(("ERROR", message))
             redraw_all_areas(context)
             return {"CANCELLED"}
         self._stage_index += 1
@@ -294,7 +339,7 @@ class AsyncOperator(Operator):
             # All stages done; the dispatching stage (if any) has set the
             # server status, so let the completion poll take over this tick.
             # The timeout is for that wait, not for the encode before it.
-            self._end_stages()
+            self._end_stages(None)
             # Back from the slice timer, where the modal was given one (never
             # where it was not attached to a window).
             if self._modal_interval is not None and self._timer is not None:
@@ -399,7 +444,9 @@ class AsyncOperator(Operator):
         # Run any staged pre-work one stage per tick, before the completion
         # poll, so the panel paints the labeled encode bar between stages.
         if self._stages is not None:
-            staged = self._run_stage_tick(context)
+            owner = self._stage_owner
+            with owner.around() if owner is not None else contextlib.nullcontext():
+                staged = self._run_stage_tick(context)
             if staged is not None:
                 return staged
         # Complete is looked at first: a job that finished while the main

@@ -7,7 +7,7 @@ import bpy  # pyright: ignore
 
 from ...core.encoder.scene_anim import unused_list_entry_reason
 from ...core.mutation import wall_normal_refusal
-from ...models.collection_utils import collider_keyframe_states, safe_update_index, sort_keyframes_by_frame
+from ...models.collection_utils import collider_keyframe_states, index_range, safe_update_index, sort_keyframes_by_frame
 from ...models.groups import get_addon_data
 from ..decorators import MCPError, ValidationError, mcp_handler, refuse_unreadable_name
 from ._helpers import holds, refuse_unshown as _refuse_unshown
@@ -197,7 +197,8 @@ def add_dynamic_param_keyframe(
             current wind direction
         wind_strength: Scalar speed (m/s) for WIND param; omit to take the
             scene's current wind strength
-        value: Scalar for AIR_DENSITY, AIR_FRICTION, or VERTEX_AIR_DAMP
+        value: Scalar for AIR_DENSITY, AIR_FRICTION, or VERTEX_AIR_DAMP, within
+            the range of that scene setting (set_scene_parameters)
         use_hold: Hold previous keyframe value (step function)
     """
     if frame < 1:
@@ -253,6 +254,16 @@ def add_dynamic_param_keyframe(
             wind_strength = state.wind_strength
     elif value is None:
         raise ValidationError(f"{param_type} keyframe requires 'value' argument")
+    else:
+        # The keyframe's own field only has a floor, but the list becomes
+        # keyframes of the scene's setting when the file is opened, and that
+        # field holds its own range: a value past it would be stored cut.
+        from ..rna_bindings import value_refusal
+
+        refusal = value_refusal(
+            state.bl_rna.properties[param_type.lower()], "value", float(value))
+        if refusal is not None:
+            raise MCPError(refusal)
     if param_type == "WIND" and not use_hold:
         # Every keyframe after the first carries its own wind (the first is
         # the scene's, judged by set_scene_parameters), and a hold none.
@@ -326,7 +337,7 @@ def _get_collider(index: int):
     state = get_addon_data(bpy.context.scene).state
     n = len(state.invisible_colliders)
     if index < 0 or index >= n:
-        raise ValidationError(f"Collider index {index} out of range (0..{n - 1})")
+        raise ValidationError(f"Collider index {index} out of range ({index_range(n)})")
     return state, state.invisible_colliders[index]
 
 
@@ -372,6 +383,14 @@ def set_collider_properties(
     """
     state, col = _get_collider(index)
 
+    if all(value is None for value in (
+            name, position, normal, radius, contact_gap, friction, thickness,
+            invert, hemisphere, enable_active_duration, active_duration)):
+        raise ValidationError(
+            "Nothing to set: pass one or more of name, position, normal, "
+            "radius, contact_gap, friction, thickness, invert, hemisphere, "
+            "enable_active_duration, active_duration"
+        )
     if name is not None:
         refuse_unreadable_name("name", name)
     if normal is not None and col.collider_type != "WALL":

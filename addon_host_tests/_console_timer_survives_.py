@@ -26,7 +26,10 @@ def ct(monkeypatch):
     ran = []
     monkeypatch.setattr(module, "get_timer_wait_time", lambda: 0.25)
     monkeypatch.setattr(module.console, "process_messages", lambda: ran.append("flush"))
-    monkeypatch.setattr(tasks, "process_mcp_tasks", lambda: ran.append("pump"))
+    # The timer's pump is the one whose calls may answer later.
+    monkeypatch.setattr(tasks, "process_mcp_tasks",
+                        lambda deferrable: ran.append("pump" if deferrable
+                                                      else "inline pump"))
     module.ran, module.shown, module.failures, module.tasks = ran, shown, failures, tasks
     yield module
     failures.forget_timer_failures()
@@ -49,7 +52,7 @@ def test_a_flush_that_raised_is_reported_and_the_pump_still_runs(ct, monkeypatch
 
 
 def test_a_pump_that_raised_is_reported_after_the_flush_ran(ct, monkeypatch):
-    def boom():
+    def boom(deferrable):
         raise ValueError("pump broke")
     monkeypatch.setattr(ct.tasks, "process_mcp_tasks", boom)
     assert ct.timer_callback() == 0.25
@@ -59,7 +62,7 @@ def test_a_pump_that_raised_is_reported_after_the_flush_ran(ct, monkeypatch):
 
 
 def test_both_steps_failing_is_both_reported_and_the_timer_goes_on(ct, monkeypatch):
-    def boom():
+    def boom(**_):
         raise OSError("both")
     monkeypatch.setattr(ct.console, "process_messages", boom)
     monkeypatch.setattr(ct.tasks, "process_mcp_tasks", boom)
@@ -70,7 +73,7 @@ def test_both_steps_failing_is_both_reported_and_the_timer_goes_on(ct, monkeypat
 def test_the_next_tick_runs_a_step_that_failed_the_tick_before(ct, monkeypatch):
     calls = []
 
-    def flaky():
+    def flaky(deferrable):
         calls.append(1)
         if len(calls) == 1:
             raise RuntimeError("once")
@@ -85,7 +88,7 @@ def test_the_next_tick_runs_a_step_that_failed_the_tick_before(ct, monkeypatch):
 def test_a_step_that_ran_well_makes_the_same_failure_loud_again(ct, monkeypatch, step, site):
     state = {"fail": True}
 
-    def sometimes():
+    def sometimes(**_):
         if state["fail"]:
             raise RuntimeError("same")
     if step == "flush":
@@ -109,7 +112,7 @@ def test_a_step_that_ran_well_makes_the_same_failure_loud_again(ct, monkeypatch,
 
 @pytest.mark.parametrize("step", ["flush", "pump"])
 def test_a_system_exit_is_not_swallowed(ct, monkeypatch, step):
-    def leave():
+    def leave(**_):
         raise SystemExit(3)
     if step == "flush":
         monkeypatch.setattr(ct.console, "process_messages", leave)

@@ -42,6 +42,7 @@ from mathutils.kdtree import KDTree  # pyright: ignore
 
 from ..core.utils import count_duplicate_faces, find_linked_duplicate_siblings
 from ..core.availability import refuse_when_unavailable
+from ..core.selection import selected_objects, mode as context_mode
 from ..core.linked_data import linked_data_refusal
 from ..core.stepped import drain, in_thread
 from ..core.stepped_op import SteppedOperator
@@ -791,14 +792,14 @@ def can_clean(context) -> bool:
     can never disagree (the pattern used by sand_ops._is_convertible_solid_mesh).
     """
     return (
-        context.mode == "OBJECT"
+        context_mode(context) == "OBJECT"
         and not mesh_edit_refusal()
-        and any(o.type == "MESH" and o.data for o in context.selected_objects)
+        and any(o.type == "MESH" and o.data for o in selected_objects(context))
     )
 
 
 def selected_meshes(context) -> list:
-    return [o for o in context.selected_objects if o.type == "MESH" and o.data]
+    return [o for o in selected_objects(context) if o.type == "MESH" and o.data]
 
 
 def _unique_mesh_targets(objects) -> list:
@@ -966,7 +967,7 @@ class _RepairBase(SteppedOperator, Operator):
         # is stale while the object is in Edit Mode. poll() (can_clean) admits
         # Object Mode only, and the MCP tools leave other modes before they
         # call, so a repair never starts in one.
-        if context.mode != "OBJECT":
+        if context_mode(context) != "OBJECT":
             self.report({"ERROR"}, iface_("Repairs run in Object Mode"))
             return {"CANCELLED"}
 
@@ -1749,7 +1750,7 @@ def draw_mesh_cleaning(layout, context):
         icon="VIEWZOOM",
     )
 
-    if context.mode != "OBJECT":
+    if context_mode(context) != "OBJECT":
         box.label(text="Switch to Object Mode", icon="INFO")
         return
     if not objects:

@@ -15,11 +15,15 @@ It leaves in one of these ways:
 - the server stops (``refuse_queued_tasks``): a task that has not started
   never runs, and its reader is refused with the protocol error a request
   arriving after Stop gets, never with a tool result.
+
+A call that answers later (``deferred``) stays running until it does, and no
+other call starts meanwhile.
 """
 
 import threading
 import time
 
+from .deferred import Deferred, allowing
 from .integration import get_integrated_handlers, initialize_integrated_system
 from .listener import stopped_error
 from .undo_steps import history_moves, run_recorded
@@ -31,6 +35,8 @@ _mcp_results = {}
 _mcp_running: set = set()
 _mcp_lock = threading.Lock()
 _mcp_task_id_counter = 0
+# The call whose reply is still coming, while there is one. Main thread only.
+_answering: str | None = None
 
 # What Stop leaves for a call it refused before it ran. It is not a result:
 # a CallToolResult, even one with isError, says the tool ran. The reader
@@ -195,15 +201,30 @@ def _finish_task(task_id, result):
         _mcp_results[task_id] = result
 
 
-def process_mcp_tasks():
-    """Process MCP tasks in the main thread. Called by Blender timer."""
+def _finish_later(task_id, result):
+    """Store the reply of a call that answered later, and free the queue."""
+    global _answering, _last_served
+    if _answering == task_id:
+        _answering = None
+    _finish_task(task_id, result)
+    _last_served = time.monotonic()
+
+
+def process_mcp_tasks(deferrable: bool = False):
+    """Process MCP tasks in the main thread. Called by Blender timer.
+
+    *deferrable* says the caller's event loop keeps turning between calls of
+    this, so a call may answer on a later turn.
+    """
     # At most the calls queued when this began, so a client that keeps posting
     # cannot hold the main thread for good. Each one is taken off the queue
     # only as it starts, so a call cancelled, or refused by a Stop, while it
     # waits behind an earlier one never runs.
     # They also share the tick's time: once it is spent, the interface gets a
     # turn and the calls left run on the next tick.
-    global _last_served
+    global _last_served, _answering
+    if _answering is not None:
+        return
     with _mcp_lock:
         budget = len(_mcp_task_queue)
     deadline = time.monotonic() + _TICK_BUDGET_S
@@ -214,13 +235,18 @@ def process_mcp_tasks():
             return
         moves = history_moves()
         try:
-            result = _execute_blender_task(task["type"], task["args"])
+            with allowing(deferrable):
+                result = _execute_blender_task(task["type"], task["args"])
         except BaseException as e:  # noqa: BLE001 - see below
             # SystemExit and KeyboardInterrupt too. Let out of a timer, the
             # first quits Blender and the second removes the timer that runs
             # every later call, so a script's ``sys.exit()`` must end its own
             # call and nothing else.
             result = {"status": "error", "message": f"{type(e).__name__}: {e}"}
+        if isinstance(result, Deferred):
+            _answering = task_id = task["id"]
+            result.then(lambda reply, task_id=task_id: _finish_later(task_id, reply))
+            return
         _finish_task(task["id"], result)
         _last_served = time.monotonic()
         # A file loaded by that call (a script can) leaves the context without

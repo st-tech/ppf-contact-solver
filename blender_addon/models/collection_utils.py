@@ -12,11 +12,22 @@ def sort_keyframes_by_frame(keyframes):
     return idx
 
 
-def validate_no_duplicate_frame(keyframes, frame):
-    """Raise ValueError if a keyframe at the given frame already exists."""
+def validate_no_duplicate_frame(keyframes, frame, what="Keyframe"):
+    """Raise ValueError if a keyframe at the given frame already exists.
+
+    *what* names the entry in the message, for a list whose rows are not
+    keyframes (a material map's weight samples).
+    """
     for kf in keyframes:
         if kf.frame == frame:
-            raise ValueError(f"Keyframe at frame {frame} already exists")
+            raise ValueError(f"{what} at frame {frame} already exists")
+
+
+def index_range(count):
+    """The valid indices of a list of *count* rows, for a refusal's text:
+    ``0..2`` for three rows, and a plain statement for none, which has no
+    index to name (``0..-1`` is no range)."""
+    return f"0..{count - 1}" if count > 0 else "the list is empty"
 
 
 def safe_update_index(current_index, new_length):
