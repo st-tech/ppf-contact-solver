@@ -131,9 +131,49 @@ jobs:
 
     env:
       CAPACITY: ${{ needs.capacity.outputs.CAPACITY }}
+      # Whether this run writes to the registry: not on a dry run, and not in
+      # a *-private repository (the private mirror validates the build and the
+      # smoke tests without publishing). A run that does not push also does
+      # not look for an earlier build: it builds every time, as it always did.
+      PUSH_ENABLED: ${{ !inputs.dry_run && !endsWith(github.repository, '-private') }}
     steps:
       - name: Checkout
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+
+      # THE BUILD IS KEPT UNDER THE SOURCE TREE IT WAS BUILT FROM. The image
+      # takes about half an hour to build, and a failure after it (a registry
+      # that times out on a layer, a smoke test) used to throw it away with the
+      # instance. Now the build is pushed under `build-<git tree id>` as soon
+      # as it is made, before the tests, and the tested image gets its final
+      # tag by a registry-side copy (no layer is uploaded again). A later run
+      # of the same tree finds that tag here and skips the build: it pulls the
+      # image and runs the same tests on it. An untested image is never
+      # delivered: the final tag, and so `latest`, is written only after the
+      # tests passed, and a reused build is tested again.
+      - name: Find a build of this source tree in the registry
+        id: reuse
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          set -uo pipefail
+          TREE=$(git rev-parse 'HEAD^{tree}')
+          BUILD_IMAGE="ghcr.io/${GITHUB_REPOSITORY}-compiled:build-${TREE}"
+          echo "BUILD_IMAGE=${BUILD_IMAGE}" >> "$GITHUB_ENV"
+          REUSE=false
+          if [ "$PUSH_ENABLED" = "true" ]; then
+            echo "$GH_TOKEN" | docker login "$REGISTRY" -u "$ACTOR" --password-stdin > /dev/null
+            if docker buildx imagetools inspect "$BUILD_IMAGE" > /dev/null 2>&1; then
+              REUSE=true
+              echo "Found ${BUILD_IMAGE}: the build is skipped, the same tests run on it."
+            else
+              echo "No ${BUILD_IMAGE} yet: the image is built."
+            fi
+            docker logout "$REGISTRY" > /dev/null 2>&1 || true
+          else
+            echo "This run does not push, so it builds."
+          fi
+          echo "reuse=${REUSE}" >> "$GITHUB_OUTPUT"
 
       - name: Configure AWS credentials via OIDC
         uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6
@@ -365,6 +405,7 @@ jobs:
           kill $TUNNEL_PID 2>/dev/null || true
 
       - name: Build Compiled Image
+        if: ${{ steps.reuse.outputs.reuse != 'true' }}
         run: |
           echo "Building $IMAGE on the GPU instance..."
           INSTANCE_ID=$(cat /tmp/instance_id.txt)
@@ -383,9 +424,72 @@ jobs:
             -o ServerAliveInterval=60 \
             -o ServerAliveCountMax=30 \
             ubuntu@localhost \
-            "cd ${REMOTE_SRC} && MIRROR=\$(grep -ohE 'https?://[a-z0-9.-]+\.ec2\.archive\.ubuntu\.com/ubuntu' /etc/apt/sources.list.d/ubuntu.sources | head -n1) && sudo -n docker build --build-arg PPF_APT_MIRROR=\"\$MIRROR\" -t ${IMAGE} ."
+            "cd ${REMOTE_SRC} && MIRROR=\$(grep -ohE 'https?://[a-z0-9.-]+\.ec2\.archive\.ubuntu\.com/ubuntu' /etc/apt/sources.list.d/ubuntu.sources | head -n1) && sudo -n docker build --build-arg PPF_APT_MIRROR=\"\$MIRROR\" -t ${IMAGE} -t ${BUILD_IMAGE} ."
 
           kill $TUNNEL_PID 2>/dev/null || true
+
+      # The registry's copy of this tree's build stands in for the build: the
+      # layers are pulled (anonymously, the package is public) and the image
+      # gets the name the tests run it under.
+      - name: Pull the build of this source tree
+        if: ${{ steps.reuse.outputs.reuse == 'true' }}
+        run: |
+          echo "Pulling ${BUILD_IMAGE} instead of building..."
+          INSTANCE_ID=$(cat /tmp/instance_id.txt)
+
+          aws ec2-instance-connect open-tunnel \
+            --instance-id "$INSTANCE_ID" \
+            --local-port 2222 &
+          TUNNEL_PID=$!
+          sleep 5
+
+          ssh -i /tmp/ec2key -p 2222 \
+            -o StrictHostKeyChecking=no \
+            -o UserKnownHostsFile=/dev/null \
+            -o ServerAliveInterval=60 \
+            -o ServerAliveCountMax=30 \
+            ubuntu@localhost \
+            "sudo -n docker pull ${BUILD_IMAGE} && sudo -n docker tag ${BUILD_IMAGE} ${IMAGE}"
+
+          kill $TUNNEL_PID 2>/dev/null || true
+
+      # Pushed before the tests, and retried: a push that fails halfway keeps
+      # the layers it finished, so the next attempt sends only the rest. A
+      # registry that times out on one request (run 49280805386 lost a finished
+      # build to "timeout awaiting response headers" on one layer) is the case
+      # this is for. The tag is `build-<tree>`; nothing points users at it.
+      - name: Push the build under its source tree
+        if: ${{ env.PUSH_ENABLED == 'true' && steps.reuse.outputs.reuse != 'true' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          echo "Pushing ${BUILD_IMAGE} to ${REGISTRY}..."
+          INSTANCE_ID=$(cat /tmp/instance_id.txt)
+
+          aws ec2-instance-connect open-tunnel \
+            --instance-id "$INSTANCE_ID" \
+            --local-port 2222 &
+          TUNNEL_PID=$!
+          sleep 5
+
+          # SECURITY (token must never leak): the token goes ONLY through ssh
+          # stdin into `docker login --password-stdin`, never an argv, local
+          # or remote; GitHub masks secrets.GITHUB_TOKEN in the log; `sudo -n`
+          # never prompts, so it cannot consume the token as a password;
+          # `docker logout` wipes /root/.docker after the last attempt, pass or
+          # fail, and the instance is terminated by the cleanup below.
+          echo "$GH_TOKEN" | ssh -i /tmp/ec2key -p 2222 \
+            -o StrictHostKeyChecking=no \
+            -o UserKnownHostsFile=/dev/null \
+            -o ServerAliveInterval=60 \
+            -o ServerAliveCountMax=10 \
+            ubuntu@localhost \
+            "sudo -n docker login ${REGISTRY} -u '${ACTOR}' --password-stdin && { ok=0; for n in 1 2 3 4 5; do if sudo -n docker push ${BUILD_IMAGE}; then ok=1; break; fi; echo \"push attempt \$n of 5 failed\"; [ \$n = 5 ] || sleep \$((n * 30)); done; sudo -n docker logout ${REGISTRY}; [ \$ok = 1 ]; }"
+          RC=$?
+
+          kill $TUNNEL_PID 2>/dev/null || true
+          exit $RC
 
       - name: Run headless.py on built image
         run: |
@@ -462,51 +566,35 @@ jobs:
 
           kill $TUNNEL_PID 2>/dev/null || true
 
-      - name: Push Compiled Image
-        # Skipped on dry runs and on any *-private repo: the private mirror runs
-        # this workflow to validate the build + smoke tests end-to-end without
-        # publishing, so only the public repo writes the latest tag to GHCR.
-        if: ${{ !inputs.dry_run && !endsWith(github.repository, '-private') }}
+      # The tested image gets its final tag (`candidate-<run id>`, or `latest`
+      # on a standalone run) by a copy inside the registry: the manifest names
+      # the layers `build-<tree>` already holds, so nothing is uploaded and
+      # there is little to fail. Skipped on dry runs and in any *-private
+      # repository (see PUSH_ENABLED).
+      - name: Give the tested build its final tag
+        if: ${{ env.PUSH_ENABLED == 'true' }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           ACTOR: ${{ github.actor }}
         run: |
-          echo "Pushing $IMAGE to ${REGISTRY}..."
-          INSTANCE_ID=$(cat /tmp/instance_id.txt)
-
-          aws ec2-instance-connect open-tunnel \
-            --instance-id "$INSTANCE_ID" \
-            --local-port 2222 &
-          TUNNEL_PID=$!
-          sleep 5
-
-          # SECURITY (token must never leak):
-          #   * The token is fed ONLY through ssh stdin into
-          #     `docker login --password-stdin`. It is never an argv (local or
-          #     remote), so it cannot appear in `ps`, in shell history, or in
-          #     the ssh command string; `echo` is a shell builtin (no argv).
-          #   * GitHub auto-masks secrets.GITHUB_TOKEN in the step log.
-          #   * `sudo -n` (non-interactive) guarantees sudo never prompts for a
-          #     password, so sudo cannot consume the piped token as its own
-          #     password; the DL AMI grants ubuntu passwordless sudo.
-          #   * `docker logout` wipes the credential from /root/.docker on the
-          #     instance immediately after the push, and the instance is
-          #     terminated unconditionally afterward (if: always() cleanup +
-          #     shutdown-behavior=terminate), so no credential persists.
-          #   * The credential is written only AFTER the image is built, and to
-          #     the host's /root/.docker (never into any image layer).
-          echo "$GH_TOKEN" | ssh -i /tmp/ec2key -p 2222 \
-            -o StrictHostKeyChecking=no \
-            -o UserKnownHostsFile=/dev/null \
-            -o ServerAliveInterval=60 \
-            -o ServerAliveCountMax=10 \
-            ubuntu@localhost \
-            "sudo -n docker login ${REGISTRY} -u '${ACTOR}' --password-stdin && sudo -n docker push ${IMAGE} && sudo -n docker logout ${REGISTRY}"
-
-          kill $TUNNEL_PID 2>/dev/null || true
+          set -uo pipefail
+          if [ "$IMAGE" = "$BUILD_IMAGE" ]; then
+            echo "$IMAGE is the build's own tag."
+            exit 0
+          fi
+          echo "$GH_TOKEN" | docker login "$REGISTRY" -u "$ACTOR" --password-stdin > /dev/null
+          OK=0
+          for N in 1 2 3 4 5; do
+            if docker buildx imagetools create --tag "$IMAGE" "$BUILD_IMAGE"; then OK=1; break; fi
+            echo "tag attempt $N of 5 failed"
+            sleep $((N * 15))
+          done
+          docker logout "$REGISTRY" > /dev/null 2>&1 || true
+          [ "$OK" = 1 ] || { echo "::error::could not tag $BUILD_IMAGE as $IMAGE"; exit 1; }
+          docker buildx imagetools inspect "$IMAGE"
 
       - name: Push skipped
-        if: ${{ inputs.dry_run || endsWith(github.repository, '-private') }}
+        if: ${{ env.PUSH_ENABLED != 'true' }}
         run: |
           if [ "${{ inputs.dry_run }}" = "true" ]; then
             echo "Push skipped: dry run requested (build + smoke tests still ran)."
@@ -573,6 +661,7 @@ jobs:
           echo "- Instance Type: $INSTANCE_TYPE"
           echo "- Branch: $BRANCH"
           echo "- Image: $IMAGE"
+          echo "- Build kept as: ${BUILD_IMAGE:-not computed} (reused: ${{ steps.reuse.outputs.reuse || 'no' }})"
           echo "- Dry run: ${{ inputs.dry_run }}"
           echo "- Instance ID: ${{ steps.instance.outputs.INSTANCE_ID || 'Not launched' }}"
 

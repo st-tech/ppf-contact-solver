@@ -4,6 +4,7 @@
 # License: GPL-3.0-or-later
 import contextlib
 import json
+import math
 import os
 import time
 
@@ -845,9 +846,15 @@ def check_vec3(name: str, v, error_cls) -> tuple[float, float, float]:
     if not isinstance(v, (list, tuple)) or len(v) != 3:
         raise error_cls(f"{name} must be a length-3 list/tuple, got {v!r}")
     try:
-        return tuple(float(x) for x in v)
+        vec = tuple(float(x) for x in v)
     except (TypeError, ValueError) as e:
         raise error_cls(f"{name} components must be numeric: {e}")
+    # NaN and infinity are numbers to float() and to a range check, and
+    # Blender stores them in a vector property without complaint: the solve
+    # would meet them much later.
+    if not all(math.isfinite(x) for x in vec):
+        raise error_cls(f"{name} components must be finite numbers, got {v!r}")
+    return vec
 
 
 def parse_vertex_index(data_path: str) -> int | None:

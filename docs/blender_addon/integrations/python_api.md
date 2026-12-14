@@ -68,6 +68,11 @@ solver.param.air_density  = 0.001225
   scene's Gravity and Unit Scale.
 - A name that no scene or connection property has raises `AttributeError`
   on a read and `RuntimeError` on a write.
+- A write reads its value as `set_scene_parameters` does: an enum identifier
+  in any case and with spaces around it, a whole number given as a float for
+  an integer setting, and a project name without a line break. A NaN or an
+  infinity raises `ValueError`; a number past the setting's range is stored as
+  the nearest limit.
 
 See [Scene Parameters](../workflow/params/scene.md) for every setting with
 its default and range.
@@ -226,7 +231,7 @@ for g in solver.get_groups():
 | `remove(object_name)`                                        | Remove one object                                                        |
 | `set_overlay_color(r, g, b, a=1.0)`                          | Set and enable the viewport overlay color                                |
 | `set_velocity(object_name, direction, speed, frame=1, ...)`  | Add a velocity keyframe to an assigned object                            |
-| `set_hinge(object_name, pca_axis=2, enable=True)`            | Hinge a **PDRD** body on one principal axis                              |
+| `set_hinge(object_name, pca_axis=None, enable=True)`          | Hinge a **PDRD** body on one principal axis (omitted keeps the axle it has, 2 until one is chosen) |
 | `create_pin(object_name, vertex_group_name, indices=None, weights=None)` | Pin a vertex group, the control points `indices` of a curve, or the points `indices` of a Hair Curves object, with `weights` for a weighted hair pin; returns a pin proxy. A pin the group already holds raises `ValueError`, unless `indices` rewrite its points |
 | `get_pins()`                                                 | List every pin in this group as pin proxies                              |
 | `delete()`                                                   | Delete this group and its pins; returns `None`                           |
@@ -250,7 +255,11 @@ keyframes (the solve follows those; change the keyframes instead), or when
 it names a model the panel no longer offers, such as `shell_model =
 "STABLE_NEOHOOKEAN"`, which the property keeps only so older files load. A
 number past the parameter's limits is not refused: Blender stores the
-nearest limit. See
+nearest limit. A NaN, an infinity or a number past single precision is
+refused with `ValueError`, here and on `solver.param`, the collider and pin
+builders and `create_curve`, as the MCP tools refuse it. The whitelist is the
+set `set_group_material_properties` takes, damping, the warp and weft bend,
+the intersection allowances and the static soft constraint included. See
 [Material Parameters](../workflow/params/material.md) for the full list.
 
 A scene setting written through `solver.param` is refused the same way when it
@@ -307,7 +316,11 @@ cross-section subdivisions of the viewport tube, default 2), `resolution_u`
 default, or `"2D"`). `curve.name` is the object name that `finalize()`
 creates. `add_spline(points, *, closed=False)` takes
 `closed` as a keyword argument and returns the spline's index, which
-`set_material(index, material)` takes to color that spline. A second `finalize()` on the same builder raises `RuntimeError`.
+`set_material(index, material)` takes to color that spline. A second `finalize()` on the same builder raises `RuntimeError`, and so do
+`add_spline` and `set_material` after it: the curve is the scene's by then. An
+empty, unreadable or overlong name, a spline point that is not three finite
+numbers, and a spline of fewer than two points raise `ValueError` and add
+nothing.
 `indices` is for curves and Hair Curves only: a mesh pin uses an existing
 vertex group, and passing `indices` for a mesh raises `ValueError`. See
 [Pins on a Curve Rod](../workflow/constraints/pins.md#pins-on-a-curve-rod).
@@ -721,7 +734,8 @@ a capture or bake is already running. See
 
 Operations without a dedicated method are reachable by attribute lookup.
 Unknown attributes on `solver` fall through to
-`bpy.ops.zozo_contact_solver.<name>`:
+`bpy.ops.zozo_contact_solver.<name>` when the add-on registers an operator of
+that name, and raise `AttributeError` when it does not:
 
 ```python
 # Equivalent to bpy.ops.zozo_contact_solver.transfer_data()
@@ -732,7 +746,7 @@ solver.set(key="project_name", value="hero_shot")
 ```
 
 Every MCP tool name (see [MCP Server](./mcp.md)) has a matching
-operator. Three limits apply to a call made this way:
+operator. These limits apply to a call made this way:
 
 - It returns only Blender's operator status, never the tool's result. The
   `get_*` and `list_*` tools, and the tools that report status, give a script
@@ -745,6 +759,8 @@ operator. Three limits apply to a call made this way:
 
   solver.add_objects_to_group(group_uuid=cloth.uuid, object_names=json.dumps(["Shirt"]))
   ```
+- A number argument is a single-precision float on the way in, so the tool
+  receives the decimal that float names (`0.01`, not `0.0099999997`).
 - A tool that starts a job, such as `connect`, `transfer_data`,
   `run_simulation` or `fetch_animation`, returns as soon as the job starts.
   The job advances on Blender's event loop. A refusal raises `RuntimeError`.

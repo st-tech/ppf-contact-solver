@@ -139,7 +139,7 @@ def _build_operator_class(name: str, handler_info: dict[str, Any]) -> type:
         # property is passed only when set: one left out takes the handler's
         # default, or is refused by name when the handler requires it.
         args = {}
-        for p_name, (_, _, p_is_json) in _params_info.items():
+        for p_name, (p_type, _, p_is_json) in _params_info.items():
             if not self.properties.is_property_set(p_name):
                 continue
             value = getattr(self, p_name)
@@ -150,6 +150,15 @@ def _build_operator_class(name: str, handler_info: dict[str, Any]) -> type:
                 except json.JSONDecodeError:
                     self.report({"ERROR"}, iface_("Invalid JSON for parameter '{param}': {value}").format(param=p_name, value=value))
                     return {"CANCELLED"}
+            elif _get_base_type(p_type) is float:
+                # A float operator property is stored in single precision, so
+                # 0.01 reads back as 0.0099999997764..., which a handler that
+                # states "at least 0.01" refuses as below its minimum, where
+                # the same call over MCP is taken. The decimal that names that
+                # single-precision number is the one the caller wrote.
+                from ..core.float_text import float32_decimal
+
+                value = float32_decimal(value)
             args[p_name] = value
 
         result = _wrapper(args)

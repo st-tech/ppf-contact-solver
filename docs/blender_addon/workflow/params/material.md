@@ -1652,8 +1652,9 @@ own box instead of a row in the table above.
 :class: toggle
 
 A script sets a hinge per object with
-`Group.set_hinge(object_name, pca_axis=2, enable=True)`. `pca_axis` `0`, `1`
-and `2` select **Principal Axis 1**, **2** and **3**, and `enable=False` clears
+`Group.set_hinge(object_name, pca_axis=None, enable=True)`. `pca_axis` `0`, `1`
+and `2` select **Principal Axis 1**, **2** and **3** (left out, the body keeps
+the axle it has, which is **3** until one is chosen), and `enable=False` clears
 the hinge so the body moves freely again. The MCP tool `set_pdrd_hinge` does
 the same. Both refuse a `pca_axis` given with `enable=False`, where the panel
 greys the axis out.

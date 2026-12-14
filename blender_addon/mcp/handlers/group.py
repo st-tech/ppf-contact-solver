@@ -3167,9 +3167,15 @@ def set_group_material_properties(group_uuid: str, properties: dict):
         if object_type == "STATIC" and props.get(SELF_ALLOWANCE.enable_prop) is True:
             del props[SELF_ALLOWANCE.enable_prop]
         if object_type == "SAND" and _SAND_GRAIN_RADIUS in props:
+            from ...core.float_text import decimal_floats
             from ...models.groups import sand_seeded_radius
 
-            if props[_SAND_GRAIN_RADIUS] == float(sand_seeded_radius(group)):
+            # The report states the radius as the decimal it was written
+            # with (0.02), and a group nothing was converted in holds it
+            # as the C float it widens to (0.019999999552965164): both
+            # are the value the group is solved at.
+            seeded = float(sand_seeded_radius(group))
+            if props[_SAND_GRAIN_RADIUS] in (seeded, decimal_floats(seeded)):
                 del props[_SAND_GRAIN_RADIUS]
         if object_type == "STATIC" and SELF_ALLOWANCE.enable_prop in props:
             raise ValidationError(

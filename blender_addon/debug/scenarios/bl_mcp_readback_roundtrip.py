@@ -16,6 +16,11 @@
 # contact pairs of it among the first refusals, and a SAND group's grain
 # radius.
 #
+# Every reply is read as a client reads it, with each float a C float widened
+# to a double given as the decimal it was written with (0.02, not
+# 0.019999999552965164): the old in-process reading let a SAND group's grain
+# radius through that a client writing the report back had refused.
+#
 # A value a field already holds is not a change to it, so a writer leaves such
 # a value out of the checks that exist to keep an unshown field from being
 # changed. A value that DIFFERS is refused as before; each check below pairs
@@ -65,8 +70,14 @@ try:
     dec = __import__(pkg + ".mcp.decorators", fromlist=["get_handler_registry"])
     registry = dec.get_handler_registry()
 
+    wire = __import__(pkg + ".core.float_text", fromlist=["decimal_floats"])
+
     def call(tool, **args):
-        return registry[tool]["func"](args)
+        # The reply as a client reads it: http_handler gives every float a C
+        # float widened to a double as the decimal it was written with
+        # (0.02, not 0.019999999552965164), and that is what a client writes
+        # back.
+        return wire.decimal_floats(registry[tool]["func"](args))
 
     def ok(reply):
         return reply.get("status") == "success"

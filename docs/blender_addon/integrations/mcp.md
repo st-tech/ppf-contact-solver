@@ -335,8 +335,9 @@ continues in Blender. Poll for the outcome:
 | `fetch_animation` | `get_fetch_status`: which frames are fetched into Blender |
 | `bake_group_animation`, `bake_all_animation`, `capture_static_deformation`, `capture_pin_deformation`, `recapture_all_deformations` | `get_modal_job_status`: the running bake or capture job, and a Resolve All Intersections run started from the panel; `get_resolve_intersections_report` for how a Resolve Intersections or Resolve All Intersections run ended |
 
-To stop work that has started, call `abort_operation` for a transfer or a
-fetch, `abort_bake` for a keyframe bake, `abort_static_deformation_capture`
+To stop work that has started, call `abort_operation` for a transfer, a
+fetch or the scene's preparation for an upload that the panel started (its Cancel
+beside the progress bar), `abort_bake` for a keyframe bake, `abort_static_deformation_capture`
 or `abort_pin_deformation_capture` for a capture, `abort_resolve_intersections`
 for the panel's Resolve All Intersections run, and `stop_render_animation`
 for a Debug Render, then poll the same status tool until the job stops.

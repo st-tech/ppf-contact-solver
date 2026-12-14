@@ -150,7 +150,9 @@ class _ColliderParamProxy:
     def __setattr__(self, key, value):
         item = _collider_item(object.__getattribute__(self, "_key"))
         if key in ("contact_gap", "friction", "thickness", "enable_active_duration", "active_duration"):
-            setattr(item, key, value)
+            from ...mcp.decorators import api_value
+
+            setattr(item, key, api_value(key, value))
         else:
             raise AttributeError(f"Unknown collider param '{key}'")
 
@@ -514,10 +516,13 @@ class _InvisibleSphereBuilder:
             placed = _vec3(
                 "position",
                 previous_position if position is None else position)
+            from ...mcp.decorators import api_value
+
             try:
                 sized = float(previous_radius if radius is None else radius)
             except (TypeError, ValueError):
                 raise ValueError(f"radius must be numeric, got {radius!r}")
+            sized = api_value("radius", sized)
         kf = self._item.keyframes.add()
         kf.frame = self._frame
         kf.use_hold = use_hold

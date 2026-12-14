@@ -35,7 +35,18 @@ _PARAM_PROPS = {
     "bend_rest_angle_source",
     "bend", "shrink", "shrink_x", "shrink_y", "length_factor",
     "stitch_stiffness",
+    # Per-group damping and the warp/weft bend split: set_group_material_properties
+    # takes them, and so do the panel's fields.
+    "deformation_damping", "bending_damping", "young_mod_density_normalized",
+    "bend_warp", "bend_weft",
+    # Intersection allowances: each key and the switch that makes it reach
+    # every object of the group (the tool's own names).
+    "allow_self_intersection", "allow_self_intersection_all_objects",
+    "allow_inter_object_intersection", "allow_inter_object_intersection_all_objects",
+    "allow_inter_group_intersection", "allow_inter_group_intersection_all_objects",
+    "allow_existing_intersection", "allow_existing_intersection_all_objects",
     # STATIC-specific (used only when the group's object_type is "STATIC").
+    "enable_soft_constraint", "soft_constraint_stiffness",
     # PDRD-specific (used only when the group's object_type is "PDRD").
     "pdrd_density", "pdrd_restitution",
     # SAND-specific (used only when the group's object_type is "SAND").
@@ -141,6 +152,17 @@ class _ParamProxy:
       ``shrink`` (Solid, uniform), ``length_factor`` (Rod, labeled
       **Shrink** in the panel; it scales the rod's rest edge length)
     - **Stitch**: ``stitch_stiffness`` (Solid and Shell)
+    - **Damping**: ``deformation_damping`` (Solid, Shell, Rod),
+      ``bending_damping`` (Shell, Rod) and ``young_mod_density_normalized``
+      (read Young's modulus as true pascals when ``False``)
+    - **Bend split**: ``bend_warp`` and ``bend_weft`` (Shell), beside ``bend``
+    - **Intersection allowances**: ``allow_self_intersection``,
+      ``allow_inter_object_intersection``, ``allow_inter_group_intersection``,
+      ``allow_existing_intersection``, each with its ``..._all_objects``
+      switch (``solver.set_intersection_allowance_objects(...)`` narrows one
+      to named objects)
+    - **Static soft constraint**: ``enable_soft_constraint`` and
+      ``soft_constraint_stiffness`` (Static)
     - **PDRD-specific**: ``pdrd_density`` (kg/m^3, volumetric) and
       ``pdrd_restitution`` (0 to 1, an approximate bounce). The PDRD hinge
       joint is per-object, set via :meth:`set_hinge` (not a group material).
@@ -224,6 +246,9 @@ class _ParamProxy:
             raise AttributeError(f"Unknown material parameter '{key}'")
         gp = object.__getattribute__(self, "_group_proxy")
         group = gp._get_group()
+        from ...mcp.decorators import api_value
+
+        value = api_value(key, value)
         _refuse_unwritable(group, gp.uuid, key, value)
         setattr(group, key, value)
         from ...core.utils import redraw_all_windows

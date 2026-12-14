@@ -141,6 +141,7 @@ MODULE_STATE = {
     "core/client.py": {
         "_heal_logged": "log-once, bounded by object names",
     },
+    "core/deferred.py": {"_pending": "one-shot timers of the interface; each removes itself when it runs, cancel_all on unregister and a load drops the rest"},
     "core/encode_progress.py": {"_state": "one writer (the staged operator); end() on finish, cancel and every failure"},
     "core/facade.py": {"_last_tick_status": "one-slot memo of the last status, compared not trusted", "_last_watch": "one-slot timestamp"},
     "core/cache_files.py": {

@@ -36,6 +36,7 @@ STATE = {
     "core/cache_files._unread": "CLEARED_ON_LOAD",
     "core/cache_files._reading": "ADDON_LIFETIME",
     "core/cache_files._names": "CLEARED_ON_LOAD",
+    "core/deferred._pending": "ADDON_LIFETIME",
     "core/gpu_devices._devices": "PER_CONNECTION",
     "core/hair_curves._boundary_memo": "CLEARED_ON_LOAD",
     "core/remote_builds._builds": "PER_CONNECTION",

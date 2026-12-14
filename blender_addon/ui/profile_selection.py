@@ -20,6 +20,7 @@ import bpy  # pyright: ignore
 from bpy.props import StringProperty  # pyright: ignore
 from bpy.types import Operator  # pyright: ignore
 
+from ..core.deferred import once
 from ..core.profile_gate import selection_refusal
 
 # Selection property -> (profile kind, the owner's file path property).
@@ -237,7 +238,7 @@ def report_refusal(message: str) -> None:
             bpy.ops.ppf.report_refusal("INVOKE_DEFAULT", message=message)
         return None
 
-    bpy.app.timers.register(start, first_interval=0.0)
+    once(start)
 
 
 class PPF_OT_ReportRefusal(Operator):

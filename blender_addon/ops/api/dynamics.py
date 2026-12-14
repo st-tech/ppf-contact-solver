@@ -305,6 +305,21 @@ class _SceneProxy:
             value = value.name
         elif value is None:
             value = ""
+        from ...mcp.decorators import api_value
+
+        value = api_value(key, value)
+        # A whole number given as a float is that integer, as for an MCP
+        # integer argument; the setting is written as text, where "12.0"
+        # would not read as one.
+        if isinstance(value, float) and value.is_integer():
+            addon = get_addon_data(bpy.context.scene)
+            name = SCENE_PARAM_ALIASES.get(key, key)
+            for owner in (addon.state, addon.ssh_state):
+                prop = owner.bl_rna.properties.get(name)
+                if prop is not None:
+                    if prop.type == "INT" and not prop.is_array:
+                        value = int(value)
+                    break
         # A setting the timeline keys is driven by its keyframes, so a write
         # is refused as set_scene_parameters refuses it.
         from ...core.encoder.scene_anim import keyed_write_refusal

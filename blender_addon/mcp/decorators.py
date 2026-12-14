@@ -13,6 +13,7 @@ import contextlib
 import functools
 import inspect
 import math
+import os
 import re
 import types
 
@@ -753,6 +754,61 @@ def validate_and_convert_args(func: Callable, args: dict[str, Any]) -> dict[str,
     if accepts_undeclared_arguments(func):
         validated_args.update({k: v for k, v in args.items() if k not in named})
     return validated_args
+
+
+def _plain(value: Any) -> Any:
+    """*value* with every NumPy scalar and array turned into Python numbers
+    and lists, which is all the argument reader below knows."""
+    if hasattr(value, "tolist"):
+        return value.tolist()
+    if isinstance(value, os.PathLike):
+        # A script hands a pathlib.Path where a tool takes the path as text.
+        return os.fspath(value)
+    if isinstance(value, tuple):
+        return tuple(_plain(item) for item in value)
+    if isinstance(value, list):
+        return [_plain(item) for item in value]
+    if isinstance(value, dict):
+        return {key: _plain(item) for key, item in value.items()}
+    return value
+
+
+def api_value(name: str, value: Any) -> Any:
+    """*value*, which a script assigns to the setting *name*, as the tool that
+    writes the same setting reads it: a NumPy number is a Python one, and a
+    NaN, an infinity or a number past single precision is refused with a
+    ValueError, where Blender would store it and the solve would meet it much
+    later. A number past the setting's limits is not refused: a script keeps
+    Blender's clamp."""
+    plain = _plain(value)
+    try:
+        _check_storable(name, plain)
+    except ValidationError as exc:
+        raise ValueError(str(exc)) from exc
+    return plain
+
+
+def api_arguments(func: Callable, kwargs: dict[str, Any]) -> dict[str, Any]:
+    """The arguments of a scripting-API call to the body *func* of a tool.
+
+    The wrapper reads every argument of an MCP call before the body runs:
+    types and whole numbers, finite numbers, the spelling of an enum, and then
+    the limits of the property it feeds. A script's call reaches the body
+    without the wrapper, and so met none of it. This is the wrapper's reading
+    less the last step: a number past a property's limit is stored as the
+    nearest limit, as a script has always had it, and everything else is
+    refused as the tool refuses it. A ValidationError (an MCPError) is raised
+    for a refusal, and nothing has been written.
+    """
+    from .rna_bindings import canonical_arguments
+
+    given = _plain(kwargs)
+    validated = validate_and_convert_args(func, given)
+    validated.update(canonical_arguments(
+        func.__name__, func,
+        {name: validated[name] for name in given if name in validated},
+    ))
+    return validated
 
 
 def _formatted(result) -> dict[str, Any]:

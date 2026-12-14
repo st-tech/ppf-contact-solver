@@ -128,18 +128,26 @@ def abort_operation():
     """Abort the current in-progress operation.
 
     Accepted for a transfer, a fetch or a build in flight, where the panel
-    offers Abort or Cancel. Refused otherwise: a command or a status query in
+    offers Abort, and for the scene being prepared for an upload (the panel's
+    Cancel beside its progress bar: Transfer, Update Params, Run or Resume
+    started from the panel encode the scene in slices), which stops at its next
+    slice with nothing sent. Refused otherwise: a command or a status query in
     flight ends by itself, an abort already asked for is still taking effect,
     and a running simulation is not an operation in flight
     (terminate_simulation or save_and_quit_simulation ends it).
     """
     from ...ui.connection_ops import REMOTE_OT_Abort
+    from ...ui.solver import SOLVER_OT_EncodeCancel
 
+    if SOLVER_OT_EncodeCancel.poll(bpy.context):
+        if bpy.ops.solver.encode_cancel() != {"FINISHED"}:
+            raise MCPError("The scene's preparation could not be cancelled")
+        return "Cancel of the scene's preparation requested; nothing is sent"
     if not REMOTE_OT_Abort.poll(bpy.context):
         raise MCPError(
-            "Nothing in progress to abort: no transfer, fetch or build is in "
-            "flight (terminate_simulation ends a running simulation; "
-            f"status={com.info.status.value})"
+            "Nothing in progress to abort: no transfer, fetch, build or scene "
+            "preparation is in flight (terminate_simulation ends a running "
+            f"simulation; status={com.info.status.value})"
         )
     services.abort()
     return "Operation abort initiated"

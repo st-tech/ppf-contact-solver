@@ -1361,7 +1361,9 @@ def job_pass(tool, args, f):
             record(f, "API_NAME_IN_REPLY", tool, job, args, reply, [text[:120]])
         if job == "bake" and not any(w in text for w in _JOB_WORDS):
             return False
-    if len({text for _j, _w, text, _r in replies}) > 1:
+    # Only the refusals are compared: a job that lets the call through (the
+    # scene encode lets abort_operation cancel it) is not a differing text.
+    if len({text for _j, _w, text, _r in replies if text is not None}) > 1:
         for job, word, text, reply in replies:
             if text is not None and any(w in text for w in _JOB_WORDS) and word not in desc:
                 record(f, "JOB_REFUSAL_UNSTATED", tool, job, args, reply, [word])

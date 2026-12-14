@@ -17,10 +17,15 @@
 #
 # The build stages run dry here and keep what they made as this run's
 # artifacts. The image is the exception: a multi-gigabyte image cannot be kept
-# as an artifact, so on a run that delivers the image stage 4 pushes it under
-# `candidate-<run id>`, which nothing points users at, and Deliver moves
-# `latest` onto that exact image (same digest, no rebuild). If another stage
-# fails, the candidate tag is left behind and `latest` is untouched.
+# as an artifact, so on a run that delivers the image stage 4 pushes it as
+# soon as it is built, under `build-<git tree id>`, retried; after its tests
+# it gets `candidate-<run id>` by a copy inside the registry, and Deliver
+# moves `latest` onto that exact image (same digest, no rebuild). Neither tag
+# is one anything points users at. A later run of the same source tree finds
+# the `build-` tag and skips the half-hour build (it pulls the image and runs
+# the same tests), so a failed push or a failed stage elsewhere does not cost
+# the build again. If another stage fails, the tags are left behind and
+# `latest` is untouched.
 #
 # The EC2 capacity of every stage is reserved before the first one starts
 # (the `capacity` job reads each stage's own plan; see capacity.yml), so a

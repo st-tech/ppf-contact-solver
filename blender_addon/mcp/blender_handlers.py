@@ -341,6 +341,9 @@ def create_curve(
     """
     from ..ops.api.curve import _CurveBuilder
 
+    # The name rule is the builder's as well (ops/api/curve.py), which a
+    # script's solver.create_curve meets; it is asked here first, naming the
+    # argument, as every tool that writes a name does.
     # Blender names an unnamed object "Object", which is not the name asked for.
     if not name:
         raise ValidationError("name cannot be empty")

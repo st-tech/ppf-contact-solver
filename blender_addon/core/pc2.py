@@ -13,6 +13,7 @@ from typing import NamedTuple
 import numpy
 
 from . import cache_files
+from .deferred import once
 from .file_identity import is_within, same_file
 from .replace_file import rename_without_replacing
 
@@ -2580,6 +2581,6 @@ def warn_missing_frames_on_render(scene, *_args):
             bpy.context.window_manager.popup_menu(
                 _draw, title="Unfetched Frames", icon="ERROR")
             return None
-        bpy.app.timers.register(_popup, first_interval=0.0)
+        once(_popup)
     except Exception:
         pass

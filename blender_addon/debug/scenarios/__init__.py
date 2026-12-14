@@ -228,6 +228,8 @@ from . import bl_mcp_curve_cache_rename
 from . import bl_mcp_unevaluated_objects
 from . import bl_mcp_object_reach_refusals
 from . import bl_frame_pump_unregister_timer
+from . import bl_unregister_cancels_deferred_timers
+from . import bl_mcp_abort_cancels_scene_encode
 from . import bl_mcp_refusal_writes_nothing
 from . import bl_mcp_show_console_headless
 from . import bl_mcp_refusal_snapshot
@@ -263,6 +265,7 @@ from . import bl_symmetric_triangulate_by_datablock
 from . import bl_capture_poll_greys_while_busy
 from . import bl_edits_during_jobs
 from . import bl_api_param_refusals
+from . import bl_api_surface_matches_tools
 from . import bl_bake_refused_while_capture_runs
 from . import bl_refused_request_keeps_fetch
 from . import bl_stuck_states_resolve
@@ -1052,6 +1055,8 @@ REGISTRY = {
     "bl_mcp_unevaluated_objects": bl_mcp_unevaluated_objects,
     "bl_mcp_object_reach_refusals": bl_mcp_object_reach_refusals,
     "bl_frame_pump_unregister_timer": bl_frame_pump_unregister_timer,
+    "bl_unregister_cancels_deferred_timers": bl_unregister_cancels_deferred_timers,
+    "bl_mcp_abort_cancels_scene_encode": bl_mcp_abort_cancels_scene_encode,
     "bl_mcp_refusal_writes_nothing": bl_mcp_refusal_writes_nothing,
     "bl_mcp_show_console_headless": bl_mcp_show_console_headless,
     "bl_mcp_refusal_snapshot": bl_mcp_refusal_snapshot,
@@ -1087,6 +1092,7 @@ REGISTRY = {
     "bl_capture_poll_greys_while_busy": bl_capture_poll_greys_while_busy,
     "bl_edits_during_jobs": bl_edits_during_jobs,
     "bl_api_param_refusals": bl_api_param_refusals,
+    "bl_api_surface_matches_tools": bl_api_surface_matches_tools,
     "bl_bake_refused_while_capture_runs": bl_bake_refused_while_capture_runs,
     "bl_refused_request_keeps_fetch": bl_refused_request_keeps_fetch,
     "bl_stuck_states_resolve": bl_stuck_states_resolve,

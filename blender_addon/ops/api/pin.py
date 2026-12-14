@@ -176,6 +176,9 @@ class _Pin:
 
             group.create_pin("Cloth", "shoulder").pull(strength=2.5)
         """
+        from ...mcp.decorators import api_value
+
+        strength = api_value("pull_strength", strength)
         group, pin_item = self._require_pin_item()
         self._refuse_rigid(group, iface_("pull force"))
         pin_item.use_pull = True

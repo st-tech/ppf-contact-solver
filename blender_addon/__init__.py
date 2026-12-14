@@ -646,6 +646,9 @@ def unregister():
         _clear_deferred_timers()
     except Exception as e:
         print(f"_clear_deferred_timers failed: {e}")
+    # And the one-tick dialogs, reports and cleanups of the interface.
+    from .core.deferred import cancel_all as cancel_deferred
+    cancel_deferred()
 
     # Tell the frame-pump modal to exit on its next TIMER tick. Must
     # happen before unregister_class() so the modal instance detaches

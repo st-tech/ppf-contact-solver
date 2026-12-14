@@ -70,8 +70,21 @@ def _coerce_value(prop_group, key, value_str):
             raise ValueError(f"{value_str!r} is not a boolean")
         return parsed
     elif prop_type == "ENUM":
-        return value_str
+        # The one rule of every enum argument: the identifier, or its letters
+        # in another case or with spaces around them (an MCP tool reads it so).
+        from ..mcp.rna_bindings import canonical_property_value
+
+        return canonical_property_value(prop_info, value_str)
     elif prop_type == "STRING":
+        if key == "project_name":
+            # A line break, which the panel's one-line field cannot hold, or a
+            # bidirectional control, which redraws the name as another:
+            # set_scene_parameters refuses both, and so does a script.
+            from ..core.display_names import unshowable_character_refusal
+
+            unshowable = unshowable_character_refusal(key, value_str)
+            if unshowable:
+                raise ValueError(unshowable)
         return value_str
     else:
         return value_str

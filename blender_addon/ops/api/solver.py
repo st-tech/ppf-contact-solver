@@ -34,10 +34,18 @@ def _handler_result(handler, **kwargs) -> dict:
     as an ``MCPError``) is not one of those stated conditions, so it passes
     through as itself.  That is loud, never silent.
     """
-    from ...mcp.decorators import MCPError
+    from ...core.uuid_registry import settle_shared_uuids
+    from ...mcp.decorators import MCPError, api_arguments
 
+    # What the tool's wrapper does before the body, less the property ranges a
+    # script keeps Blender's clamp for: a copy of the scene is told apart from
+    # its original, and every argument is read as the tool reads it, so a NaN,
+    # a number past single precision, a spelling in another case or a fraction
+    # for a frame is met as the tool meets it instead of reaching a property.
+    settle_shared_uuids()
     try:
-        return handler._original_func(**kwargs)
+        return handler._original_func(
+            **api_arguments(handler._original_func, kwargs))
     except MCPError as e:
         raise ValueError(str(e))
 
@@ -59,7 +67,8 @@ class _Solver:
     are created via the methods below.
 
     Unrecognized attribute access falls through to
-    ``bpy.ops.zozo_contact_solver.<name>()``, so every operator
+    ``bpy.ops.zozo_contact_solver.<name>()`` (a name that is no operator of
+    that namespace raises ``AttributeError``), so every operator
     registered under that namespace (including every MCP handler)
     can be called as a method on ``solver``.  The handler receives
     exactly the keyword arguments given, as an MCP call carries only
@@ -1530,6 +1539,15 @@ class _Solver:
     # -- Fallback ------------------------------------------------------------
 
     def __getattr__(self, name):
-        return getattr(bpy.ops.zozo_contact_solver, name)
+        # Only a name the add-on registered as an operator. bpy.ops answers
+        # ANY name with a function that fails when called, so every probe a
+        # library makes (hasattr(solver, "_repr_html_") by IPython, a
+        # misspelled tool) would find a method that is not there.
+        operators = bpy.ops.zozo_contact_solver
+        if name.startswith("_") or name not in dir(operators):
+            raise AttributeError(
+                f"solver has no method or tool '{name}'; the tools are the "
+                "operators of bpy.ops.zozo_contact_solver")
+        return getattr(operators, name)
 
 solver = _Solver()

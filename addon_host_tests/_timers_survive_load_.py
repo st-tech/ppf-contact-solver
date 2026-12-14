@@ -18,16 +18,12 @@ from pathlib import Path
 ADDON = Path(__file__).resolve().parents[1] / "blender_addon"
 
 DROPPED_BY_A_LOAD = {
-    # A dialog about the file that was open.
-    ("ui/geometry_cleanup_ops.py", "_open"),
-    ("core/pc2.py", "_popup"),
-    # Resume's checkpoint dialog, about the file that was open.
-    ("ui/solver.py", "_open"),
-    # The Info log report of a profile refusal about the file that was open;
-    # the refusal was already printed and drawn under its row.
-    ("ui/profile_selection.py", "start"),
-    # The load_post handler resets the flag that says one is waiting.
-    ("ui/dynamics/group_ops.py", "_apply_cleanup"),
+    # The one-tick dialogs, reports and cleanups (``core.deferred.once``), each
+    # about the file that was open: a dialog about it, Resume's checkpoint
+    # dialog, the Info log report of a profile refusal that was already printed
+    # and drawn under its row, the cleanup whose pending flag the load_post
+    # handler resets. The add-on's unregister takes them away.
+    ("core/deferred.py", "run"),
     # The load_post handler ends the Debug Render this advances.
     ("ui/debug_ops.py", "_render_anim_tick"),
     # The load_post handler forgets the reads it was making; the next draw
@@ -54,3 +50,36 @@ def test_every_timer_survives_a_file_load_or_says_why_not():
             if not persistent:
                 dropped.add((relative.as_posix(), ast.unparse(node.args[0])))
     assert dropped == DROPPED_BY_A_LOAD
+
+
+def test_every_timer_the_load_drops_is_also_taken_away_by_an_unregister():
+    """A timer that is not persistent outlives a disable or a reload of the
+    add-on (Blender removes only the ones a file load drops): it then reaches
+    for operators and properties that are gone. Each is either one-shot through
+    ``core.deferred.once``, which the add-on's unregister cancels, or
+    unregistered by its own module."""
+    for path in ADDON.rglob("*.py"):
+        relative = path.relative_to(ADDON)
+        if relative.parts[0] in ("debug", "lib", "tests"):
+            continue
+        if relative.as_posix() == "core/deferred.py":
+            continue
+        text = path.read_text(encoding="utf-8")
+        for node in ast.walk(ast.parse(text)):
+            if not (isinstance(node, ast.Call)
+                    and ast.unparse(node.func) == "bpy.app.timers.register"):
+                continue
+            if any(keyword.arg == "persistent"
+                   and ast.unparse(keyword.value) == "True"
+                   for keyword in node.keywords):
+                continue
+            callback = ast.unparse(node.args[0])
+            assert f"bpy.app.timers.unregister({callback})" in text, (
+                f"{relative}: {callback} is a timer a disable or reload leaves "
+                "behind; use core.deferred.once, or unregister it in the "
+                "module's own unregister")
+
+
+def test_the_addons_unregister_cancels_the_deferred_timers():
+    text = (ADDON / "__init__.py").read_text(encoding="utf-8")
+    assert "cancel_deferred()" in text

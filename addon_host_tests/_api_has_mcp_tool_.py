@@ -48,7 +48,7 @@ ROWS = {
     "_Solver.get_force_fields": ("read", "get_force_field_settings", "fields"),
     "_Solver.get_force_field_builtins": ("read", "get_force_field_settings", "script_builtins"),
     "_Solver.check_force_field_script": ("twin", "check_force_field_script", "waits for the answer; refuses the same cases"),
-    "_Solver.create_curve": ("excluded", None, "authors a Bezier curve object, which is Blender's own geometry work; the add-on has no panel control for it, and an MCP client holds the curve it wants through Blender's own object tools"),
+    "_Solver.create_curve": ("twin", "create_curve", "the tool calls the builder, which holds the name rule (pass 47)"),
     "_Solver.snap": ("mutation", "snap_to_vertices", ""),
     "_Solver.scan_meshes": ("handler", "scan_meshes", ""),
     "_Solver.merge_by_distance": ("handler", "merge_by_distance", ""),
@@ -117,10 +117,10 @@ ROWS = {
     "_InvisibleSphereBuilder.transform_to": ("twin", "add_collider_keyframe", "see the wall's"),
     "_InvisibleSphereBuilder.delete": ("twin", "remove_invisible_collider", ""),
     # --- Curve builder ---
-    "_CurveBuilder.name": ("excluded", None, "part of create_curve, see there"),
-    "_CurveBuilder.add_spline": ("excluded", None, "part of create_curve, see there"),
-    "_CurveBuilder.set_material": ("excluded", None, "part of create_curve, see there"),
-    "_CurveBuilder.finalize": ("excluded", None, "part of create_curve, see there"),
+    "_CurveBuilder.name": ("read", "create_curve", "curve_name"),
+    "_CurveBuilder.add_spline": ("twin", "add_curve_spline", "the tool calls the builder, which refuses the points"),
+    "_CurveBuilder.set_material": ("twin", "set_curve_material", "the tool checks the index, then calls the builder"),
+    "_CurveBuilder.finalize": ("twin", "finalize_curve", "the tool calls the builder"),
     # --- Dynamic parameters ---
     "_DynParamBuilder.time": ("twin", "add_dynamic_param_keyframe", "a cursor, no write"),
     "_DynParamBuilder.hold": ("handler", "add_dynamic_param_keyframe", ""),

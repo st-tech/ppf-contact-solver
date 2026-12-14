@@ -25,6 +25,7 @@ from .utils import (
     unregister_classes,
 )
 from ...core.availability import refuse_when_unavailable
+from ...core.deferred import once
 from ...core.selection import selected_objects
 from ...core.stepped_op import SteppedOperator
 
@@ -589,7 +590,7 @@ def _cleanup_deleted_objects(scene, depsgraph):
     if _cleanup_scheduled:
         return
     _cleanup_scheduled = True
-    bpy.app.timers.register(_apply_cleanup, first_interval=0.0)
+    once(_apply_cleanup)
 
 
 classes = (
@@ -632,6 +633,11 @@ def unregister():
     for h in list(bpy.app.handlers.load_post):
         if getattr(h, "__name__", "") == "_reset_cleanup_flag_on_load":
             bpy.app.handlers.load_post.remove(h)
+    # The add-on's own unregister took the pending tick away
+    # (``core.deferred.cancel_all``); the guard that says one is waiting
+    # must not outlive it.
+    global _cleanup_scheduled
+    _cleanup_scheduled = False
     # Ends a run in slices first: Blender frees a modal operator of an
     # unregistered class without calling its cancel().
     unregister_classes(classes)

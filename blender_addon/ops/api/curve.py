@@ -71,6 +71,25 @@ class _CurveBuilder:
                  bevel_resolution: int = 2, resolution_u: int = 4,
                  dimensions: str = "3D", clear_existing: bool = True):
         # Before anything is removed: a refused call leaves the scene as it was.
+        # The name rule is the MCP tool's, which is the panel's: Blender names
+        # an unnamed object "Object", which is not the name asked for, and
+        # keeps only the start of a name past its length.
+        from ...mcp.decorators import (
+            ValidationError,
+            refuse_long_name,
+            refuse_unreadable_name,
+        )
+
+        if not name:
+            raise ValueError("name cannot be empty")
+        try:
+            refuse_unreadable_name("name", name)
+            refuse_long_name("name", name, "ID")
+        except ValidationError as exc:
+            raise ValueError(str(exc)) from exc
+        from ...mcp.decorators import api_value
+
+        bevel_depth = api_value("bevel_depth", bevel_depth)
         offered = [
             item.identifier
             for item in bpy.types.Curve.bl_rna.properties["dimensions"].enum_items
@@ -111,24 +130,69 @@ class _CurveBuilder:
             it with :meth:`set_material`.
 
         Raises:
-            ValueError: If ``points`` has fewer than two coordinates.
+            ValueError: If ``points`` has fewer than two coordinates, a point
+                that is not exactly three finite numbers.  Nothing is added.
+            RuntimeError: After :meth:`finalize`.
         """
-        curve = object.__getattribute__(self, "_curve")
+        self._refuse_finalized()
+        curve = self._live_curve()
         n = len(points)
         if n < 2:
             raise ValueError(f"a spline needs at least 2 control points; got {n}")
+        # Read every point before the spline exists, so a refused call leaves
+        # the curve as it was.
+        import math
+
+        coords = []
+        for index, p in enumerate(points):
+            if len(p) != 3:
+                raise ValueError(
+                    f"points[{index}] must contain exactly 3 coordinates; "
+                    f"got {len(p)}")
+            xyz = (float(p[0]), float(p[1]), float(p[2]))
+            if not all(math.isfinite(c) for c in xyz):
+                raise ValueError(f"points[{index}] must be finite; got {xyz!r}")
+            coords.append(xyz)
         spline = curve.splines.new(type="BEZIER")
         spline.bezier_points.add(n - 1)
-        for bp, p in zip(spline.bezier_points, points):
-            bp.co = (float(p[0]), float(p[1]), float(p[2]))
+        for bp, xyz in zip(spline.bezier_points, coords):
+            bp.co = xyz
             bp.handle_left_type = "AUTO"
             bp.handle_right_type = "AUTO"
         spline.use_cyclic_u = bool(closed)
         return len(curve.splines) - 1
 
+    def _refuse_finalized(self) -> None:
+        """Refuse a change once the object exists: the curve is then the
+        scene's, not a builder's, as for the MCP tools, whose builder is gone
+        after finalize_curve."""
+        if object.__getattribute__(self, "_finalized"):
+            raise RuntimeError(
+                f"curve '{object.__getattribute__(self, '_name')}' has "
+                "already been finalized and is the scene's now; create "
+                "another curve to add to")
+
+    def _live_curve(self):
+        """The builder's curve datablock, found by its session id.
+
+        A file load, an undo or a purge of unused data takes a curve that has
+        no object yet, and the pointer the builder kept would then name freed
+        memory: so the datablock is looked up, as the MCP tools look up theirs
+        (``_require_curve_builder``), and a builder whose curve is gone says
+        so instead of reaching into it.
+        """
+        uid = object.__getattribute__(self, "_curve_uid")
+        for curve in bpy.data.curves:
+            if curve.session_uid == uid:
+                return curve
+        raise RuntimeError(
+            f"the curve of the builder '{object.__getattribute__(self, '_name')}' "
+            "is gone: a file was loaded, an edit undone or redone, or unused "
+            "data purged, after it was created; create the curve again")
+
     def check_spline_index(self, spline_index: int) -> None:
         """Raise IndexError for an index no spline of this curve has."""
-        curve = object.__getattribute__(self, "_curve")
+        curve = self._live_curve()
         if spline_index < 0 or spline_index >= len(curve.splines):
             raise IndexError(
                 f"spline index {spline_index} out of range "
@@ -154,8 +218,10 @@ class _CurveBuilder:
 
         Raises:
             IndexError: If ``spline_index`` is out of range.
+            RuntimeError: After :meth:`finalize`.
         """
-        curve = object.__getattribute__(self, "_curve")
+        self._refuse_finalized()
+        curve = self._live_curve()
         self.check_spline_index(spline_index)
         slot = curve.materials.find(material.name)
         if slot < 0:
@@ -178,7 +244,7 @@ class _CurveBuilder:
                 "has already been finalized"
             )
         name = object.__getattribute__(self, "_name")
-        curve = object.__getattribute__(self, "_curve")
+        curve = self._live_curve()
         obj = bpy.data.objects.new(name, curve)
         bpy.context.scene.collection.objects.link(obj)
         object.__setattr__(self, "_finalized", True)

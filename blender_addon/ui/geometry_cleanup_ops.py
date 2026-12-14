@@ -19,6 +19,7 @@ from ..i18n.text import iface_, join
 from bpy.props import BoolProperty, StringProperty  # pyright: ignore
 
 from ..core.availability import refuse_when_unavailable
+from ..core.deferred import once
 from ..core.client import communicator as com
 from ..core.edit_modes import keep_mode
 from ..core.utils import (
@@ -378,7 +379,7 @@ def popup_transfer_error(exc) -> bool:
             pass
         return None
 
-    bpy.app.timers.register(_open, first_interval=0.0)
+    once(_open)
     return True
 
 

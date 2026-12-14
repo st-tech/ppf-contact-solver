@@ -23,6 +23,7 @@ from ..core.animation import (
     prepare_animation_targets,
 )
 from ..core import encode_progress
+from ..core.deferred import once
 from ..core.sliced_run import WAIT
 from ..core.async_op import AsyncOperator, StageAbort
 from .dynamics.job_outcomes import (
@@ -1406,7 +1407,7 @@ def _open_checkpoint_picker(window):
                 bpy.ops.solver.resume_from("INVOKE_DEFAULT", checked=True)
         return None
 
-    bpy.app.timers.register(_open, first_interval=0.0)
+    once(_open)
 
 
 @refuse_when_unavailable
