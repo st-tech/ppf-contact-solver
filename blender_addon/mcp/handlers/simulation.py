@@ -239,6 +239,18 @@ def _refuse_frame_delivery(action: str) -> None:
         raise MCPError(f"Cannot {action}: {reason}")
 
 
+def _refuse_frames_arriving(action: str) -> None:
+    """Name the fetch or run whose frames are still being applied: the check
+    a Resume makes of the scene reads the writes of the frame pump as edits."""
+    from ...ui.solver import _server_work_refusal
+
+    # A run still going or a build is named by the refusals of those states.
+    if com.frames_arriving() and not _server_work_refusal():
+        raise MCPError(
+            f"Cannot {action}: The solver is fetching or applying frames; "
+            "wait for it to finish (get_fetch_status `frames_arriving`)")
+
+
 def _topology_warnings() -> list[str]:
     """What Run, Resume and Fetch All report as a WARNING in the status bar:
     the mesh topology changed since the last transfer. It does not stop the
@@ -391,13 +403,15 @@ def resume_simulation():
     an earlier checkpoint, list_checkpoint_frames lists them), and while
     Render Animation, a deformation capture, a bake or a Resolve
     Intersections run is going, whose caches or meshes the resumed frames
-    rewrite. `warnings` holds the line the button reports in the
+    rewrite, and while frames of the run just ended or of a fetch are still
+    being applied (get_fetch_status `frames_arriving`). `warnings` holds the line the button reports in the
     status bar when the mesh topology changed since the last transfer
     (empty otherwise); it does not stop the call.
     """
     from ...ui.solver import SOLVER_OT_Resume
 
     _refuse_frame_delivery("resume simulation")
+    _refuse_frames_arriving("resume simulation")
     _require_operator_poll(SOLVER_OT_Resume, "resume simulation",
                            statuses=_RESUMABLE, needs=_NEEDS_CHECKPOINT)
     warnings = _topology_warnings()
@@ -651,7 +665,9 @@ def resume_simulation_from(frame: int):
     rest are overwritten. Refuses if the geometry
     has drifted (transfer_data + run_simulation instead) or the parameters
     have changed (update_params first), and while Render Animation, a
-    deformation capture, a bake or a Resolve Intersections run is going. Use
+    deformation capture, a bake or a Resolve Intersections run is going, and
+    while frames of the run just ended or of a fetch are still being applied
+    (get_fetch_status `frames_arriving`). Use
     list_checkpoint_frames to see the
     available frames; resume_simulation continues from the latest one. `warnings` holds the line the button reports in the
     status bar when the mesh topology changed since the last transfer
@@ -677,6 +693,7 @@ def resume_simulation_from(frame: int):
     if refusal is not None:
         raise MCPError(refusal)
     _refuse_frame_delivery("resume from a checkpoint")
+    _refuse_frames_arriving("resume from a checkpoint")
     _require_operator_poll(SOLVER_OT_ResumeFrom, "resume from a checkpoint",
                            statuses=_RESUMABLE, needs=_NEEDS_CHECKPOINT)
     context = bpy.context

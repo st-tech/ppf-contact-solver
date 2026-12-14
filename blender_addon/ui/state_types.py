@@ -343,7 +343,7 @@ class InvisibleColliderItem(PropertyGroup):
         default=0.001,
         min=0.0,
         precision=4,
-        description="Contact gap tolerance (scaled by World Scale before use)",
+        description="Contact gap tolerance (scaled by World Scaling before use)",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
     friction: FloatProperty(

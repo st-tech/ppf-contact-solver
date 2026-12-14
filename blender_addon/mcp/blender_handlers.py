@@ -95,6 +95,47 @@ def _coerce_curve_points(points: list[list[float]]) -> list[tuple[float, float, 
     return coerced
 
 
+# The most characters of a script's output the reply carries (and the most the
+# capture holds in memory while the script runs: a loop printing for a minute
+# would otherwise fill the memory of the Blender process and then the reply).
+MAX_SCRIPT_OUTPUT_CHARS = 1_000_000
+
+
+class _CappedOutput(io.TextIOBase):
+    """Standard output of a script: keeps the first *limit* characters and
+    counts the rest, so a script that prints without end costs no memory."""
+
+    def __init__(self, limit: int):
+        super().__init__()
+        self._limit = limit
+        self._parts: list[str] = []
+        self._kept = 0
+        self.dropped = 0
+
+    def writable(self) -> bool:
+        return True
+
+    def write(self, text) -> int:
+        if not isinstance(text, str):
+            raise TypeError(f"write() argument must be str, not {type(text).__name__}")
+        room = self._limit - self._kept
+        if room > 0:
+            piece = text[:room]
+            self._parts.append(piece)
+            self._kept += len(piece)
+        self.dropped += max(0, len(text) - max(room, 0))
+        return len(text)
+
+    def getvalue(self) -> str:
+        text = "".join(self._parts)
+        if self.dropped:
+            text += (
+                f"\n[output truncated: the first {self._limit} characters are "
+                f"kept and {self.dropped} more were dropped]\n"
+            )
+        return text
+
+
 @mcp_handler(
     annotations={
         "readOnlyHint": False,
@@ -114,7 +155,9 @@ def run_python_script(code: str):
     empty string when it wrote nothing; standard error is not captured, so
     text sent there is lost) and `has_output` (false for a script that wrote
     nothing, so a script printing the words "No output" is told apart from a
-    silent one). A script that raises, or calls sys.exit, is an error reply
+    silent one). Output past 1,000,000 characters is dropped, and the output
+    ends with a line saying how many characters were dropped
+    (`output_truncated` is then true). A script that raises, or calls sys.exit, is an error reply
     naming the exception, whose `output` still holds what it printed before.
     """
     # Compiled before anything runs: code that does not parse is refused, and
@@ -126,7 +169,7 @@ def run_python_script(code: str):
 
     # Capture stdout to return any printed output
     old_stdout = sys.stdout
-    captured_output = io.StringIO()
+    captured_output = _CappedOutput(MAX_SCRIPT_OUTPUT_CHARS)
     sys.stdout = captured_output
 
     try:
@@ -150,6 +193,7 @@ def run_python_script(code: str):
             "message": "Python script executed successfully",
             "output": output,
             "has_output": bool(output),
+            "output_truncated": captured_output.dropped > 0,
             "success": True,
         }
 
@@ -513,7 +557,8 @@ def get_ui_element_status(
     the panel gives as the greyed button's tooltip is `unavailable_reason`;
     a button greyed without a tooltip carries none. A property carries its value and `type`: bool, int,
     float, string, file_path, enum, enum_flag (the list of flags set),
-    color, a *_vector, pointer (the name of the datablock, or null) or
+    color, float_vector, int_vector or bool_vector, pointer (the name of the
+    datablock, or null) or
     collection (one entry per item). Group properties are named
     group_<group uuid>_<property>.
 
@@ -529,6 +574,13 @@ def get_ui_element_status(
     # Validate element_type
     if element_type not in ["operator", "property", "all"]:
         raise ValidationError("element_type must be 'operator', 'property', or 'all'")
+
+    # An empty name is no element: read as "no filter" it would answer with
+    # every element for a call that named one.
+    if element_name is not None and not element_name.strip():
+        raise ValidationError(
+            "element_name is empty; leave it out to read every element"
+        )
 
     # An unrecognized category would filter everything out and report an empty
     # list, which reads as "this surface is empty" rather than "you asked for
@@ -550,7 +602,7 @@ def get_ui_element_status(
             properties = _get_property_status(element_name, category)
             result["properties"] = properties
 
-        if element_name and not result["operators"] and not result["properties"]:
+        if element_name is not None and not result["operators"] and not result["properties"]:
             raise ValidationError(
                 f"no {'element' if element_type == 'all' else element_type} "
                 f"named {element_name!r}"

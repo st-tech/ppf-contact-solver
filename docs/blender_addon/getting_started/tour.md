@@ -33,12 +33,15 @@ From top to bottom:
    - The device controls described below the list.
    - **Project Name**, followed on the Docker types by a **Docker Port**
      field.
+   - A collapsed **Advanced** box holding **Stop Idle Server After (s)** and
+     **Ping Interval (s)** (see
+     [Idle Server Stop](../connections/index.md#idle-server-stop)).
    - **Connect** and **Disconnect**, then **Start Server on Remote** and
      **Stop Server on Remote**, followed by a one-line hint naming the next
      step.
 3. **Status line**, which reads `Status:` followed by the current state. While
-   a connect or a server start is in progress, a **Cancel** button under it
-   cancels the attempt.
+   a connect, a server start, an upload or a build is in progress, a
+   **Cancel** button under it cancels the operation.
 4. **Error lines.** When a native type fails to connect, or any type reports
    a port-in-use or already-running error or a protocol version mismatch, a
    **Force Terminate Process** button appears beside the error, outside the
@@ -47,7 +50,10 @@ From top to bottom:
    program listening on the server port, not only the solver, so read the line
    under the button first. See
    [Port Already in Use](../connections/index.md#port-already-in-use).
-5. **Update Stat**, **Show Console**, and the **Debug Options** checkbox on
+5. When the server reports work that is not this project's, a line naming it,
+   with **Stop Other Solvers** for a run left behind (see
+   [Running the Simulation](../workflow/sim/simulating.md)).
+6. **Update Stat**, **Show Console**, and the **Debug Options** checkbox on
    one row.
    - **Update Stat** asks the server for its current status and refreshes the
      panel. It is grayed out unless you are connected, the server is running,
@@ -64,10 +70,14 @@ From top to bottom:
      [Console](../troubleshooting.md#console-max-console-lines-and-console-log-export).
    - **Debug Options** unlocks the developer tools described under
      [Debug Tools](#debug-tools).
-6. As the connection and the run supply them: **Remote Hardware**, **Realtime
+   - After a solver failure, an **Open Session Folder** button appears under
+     this row (see
+     [Simulation Failed](../troubleshooting.md#status-simulation-failed)).
+7. As the connection and the run supply them: **Remote Hardware**, **Realtime
    Statistics** during a run (**Average Statistics** once it ends), and
-   **Scene Info**. During a run the panel also shows a progress bar with
-   **Save and Quit** and **Terminate** buttons.
+   **Scene Info**. Transfers, builds, runs and fetches also show a progress
+   bar, with **Abort** under it where the operation can be stopped, and during
+   a run **Save and Quit** and **Terminate** buttons.
 
 The Connection box also holds the device controls: the **GPU** / **CPU**
 toggle (the **Compute Device** setting), **GPU Backend** and the **GPU** picker.
@@ -104,11 +114,11 @@ panel; see [JupyterLab](../workflow/sim/jupyterlab.md) and
 [MCP](../integrations/mcp.md).
 
 ```{figure} ../images/tour/solver.png
-:alt: Solver panel, Transfer button highlighted
+:alt: Solver panel with the Transfer, Update Params, Run, Resume, Fetch, Delete, Bake and Clear buttons, the Deformations and Export boxes, and the collapsed JupyterLab and MCP Server boxes
 :width: 500px
 
-The Solver panel, with **Transfer** (the button that uploads geometry
-and parameters to the solver) highlighted.
+The Solver panel before a connection, with **Transfer** (the button that
+uploads geometry and parameters to the solver) grayed out.
 ```
 
 ## Scene Configuration
@@ -122,7 +132,10 @@ Global solver inputs. The fields at the top of the panel are:
 - **Take Starting Frame from Scene**, which replaces the **Starting Frame**
   field with the scene's start frame.
 - **Frame Count**, **Step Size**, **Min Newton Steps**, **Air Density
-  (kg/m³)**, **Air Friction**, **World Scaling**, and **Gravity (m/s²)**.
+  (kg/m³)**, and **Air Friction**.
+- **Take Unit Scale from Scene** over **World Scaling**, and **Take Gravity
+  from Scene** over **Gravity (m/s²)**, which likewise replace their field
+  with the scene's value.
 - **Preview Direction**, and **Inactive Momentum Frames** (enabled only while
   a Shell group exists).
 
@@ -139,13 +152,12 @@ or right-click it and choose **Insert Keyframe**. The animatable rows of
 [Dynamic Parameters](../workflow/params/dynamic.md).
 
 ```{figure} ../images/tour/scene_configuration.png
-:alt: Scene Configuration panel with the scene fields above collapsed boxes named Save and Checkpoints, Wind, Invisible Colliders, Linear System Solver, and Advanced Params
+:alt: Scene Configuration panel with the scene fields above collapsed boxes named Save and Checkpoints, Wind, Force Fields, Invisible Colliders, Linear System Solver, and Advanced Params
 :width: 500px
 
 The Scene Configuration panel. Every field here applies to the whole
 scene; the collapsible boxes below the flat fields expand to reveal
-more inputs. The capture shows five of the six boxes and omits **Force
-Fields**, which sits between **Wind** and **Invisible Colliders**.
+more inputs.
 ```
 
 ## Dynamics Groups
@@ -159,7 +171,8 @@ duplicate-group button. A group box holds:
 - The assigned-objects list, with **Add Selected Objects** and **Remove
   Object**.
 - **Bake Animation** and **Bake Single Frame** for the selected object, and
-  **Delete Group**.
+  **Delete Group**. A **Static** group also has **Capture Deformation** and
+  **Clear Deformation Cache** for a deforming collider.
 - Collapsible **Pins** (**Transform** on a Static group, **Pins & Motion** on
   a PDRD group), **Stats**, and **Material Params** boxes. Pin operations are
   **Move By**, **Spin**, **Scale**, and **Torque**.
@@ -169,12 +182,11 @@ means, [Pins and Operations](../workflow/constraints/pins.md), and
 [Material Parameters](../workflow/params/material.md).
 
 ```{figure} ../images/tour/dynamics_groups.png
-:alt: Dynamics Groups panel, Create Group button highlighted
+:alt: Dynamics Groups panel with the Create Group button and a grayed-out Delete All Groups button
 :width: 500px
 
-The Dynamics Groups panel in its empty state, with **Create Group**
-(the button that allocates a new group slot) highlighted. Each created
-group appears as its own box below.
+The Dynamics Groups panel in its empty state. **Create Group** allocates a
+new group slot, and each created group appears as its own box below.
 ```
 
 A **Sand** group simulates a cloud of grain centers rather than a
@@ -206,12 +218,11 @@ button), then press **Snap A to B**.
 
 See [Snap and Merge](../workflow/constraints/snap_merge.md).
 
-```{figure} ../images/tour/snap_and_merge.png
-:alt: Snap and Merge panel, Snap A to B button highlighted
+```{figure} ../images/snap_merge/panel.png
+:alt: Snap and Merge panel with PatchA as Object A, PatchB as Object B, the Snap A to B button and the Post Snap Exactly checkbox
 :width: 500px
 
-The Snap and Merge panel, with **Snap A to B** (the button that moves
-Object A up to a small gap from Object B) highlighted.
+The Snap and Merge panel with both objects picked.
 ```
 
 ## Mesh Repair
@@ -226,10 +237,65 @@ for confirmation first and offer to clear the caches the change invalidates.
 **Symmetric Triangulate**, in its own box below, pokes each face into a center
 fan so a symmetric mesh folds symmetrically; that adds one vertex per face and
 it does not ask first. **Intersection Correction**, in a third box, moves
-overlapping **Solid** and **Pdrd** objects apart so that **Transfer** accepts
+overlapping **Solid** and **PDRD** objects apart so that **Transfer** accepts
 the scene, and **Resolve All Intersections**, in a fourth, also reshapes
 **Shell** cloth that passes through itself or through another surface. See
 [Mesh Cleaning](../workflow/scene/mesh_cleaning.md).
+
+```{figure} ../images/tour/mesh_repair.png
+:alt: Mesh Repair panel with the Mesh Cleaning, Symmetric Triangulate, Intersection Correction and Resolve All Intersections boxes
+:width: 500px
+
+The Mesh Repair panel before a scan.
+```
+
+## Examples
+
+Collapsed by default. It builds one of the example
+scenes of the [Gallery](../gallery.md#scenes-built-by-a-python-script) from
+the add-on, with no script to download. The menu at the top lists the examples
+by name, and below it is a sentence on what the selected one builds. The
+refresh button beside the menu (**Refresh Examples**) reads the scripts again.
+
+```{figure} ../images/tour/examples.png
+:alt: Examples panel with House of cards selected, its description, the Parameters box with one field per setting, the Target buttons New Scene and Current Scene, and the Populate button
+:width: 500px
+
+The Examples panel with **House of cards** selected.
+```
+
+- **Parameters** holds one field per setting the example's script takes, each
+  at the script's own default; the arrow button at the box's right (**Reset
+  to Defaults**) sets them all back. A setting the script can choose for itself has a checkbox beside
+  it: leave it off to let the script choose.
+- **Target** picks where the scene goes. **New Scene**, the default, makes a
+  new Blender scene and switches to it, so nothing in the current scene
+  changes. **Current Scene** resets this scene's add-on setup first, exactly as
+  running the script would (see
+  [Reset](../integrations/python_api.md#reset)), then builds the example into
+  it.
+- **Populate** asks for confirmation and then builds the scene. In either
+  target, objects and meshes that carry the example's names are replaced in
+  every scene of the file, so the dialog offers **Save As...** first.
+
+```{figure} ../images/tour/examples_populate.png
+:alt: Populate confirmation dialog that names the new scene, warns that objects and meshes with the example's names are replaced in every scene, says whether the file is saved, and offers Save As, Populate and Cancel
+:width: 500px
+
+The confirmation **Populate** shows.
+```
+
+Values are checked before anything is built: a value outside its range, a
+combination that asks for more vertices or curve points than the example
+allows, or one the script cannot build is refused with the reason. **Populate**
+is grayed out while a bake, a deformation capture, a scene encode, **Render
+Animation** or **Resolve Intersections** runs, or while frames are being
+applied to the scene. As with a script, the scene is built and nothing is run:
+connect, then **Transfer**, **Run** and **Fetch All Animation**.
+
+Over MCP, `list_examples` returns every example with its parameters and limits,
+and `populate_example` builds one, with `target` (`"NEW"` by default) and
+`parameters`. It asks for no confirmation.
 
 ## Visualization
 
@@ -239,13 +305,20 @@ all snaps**, and **Hide all pin operations**. They change only what the
 viewport draws. The panel is collapsed by default.
 
 ```{figure} ../images/tour/visualization.png
-:alt: Visualization panel, Hide all pins toggle highlighted
+:alt: Visualization panel with the checkboxes Hide all pins, Hide all directional arrows, Hide all overlaid colors, Hide all snaps and Hide all pin operations
 :width: 500px
 
-The Visualization panel, with **Hide all pins** highlighted.
+The Visualization panel.
 ```
 
 ## Object Statistics
+
+```{figure} ../images/tour/object_statistics.png
+:alt: The Object Statistics panel showing the Object menu and the measured rows for the selected object on the current frame.
+:width: 500px
+
+Object Statistics after a run has been fetched.
+```
 
 Collapsed by default: a per-object readout of what
 the solver measured on the frame you are looking at. Pick an object from the
@@ -265,24 +338,6 @@ fetched frame to a `.csv` file. An object with no recorded statistics reads
 *Statistics unavailable; rerun the simulation*. See
 [Reading Per-Frame Statistics](../workflow/sim/simulating.md#reading-per-frame-statistics)
 for where the numbers come from and when they go away.
-
-## Examples
-
-The last panel in the tab, collapsed by default. It builds one of the example
-scenes of the [Gallery](../gallery.md#scenes-built-by-a-python-script) from
-the add-on, with no script to download. The menu at the top lists the examples
-by name, and below it is a sentence on what the selected one builds. The
-**Parameters** box holds one field per setting the example's script takes, each
-at the script's own default; the arrow button at the box's right sets them all
-back. A setting the script can choose for itself has a checkbox beside it:
-leave it off to let the script choose. **Target** picks where the scene goes.
-**New Scene**, the default, makes a new Blender scene and switches to it, so
-nothing in the current scene changes. **Current Scene** resets this scene's
-add-on setup first, exactly as running the script would (see
-[Reset](../integrations/python_api.md#reset)), then builds the example into it.
-**Populate** builds it. The refresh button beside the menu reads the scripts
-again. As with a script, the scene is built and nothing is run: connect, then
-**Transfer**, **Run** and **Fetch All Animation**.
 
 ## Debug Tools
 

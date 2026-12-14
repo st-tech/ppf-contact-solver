@@ -242,10 +242,17 @@ try:
                "at": frames_at, "got": got})
 
     # ----- G --------------------------------------------------------
+    dec = __import__(pkg + ".mcp.decorators", fromlist=["_INT_MAX", "_FLOAT_LIMIT"])
+
     def unbounded(schema, path, out, tool):
         kinds = schema.get("type")
         kinds = kinds if isinstance(kinds, list) else [kinds]
-        if (("integer" in kinds or "number" in kinds) and "maximum" not in schema
+        # Every number states the range a call can store (a whole 32-bit number, a
+        # single-precision one); that range is no cap on the work, so a maximum
+        # equal to it counts as none.
+        storable = dec._INT_MAX if "integer" in kinds else dec._FLOAT_LIMIT
+        if (("integer" in kinds or "number" in kinds)
+                and schema.get("maximum", storable) >= storable
                 and "exclusiveMaximum" not in schema and "enum" not in schema):
             out.add((tool, path))
         if isinstance(schema.get("items"), dict):

@@ -1,0 +1,45 @@
+# Backend Communicator, one shot per connection type shown in connections/.
+
+[[shot]]
+image = "connections/ssh.png"
+panel = "MAIN_PT_RemotePanel"
+widget = "Connect"
+pre = "capture_connection.py"
+env = { PPF_CAPTURE_CONNECTION = "CUSTOM" }
+
+[[shot]]
+image = "connections/docker.png"
+panel = "MAIN_PT_RemotePanel"
+widget = "Connect"
+pre = "capture_connection.py"
+env = { PPF_CAPTURE_CONNECTION = "DOCKER", PPF_CAPTURE_MISSING = "1" }
+
+[[shot]]
+image = "connections/docker_over_ssh.png"
+panel = "MAIN_PT_RemotePanel"
+pre = "capture_connection.py"
+env = { PPF_CAPTURE_CONNECTION = "DOCKER_SSH_COMMAND" }
+
+[[shot]]
+image = "connections/windows.png"
+panel = "MAIN_PT_RemotePanel"
+pre = "capture_connection.py"
+env = { PPF_CAPTURE_CONNECTION = "WIN_NATIVE" }
+
+[[shot]]
+image = "connections/linux.png"
+panel = "MAIN_PT_RemotePanel"
+pre = "capture_connection.py"
+env = { PPF_CAPTURE_CONNECTION = "LINUX_NATIVE" }
+
+[[shot]]
+image = "connections/profile_row.png"
+panel = "MAIN_PT_RemotePanel"
+pre = "capture_connection.py"
+env = { PPF_CAPTURE_COLLAPSED = "1" }
+
+[[shot]]
+image = "connections/profile_loaded.png"
+panel = "MAIN_PT_RemotePanel"
+pre = "capture_connection.py"
+env = { PPF_CAPTURE_COLLAPSED = "1", PPF_CAPTURE_PROFILE = "1" }

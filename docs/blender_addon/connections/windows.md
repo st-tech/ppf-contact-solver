@@ -73,14 +73,13 @@ edit **Docker Port**, then select **Windows Native** again, or set
 and the range.
 
 ```{figure} ../images/connections/windows.png
-:alt: Backend Communicator panel with Type set to Windows Native, an empty Solver Path field, a Project Name field, and the Connect button highlighted
+:alt: Backend Communicator panel with Type set to Windows Native, an empty Solver Path field, the GPU and CPU toggle with GPU selected, a Project Name field, and a grayed-out Connect button
 :width: 500px
 
 Backend Communicator with **Type** set to **Windows Native** and
 **Solver Path** still empty. The native types have no SSH or Docker
-fields. **Connect** is highlighted. The **GPU** / **CPU** toggle and the
-path status line that the panel draws under **Solver Path** are not part
-of this capture.
+fields. The **GPU** / **CPU** toggle is already there, and **Connect** stays
+grayed out until **Solver Path** is filled in.
 ```
 
 ### When Connect Is Unavailable

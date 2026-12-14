@@ -718,6 +718,14 @@ except Exception as exc:
 '''
 
 
+def shard_cells(cells: list[dict], shard: tuple[int, int]) -> list[dict]:
+    """This scenario's share of *cells*: every ``n``-th one from position ``i`` of
+    ``shard = (i, n)``. A matrix too long for one scenario is registered as
+    several, each running its share, so together they run every cell once."""
+    i, n = shard
+    return [c for j, c in enumerate(cells) if j % n == i]
+
+
 def build_driver(cells: list[dict], ctx: r.ScenarioContext) -> str:
     """The Blender-side driver for `cells`."""
     return (

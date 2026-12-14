@@ -402,9 +402,9 @@ def main():
                            "selection that need a CPU build beside the GPU "
                            "one (NEEDS_CPU_BUILD); empty when none does.")
     p_run.add_argument("--shard", default="",
-                      help="I/N: run only every N-th scenario of the selection, "
-                           "starting at the I-th (0-based), in the registry's "
-                           "order; N hosts given 0/N .. N-1/N run it all once.")
+                      help="I/N: run the I-th (0-based) of N shares of the "
+                           "selection, split by recorded duration; N hosts "
+                           "given 0/N .. N-1/N run it all once.")
     # REQUIRED, and deliberately not `choices=`. There is no default
     # backend, because a default would silently label every invocation
     # that omitted it as having targeted something it did not. `choices=`

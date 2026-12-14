@@ -292,6 +292,13 @@ def _hand_over_copies(pairs: list) -> set:
         if not changed:
             continue
         given = {mapping[uid][0] for uid in changed}
+        # The scene's record of fetched frames was the original's: the copy
+        # owns no solve under its new UUID, so the record must not read as
+        # frames its objects have (a Bake or a render stayed silent about the
+        # unfetched ones, and a Fetch All skipped them).
+        state = get_addon_data(scene).state
+        for new in given:
+            state.note_dropped_cache(new)
         for group in iterate_object_groups(scene):
             for pin_item in group.pin_vertex_groups:
                 if pin_item.object_uuid in given and pin_item.has_captured_anim:

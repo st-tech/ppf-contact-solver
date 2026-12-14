@@ -1,0 +1,37 @@
+[[shot]]
+image = "scene_params/panel_overview.png"
+panel = "SSH_PT_ObjectGroupsManager"
+pre = "capture_params.py"
+env = { PPF_CAPTURE_COLLIDER = "0" }
+
+[[shot]]
+image = "scene_params/advanced_expanded.png"
+panel = "WINDOW"
+action = "open_advanced.py"
+crop = "section"
+pre = "capture_params.py"
+env = { PPF_CAPTURE_ONLY = "SSH_PT_ObjectGroupsManager", PPF_BLENDER_WINDOW = "1920x3600" }
+
+[[shot]]
+image = "invisible_colliders/sub_panel.png"
+panel = "WINDOW"
+action = "open_colliders.py"
+crop = "section"
+pre = "capture_params.py"
+env = { PPF_CAPTURE_ONLY = "SSH_PT_ObjectGroupsManager", PPF_BLENDER_WINDOW = "1920x3600", PPF_CAPTURE_VIEW = "colliders" }
+
+[[shot]]
+image = "invisible_colliders/keyframe_animation.png"
+panel = "WINDOW"
+action = "open_colliders.py"
+crop = "section"
+pre = "capture_params.py"
+env = { PPF_CAPTURE_ONLY = "SSH_PT_ObjectGroupsManager", PPF_BLENDER_WINDOW = "1920x3600", PPF_CAPTURE_VIEW = "keyframes" }
+
+[[shot]]
+image = "force_fields/panel.png"
+panel = "WINDOW"
+action = "open_force_fields.py"
+crop = "section"
+pre = "capture_params.py"
+env = { PPF_CAPTURE_ONLY = "SSH_PT_ObjectGroupsManager", PPF_BLENDER_WINDOW = "1920x3600", PPF_CAPTURE_VIEW = "force_fields" }

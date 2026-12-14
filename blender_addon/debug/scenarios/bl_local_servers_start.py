@@ -23,7 +23,7 @@
 #   E_debug_answers_a_request             a packet with no command gets the
 #                                         server's own JSON error back, which
 #                                         only its listener can send.
-#   F_debug_stops                         Stop: not running, port free again.
+#   F_debug_stops                         Stop: not running, nothing listens.
 #
 # MCP server (`mcp.start_server`, `mcp.stop_server`):
 #   G_mcp_starts_on_a_free_port           FINISHED, running, on the panel port.
@@ -105,15 +105,19 @@ def hold_wildcard_port():
     return s, s.getsockname()[1]
 
 
-def port_free(port):
-    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+def nothing_listens(port):
+    # No listener answers on the port any more. Judged by a connect that is
+    # refused, not by a bind that succeeds: a bind also fails while any other
+    # process holds the number, as the source port of its own outgoing
+    # connection (the rig runs many Blenders on one host). Windows takes about
+    # two seconds to refuse a connection to a closed port, so the bound is long.
     try:
-        s.bind(("localhost", port))
+        socket.create_connection(("localhost", port), timeout=10.0).close()
+    except ConnectionRefusedError:
         return True
     except OSError:
         return False
-    finally:
-        s.close()
+    return False
 
 
 try:
@@ -167,13 +171,13 @@ try:
     running = bool(rs.get_reload_server_status())
     freed = False
     for _ in range(50):
-        if port_free(port):
+        if nothing_listens(port):
             freed = True
             break
         time.sleep(0.1)
     check("F_debug_stops",
           outcome == {"FINISHED"} and not running and freed,
-          {"outcome": sorted(outcome), "running": running, "port_free": freed})
+          {"outcome": sorted(outcome), "running": running, "listener_gone": freed})
 
     # ---- MCP server ------------------------------------------------------
     mcp_mod = __import__(pkg + ".mcp.mcp_server",

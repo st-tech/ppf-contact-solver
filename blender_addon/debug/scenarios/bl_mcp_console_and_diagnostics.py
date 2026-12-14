@@ -8,6 +8,8 @@
 # hygiene checks an agent runs before a build.
 #
 # Assertions:
+#   A4. ``script_output_is_capped_with_a_marker`` -- run_python_script keeps
+#      the first 1,000,000 characters of output and says what it dropped.
 #   A. ``script_runs_and_returns_its_output`` -- run_python_script executes in
 #      Blender and hands back what the code printed.
 #   A3. ``script_text_states_what_is_captured`` -- the description says only
@@ -94,6 +96,19 @@ try:
               and words.get("output") == "No output\n"
               and words.get("has_output") is True,
               {"silent": silent, "words": words})
+
+    # ----- A4 -------------------------------------------------------
+    big, _ = call("run_python_script", {"code": (
+        "for i in range(40):\n    print('x' * 100000)\nprint('tail')")})
+    big_text = big.get("output") or ""
+    mcp_check(result, "A4_script_output_is_capped_with_a_marker",
+              big.get("status") == "success" and big.get("output_truncated") is True
+              and 1_000_000 <= len(big_text) < 1_000_200
+              and "[output truncated:" in big_text and "tail" not in big_text
+              and silent.get("output_truncated") is False
+              and words.get("output_truncated") is False,
+              {"len": len(big_text), "truncated": big.get("output_truncated"),
+               "end": big_text[-120:]})
 
     # ----- A3 -------------------------------------------------------
     listing, _ = mcp_call(pkg, url, "tools/list", {}, request_id=_rid[0] + 1)

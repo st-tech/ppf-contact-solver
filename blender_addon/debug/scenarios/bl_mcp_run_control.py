@@ -93,8 +93,15 @@ try:
                     and not com.busy() and state().frame > frame, 60.0)
 
     def ended():
+        # No frame pump turns in this driver: the run's last frames are
+        # applied by hand, and Resume is refused until they have been.
+        def landed():
+            dh.client.apply_animation()
+            return not com.frames_arriving()
+
         done = wait(lambda: com.response.get("status") not in ("BUSY", "SAVE_AND_QUIT")
-                    and not com.busy() and state().solver.name != "RUNNING", 60.0)
+                    and not com.busy() and state().solver.name != "RUNNING"
+                    and landed(), 60.0)
         dh.settle_idle(timeout=20.0)
         return done
 

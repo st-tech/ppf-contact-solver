@@ -35,7 +35,7 @@ transport topology. The trust boundaries that matter for security are:
 | Blender workstation to solver host (the four SSH-based types) | SSH session | Public-key authentication and SSH encryption. The host key is not verified (see [Host-Key Verification](#host-key-verification)). |
 | SSH session to `ppf-cts-server` on the solver host | A channel inside the SSH session, to the solver host's `localhost:<server_port>` | Stays inside the SSH session; not a separate network hop. |
 | Blender workstation to local solver (native types and **Docker**) | Loopback TCP socket | No encryption, and none is needed: the traffic stays on the machine. |
-| Blender workstation to local MCP server | Loopback TCP socket, default port `9633` | Bound to `localhost` only. A request with a non-loopback `Origin` header is refused with `403`. No authentication. |
+| Blender workstation to local MCP server | Loopback TCP socket, default port `9633` | Bound to `localhost` only. A request whose `Origin` or `Host` header is not a loopback name is refused with `403`. No authentication. |
 | Blender workstation to local debug server | Loopback TCP socket, default port `8765` | Bound to `localhost` only. No authentication. Off until started. |
 
 With **SSH** and **SSH Command**, the solver port is not reachable from the
@@ -246,9 +246,9 @@ The protections are network scoping and a loopback `Origin` gate:
   [Port usage at a glance](connections/index.md#port-usage-at-a-glance)).
   Do not forward the MCP port over `ssh -R`, `ngrok`, `gh codespaces`, or any
   reverse proxy unless the machine is disposable.
-- The HTTP transport refuses any request whose `Origin` header is not
-  `localhost`, `127.0.0.1`, or `::1` with a `403 Origin not allowed`. That
-  is DNS-rebinding protection: it stops a web page you happen to visit from
+- The HTTP transport refuses any request whose `Origin` or `Host` header is
+  not `localhost`, `127.0.0.1`, or `::1` with a `403` (*Origin not allowed*
+  or *Host not allowed*). That is DNS-rebinding protection: it stops a web page you happen to visit from
   driving `run_python_script` through your browser. A request with no
   `Origin` at all (curl, native MCP clients) is allowed, so this is not an
   authentication check.
@@ -264,7 +264,12 @@ The protections are network scoping and a loopback `Origin` gate:
   `git_pull_remote` and `compile_project` run `git pull` and a release build
   in the solver folder of the connected host. `install_paramiko` and
   `install_docker` install the `paramiko` and `docker` packages with `pip`
-  into Blender's Python. These tools work with **Debug Options** off, and the
+  into Blender's Python, and `install_cbor2` does the same for `cbor2`.
+  `force_terminate_server` ends the processes that hold the server port, which
+  on a native connection can include a program that is not the solver. Tools
+  that take a file path, such as `save_profile`, `capture_viewport_image`,
+  `export_usd`, `export_alembic` and `export_statistics_csv`, write files
+  anywhere your account can. These tools work with **Debug Options** off, and the
   server asks for no confirmation and no authentication, so anything that can
   reach the port can call them as it can call `run_python_script`.
 - LLM output wired into `run_python_script` is effectively a shell on your

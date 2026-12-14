@@ -50,11 +50,12 @@ Each group box contains, in order:
    [Material Parameters](../params/material.md)).
 
 ```{figure} ../../images/object_groups/panel_overview.png
-:alt: Dynamics Groups panel with the Create Group and Delete All Groups buttons on the top row, then one group box with its header row, Name field and Solid type dropdown, Overlay Color row, an empty object list, the Add Selected Objects, Remove Object, Bake Animation, Bake Single Frame and Delete Group buttons, and collapsed Pins, Stats and Material Params sections
+:alt: Dynamics Groups panel with the Create Group and Delete All Groups buttons on the top row, then one group box with its header row and duplicate icon, Name field and Solid type dropdown, red Overlay Color row, an empty object list, the Add Selected Objects, Remove Object, Bake Animation, Bake Single Frame and Delete Group buttons, and collapsed Pins, Stats and Material Params sections
 :width: 500px
 
-The **Dynamics Groups** panel with one group. **Create Group** and
-**Delete All Groups** sit on the top row, and the group box follows.
+The **Dynamics Groups** panel with one new group. **Create Group** and
+**Delete All Groups** sit on the top row, and the group box follows, with the
+duplicate icon at the right of its header row.
 ```
 
 ## Creating a Group
@@ -234,7 +235,10 @@ object's name. Unchecking the checkbox keeps the object in the list but
 leaves it out of the next **Transfer** and resets its viewport color to
 white. Use it to A/B-test a scene without dismantling the group. Double-click
 an object's name in the list to rename the object. Its pins, merge pairs and
-**Allow Intersections** list entries follow the new name.
+**Allow Intersections** list entries follow the new name. The MCP tool
+`rename_group_object(group_uuid, object_name, new_name)` does the same, and
+refuses a name another object already carries instead of adding Blender's
+numeric suffix.
 
 If you delete an assigned object in Blender, the add-on takes it out of its
 group on its own, together with the pins registered on it, its entries in the
@@ -252,13 +256,18 @@ Object**. Removing an object:
   Intersections** object lists, and every
   [merge pair](../constraints/snap_merge.md) that names it.
 
+The discarded animation does not come back with `Ctrl`-`Z`: the undo
+returns the object to the group without it. **Remove Object** is refused
+while **Render Animation** is running, since the render plays that
+animation.
+
 ```{figure} ../../images/object_groups/assigned_objects.png
-:alt: Assigned object list showing one entry
+:alt: Dynamics Groups panel with a Shell group named Cloth, green Overlay Color, and one Cloth object in the object list with its Include checkbox ticked
 :width: 500px
 
-The object list of a **Shell** group with one `Cloth` mesh assigned. The
-left checkbox is the **Include** flag; unchecking it excludes the object
-from the next transfer without removing it from the group.
+A **Shell** group with one `Cloth` mesh assigned. The checkbox in the list is
+the **Include** flag; unchecking it excludes the object from the next
+transfer without removing it from the group.
 ```
 
 ## Active Collision Windows
@@ -341,18 +350,8 @@ tint. It is not sent to the solver and has no effect on the simulation.
   **Add Selected Objects** sets that for you in every Solid-shaded 3D
   viewport when **Overlay Color** is ticked.
 
-```{figure} ../../images/object_groups/group_header_row.png
-:alt: Top rows of a Shell group box: the header row with the group name and duplicate icon, the Name field with the Shell type dropdown, and the Overlay Color checkbox with a green color swatch
-:width: 500px
-
-Top rows of a **Shell** group box. The **Overlay Color** checkbox and the
-color swatch beside it control the viewport tint; clicking the swatch opens
-Blender's color picker. The duplicate icon sits at the right of the header
-row (covered below).
-```
-
 ```{figure} ../../images/object_groups/overlay_color_preview.png
-:alt: Blender viewport with a cube tinted green, assigned to a Shell group whose overlay color is green. The Dynamics Groups panel is visible at the right edge of the window.
+:alt: Blender viewport with a cube tinted green
 :width: 720px
 
 The `Cloth` cube belongs to a **Shell** group whose overlay color is green,
@@ -373,34 +372,25 @@ Each group gets a default overlay color based on its type:
 
 ## Duplicating a Group
 
-The duplicate icon at the right of a group's header row creates a new group
-with the source's type, overlay color, and the core material parameters
-that a material profile stores. Objects, pins, and pin operations are
-**not** copied; the new group is empty. Parameters a profile does not store
-start at their defaults, for example Rayleigh damping, the directional bend
-rows, **Allow Intersections**, **Force Field Weight**, a **Rod**'s
-**Shrink**, the PDRD and Sand fields, and the **Spatial Material Maps**
-rows; see
+The duplicate icon (**Duplicate Group**) at the right of a group's header row
+creates a new group with the source's type, overlay color, and the material
+parameters that a material profile stores. Objects, pins, and pin operations
+are **not** copied; the new group is empty. What a profile does not store
+starts at its default: the padlocks, the **Apply to All Objects** switches and
+their object lists, the **Spatial Material Maps** rows and a **Sand** group's
+**Grain Radius**; see
 [Profile Buttons](../params/material.md#profile-buttons-open--clear--reload--save).
-The name increments: `Silk` → `Silk-1`, `Silk-1` → `Silk-2`.
-
-```{figure} ../../images/object_groups/duplicate_icon.png
-:alt: Dynamics Groups panel with the duplicate icon in the group header outlined in red
-:width: 500px
-
-The duplicate icon sits at the right of each group's header row. It
-creates a new group with the same type, overlay color, and core material
-parameters; the new group has no assigned objects, no pins, and no pin
-operations.
-```
+The name increments: `Silk` → `Silk-1`, `Silk-1` → `Silk-2`. When no group
+slot is free, the status bar reads *Maximum number of groups reached* and
+nothing is created.
 
 ## Deleting Groups
 
 - **Delete Group** (the full-width button in the group's own box, below the
   Bake row) removes one group. When the group has assigned objects, Blender
-  asks you to confirm first. The group's objects get a white viewport color
-  and their **Wireframe** and **All Edges** overlays switch off, the
-  group's pin vertex groups are removed, and so is every
+  asks you to confirm first. The group's objects get a white viewport color,
+  the group's pins and material keyframes are removed (the objects keep their
+  vertex groups), and so is every
   [merge pair](../constraints/snap_merge.md) naming one of the group's
   objects.
 - **Delete All Groups** (top row of the panel, next to **Create Group**)
@@ -414,14 +404,28 @@ the mesh as a stale cache (see
 Stale Cache** clears it. To drop an object's animation together with its
 membership, use **Remove Object** instead.
 
-```{figure} ../../images/object_groups/delete_all_groups.png
-:alt: Dynamics Groups panel with the Delete All Groups button on the top row outlined in red
-:width: 500px
+## MCP Tools
 
-**Delete All Groups** (outlined in red) sits on the panel's top row, paired
-with **Create Group**. Each group box has its own full-width **Delete
-Group** button.
-```
+The panel's group controls have these [MCP](../../integrations/mcp.md)
+tools. `group_uuid` is the identifier `create_group` returns, and
+`get_active_groups` lists every group.
+
+| Panel control | Tool |
+| ------------- | ---- |
+| **Create Group** | `create_group(name, type)`; `type` is `SOLID`, `SHELL`, `ROD`, `STATIC`, `PDRD` or `SAND` |
+| Type dropdown | `set_group_type(group_uuid, type)` |
+| **Name** field | `rename_group(group_uuid, name)` |
+| **Overlay Color** | `set_group_overlay_color(group_uuid, r, g, b, a, show)`; channels run from 0 to 1, and `show` is the checkbox |
+| **Add Selected Objects** | `add_objects_to_group(group_uuid, object_names)` |
+| **Remove Object** | `remove_object_from_group(group_uuid, object_name)`, or `remove_all_objects_from_group(group_uuid)` |
+| **Include** checkbox | `set_object_included(group_uuid, object_name, included)` |
+| Duplicate icon | `duplicate_group(group_uuid)` |
+| **Delete Group**, **Delete All Groups** | `delete_group(group_uuid)`, `delete_all_groups()` |
+
+`add_objects_to_group` adds nothing when one of the named objects is a
+linked duplicate, has duplicate faces, comes from a linked file or is a
+library override, is hidden, unselectable or outside the view layer, or (for
+a **Sand** group) is not a particle mesh.
 
 ## Blender Python API
 

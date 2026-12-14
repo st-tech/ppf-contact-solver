@@ -56,6 +56,10 @@ the add-on; [Connections](../connections/index.md) covers the solver.
   Communicator** panel. Click it to install cbor2 into the same
   `scripts/addons/modules` directory.
 
+  An agent connected through the [MCP server](../integrations/mcp.md) can do
+  the same with `install_paramiko`, `install_docker` and `install_cbor2`, and
+  poll `get_install_status` until `installing` is false.
+
 :::{note}
 The add-on only looks for `ppf-cts-server` (`ppf-cts-server.exe` on Windows
 Native) under the path you give it, in the build layouts listed in
@@ -190,6 +194,21 @@ the files are on disk the download is skipped.
 If no `python3` or `python` is on `PATH`, set `PPF_PYTHON_BIN` to a Python
 interpreter (`PPF_BUILD_PYTHON` on Windows) before running the script.
 :::
+
+## Interface Language
+
+The add-on's interface is translated into Japanese, Korean and Simplified
+Chinese, and follows Blender's own language setting. There is no separate
+switch in the add-on.
+
+1. Open **Edit > Preferences > Interface** and find the **Language** section.
+2. Choose Japanese, Korean or Simplified Chinese as the **Language**.
+3. Leave **Interface** ticked for panel and button labels, and **Tooltips**
+   for tooltips.
+
+With any other language the add-on shows English. These pages use the English
+names. Replies to [MCP](../integrations/mcp.md) tool calls stay in English
+whatever the language is.
 
 ## Video Walkthroughs
 

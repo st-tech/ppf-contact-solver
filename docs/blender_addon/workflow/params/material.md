@@ -20,13 +20,12 @@ to a single type are under [Shell-Specific](#shell-specific),
 animate them, see [Static Objects](../scene/static_objects.md).
 
 ```{figure} ../../images/material_params/group_type_popdown.png
-:alt: The group-type dropdown, popped open. Four full-width buttons are stacked under a Type label: Solid (highlighted as the current selection), Shell, Rod and Static.
-:width: 360px
+:alt: The group type dropdown, popped open under the title Type, listing Solid (highlighted as the current type), Shell, Rod, Static, PDRD and Sand.
+:width: 180px
 
-The group-type dropdown, next to the group's **Name** field. It lists
-**Solid**, **Shell**, **Rod**, **Static**, **PDRD** and **Sand**; the
-screenshot shows the first four. Picking a **Type** changes the rows of the
-**Material Params** box (see [Rows by Group Type](#rows-by-group-type)).
+The group type dropdown, next to the group's **Name** field. Picking a
+**Type** changes the rows of the **Material Params** box (see
+[Rows by Group Type](#rows-by-group-type)).
 ```
 
 ## The Material Params Box
@@ -74,7 +73,9 @@ box* is the unlabeled box that holds the contact gap and offset rows, with
 | **Inflate** and **Pressure (Pa)**                                | Shell                                 | See [Inflate](#inflate).                                                                                                                                                                       |
 | **Spatial Material Maps**                                        | Solid, Shell, Rod                     | See [Spatial Material Maps](#spatial-material-maps).                                                                                                                                           |
 | **Plasticity**                                                   | Solid, Shell                          | See [Plasticity](#plasticity).                                                                                                                                                                 |
+| **Skin**                                                         | Solid                                 | See [Skin](#skin).                                                                                                                                                                             |
 | **Rest Angle** and **Bend Plasticity**                           | Shell, Rod                            | Shell: one box below **Plasticity**. Rod: **Rest Angle** sits in the **Bend** box, and **Bend Plasticity** has its own box. See [Rest Angle and Bend Plasticity](#rest-angle-and-bend-plasticity). |
+| **Rest Shape (per object)**                                      | Solid, Shell                          | See [Rest Shape (per object)](#rest-shape-per-object).                                                                                                                                         |
 | **Velocity Overwrite**                                           | Solid, Shell, Rod, PDRD               | Titled **Velocity (free launch)** on PDRD. Rod has no spin controls. See [Velocity Overwrite](#velocity-overwrite).                                                                            |
 | **Lock Translation** box                                         | Solid, Shell, Rod, PDRD, Sand         | See [Lock Translation and Lock Rotation](#lock-translation-and-lock-rotation).                                                                                                                 |
 | **Tetrahedralizer**                                              | Solid                                 | See [Tetrahedralizer (per object)](#tetrahedralizer-per-object).                                                                                                                               |
@@ -94,12 +95,12 @@ and **Transfer** refuses the group until you choose **ARAP** or
 **Baraff-Witkin**. A **Solid** group offers **Stable NeoHookean**.
 
 ```{figure} ../../images/material_params/box_shell.png
-:alt: The Material Params box expanded on a Shell group, as one tall column. The Preset and Open Profile rows are at the top, followed by the material rows, the contact box with a Local Gap Limit slider at 25 percent, the bending, shrink, strain limit, inflate, map, plasticity, velocity and lock boxes, Rayleigh Damping, Stitch Stiffness, the Allow Intersections box and Force Field Weight at the bottom.
+:alt: The Dynamics Groups panel with Material Params expanded on a Shell group, as one tall column. Below the Preset and Open Profile rows come Model, Density, Young's Modulus, Poisson's Ratio and Friction, the contact box with a Local Gap Limit slider at 25 percent, the collision windows checkbox, the bending rows, Shrink X and Shrink Y, Enable Strain Limit with Strain Limit 5.00 percent, Inflate with Pressure, Spatial Material Maps, Plasticity with Theta and Threshold, Rest Shape, Rest Angle with Bend Plasticity, Velocity Overwrite, Lock Translation, Rayleigh Damping, Stitch Stiffness, the Allow Intersections box and Force Field Weight.
 :width: 500px
 
-The **Material Params** box expanded on a **Shell** group. The contact box,
-about a quarter of the way down, holds the gap and offset pair and the
-**Local Gap Limit** slider. Other types draw fewer rows; see
+The **Material Params** box expanded on a **Shell** group, with **Enable
+Strain Limit**, **Inflate**, **Plasticity** and **Bend Plasticity** switched
+on to show their fields. Other types draw fewer rows; see
 [Rows by Group Type](#rows-by-group-type).
 ```
 
@@ -132,6 +133,14 @@ Toggles and dropdowns (**Model**, **Enable Strain Limit** and so on) have no
 padlock. Neither do **Local Gap Limit**, **Force Field Weight**, the
 soft-constraint **Stiffness**, or the fields inside the map, lock, velocity
 and hinge boxes.
+
+Over [MCP](../../integrations/mcp.md), `set_group_material_locks(group_uuid,
+locks)` closes and opens padlocks, with `locks` a dictionary such as
+`{"friction": true}`, and `get_group_material_properties` reports each
+padlock as `locked`. While a padlock is closed,
+`set_group_material_properties` refuses a new value for that row, and
+`apply_material_preset`, `paste_material_parameters` and `load_profile` keep
+the value and name it under `kept_locked`.
 
 ### Keyframes
 
@@ -179,6 +188,19 @@ one of those settings, and when a driver or an NLA strip sits on any group
 setting, keyframeable ones included. See
 [Dynamic Parameters](dynamic.md#supported-parameters).
 
+Over MCP, three tools work on these keyframes:
+
+- `set_group_material_keyframe(group_uuid, property_name, frame, value)` sets
+  the row's value and keys it at `frame`, replacing a key already there. A
+  locked row can only be keyed at the value it holds. The optional
+  `interpolation` (`CONSTANT`, `LINEAR`, `BEZIER` and the rest of the Graph
+  Editor's **Interpolation Mode** menu) sets the key's interpolation.
+- `list_group_material_keyframes(group_uuid)` reports the rows this group's
+  type can key (`keyframable`) and the keys of each keyed one, each with its
+  `interpolation`.
+- `remove_group_material_keyframe(group_uuid, property_name, frame)` removes
+  one key.
+
 ### Profile Buttons: Open / Clear / Reload / Save
 
 A **material profile** is a TOML file of named entries, each holding the
@@ -194,16 +216,17 @@ dropdown followed by four icon buttons. The buttons show icons only, so hover
 over one to read its name.
 
 ```{figure} ../../images/material_params/profile_copy_paste_row.png
-:alt: Material Params header with the Copy Material Params and Paste Material Params icons at its right end. Below it, the profile row holds a full-width Open Profile button and a Save Material Profile icon.
+:alt: Dynamics Groups panel of a Shell group with Material Params collapsed. The header has the Copy Material Params and Paste Material Params icons at its right end, followed by the Preset row and a profile row with an Open Profile button and a Save Material Profile icon.
 :width: 500px
 
 **No profile loaded.** The profile row holds **Open Profile** and the
-**Save Material Profile** icon. The **Copy Material Params** and
-**Paste Material Params** icons sit at the right end of the header.
+**Save Material Profile** icon (the floppy disk). The **Copy Material
+Params** and **Paste Material Params** icons sit at the right end of the
+header.
 ```
 
 ```{figure} ../../images/material_params/profile_row_loaded.png
-:alt: Material Params profile row after loading a TOML. The Profile dropdown is set to Cotton and four icons follow it: folder (Open Material Profile), X (Clear Material Profile), refresh (Reload Material Profile), disk (Save Material Profile).
+:alt: Dynamics Groups panel after loading a material profile. The Profile dropdown is set to Cotton and four icons follow it: folder (Open Material Profile), X (Clear Material Profile), refresh (Reload Material Profile), disk (Save Material Profile).
 :width: 500px
 
 **Profile loaded.** The **Profile** dropdown (here set to `Cotton`, an entry
@@ -218,17 +241,13 @@ right are the buttons in the table below, left to right.
 | Circular arrows | **Reload Material Profile** | Read the file again from disk and apply the entry selected in the **Profile** dropdown. Use it after editing the file. |
 | Floppy disk     | **Save Material Profile**   | Write the group's current values to the file. With a profile loaded, it overwrites the entry selected in the **Profile** dropdown and asks for nothing. With no profile loaded, it opens a file picker with an **Entry Name** field (default `Default`), creates the file or adds the entry to an existing file, and loads the file in the dropdown. The file's other entries stay, and an entry of the same name is replaced. |
 
+An entry that cannot be applied changes nothing: the dropdown stays on the
+entry applied last, and the reason is drawn in red under the row and reported
+in the status bar.
+
 To add a new entry to a file you have loaded, click **Clear Material
 Profile**, click **Save Material Profile**, choose the file and type a new
 **Entry Name**.
-
-```{figure} ../../images/material_params/save_icon.png
-:alt: Dynamics Groups panel of a Solid group with the Material Params header collapsed. Below the header, the Open Profile button has the floppy-disk Save Material Profile icon at its right end, outlined in red.
-:width: 500px
-
-The **Save Material Profile** icon (floppy disk, outlined in red) at the
-right end of the profile row.
-```
 
 :::{important}
 **Create profile files with the Save Material Profile icon, not by hand.**
@@ -237,11 +256,12 @@ file. [Material Profiles](#material-profiles) shows the file format.
 
 Applying a profile also restores the group's **Type** and overlay color, so
 an entry saved from a **Shell** group turns the group it is applied to into a
-**Shell** and swaps its rows. A profile stores group-level material values
-only. It does not store **Rayleigh Damping**, the two directional bending
-rows, the **Allow Intersections** settings, **Force Field Weight**, a
-**Rod**'s **Shrink**, the **PDRD** and **Sand** rows, the **Spatial Material
-Maps** rows, or any per-object setting (velocity keyframes, locks, hinge,
+**Shell** and swaps its rows. A profile stores every group-level material
+value, whatever the group's **Type**, including **Rayleigh Damping**, the
+**Allow Intersections** checkboxes and **Force Field Weight**. It does not
+store the padlocks, the **Apply to All Objects** switches and their object
+lists, the **Spatial Material Maps** rows, a **Sand** group's **Grain
+Radius**, or any per-object setting (velocity keyframes, locks, hinge,
 tetrahedralizer overrides, collision window ranges). Set those on the group
 after applying a profile.
 :::
@@ -307,7 +327,7 @@ types that show each row.
 | **Allow Inter-Group Intersections**  | `allow_inter_group_intersection`  | `False` | All types                                  | Let an object pass through objects of other groups, with no contact.                                                                                |
 | **Allow Existing Intersections**     | `allow_existing_intersection`     | `False` | All types except Sand                      | Let the pairs that already overlap at the start pass through, with no contact.                                                                      |
 | **Allow Rest Proximity**             | `allow_rest_proximity`            | `False` | All types except Sand                      | Let the pairs that start closer than **Distance** pass through, with no contact.                                                                    |
-| **Distance**                         | `rest_proximity_distance`         | 0.001   | All types except Sand                      | The distance for **Allow Rest Proximity** (0 or more, scaled by **World Scale**). Drawn while that checkbox is on. It has no padlock.                |
+| **Distance**                         | `rest_proximity_distance`         | 0.001   | All types except Sand                      | The distance for **Allow Rest Proximity** (0 or more, scaled by **World Scaling**). Drawn while that checkbox is on. It has no padlock.                |
 | **Force Field Weight**               | `force_field_weight`              | 1.0     | All types except Static                    | Scale on the scene's force fields for this group's objects (0 or more; the slider stops at 2). `0` leaves the group unaffected.                     |
 
 A **Rod** group starts with **Contact Offset** at `0.005`, because switching
@@ -315,10 +335,9 @@ a group to **Rod** sets it.
 
 The keys are the add-on's property names. The Blender Python API takes every
 key in the table through a group's `.param` attribute except the four
-**Allow** settings, which you set in the panel or with the MCP tool
-`set_group_material_properties`. A material profile stores the friction and
-contact rows, **Local Gap Limit** included, and not the **Allow** settings or
-**Force Field Weight**.
+**Allow** checkboxes, which you set in the panel or with the MCP tool
+`set_group_material_properties`. A material profile stores every key in the
+table.
 
 See [Contact Gap: Absolute vs Ratio](#contact-gap-absolute-vs-ratio) for which
 pair to edit, [Local Gap Limit](#local-gap-limit) for the cap on the gap, and
@@ -623,7 +642,8 @@ Either checkbox, both or neither can be on. Both are set per object, because
 one group can hold several bodies that each need their own axis. The box
 header carries an eye icon (**Preview Axis**) that shows every enabled lock in
 the group in the viewport, and an object pulldown that picks which assigned
-object you are editing.
+object you are editing. Over MCP,
+`set_viewport_preview(group_uuid, lock_translation=true)` is the eye.
 
 Ticking **Lock Translation** reveals **Lock All Translations** and
 **Translation Axis**. Ticking **Lock Rotation** reveals **Lock All
@@ -738,13 +758,6 @@ strain limit has no effect. While **Enable Strain Limit** is on, the panel
 shows *Shrink/extend disables strain limiting* under it. A **Rod** group has
 no such condition.
 
-```{figure} ../../images/material_params/strain_limit.png
-:alt: Part of a Shell group's Material Params box. The Enable Strain Limit checkbox is ticked and the Strain Limit field is below it, both outlined in red. A Bend Stiffness row and a Shrink X and Shrink Y row are above, and the Inflate and Plasticity checkboxes are below.
-:width: 500px
-
-**Enable Strain Limit** on, with the **Strain Limit** field below it.
-```
-
 ### Plasticity
 
 Drawn on **Solid** and **Shell** groups. **Plasticity** adds permanent
@@ -771,16 +784,6 @@ drives the rest shape from its captured deformation through
 because both rewrite the rest shape. The pin's panel shows *Plasticity and
 rest-pose tracking cannot both be on; Transfer will refuse*, and **Transfer**
 stops naming the group and the pin until one of the two is turned off.
-
-```{figure} ../../images/material_params/plasticity.png
-:alt: Part of a Shell group's Material Params box, below an Inflate checkbox. The Plasticity checkbox is ticked with Theta 0.50 and Threshold 0.000. Below it the Bend Plasticity checkbox is ticked with Bend Theta 0.50 and Bend Threshold 0 degrees. The checkboxes and fields are outlined in red.
-:width: 500px
-
-The **Plasticity** checkbox with **Theta** and **Threshold**, and the **Bend
-Plasticity** checkbox with **Bend Theta** and **Bend Threshold**, on a
-**Shell** group. See [Rest Angle and Bend Plasticity](#rest-angle-and-bend-plasticity)
-for the rows that sit with the second pair.
-```
 
 ### Rest Angle and Bend Plasticity
 
@@ -823,9 +826,11 @@ reference of its own. Every object of the group reads its reference, and
    - **Reference Object** (the default) takes the rest angle from another
      mesh, a topological copy of this one whose vertices were moved by a
      modifier, by geometry nodes or by hand. Make the reference mesh the
-     active object, then click the eyedropper. The row shows the reference's
-     name, *No reference set: Transfer refuses this object*, or *Missing:*
-     and the name when the reference has gone. The **X** button clears it.
+     active object, then click the eyedropper (**Pick Reference Object**),
+     which is gray unless the active object is a mesh or a curve. The row
+     shows the reference's name, *No reference set: Transfer refuses this
+     object*, or *Missing:* and the name when the reference has gone. The
+     **X** button (**Clear Reference Object**) clears it.
    - **Shape Key** takes the rest angle from one of the object's own shape
      keys, read as the key's stored shape: its **Value** slider and the other
      keys do not change it, and no modifier is applied. Any key qualifies,
@@ -991,14 +996,14 @@ keyframe that sets the object's velocity at the **Starting Frame** included. A
 [World Scaling](scene.md#world-scaling). An **Angular Speed** does not.
 
 ```{figure} ../../images/material_params/velocity_overwrite.png
-:alt: Velocity Overwrite box with four keyframes listed. The rows read Frame 1 (0.0 m/s [0.0, 0.0, 1.0]), Frame 30 (0.5 m/s [1.0, 0.0, 0.0]) selected, Frame 60 (1.0 m/s [0.0, 1.0, 0.0]) and Frame 90 (0.3 m/s [-1.0, 0.0, 0.0]). Above the list are the box title, three icons and an object pulldown reading Cloth, and a plus and a minus button sit at the right of the list. Below it, the Frame field reads 30, Direction reads X 1.00, Y 0.00 and Z 0.00, and Speed (m/s) reads 0.50.
+:alt: Dynamics Groups panel of a PDRD group with Material Params expanded. The Velocity (free launch) box lists four keyframes: Frame 1 (0.0 m/s), Frame 30 (0.5 m/s, selected), Frame 60 (1.0 m/s) and Frame 90 (0.3 m/s). Its header holds the copy, paste and eye icons and an object pulldown, and plus and minus buttons sit beside the list. Below it are Frame 30, Enable Translational Velocity Overwrite ticked with Direction 1, 0, 0 and Speed 0.50, and Enable Angular Velocity Overwrite unticked.
 :width: 500px
 
-The **Velocity Overwrite** box with four keyframes (frames 1, 30, 60 and 90).
-The object pulldown at the top picks the object the list belongs to, here an
-object named `Cloth`. The **+** and **-** buttons add and remove a keyframe. The
-selected keyframe's **Frame**, **Direction** and **Speed (m/s)** fields are
-below the list.
+The velocity box with four keyframes (frames 1, 30, 60 and 90), here on a
+**PDRD** group, where it is titled **Velocity (free launch)**; **Solid**,
+**Shell** and **Rod** groups title it **Velocity Overwrite**. The object
+pulldown at the top picks the object the list belongs to, **+** and **-** add
+and remove a keyframe, and the selected keyframe's fields are below the list.
 ```
 
 From Python, `Group.set_velocity(object_name, direction, speed, frame=1, ...)`
@@ -1010,7 +1015,11 @@ changes fields of one by its position in the frame-ordered list. A new `frame`
 retimes the keyframe, and the result reports `new_index`.
 `remove_velocity_keyframe` removes the keyframe at a `frame`,
 `list_velocity_keyframes` lists each keyframe's frame, direction and speed, and
-`clear_velocity_keyframes` empties the list. The arguments follow the panel:
+`clear_velocity_keyframes` empties the list.
+`copy_velocity_keyframes(group_uuid, object_name)` and
+`paste_velocity_keyframes(group_uuid, object_name)` are the two clipboard
+icons, and `set_viewport_preview(group_uuid, velocity=true)` is the eye. The
+arguments follow the panel:
 
 | Argument               | Panel                                                                                                                              |
 | ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
@@ -1093,14 +1102,6 @@ follow. The solver rebuilds the rest shape from the keyed value every step.
 
 Turn the other setting off, or remove the shrink keyframes.
 
-```{figure} ../../images/material_params/shrink_shell.png
-:alt: Part of a Shell group's Material Params box. The Shrink X and Shrink Y fields share one row, both reading 1.00, outlined in red. The Collision Active Duration Windows checkbox and the Bend Stiffness row are above, and the Enable Strain Limit and Inflate checkboxes are below.
-:width: 500px
-
-**Shrink X** and **Shrink Y** on one row of a **Shell** group. `1.0` leaves
-the rest shape alone.
-```
-
 ### Inflate
 
 **Inflate** applies a pressure along each face normal, which pushes the shell
@@ -1116,13 +1117,6 @@ Modulus**, which is density-normalized by default. The same **Pressure (Pa)**
 therefore accelerates a heavier shell less. A pressure cannot be painted over
 the surface with a [spatial material map](#spatial-material-maps); use the
 uniform field.
-
-```{figure} ../../images/material_params/inflate.png
-:alt: Part of a Shell group's Material Params box. The Inflate checkbox is ticked and the Pressure (Pa) field below it reads 0.000, both outlined in red. The Shrink X and Shrink Y row and the Enable Strain Limit checkbox are above, and the Plasticity and Bend Plasticity checkboxes are below.
-:width: 500px
-
-**Inflate** on, with the **Pressure (Pa)** field below it.
-```
 
 ## Solid-Specific
 
@@ -1163,14 +1157,6 @@ it under the usual stiffness. At `1.0` the solid rests at its modeled size.
 solve. As on a **Shell**, a keyframed shrink cannot be set together with
 **Plasticity** on any group, or with a pin that tracks its rest-pose
 deformation; see [Shrink X / Shrink Y](#shrink-x--shrink-y).
-
-```{figure} ../../images/material_params/shrink_solid.png
-:alt: Part of a Solid group's Material Params box. The Density, Young's Modulus (Pa/ρ) and Poisson's Ratio rows are above a Shrink row reading 1.00, which is outlined in red. The Friction row and the contact box follow.
-:width: 500px
-
-**Solid** groups have one **Shrink** row. **Shell** groups have **Shrink X** and
-**Shrink Y** instead; see [Shrink X / Shrink Y](#shrink-x--shrink-y).
-```
 
 ### Skin
 
@@ -1254,13 +1240,13 @@ Each value has a checkbox property named `ftetwild_override_<field>`, where
 `ftetwild_override_epsilon`. It defaults to off.
 
 ```{figure} ../../images/material_params/ftetwild_expanded.png
-:alt: The override rows at the bottom of a Solid group's Material Params box. Edge Length Factor has its checkbox ticked and reads 0.0500. Epsilon, Stop Energy and Max Opt Iterations have unticked checkboxes and grayed values. Optimize has its checkbox ticked and its value ticked. Simplify Input and Coarsen Output have unticked checkboxes and grayed values.
+:alt: Dynamics Groups panel of a Solid group with Material Params expanded. Near the bottom, the Tetrahedralizer box names the object Block and the backend fTetWild. Edge Length Factor has its checkbox ticked and reads 0.0500; Epsilon, Stop Energy, Max Opt Iterations, Optimize, Simplify Input and Coarsen Output have unticked checkboxes and grayed values.
 :width: 500px
 
-The override rows of a **Solid** group. The checkbox at the left of a row turns
-its override on. With it off the value is grayed out and fTetWild's own default
-is used. Here **Edge Length Factor** and **Optimize** are overridden and the
-other five rows stay at their defaults.
+The **Material Params** box of a **Solid** group, with the **Tetrahedralizer**
+box near the bottom. The checkbox at the left of a row turns its override on.
+With it off the value is grayed out and fTetWild's own default is used. Here
+only **Edge Length Factor** is overridden.
 ```
 
 #### TetGen Overrides
@@ -1296,8 +1282,7 @@ group to **Rod** sets.
 | **Bend Stiffness**         | `bend`              | 1.0     | How strongly the strand resists being curved. Range 0 and up (the slider stops at 100). The default is the value a group takes when its **Type** becomes **Rod**. |
 
 Every key in this table works in the panel, with `group.param` and with the MCP
-tool `set_group_material_properties`. A material profile stores `rod_model`,
-`rod_density`, `rod_young_modulus` and `bend`, and not `length_factor`.
+tool `set_group_material_properties`. A material profile stores all of them.
 
 A rod's **Contact Offset** is the strand's radius, and the room its **Local Gap
 Limit** works with is what a segment has left once two of those radii are
@@ -1426,7 +1411,8 @@ tool `set_group_material_properties`. `sand_grain_radius` is read-only in the
 panel, and over MCP `get_group_material_properties` reports it with
 `"fixed": true` at the radius the group is solved at while
 `set_group_material_properties` refuses it. A material profile stores
-`contact_gap` and not the three `sand_` keys.
+`contact_gap`, `sand_particle_mass` and `sand_friction`, and not
+`sand_grain_radius`.
 
 The **Grain Radius (m)** field is always grayed out, with a *Grain radius is
 locked at convert* note under it. Before a mesh is converted it shows `0.02`,
@@ -1472,13 +1458,22 @@ and **Contact Gap** is the only extra distance you set. The box says so with a
 5. Add the converted object to the **Sand** group with **Add Selected
    Objects**.
 
+Some requests are refused before anything changes, and the mesh stays as it
+was:
+
+- *Too many grains: about N would fit (at most 1,000,000 are allowed)*. Raise
+  **Grain Radius** or **Extra Spacing**.
+- *The object is N candidate cells long at this grain size*. The object is too
+  long or too wide for the grain size; raise **Grain Radius** or **Extra
+  Spacing**.
+- *The object's scale is zero, so it encloses no volume*.
+- *The modifiers leave no face to fill*.
+- *Leave Edit Mode before converting*.
+
 The grain count is not a setting. Grains fill the volume at the radius and
 spacing you chose, and the report line after the conversion gives the number.
 If none fit, the conversion stops with *No grains fit; reduce the grain radius
-or the extra spacing*. The destructive part has already run by then: the faces
-are gone, the object is left as an empty particle mesh, and the button grays
-out with *Active object is already a particle mesh*. To retry at a smaller
-radius, start from a copy of the source mesh.
+or the extra spacing*, and the mesh stays as it was.
 
 The grains are drawn with a tan material named **Sand**. The add-on creates it
 at the first conversion and reuses it for later ones, so editing it in the
@@ -1525,8 +1520,8 @@ order:
 **Density** sets the body's mass and, through its shape, its rotational
 inertia. The motion is exactly rigid at any mesh resolution, so there is no
 stiffness or rigidity value to tune. The key works in the panel, with
-`group.param` and with the MCP tool `set_group_material_properties`. A material
-profile does not store it.
+`group.param`, in a material profile and with the MCP tool
+`set_group_material_properties`.
 
 :::{admonition} Under the hood
 :class: toggle
@@ -1582,9 +1577,9 @@ frame with 0. Between keys the bounce weakens gradually; from the frame it
 reaches 0 the body takes the solver's usual step and settles as a body with
 Restitution 0 does.
 
-The key works in the panel, with `group.param` and with the MCP tool
-`set_group_material_properties`. It has a padlock and can be keyframed, and a
-material profile does not store it.
+The key works in the panel, with `group.param`, in a material profile and with
+the MCP tool `set_group_material_properties`. It has a padlock and can be
+keyframed.
 
 :::{admonition} Under the hood
 :class: toggle
@@ -1643,7 +1638,8 @@ default, is the usual axle for a flat gear or disk.
 4. Pick the axle in **Axle**. It is grayed out until **Hinge** is ticked.
 
 **Visualize**, on by default, draws the hinge axle gizmo in the viewport for the
-hinged bodies of the group.
+hinged bodies of the group. Over MCP,
+`set_viewport_preview(group_uuid, pdrd_hinge)` sets it.
 
 The hinge is a property of each object, not a group material row, so it has its
 own box instead of a row in the table above.
@@ -2007,10 +2003,14 @@ drawn ticked and grayed out, with the note *Always allowed: self-intersections
 and intersections with other static objects*. A static object's own surfaces,
 and the surfaces of two static objects, are never checked against each other
 or kept apart, so this cannot be turned off. The other three checkboxes on a
-**Static** group still decide how it meets simulated objects. A group that
-still has the checkbox on after its **Type** was changed to **Sand** is
-refused at **Transfer** with a message naming the group. Change the **Type**
-back, turn the checkbox off, and change it to **Sand** again.
+**Static** group still decide how it meets simulated objects.
+
+A group can hold **Allow Existing Intersections** or **Allow Rest Proximity**
+on after its **Type** was changed to **Sand** (or after a paste or an older
+file brought it). A **Sand** group then draws that checkbox in red with *Not
+supported on sand: turn it off* under it, and **Transfer** refuses the group
+until you untick it. Over MCP, `set_group_material_properties` accepts `false`
+for it on a **Sand** group and refuses `true`.
 
 With any of the first three checkboxes on, the box shows the line *Allowed
 pairs pass through, with no contact*. With **Allow Existing Intersections** on,
@@ -2057,6 +2057,14 @@ entries reach the solver*.
 A list row reads *name (Missing)* when the object cannot be found, and *name
 (Not in Group)* when the object exists but is not assigned to this group.
 Neither reaches the solver. Remove such a row with the **-** button.
+
+Over MCP, `set_group_material_properties` turns the checkboxes and the
+**Apply to All Objects** switches on and off, and
+`set_intersection_allowance_objects(group_uuid, allowance, object_names)`
+writes a list. `allowance` is `self`, `inter_object`, `inter_group` or
+`existing`, and its checkbox has to be on already. The call turns **Apply to
+All Objects** off and replaces the list with the named objects; an empty
+`object_names` empties it.
 
 The four lists are independent, so one garment can pass through itself while
 another only passes through the body. **Copy Material Params** and **Paste
@@ -2232,7 +2240,7 @@ built for, and every pair that close slows each step.
 
 Check **Allow Rest Proximity** and its **Distance** field appears. The
 distance is in the same units as the
-[Contact Gap](#contact-gap-and-contact-offset), scaled by **World Scale** the
+[Contact Gap](#contact-gap-and-contact-offset), scaled by **World Scaling** the
 same way, and starts at `0.001`. While the box is checked, the build finds
 every pair of faces or rod segments that share no vertex and start closer
 than this distance, and lets

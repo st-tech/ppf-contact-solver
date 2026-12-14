@@ -65,7 +65,10 @@ what no dedicated tool covers. When a dedicated tool exists, use it:
   `set_group_material_keyframe`, `remove_group_material_keyframe` and
   `list_group_material_keyframes`, and the preset tools described in the
   Material Parameters section below.
-- Scene-level parameters: `set_scene_parameters`.
+- Scene-level parameters: `set_scene_parameters`, and keyframes on the ones
+  that can change during a solve with `set_scene_keyframe`,
+  `list_scene_keyframes` and `remove_scene_keyframe` (see
+  [Keyframing Scene Settings](#keyframing-scene-settings)).
 - Connection settings, including **Compute Device**, **Stop Idle Server
   After** and **Ping Interval**: `get_connection_settings` and
   `set_connection_settings`.
@@ -167,7 +170,7 @@ its `allowance` argument is `self`, `inter_object`, `inter_group` or
 
 `allow_rest_proximity` is the **Allow Rest Proximity** checkbox and
 `rest_proximity_distance` its **Distance**: while the checkbox is on, the
-pairs that start closer than the distance (scaled by **World Scale**) pass
+pairs that start closer than the distance (scaled by **World Scaling**) pass
 through for the whole run. Both take one value for the whole group, neither
 has an `..._all_objects` switch, and a **Sand** group takes neither. See
 [Allow Rest Proximity](../workflow/params/material.md#allow-rest-proximity).
@@ -386,6 +389,30 @@ from `set_group_material_properties`, and
 key. A keyed **Shrink** is refused beside a strain limit or plasticity, as
 Transfer refuses it; see [Keyframes](../workflow/params/material.md#keyframes).
 
+## Keyframing Scene Settings
+
+Set the constant scene values with `set_scene_parameters` first, then key the
+ones that should change during the solve. Only `gravity`, `wind_direction`,
+`wind_strength`, `air_density`, `air_friction`, `vertex_air_damp` and
+`step_size` can be keyed, and `list_scene_keyframes` reports them with the
+keys each already has.
+
+- `set_scene_keyframe(setting, frame, value)` sets the value and inserts a key
+  at the Blender frame, replacing a key already there. `gravity` and
+  `wind_direction` take `vector=[x, y, z]` in place of `value`. A value outside
+  the field's range is refused, and so is `gravity` while
+  `use_scene_gravity` is on. `interpolation` (`CONSTANT`, `LINEAR`,
+  `BEZIER`, ...) sets the key's interpolation as the Graph Editor's
+  **Interpolation Mode** does; `CONSTANT` holds the value until the next key.
+- `remove_scene_keyframe(setting, frame)` removes one key. With its last key
+  gone, the setting holds one value for the whole solve.
+
+Between keys the solver follows the curve Blender draws. For a step, key the
+standing value with `interpolation="CONSTANT"`, or key it again on the frame
+just before the change.
+[Dynamic Parameters](../workflow/params/dynamic.md) also covers the
+keyframe-list tools such as `add_dynamic_param`.
+
 ## Profiles
 
 A profile is a TOML file of named entries, and its panel row loads and saves
@@ -477,7 +504,7 @@ A regular mesh must be converted before a **Sand** group takes it. Call
 and replaces the mesh with grain centers. The grain radius is locked after the
 conversion, so choose it first: `get_group_material_properties` reports it as
 `sand_grain_radius` with `"fixed": true`, and `set_group_material_properties`
-refuses it. See
+refuses to change it (writing the reported value back changes nothing). See
 [Sand-Specific](../workflow/params/material.md#sand-specific).
 
 Before calling `transfer_data`, list the groups with `get_active_groups` and

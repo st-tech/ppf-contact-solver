@@ -68,7 +68,7 @@ Use this for the **SSH** type.
 3. Click **Connect**, then **Start Server on Remote**.
 
 ```{figure} ../images/connections/ssh.png
-:alt: Backend Communicator panel with Type set to SSH, showing the Host, Port, User, SSH Key, Proxy Jump, Remote Path, and Project Name fields with the Connect button highlighted
+:alt: Backend Communicator panel with Type set to SSH, showing the Host, Port, User, SSH Key, Proxy Jump, Remote Path, and Project Name fields, a collapsed Advanced box, and the Connect button highlighted
 :width: 500px
 
 Backend Communicator with **Type** set to **SSH**. **Host**, **Port**,
@@ -289,8 +289,7 @@ servers started from one folder overwrite each other's logs. Every user's
 server uses port `9090` unless a connection profile sets another
 `docker_port` (see [The Server Port](#the-server-port)): a second server on
 a held port is refused with *Server port N is already in use on the remote
-host*. The add-on also writes its launch script to the fixed path
-`/tmp/start_server.sh` on the host. See
+host*. See
 [Shared Solver Hosts](../security.md#shared-solver-hosts) for a safer
 setup.
 
@@ -326,8 +325,8 @@ setup.
   the build the host holds in the **GPU** / **CPU** toggle, or set **GPU
   Backend** to a build named in the message or to **Automatic**.
 - **`Server port N is already in use on the remote host`**: something on
-  the host holds the port. The message calls the button *Kill Process*; it
-  is **Force Terminate Process**, shown under the error. Click it to end a
+  the host holds the port. Click **Force Terminate Process**, shown under
+  the error, to end a
   leftover `ppf-cts-server` on this connection's port. If another program
   holds the port, stop it on the host or set another `docker_port` in a
   connection profile (see [The Server Port](#the-server-port)).

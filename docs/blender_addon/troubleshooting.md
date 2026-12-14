@@ -207,8 +207,7 @@ that has `target/release/`, `target/cuda/release/`, `target/rocm/release/` or
 point at `target/release` itself. The message names **Remote Path** for the
 Docker types as well. If the host has no solver, build one there with `cargo
 build --release`, which builds the server, the solver and the Python
-extension together. The message itself may suggest `cargo build --release -p
-ppf-cts-server`, which builds only the server, so use the plain command. See
+extension together. See
 [SSH (Direct)](connections/ssh.md).
 
 Two related messages come from the same check:
@@ -248,9 +247,7 @@ server folder on macOS or Linux. To build from source, run `cargo build
 --release` in the checkout (or `build-win-native\build.bat`,
 `build-mac-native/build.sh` or `build-linux-native/build.sh`). It builds the
 server, the solver and the Python extension together, and a run takes all
-three from the same build folder. The message itself may suggest `cargo build
---release -p ppf-cts-server`, which builds only the server, so use the plain
-command.
+three from the same build folder.
 
 *Solver path is not set* means **Solver Path** is empty. Fill it in. The
 **Connect** button is grayed out while the field is empty.
@@ -329,19 +326,24 @@ xattr -s -d -r com.apple.quarantine "<root>"
 
 ## Connection profiles
 
-### The profile dropdown shows "(No Profile)" or "(Unreadable profile file)"
+### "cannot read the profile file ...", "(No Profile)" or "(Unreadable profile file)"
 
-**(No Profile)** means the file is missing or holds no entries.
-**(Unreadable profile file)** means it cannot be parsed as TOML; the
-tooltip names the error. Run such a file through a TOML validator. Common mistakes are unclosed quotes and unescaped backslashes in
+**Open Profile** reports *cannot read the profile file ...* for a file it
+cannot parse as TOML, and does not load it. In the dropdown of a file that is
+already loaded, **(No Profile)** means the file holds no entries and
+**(Unreadable profile file)** means it can no longer be parsed; the tooltip
+names the error. Run such a file through a TOML validator. Common mistakes are unclosed quotes and unescaped backslashes in
 Windows paths (write `\\` or use forward slashes).
 
-### A profile loads but the fields do not change
+### "... was not applied" or "The entry names no server type this addon knows"
 
-The entry's `type` value is missing or is not spelled exactly like one of
-`SSH`, `SSH Command`, `Docker`, `Docker over SSH`, `Docker over SSH Command`,
-`Windows Native`, `macOS Native` or `Linux Native`. Case matters. The fields
-keep their previous values.
+The entry was refused as a whole, so every field keeps its previous value.
+The reason is drawn under the profile row. For the server type, spell
+`type` exactly like one of `SSH`, `SSH Command`, `Docker`,
+`Docker over SSH`, `Docker over SSH Command`, `Windows Native`,
+`macOS Native` or `Linux Native`; case matters. See
+[Loading a Profile](connections/profiles.md#loading-a-profile) for the other
+reasons. Fix the file and press **Reload Profile**.
 
 :::{note}
 **Save Profile** rewrites the whole TOML file. Comments and the original
@@ -396,16 +398,17 @@ folder on the solver host for the full output.
 
 ### "Failed to launch server" (SSH and Docker types)
 
-The add-on writes a start-up script to `/tmp` on the solver host and runs it,
-and that script exited with an error. Check that `/tmp` on the host is
-writable and is not mounted `noexec`.
+The add-on runs a short start-up script on the solver host with `bash`, and
+that script exited with an error. Check that the folder in **Remote Path** or
+**Container Path** still exists and that `bash` is available on the host (in
+the container for the Docker types).
 
 :::{admonition} Under the hood
 :class: toggle
 
-The script is `/tmp/start_server.sh`. It starts the server in the background
-with `nohup`, so a missing virtual environment or `python3` does not show
-here. It appears later, as a `ModuleNotFoundError` from the build worker, the
+The script is passed to `bash -c`, so no file is written on the host. It
+starts the server in the background, so a missing virtual environment or
+`python3` does not show here. It appears later, as a `ModuleNotFoundError` from the build worker, the
 process the server starts to build the scene. On the SSH and Docker types the
 script activates the virtual environment at `$HOME/.local/share/ppf-cts/venv`
 on the solver host when that folder exists, and starts the server without it
@@ -417,8 +420,7 @@ otherwise.
 The server could not bind its port on the solver host or in the container. The
 holder can be a leftover `ppf-cts-server` or a Docker container that publishes
 the same port. Despite the wording, **remote host** means the container on the
-**Docker** type. The message tells you to press "Kill Process", which is the
-**Force Terminate Process** button.
+**Docker** type.
 
 1. While connected, press **Force Terminate Process**. It ends a
    `ppf-cts-server` that was started with `--port N` on the host or in the
@@ -562,13 +564,52 @@ any mode.
 - **"Torque cannot be mixed with Move/Spin/Scale operations"** and **"Cannot
   add Move/Spin/Scale to a pin that has Torque"**: give the torque a pin of
   its own.
-- **"Pin object has no deforming modifier stack ..."**: **Capture
+- **"Pin object has no deforming modifier ..."**: **Capture
   Deformation** needs an enabled deforming modifier on the pin's mesh. The
   panel grays the button out when there is none, so this message reaches you
-  from an MCP or Python call. The message's list also names Shape Keys, but
-  shape keys or drivers alone do not count; record those with **Make
-  Keyframe**. See
+  from a Python call. An MCP call reads *Object '...' has no deforming
+  modifier ...* instead. Shape keys or drivers alone do not count; record
+  those with **Make Keyframe**. See
   [Capture Deformation](workflow/constraints/pins.md#capture-deformation).
+
+### Pin rename refusals
+
+**Rename Pin** (MCP `rename_pin_vertex_group`) changes nothing when the new
+name cannot be kept:
+
+- *... already has a vertex group named '...'* (or *already carries a
+  '_pin_...' property*, or *an attribute named '...'*): pick a name the object
+  does not use.
+- *'...' is N bytes of UTF-8 and a vertex group name holds at most M bytes*:
+  pick a shorter name.
+- *... would keep their captured deformation in the same file*: a space and
+  `/` are written as `_` in the file name, so pick a name that differs in more
+  than those. *Cannot rename to '...': ...* says why a captured pin's file
+  cannot carry the name.
+
+### Pin capture stops or is refused
+
+**Capture Deformation** on a pin writes nothing and reports one of these:
+
+| Message | What to do |
+| ------- | ---------- |
+| *Pin '...' on '...' would keep its capture in the same file as pin '...'* | Rename one of the two pins. **Transfer** refuses the pair with *Pins ... keep their captured deformation in the same file*: rename one and capture both again. |
+| *Pin '...' on '...': no pinned vertices to capture* | Assign vertices to the pin's vertex group. |
+| *... torque cannot be combined with captured embedded animation* | Give the torque a pin of its own. |
+| *The active scene changed while the pin capture ran* | Run it again on the scene it was started on. |
+| *Pin '...' on '...' holds other vertices than when its capture started* or *vertex count dropped below pin's max index at frame N* | The pin or mesh was edited while the capture ran. Capture it again. |
+| *... a modifier changes the vertex count at frame N in front of the cache* | Remove or disable that modifier (a Fluid domain, an Ocean in Generate mode, or a Mesh Sequence Cache of other topology) and capture again. |
+
+### "The object data of ... is linked from another .blend" or "The mesh of ... is shared"
+
+Some actions write into the object's mesh or curve data, and change nothing
+when that data is not the object's own:
+
+- *The object data of ... is linked from another .blend* (pin rename, pin
+  keyframes, writing a Hair Curves pin, **Mesh Cleaning** repairs, baking): use
+  **Object > Relations > Make Local > Selected Objects and Data**.
+- *The mesh of ... is shared with the object named in brackets* (baking): use
+  **Object > Relations > Make Single User > Object & Data**.
 
 ## Hair Curves
 
@@ -619,6 +660,11 @@ with a weighted pin that pulls. See
   [Hair on a Moving Body](workflow/scene/hair_curves.md#hair-on-a-moving-body).
 - *has no vertex groups, so its material map cannot read vertex group '...'*:
   set the map's **Source** to **Attribute**.
+- *has no attribute '...'*, *is on the ... domain* or *has type ...* for a
+  weight: a weight is a float, integer or boolean **point** attribute of the
+  groom, or of a modifier in front of the first one that generates curves.
+- *its modifier stack no longer returns the points of the groom*: a modifier
+  in front of the curve generator drops or adds points, so disable it.
 
 ## Transfer, run, fetch
 
@@ -654,6 +700,33 @@ with an assigned object differs from the ID the object itself carries.
 as it is. Select the object in its group, click **Remove Object**, and add it
 again with **Add Selected Objects**, which stores the object's current ID.
 
+### "... while preparing; run it again"
+
+**Transfer**, **Run** and **Update Params on Remote** first prepare the scene
+over several redraws. They stop, sending nothing, when the scene they were
+reading changes: *The scene was switched* (or *edited*), *An undo or redo was
+made*, *The groups changed* or *The file was saved while preparing; run it
+again*. Leave the scene alone until the progress finishes and press the button
+again. *Encoding failed: ...* means the preparation itself failed, and the
+text after the colon is the reason.
+
+### "... wait for it to finish"
+
+One operation runs on the scene and the connection at a time. A button that
+would collide with it is grayed out, or reports what to wait for: *A
+simulation is running* (or *starting*), *A Run is starting*, *The server is
+building the scene*, *The solver is fetching or applying frames*, *The
+connection is busy with another request*, *The scene is being encoded*, or a
+capture, bake, **Resolve Intersections** or **Render Animation** in progress.
+Wait for it, or stop it with its own **Abort**, **Cancel**, **Terminate** or
+(for **Render Animation**) **Stop**. A dialog or file browser that you confirm
+after such a change reports *... is not available in the current state*.
+
+### "The simulation would end on frame N, past the last frame Blender's timeline holds"
+
+Lower **Frame Count**, or move the **Starting Frame** earlier; the message
+names the largest count that fits.
+
 ### "Project '...' is still busy (...). Wait for it to finish, or Abort it, before switching to '...'"
 
 **Project Name** was changed while the connected project still had a build,
@@ -668,6 +741,13 @@ click **Abort**, then click the action again: it switches first.
 The connection switched to the renamed project, and the server did not report
 the new project's status within ten seconds, so the action did not run yet.
 Click it again in a moment.
+
+### "The server no longer holds the build it was running" or "Server state lost during build"
+
+The build that **Transfer** (or **Update Params on Remote**) started did not
+finish on the server. The server was restarted, the build was cancelled, or
+the data being built was replaced, for example by another client using the same
+**Project Name**. Click **Transfer** again.
 
 ### "Object '...' has N isolated vertex(es)" (the message says "isolated vert")
 
@@ -700,8 +780,7 @@ object's row in the Static group before you click either:
   **Capture Deformation** again.
 - *deformation cache has N vertices but the mesh now has M*: the mesh was
   edited after the capture and its vertex count changed. Select the object's
-  row, click **Clear Deformation Cache**, then **Capture Deformation**. The
-  message spells the first button *Clear Cache*.
+  row, click **Clear Deformation Cache**, then **Capture Deformation**.
 - *has Static ops and is also moved by its parent, a constraint, a driver or
   an NLA strip*: a collider takes one source of motion. Remove its Static ops,
   or stop the other motion.
@@ -709,6 +788,21 @@ object's row in the Static group before you click either:
 See [Armature-Driven Static
 Objects](workflow/scene/static_objects.md#armature-driven-static-objects) and
 [Moving a Static Object](workflow/scene/static_objects.md#moving-a-static-object).
+
+### Captured deformation that no longer fits the scene
+
+**Transfer** and **Update Params on Remote** refuse a capture that would play
+wrongly, naming the object or pin. Capture it again (**Capture Deformation**,
+or **Re-capture All Deformations**). For motion a script wrote, write it again
+with `set_pin_animation` or `Pin.set_animation`.
+
+| Message | Cause |
+| ------- | ----- |
+| *... was made by an earlier version of the add-on* | It records no starting frame. |
+| *... starts at frame N, and the solve now starts at frame M* | The **Starting Frame** moved. Setting it back also works. |
+| *... holds frames a-b, and a capture now records frames c-d* | The frame range changed. |
+| *... was placed with the transform ... had at frame N* | The object was moved, rotated or scaled since. |
+| *... cannot be read: ...* | The capture file is damaged or unreadable. |
 
 ### Transfer or build rejects the mesh
 
@@ -735,6 +829,29 @@ change the vertex count and ask for confirmation first. See
 does, and
 [Which Errors Transfer Also Refuses](workflow/scene/mesh_cleaning.md#which-errors-transfer-also-refuses)
 for the group types each refusal covers.
+
+Two refusals are about group membership. *Object '...' in group '...' cannot be
+found: it was deleted, or its UUID property was removed* asks you to remove it
+from the group. *Object '...' is a ... and group '...' is ..., which does not
+take it* appears after a group's **Type** changed: remove the object, or change
+the type back.
+
+Frames and settings can be refused too. **Transfer** (and **Update Params on
+Remote**) names the pin operation, collider or setting:
+
+- *... has to end after it starts* or *... starts before the starting frame*:
+  the frame range of a pin operation, a Static object's operation or a
+  collision window. Change its **Start** or **End** frame; for the second
+  message, moving the **Starting Frame** earlier also works.
+- *... has a keyframe at frame N, at or before the starting frame* or *listed
+  after the keyframe at frame M*: keyframes come after the **Starting Frame**,
+  in increasing order.
+- *Invisible collider '...' is Active Until frame N*: set **Active Until** after
+  the **Starting Frame**, or turn **Active Duration** off.
+- *Spin center vertex not set* (or *Scale*), or *names no vertex of the
+  object*: pick the center vertex again in Edit Mode.
+- *Lock Translation* (or *Lock Rotation*) *is enabled with a zero-length axis*:
+  set a direction, or turn the lock off.
 
 A clean scan does not promise that **Transfer** passes. **Transfer** also
 refuses things that are not mesh geometry, and the panel's error line names
@@ -797,7 +914,7 @@ marked, while the number in the label is the total.
 | *N Sphere Violations* | Purple dots | Vertices that start on the wrong side of a sphere in **Invisible Colliders**. |
 
 Move or edit the marked geometry, then press **Transfer** again. For
-overlapping **Solid** or **Pdrd** objects, **Resolve Intersections** in
+overlapping **Solid** or **PDRD** objects, **Resolve Intersections** in
 **Mesh Repair** moves them apart for you, and **Resolve All Intersections**
 there also reshapes **Shell** cloth that passes through itself or through
 another surface. When the
@@ -847,11 +964,59 @@ connection clears the animation loaded in the scene. Reconnect, and if the
 solver produced frames, **Fetch All Animation** pulls them. The remote
 `server.log` has the server's side.
 
+### "The server is building project '...'" or "... is running project '...'"
+
+The server works on one project at a time. While it works on another one, the
+panel shows this line, followed by *It takes this project when that is
+done.*, and **Transfer** is grayed out. Wait for the work to finish. A run
+that an earlier session left behind can be ended with **Stop Other Solvers**
+(MCP `kill_other_solvers`), see
+[Running the Simulation](workflow/sim/simulating.md).
+
+### "Start refused: ..."
+
+The server took up no run for the latest **Run** or **Resume**, and the text
+after the colon is its reason. The line stays until another start, a build, a
+new upload or the end of the connection.
+
+The reasons, each after *This run was not started*. For the last two rows the
+reason is in the *Remote:* line instead, and
+*Start refused* reads only *This run was not started.*
+
+| Reason | What to do |
+| ------ | ---------- |
+| *a run of this project is already at work* | Wait for it to end, or press **Terminate**. |
+| *the project is being built* or *is not built* | Wait for the build, or **Transfer** first. |
+| *frame N has no saved state* or *there is no saved state to resume from* | Resume from a frame the dialog lists, or press **Run**. |
+| *a run of this project started outside the add-on is already at work* | The panel now follows that run. Wait, or **Terminate** it. |
+| *Another solver is running on this host* | Press **Stop Other Solvers** if it was left behind, then start again. |
+| *... could not be removed*, *... could not be made* or *... could not be taken* | Fix the file or folder the message names (permissions, free space, another process holding it). |
+
+A build, cancel or delete can be refused too: *no data of this project has been
+transferred* (**Transfer** first), *a build of this project is already
+running* or *a run of this project is live* (wait, or stop it), and *The delete
+was refused: ... cancel it first*. *The project ... is still being deleted;
+send it again* asks you to repeat the **Transfer** in a moment.
+
 ### "Remote: ..." under the status line
 
 The server returned an error. The panel shows the first line after *Remote:*
 with an error icon. The rest of the report, such as a build failure's
 traceback, is in the add-on console (**Show Console**) and in `server.log`.
+
+When the line reads *Remote: The previous run of this project has ended, but
+its solver is still exiting; build again in a moment, or Terminate it if it
+does not exit.*, a **Terminate** button appears under it. Try again in a
+moment, and press **Terminate** only if the same line comes back.
+
+A build that ends with *... is missing a required frontend dependency* names
+the solver host's Python. Install the module with the `pip install` command in
+the message, or run `warmup.py` again (`build-mac-native/warmup.sh` on macOS).
+If the message says the interpreter came off `PATH`, set
+`PPF_CTS_BUILD_PYTHON` to the solver's venv Python. *The build stopped without
+a verdict ... build again* and *The solver's launch stopped without an outcome
+... start again* ask for a second try; `server.log` has the cause if it
+repeats.
 
 ### "Server error: ..."
 
@@ -902,6 +1067,21 @@ To read more:
    the server runs on, so it reaches real files only when that machine is this
    one.
 
+### Stop, Terminate, Save and Quit, and fetch errors
+
+| Message | What to do |
+| ------- | ---------- |
+| *Stop Server: the solver is still answering on port N* | Check that the server process is reachable from the container or host the add-on drives, and end it there. |
+| *Terminate was not answered* or *Terminate was refused: ...* | Try again. The text after *refused* is the server's reason. |
+| *Save and Quit was not delivered to the server* or *was refused: ...* | Check the connection and try again while the run is going. |
+| *The saved checkpoints changed since they were listed* | Open **Resume** again. |
+| *The server did not delete the data.* or a reason in its place | Stop any build or run of the project, then delete again. |
+| *Fetch did not finish: ...* | The text says why (*aborted or disconnected* if nothing more is known). Reconnect if needed and press **Fetch All Animation**. |
+| *surface_map.pickle has unsupported format ... needs to be re-baked* or *display_pin_map.pickle could not be read ... must be transferred again* | The session was made by another version. **Transfer** and run again. |
+
+The console line *statistics manifest unavailable* means that session has no
+timeline statistics until you run it again.
+
 ## Fetch and playback
 
 ### "N frames unfetched" in the Solver panel
@@ -909,6 +1089,16 @@ To read more:
 The solver host has frames that this Blender does not. The panel line reads
 *N frames unfetched. Press "Fetch All Animation".* Click **Fetch All
 Animation**.
+
+### "Fetch stopped: ..."
+
+A **Fetch All Animation** ended early because the frames it was downloading are
+being replaced on the solver host. *The server now holds a scene another client
+uploaded* means a second client transferred a scene under the same **Project
+Name**. *A run started outside this add-on is rewriting the frames* means a run
+of this project was started elsewhere, for example from a notebook. Press
+**Fetch All Animation** again for the new output, and give each scene its own
+**Project Name** if two of them were not meant to share one.
 
 ### Render with unfetched frames
 
@@ -932,6 +1122,11 @@ The simulated animation files that belong to this `.blend` are missing from
   moves it when you turn off **Keep Copy** in the dialog.
 - Otherwise, restore the folder from a backup, or click **Clear Local
   Animation** and run again.
+
+The migration itself can be refused. *data/old/ and data/new/ are one folder on
+this file system* (names that differ only in case on Windows or macOS) means a
+copy cannot be kept: turn off **Keep Copy**. *Could not remove empty target
+...* asks you to delete that folder by hand.
 
 ### A rendered animation shows rods or curves in their rest pose
 
@@ -988,7 +1183,9 @@ The snippet you sent raised. Read the `error` field, which holds the exception
 text, and the `output` field, which holds what the script printed before it
 failed. The reply carries no traceback. To get one, wrap the snippet in
 `try`/`except`, add `import traceback` at the top, and call
-`print(traceback.format_exc())` so it comes back in `output`.
+`print(traceback.format_exc())` so it comes back in `output`. Output past
+1,000,000 characters is dropped, and `output` then ends with a line saying how
+many characters were dropped (`output_truncated` is true).
 
 ### `capture_viewport_image`: "No 3D viewport found"
 
@@ -1026,15 +1223,22 @@ need a live connection are grayed out until you connect.
 
 The three development tools are described at the end of this section.
 
-The buttons in **Shell Calls**, **Data Transfer Tests**, **Console Log
-Export** and **GitHub Repo** have MCP tools, which work with **Debug
-Options** off. `execute_server_command` is **Exec Command via Server**, with
+The buttons of every block except **Add-on Local Debug Server** have MCP
+tools, which work with **Debug Options** off. `execute_server_command` is **Exec Command via Server**, with
 the `--key value` text in `server_script`. `execute_shell_command` is
 **Execute Shell Command on Remote**, with `shell_command` and `use_shell`
 (**Run as Shell**). `debug_data_send` is **Data Send**, with `data_size_mb` as
 **Data Size (MB)**, and `debug_data_receive` is **Data Receive**.
 `git_pull_remote` is **Git Pull**, `compile_project` is **Compile**, and
-`git_pull_local` is **Git Pull (Local)**. `delete_log_file` is **Delete Log**:
+`git_pull_local` is **Git Pull (Local)**. The exit code and output of the last
+shell command, **Git Pull** or **Compile** are read with
+`get_shell_command_result`, and the outcomes of **Data Receive** and **Git Pull
+(Local)** with `get_debug_operation_results`; the other output goes to the
+console (`get_console_lines`). `set_console_max_lines` is **Max Console
+Lines** and `set_console_log_path` the **Console Log Export** field.
+`run_uuid_migration`, `render_animation`, `stop_render_animation` and
+`get_render_animation_status` cover **UUID Migration** and **Render**.
+`delete_log_file` is **Delete Log**:
 `log_file_path` must be the path the **Console Log Export** field holds (an
 empty field, or another path, is refused), and the field is left as it is: a log still being written to is created again by the next message,
 and `set_console_log_path` with `""` stops that. These tools ask for no confirmation;
@@ -1099,12 +1303,19 @@ console keeps in Blender. A log file receives every line.
 
 **Console Log Export** is a path field. While it holds a path, every line the
 add-on writes to its console is also appended to that file, and the parent
-folder is created if it does not exist. The folder button opens a file browser
-(pre-filled with `log.txt` in your home folder when the field is empty), the
-**X** button clears the path and turns file logging off, and **Delete Log**
+folder is created if it does not exist. The folder button (**Browse Log
+Path**) opens a file browser (pre-filled with `log.txt` in your home folder
+when the field is empty), the **X** button (**Clear Log Path**, gray while the
+field is empty) clears the path and turns file logging off, and **Delete Log**
 deletes the file. Use the file when you need the lines after the console has
 trimmed them, for example during an unattended run. The file is appended to
 and never truncated, so it grows across sessions until you delete it.
+
+A path that no line could be written to is refused, and the field shows why:
+*does not expand Blender's "//" prefix* or *is not absolute* (give a full
+path), *is a folder* (name a file), or *cannot be written* / *lies under a
+file* / *permission denied* (pick a folder your account can write). *Console
+log export failed: ...* means a later write failed, for example on a full disk.
 
 ### UUID Migration
 
@@ -1155,7 +1366,10 @@ applied first.
 The files go to the paths Blender's own animation render would use, one file
 per frame, from the scene's output settings. If files that match those paths
 already exist, a dialog states how many, and they are deleted once the first
-frame has rendered: cancel the dialog if they matter. A run that renders no
+frame has rendered: cancel the dialog if they matter. Over MCP,
+`render_animation` is refused while such files exist unless you pass
+`overwrite=true`. The frame range is refused for a video output format,
+because each frame is written as an image of its own. A run that renders no
 frame, such as one in a scene with no camera, leaves them all. When the run
 ends or is stopped, the current frame and the output path return to what they
 were. Making another scene active during a run ends it.

@@ -22,6 +22,7 @@ Run from anywhere::
 from __future__ import annotations
 
 import ast
+import re
 import sys
 from pathlib import Path
 
@@ -146,9 +147,14 @@ def _validate_docstring(
     return doc
 
 
+# A single-backtick span that is not a reST role (``:attr:`x```), a literal
+# or a link: docstrings write code names that way.
+_CODE_SPAN = re.compile(r"(?<![`:\w])`(?!`)([^`]+)`(?![`_])")
+
+
 def _render_docstring(doc: str) -> str:
     """Google-style docstring → reST via sphinx.ext.napoleon."""
-    return str(GoogleDocstring(doc)).rstrip()
+    return _CODE_SPAN.sub(r"``\1``", str(GoogleDocstring(doc))).rstrip()
 
 
 def _indent(text: str, prefix: str = "   ") -> str:

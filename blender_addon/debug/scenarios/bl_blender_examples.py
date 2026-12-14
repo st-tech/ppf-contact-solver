@@ -4,15 +4,16 @@
 # License: GPL-3.0-or-later
 #
 # Every script in `examples/blender/` built, transferred, solved and fetched
-# through the add-on, the way an artist runs one.
+# through the add-on, the way an artist runs one (cards and woven at a smaller
+# size inside their LIMITS, the rest at their defaults).
 #
 # The scripts only author a scene: nothing else in the rig runs them, and
 # `run_suite.py` sweeps the notebooks alone. Yet each one reaches the solver
 # through the frontend's decoder (`frontend/_decoder_.py`), which turns the
 # add-on's payload into `Scene` / `Object` / `PinHolder` calls, so a change
 # to either side can break a published example with every other gate green.
-# This drives each script at its own resolution and parameters and shortens
-# only the run, to FRAMES (10) frames: what it checks is that the example still
+# This drives each script at its own parameters (see ARGS for the two scaled
+# down) and shortens the run, to FRAMES (10) frames: what it checks is that the example still
 # decodes, builds, runs and comes back, not how it looks at the end.
 #
 # `character-anim.py` plays back the Codim-IPC Rumba_Dancing OBJ sequence,
@@ -69,6 +70,12 @@ RUMBA = os.path.expanduser(
 # Arguments an example needs to run at all, and nothing that changes its scene.
 ARGS = {
     "character-anim": {"obj_dir": RUMBA, "max_frames": FRAMES},
+    # Scaled down inside each script's LIMITS: the two heaviest builds took
+    # 97 s and 85 s at their defaults, against the rig's 60 s ceiling. The
+    # same groups, pins, motion and contact reach the solver at the smaller
+    # size, so the decoder and the builder run the same code.
+    "cards": {"mesh_res": 3, "n_stack": 4},
+    "woven": {"n": 64, "scale": 0.5},
 }
 
 
@@ -101,6 +108,8 @@ try:
     solver = dh.api.solver
     connected = False
     paths = sorted(glob.glob(os.path.join(EXAMPLES_DIR, "*.py")))
+    # This scenario's share: every <<SHARD_N>>-th example from <<SHARD_I>>.
+    paths = [p for j, p in enumerate(paths) if j % <<SHARD_N>> == <<SHARD_I>>]
     dh.log(f"examples={[os.path.basename(p) for p in paths]}")
     if not paths:
         raise RuntimeError(f"no example scripts under {EXAMPLES_DIR}")
@@ -179,9 +188,19 @@ except Exception as exc:
 _DRIVER_TEMPLATE = dl.DRIVER_LIB + _DRIVER_BODY
 
 
-def build_driver(ctx: r.ScenarioContext) -> str:
+# One scenario per example script (this one and ``bl_blender_examples_part2`` to
+# ``_part7``): each builds, solves and fetches its share, every 7th script from
+# its own position of the sorted list, so each runs in tens of seconds and
+# together they run every example once. A test pins that there is one share
+# per script.
+SHARD = (0, 7)
+
+
+def build_driver(ctx: r.ScenarioContext, shard: tuple[int, int] = SHARD) -> str:
     return (
         _DRIVER_TEMPLATE
+        .replace("<<SHARD_I>>", str(shard[0]))
+        .replace("<<SHARD_N>>", str(shard[1]))
         .replace("<<LOCAL_PATH>>", REPO_ROOT_POSIX)
         .replace("<<SERVER_PORT>>", str(ctx.server_port))
     )

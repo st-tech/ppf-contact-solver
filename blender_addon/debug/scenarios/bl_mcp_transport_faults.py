@@ -42,6 +42,10 @@
 #      that sends more and then closes cancels its queued call.
 #   N. an_impossible_frame_count_is_invalid_params: a prompt given thousands
 #      of digits is refused as bad parameters, not as an internal error.
+#   P. a_silent_client_gives_up_its_slot_at_the_header_bound: a client that
+#      connects and sends nothing, or dribbles its header section, is dropped
+#      at the shorter header bound, while one that sent its headers and is
+#      still sending the body keeps the longer body bound.
 #   O. a_burst_of_clients_is_taken_at_once: sixty clients connecting together
 #      are all connected at once, not left in SYN retries of a second or more
 #      by a listener that holds five.
@@ -470,6 +474,27 @@ try:
               and "slow" in json.dumps(long_call) and stream_open,
               {"stalled": stalled, "long_call": str(long_call)[:200],
                "stream_open": stream_open})
+
+    # ----- P ---------------------------------------------------------
+    header_bound = getattr(http, "_HEADER_READ_SECONDS", None)
+    body_bound = http._REQUEST_READ_SECONDS
+    http._HEADER_READ_SECONDS = 1.0
+    http._REQUEST_READ_SECONDS = 5.0
+    try:
+        silent = stall("")
+        half = stall("POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\n")
+        dribble = stall("POST /mcp HTTP/1.1\r\n", ["X: y\r\n"] * 20, every=0.3)
+        # Headers whole, body still coming: alive past the header bound.
+        body_slow = stall(head + "Content-Length: 4000\r\n\r\n", ["x"] * 20,
+                          every=0.3)
+    finally:
+        http._HEADER_READ_SECONDS = header_bound
+        http._REQUEST_READ_SECONDS = body_bound
+    mcp_check(result, "P_a_silent_client_gives_up_its_slot_at_the_header_bound",
+              silent[0] < 2.5 and half[0] < 2.5 and dribble[0] < 2.5
+              and body_slow[0] > 3.0,
+              {"silent": silent, "half": half, "dribble": dribble,
+               "body_slow": body_slow})
 
     # ----- I ---------------------------------------------------------
     ceiling = http._TOOL_CALL_MAX_SECONDS

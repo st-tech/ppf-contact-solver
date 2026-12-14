@@ -68,13 +68,24 @@ _extra("set_force_field_targets", lambda: {"source": "SCRIPT"})
 '''
 
 
-def build_driver(ctx: r.ScenarioContext) -> str:
+def _build_driver(ctx: r.ScenarioContext) -> str:
     cfg = (
         "import tempfile\n"
         'FUZZ_CFG = {"tools": None, "out": None, "trim": True, "undo": True,\n'
         '            "dir": tempfile.mkdtemp(prefix="ppf_undo_")}\n'
     )
     return cfg + ac.ACCEPT_CASES_SRC + _EXTRA_CASES + fl.FUZZ_LIB
+
+
+# This sweep is registered as 6 scenarios (this one and ``bl_mcp_undo_every_edit_part2`` to
+# ``_part6``). Each runs every 6-th case of the sweep from its own position
+# (``_fuzz_lib.shard``), so together they run every case once, each with the
+# checks of the whole.
+SHARD = (0, 6)
+
+
+def build_driver(ctx: r.ScenarioContext, shard: tuple[int, int] = SHARD) -> str:
+    return fl.with_shard(_build_driver(ctx), shard)
 
 
 def run(ctx: r.ScenarioContext) -> dict:

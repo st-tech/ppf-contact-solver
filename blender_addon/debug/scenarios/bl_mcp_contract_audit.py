@@ -38,6 +38,9 @@
 #      argument of the wrong JSON type, an argument the tool does not take
 #      and a null for a required argument are refused, and the refusal names
 #      the argument.
+#   O. every_number_states_its_storable_range -- every integer and number
+#      argument, and the numbers of a list, carry a minimum and a maximum
+#      (the 32-bit or single-precision range where nothing narrower holds).
 #   F. ports_are_ports -- the SSH, Docker and native ports are 1 to 65535 in
 #      the schema and in set_connection_settings, which is the panel's field.
 #
@@ -163,6 +166,20 @@ try:
     check("A_every_argument_is_described", not undescribed and not dangling,
           {"undescribed": undescribed, "dangling_required": dangling})
 
+    # ---------------------------------------------------------------- O
+    # A whole number is read within 32 bits and any other number within single
+    # precision (the handler refuses the rest by name), so a schema that
+    # states no limit for one is looser than the handler.
+    unbounded = []
+    for name, tool in sorted(tools.items()):
+        for arg, prop in tool["inputSchema"].get("properties", {}).items():
+            for where, node in ((arg, prop), (arg + "[]", prop.get("items", {}))):
+                if node.get("type") in ("integer", "number") and (
+                        "minimum" not in node or "maximum" not in node):
+                    unbounded.append(name + "." + where)
+    check("O_every_number_states_its_storable_range", not unbounded,
+          {"unbounded": unbounded[:20]})
+
     # ---------------------------------------------------------------- B
     accepted_wrongly, refused_wrongly = [], []
     LIMIT_WORDS = ("must be", "within", "at least", "at most", "between",
@@ -179,6 +196,9 @@ try:
         ("add_collision_window", "frame_start"), ("set_collision_window", "frame_start"),
         ("add_pin_operation", "frame_start"), ("set_pin_operation", "frame_start"),
         ("add_static_op", "frame_start"), ("set_static_op", "frame_start"),
+        # the range of a keyframed value is its setting's, which only the call
+        # knows; the schema states the storable range every number has.
+        ("set_scene_keyframe", "value"),
     }
     for name, tool in sorted(tools.items()):
         if name in NEVER_CALLED:

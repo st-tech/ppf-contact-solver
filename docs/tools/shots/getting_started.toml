@@ -1,0 +1,36 @@
+# getting_started/first_simulation.md. first_sim_end.png has no entry here: it
+# shows the result of a real solve, so capture_server_states.py takes it.
+
+[[shot]]
+image = "getting_started/step2_sphere.png"
+panel = "WINDOW"
+action = "capture_first_sim.py"
+crop = "viewport"
+env = { PPF_CAPTURE_STEP = "sphere" }
+
+[[shot]]
+image = "getting_started/step3_plane.png"
+panel = "WINDOW"
+action = "capture_first_sim.py"
+crop = "viewport"
+env = { PPF_CAPTURE_STEP = "plane" }
+
+[[shot]]
+image = "getting_started/step4_subdiv.png"
+panel = "WINDOW"
+action = "capture_first_sim.py"
+crop = "viewport"
+env = { PPF_CAPTURE_STEP = "subdivided" }
+
+[[shot]]
+image = "getting_started/first_sim_start.png"
+panel = "WINDOW"
+action = "capture_first_sim.py"
+crop = "viewport"
+env = { PPF_CAPTURE_STEP = "groups" }
+
+[[shot]]
+image = "getting_started/step3_group_created.png"
+panel = "DYNAMICS_PT_Groups"
+widget = "Add Selected Objects"
+pre = "capture_empty_group.py"

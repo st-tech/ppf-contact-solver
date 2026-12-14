@@ -3041,7 +3041,7 @@ def set_group_material_properties(group_uuid: str, properties: dict):
       not untangle anything.
     - allow_rest_proximity and rest_proximity_distance (not SAND): the
       checkbox (default off) and the DISTANCE it applies while on, in Blender
-      units (scaled by World Scale, default 0.001), one value for the whole
+      units (scaled by World Scaling, default 0.001), one value for the whole
       group. Pairs of elements that share no vertex and START closer than the
       distance are exempted from contact for the whole run, exactly as
       allow_existing_intersection exempts a tangled pair; every other pair

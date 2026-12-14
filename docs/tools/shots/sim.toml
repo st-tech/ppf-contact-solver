@@ -1,0 +1,65 @@
+[[shot]]
+image = "baking/solver_bake_row.png"
+panel = "SSH_PT_SolverPanel"
+pre = "capture_sim.py"
+env = { PPF_CAPTURE_SIM = "fetched", PPF_CAPTURE_COLLIDER = "0" }
+
+[[shot]]
+image = "baking/solver_bake_animation.png"
+panel = "SSH_PT_SolverPanel"
+widget = "Bake Animation"
+pre = "capture_sim.py"
+env = { PPF_CAPTURE_SIM = "fetched", PPF_CAPTURE_COLLIDER = "0" }
+
+[[shot]]
+image = "baking/solver_bake_single_frame.png"
+panel = "SSH_PT_SolverPanel"
+widget = "Bake Single Frame"
+pre = "capture_sim.py"
+env = { PPF_CAPTURE_SIM = "fetched", PPF_CAPTURE_COLLIDER = "0" }
+
+[[shot]]
+image = "workflow/export_usd.png"
+panel = "SSH_PT_SolverPanel"
+widget = "Export USD"
+pre = "capture_sim.py"
+env = { PPF_CAPTURE_SIM = "fetched", PPF_CAPTURE_COLLIDER = "0" }
+
+[[shot]]
+image = "baking/dynamics_bake_row.png"
+panel = "DYNAMICS_PT_Groups"
+pre = "capture_sim.py"
+env = { PPF_CAPTURE_SIM = "fetched", PPF_CAPTURE_COLLIDER = "0" }
+
+[[shot]]
+image = "baking/migrate_pc2_prompt.png"
+panel = "SSH_PT_SolverPanel"
+pre = "capture_sim.py"
+env = { PPF_CAPTURE_SIM = "renamed", PPF_CAPTURE_COLLIDER = "0" }
+
+[[shot]]
+image = "integrations/mcp_row.png"
+panel = "SSH_PT_SolverPanel"
+widget = "Start MCP Server on Local"
+pre = "capture_sim.py"
+env = { PPF_CAPTURE_SIM = "boxes" }
+
+[[shot]]
+image = "jupyterlab/jupyterlab_row.png"
+panel = "SSH_PT_SolverPanel"
+pre = "capture_sim.py"
+env = { PPF_CAPTURE_SIM = "boxes" }
+
+[[shot]]
+image = "baking/bake_dialog.png"
+panel = "WINDOW"
+action = "open_bake_dialog.py"
+pre = "capture_sim.py"
+env = { PPF_CAPTURE_SIM = "fetched", PPF_CAPTURE_COLLIDER = "0" }
+
+[[shot]]
+image = "baking/migrate_dialog.png"
+panel = "WINDOW"
+action = "open_migrate_dialog.py"
+pre = "capture_sim.py"
+env = { PPF_CAPTURE_SIM = "renamed", PPF_CAPTURE_COLLIDER = "0" }

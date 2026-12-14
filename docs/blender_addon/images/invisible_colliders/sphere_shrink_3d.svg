@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 320" role="img" aria-label="Five 3D sphere snapshots showing the shrink example at frames 1, 30, 60, 90, and 120: the first three spheres are identical in size at radius 1.0 (the Hold plateau), then the sphere shrinks to 0.75 at frame 90 and 0.5 at frame 120">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 320" role="img" aria-label="Five 3D sphere snapshots showing the shrink example at frames 1, 30, 60, 90, and 120: the first three spheres are identical in size at radius 1.0 (the Hold plateau), then the sphere shrinks to 0.75 at frame 90 and 0.5 at frame 120">
   <title>Sphere shrink example: 3D snapshots along the timeline</title>
   <desc>
     A horizontal strip of five shaded 3D spheres resting on a

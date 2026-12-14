@@ -1533,9 +1533,8 @@ def _cli(argv: list[str]) -> int:
     parser.add_argument("--list", action="store_true",
                         help="List registered scenarios and exit.")
     parser.add_argument("--shard", default="",
-                        help="I/N: run only every N-th scenario of the "
-                             "selection, starting at the I-th (0-based). "
-                             "The split is over the registry's order, so "
+                        help="I/N: run the I-th (0-based) of N shares of "
+                             "the selection, split by recorded duration, so "
                              "N hosts given 0/N .. N-1/N together run the "
                              "whole selection exactly once.")
     parser.add_argument("--python", default=DEFAULT_PYTHON,

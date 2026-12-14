@@ -26,12 +26,12 @@ the add-on creates it on the first save.
 6. The status bar reports `Saved to '<Entry Name>'`. The file is loaded,
    and the **Profile** dropdown shows the new entry.
 
-```{figure} ../images/connections/save_icon.png
-:alt: Backend Communicator panel with no profile loaded. The Open Profile button spans the top row, and the floppy-disk Save Profile icon at its right end is highlighted in red. A red label above the icon is cut off at the right edge of the image
+```{figure} ../images/connections/profile_row.png
+:alt: Backend Communicator panel with no profile loaded and the Connection box closed. The Open Profile button spans the top row, with the floppy-disk Save Profile icon at its right end
 :width: 500px
 
-The **Save Profile** icon (floppy disk, highlighted in red) at the right
-end of the profile row, shown with no file loaded.
+The profile row with no file loaded: **Open Profile**, which picks a `.toml`
+file, and the floppy-disk **Save Profile** icon at its right end.
 ```
 
 With a file loaded and an entry selected, the same icon overwrites that
@@ -50,13 +50,12 @@ The row at the top of the **Backend Communicator** panel has two states.
 The add-on remembers the loaded file in the `.blend`. If the file is moved
 or deleted, the row goes back to the no-file state.
 
-```{figure} ../images/connections/profile_row.png
-:alt: The profile row with no file loaded: an Open Profile button with a folder icon, and the floppy-disk Save Profile icon at the right end of the row
+```{figure} ../images/connections/profile_loaded.png
+:alt: Profile row with a file loaded: a Profile dropdown showing the entry Lab GPU, followed by the Open, Clear, Reload and Save icon buttons
 :width: 500px
 
-The profile row with no file loaded. **Open Profile** picks a `.toml`
-file. Once a file is loaded, the row shows the **Profile** dropdown and
-the four icon buttons listed below.
+With a file loaded, the row shows the **Profile** dropdown and the four icon
+buttons listed below.
 ```
 
 With a file loaded, the four buttons are icons without text:
@@ -78,9 +77,10 @@ formatting. Keep a backup of a file you have edited by hand.
 A save that cannot keep the file as it was is refused and writes nothing:
 a file that is not valid TOML, or one with a top-level key that is not a
 table, such as `version = 2` above the first entry. The dropdown lists such
-a key as if it were an entry. A file that is not valid TOML shows
-**(Unreadable profile file)** in the **Profile** dropdown, and its tooltip
-names the error.
+a key as if it were an entry. **Open Profile** refuses a file that is not
+valid TOML with *cannot read the profile file ...*. A loaded file that stops
+being valid shows **(Unreadable profile file)** in the **Profile** dropdown,
+and its tooltip names the error.
 :::
 
 ## File Format
@@ -238,8 +238,36 @@ as in the Windows path above, or use forward slashes.
    field, for an entry written by **Save Profile**), and **Save Profile**
    writes the panel values to the selected entry.
 
-An entry whose `type` is missing or not recognized changes nothing, and
-the add-on reports no error.
+An entry is checked as a whole before anything is written. When it cannot
+be applied, no field changes, the dropdown stays on the entry that was
+applied last, and the reason is drawn in red under the row and reported in
+Blender's status bar. An entry is refused when:
+
+- its `type` is missing or is not one of the names in
+  [File Format](#file-format),
+- a value is of the wrong kind or out of range, such as `docker_port = 80`,
+- it holds none of the keys of a connection profile, as an entry of another
+  kind of profile does.
+
+When the refused entry is the one that **Open Profile** or **Save Profile**
+was about to select, the file stays loaded, the dropdown selects no entry,
+and a warning reads *'`<name>`' was not applied: ...*. **Reload Profile**
+reads the file again and tries the refused entry once more.
+
+## Profiles from MCP
+
+The [MCP server](../integrations/mcp.md) does the same work with
+`list_profiles`, `load_profile`, `save_profile` and `clear_profile_path`,
+each with `kind="CONNECTION"`. Pass `path` to read or write a file other than
+the one the panel has loaded; `save_profile` needs the entry `name`.
+`load_profile`, `save_profile` and `clear_profile_path` are refused while a
+connection is up or being made, as the profile row is grayed out then.
+
+:::{note}
+The other kinds of profile refuse in the same way. A save under the name the
+dropdown uses for no selection is refused (pick another name). An entry that
+*carries none of the keys* of this kind was saved as another kind.
+:::
 
 ## Related Profile Types
 
@@ -282,8 +310,7 @@ The `type` value must match one of the eight type strings in the
 **File Format** table. The spelling `Local` is also accepted and is read
 as the Native type of your platform, and a `local_path` key is read as
 the solver-path key of your platform (`win_native_path`, `mac_native_path`
-or `linux_native_path`). Any other value, or a missing `type`,
-makes the load return before it touches anything. The selected connection
-type and every field on screen stay as they were, none of the entry's
-values are applied, and no error is reported.
+or `linux_native_path`). Any other value, or a missing `type`, refuses the
+entry. The dropdown, **Reload Profile**, the Python API and the MCP tool
+`load_profile` run the same check and give the same reason.
 :::

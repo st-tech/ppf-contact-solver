@@ -110,6 +110,8 @@ from . import bl_connection_failure_reporting
 from . import bl_connect_cancel_releases
 from . import bl_ssh_stalled_handshake_named
 from . import bl_mcp_server_actions_vs_buttons
+from . import bl_mcp_server_actions_vs_buttons_part3
+from . import bl_mcp_server_actions_vs_buttons_part2
 from . import bl_mcp_capture_refusal_names_job
 from . import bl_mcp_job_refusals_name_no_api
 from . import bl_remote_device_select
@@ -233,21 +235,100 @@ from . import bl_mcp_abort_cancels_scene_encode
 from . import bl_mcp_refusal_writes_nothing
 from . import bl_mcp_show_console_headless
 from . import bl_mcp_refusal_snapshot
+from . import bl_mcp_refusal_snapshot_part6
+from . import bl_mcp_refusal_snapshot_part5
+from . import bl_mcp_refusal_snapshot_part4
+from . import bl_mcp_refusal_snapshot_part3
+from . import bl_mcp_refusal_snapshot_part2
 from . import bl_mcp_sequence_fuzz
+from . import bl_mcp_sequence_fuzz_part4
+from . import bl_mcp_sequence_fuzz_part3
+from . import bl_mcp_sequence_fuzz_part2
 from . import bl_mcp_unregistered_modal_operator
 from . import bl_encoder_unresolved_assigned_object
 from . import bl_legacy_dyn_params_settle_values
 from . import bl_mcp_accepted_effects
+from . import bl_mcp_accepted_effects_part2
 from . import bl_mcp_accepted_without_a_window
+from . import bl_mcp_accepted_without_a_window_part2
+from . import bl_mcp_accepted_without_a_window_part3
+from . import bl_mcp_accepted_without_a_window_part4
 from . import bl_mcp_reads_without_a_window
+from . import bl_mcp_reads_without_a_window_part2
 from . import bl_ambient_state_restored
 from . import bl_mcp_ambient_accepted
+from . import bl_mcp_ambient_accepted_part2
 from . import bl_mcp_ambient_refusals
+from . import bl_mcp_ambient_refusals_part6
+from . import bl_mcp_ambient_refusals_part5
+from . import bl_mcp_ambient_refusals_part4
+from . import bl_mcp_ambient_refusals_part3
+from . import bl_mcp_ambient_refusals_part2
 from . import bl_panel_ambient_state
 from . import bl_mcp_refusal_after_valid_args
+from . import bl_mcp_refusal_after_valid_args_part3
+from . import bl_mcp_refusal_after_valid_args_part4
+from . import bl_mcp_refusal_after_valid_args_part5
+from . import bl_mcp_refusal_after_valid_args_part6
+from . import bl_mcp_refusal_after_valid_args_part2
 from . import bl_mcp_refusal_in_a_stale_scene
+from . import bl_mcp_refusal_in_a_stale_scene_part12
+from . import bl_mcp_refusal_in_a_stale_scene_part13
+from . import bl_mcp_refusal_in_a_stale_scene_part14
+from . import bl_mcp_refusal_in_a_stale_scene_part15
+from . import bl_mcp_refusal_in_a_stale_scene_part16
+from . import bl_mcp_refusal_in_a_stale_scene_part17
+from . import bl_mcp_refusal_in_a_stale_scene_part18
+from . import bl_mcp_refusal_in_a_stale_scene_part19
+from . import bl_mcp_refusal_in_a_stale_scene_part20
+from . import bl_mcp_refusal_in_a_stale_scene_part21
+from . import bl_mcp_refusal_in_a_stale_scene_part22
+from . import bl_mcp_refusal_in_a_stale_scene_part23
+from . import bl_mcp_refusal_in_a_stale_scene_part24
+from . import bl_mcp_refusal_in_a_stale_scene_part25
+from . import bl_mcp_refusal_in_a_stale_scene_part26
+from . import bl_mcp_refusal_in_a_stale_scene_part27
+from . import bl_mcp_refusal_in_a_stale_scene_part28
+from . import bl_mcp_refusal_in_a_stale_scene_part29
+from . import bl_mcp_refusal_in_a_stale_scene_part30
+from . import bl_mcp_refusal_in_a_stale_scene_part31
+from . import bl_mcp_refusal_in_a_stale_scene_part32
+from . import bl_mcp_refusal_in_a_stale_scene_part33
+from . import bl_mcp_refusal_in_a_stale_scene_part34
+from . import bl_mcp_refusal_in_a_stale_scene_part35
+from . import bl_mcp_refusal_in_a_stale_scene_part36
+from . import bl_mcp_refusal_in_a_stale_scene_part11
+from . import bl_mcp_refusal_in_a_stale_scene_part10
+from . import bl_mcp_refusal_in_a_stale_scene_part9
+from . import bl_mcp_refusal_in_a_stale_scene_part8
+from . import bl_mcp_refusal_in_a_stale_scene_part7
+from . import bl_mcp_refusal_in_a_stale_scene_part6
+from . import bl_mcp_refusal_in_a_stale_scene_part5
+from . import bl_mcp_refusal_in_a_stale_scene_part4
+from . import bl_mcp_refusal_in_a_stale_scene_part3
+from . import bl_mcp_refusal_in_a_stale_scene_part2
 from . import bl_mcp_refusal_under_jobs
+from . import bl_mcp_refusal_under_jobs_part8
+from . import bl_mcp_refusal_under_jobs_part9
+from . import bl_mcp_refusal_under_jobs_part10
+from . import bl_mcp_refusal_under_jobs_part11
+from . import bl_mcp_refusal_under_jobs_part12
+from . import bl_mcp_refusal_under_jobs_part13
+from . import bl_mcp_refusal_under_jobs_part14
+from . import bl_mcp_refusal_under_jobs_part15
+from . import bl_mcp_refusal_under_jobs_part16
+from . import bl_mcp_refusal_under_jobs_part7
+from . import bl_mcp_refusal_under_jobs_part6
+from . import bl_mcp_refusal_under_jobs_part5
+from . import bl_mcp_refusal_under_jobs_part4
+from . import bl_mcp_refusal_under_jobs_part3
+from . import bl_mcp_refusal_under_jobs_part2
 from . import bl_mcp_undo_every_edit
+from . import bl_mcp_undo_every_edit_part3
+from . import bl_mcp_undo_every_edit_part4
+from . import bl_mcp_undo_every_edit_part5
+from . import bl_mcp_undo_every_edit_part6
+from . import bl_mcp_undo_every_edit_part2
 from . import bl_migrate_every_scene
 from . import bl_mcp_viewport_vs_panel
 from . import bl_mcp_kept_text_is_english
@@ -286,9 +367,12 @@ from . import bl_mcp_connection_identities
 from . import bl_mcp_console_reads_current
 from . import bl_timer_failures_are_loud
 from . import bl_mcp_keys_on_locked_curves
+from . import bl_mcp_key_interpolation
 from . import bl_mcp_example_whole_float
 from . import bl_mcp_accept_readback_args
 from . import bl_mcp_examples_bounded
+from . import bl_mcp_examples_bounded_part3
+from . import bl_mcp_examples_bounded_part2
 from . import bl_mcp_frames_stop_at_the_timeline
 from . import bl_mcp_force_field_object_named_script
 from . import bl_mcp_panel_readouts
@@ -400,6 +484,9 @@ from . import bl_degenerate_tessellation_repair
 from . import bl_mesh_cleaning
 from . import bl_bulk_edits_walk_once
 from . import bl_stepped_ops_yield
+from . import bl_stepped_ops_yield_part4
+from . import bl_stepped_ops_yield_part3
+from . import bl_stepped_ops_yield_part2
 from . import bl_bake_yields
 from . import bl_upload_id_desync_recovery
 from . import bl_mesh_cache_self_heal
@@ -441,6 +528,12 @@ from . import bl_collider_keyframes
 from . import bl_stale_solver_kill
 from . import bl_stitch_merge
 from . import bl_blender_examples
+from . import bl_blender_examples_part7
+from . import bl_blender_examples_part6
+from . import bl_blender_examples_part5
+from . import bl_blender_examples_part4
+from . import bl_blender_examples_part3
+from . import bl_blender_examples_part2
 from . import bl_examples_populate
 from . import bl_static_transform_sampling
 from . import bl_encode_refusals
@@ -451,6 +544,8 @@ from . import bl_encode_pins_linear
 from . import bl_cbor_arrays
 from . import bl_mcp_staged_tools_headless
 from . import bl_mcp_staged_tools_yield
+from . import bl_mcp_staged_tools_yield_part3
+from . import bl_mcp_staged_tools_yield_part2
 from . import bl_staged_encode_same_bytes
 from . import bl_staged_encode_yields
 from . import bl_pc2_append_truncates
@@ -565,6 +660,7 @@ from . import bl_mcp_solve_outputs
 from . import bl_mcp_solver_sized_values
 from . import bl_mcp_job_refusal_reasons
 from . import bl_mcp_poll_cause_order
+from . import bl_mcp_empty_text_is_not_omitted
 from . import bl_mcp_profile_entry_refusals
 from . import bl_job_refusal_matrix
 from . import bl_job_matrix_real_jobs
@@ -572,6 +668,7 @@ from . import bl_frame_range_past_timeline
 from . import bl_mcp_real_solve_object_types
 from . import bl_mcp_real_solve_runtime
 from . import bl_mcp_resume_drops_statistics
+from . import bl_mcp_resume_waits_for_frames
 from . import bl_mcp_selected_rows
 from . import bl_mcp_capture_available_and_poll_reason
 from . import bl_mcp_empty_setters_refuse
@@ -603,6 +700,8 @@ from . import bl_mcp_group_lifecycle
 from . import bl_mcp_shared_group_cache
 from . import bl_mcp_appended_duplicate_uuid
 from . import bl_mcp_reads_survive_save_and_reload
+from . import bl_mcp_reads_survive_save_and_reload_part3
+from . import bl_mcp_reads_survive_save_and_reload_part2
 from . import bl_mcp_pin_rename_move_failure
 from . import bl_mcp_repair_refuses_malformed_pin
 from . import bl_capture_refuses_unhidable_cache
@@ -655,6 +754,8 @@ from . import bl_mcp_material_maps
 from . import bl_mcp_object_locks
 from . import bl_mcp_zero_direction_pairs
 from . import bl_mcp_real_solve_bakes
+from . import bl_mcp_real_solve_bakes_part3
+from . import bl_mcp_real_solve_bakes_part2
 from . import bl_mcp_real_solve_jobs
 from . import bl_mcp_bake_across_first_save
 from . import bl_shared_mesh_across_group_types
@@ -683,11 +784,38 @@ from . import bl_intersection_allowance_objects
 from . import bl_intersection_allowance_objects_run
 from . import bl_intersection_allowance_panel_draws
 from . import bl_intersection_allowance_matrix_shell_held
+from . import bl_intersection_allowance_matrix_shell_held_part7
+from . import bl_intersection_allowance_matrix_shell_held_part6
+from . import bl_intersection_allowance_matrix_shell_held_part5
+from . import bl_intersection_allowance_matrix_shell_held_part4
+from . import bl_intersection_allowance_matrix_shell_held_part3
+from . import bl_intersection_allowance_matrix_shell_held_part2
 from . import bl_intersection_allowance_matrix_solid_held
+from . import bl_intersection_allowance_matrix_solid_held_part7
+from . import bl_intersection_allowance_matrix_solid_held_part6
+from . import bl_intersection_allowance_matrix_solid_held_part5
+from . import bl_intersection_allowance_matrix_solid_held_part4
+from . import bl_intersection_allowance_matrix_solid_held_part3
+from . import bl_intersection_allowance_matrix_solid_held_part2
 from . import bl_intersection_allowance_matrix_static_rest
+from . import bl_intersection_allowance_matrix_static_rest_part6
+from . import bl_intersection_allowance_matrix_static_rest_part5
+from . import bl_intersection_allowance_matrix_static_rest_part4
+from . import bl_intersection_allowance_matrix_static_rest_part3
+from . import bl_intersection_allowance_matrix_static_rest_part2
 from . import bl_intersection_allowance_matrix_static_anim
+from . import bl_intersection_allowance_matrix_static_anim_part6
+from . import bl_intersection_allowance_matrix_static_anim_part5
+from . import bl_intersection_allowance_matrix_static_anim_part4
+from . import bl_intersection_allowance_matrix_static_anim_part3
+from . import bl_intersection_allowance_matrix_static_anim_part2
 from . import bl_intersection_allowance_matrix_same_group
+from . import bl_intersection_allowance_matrix_same_group_part4
+from . import bl_intersection_allowance_matrix_same_group_part3
+from . import bl_intersection_allowance_matrix_same_group_part2
 from . import bl_intersection_allowance_matrix_self
+from . import bl_intersection_allowance_matrix_self_part3
+from . import bl_intersection_allowance_matrix_self_part2
 from . import bl_self_intersection_build_reject
 from . import bl_solid_zero_volume_reject
 from . import bl_solid_fix_weight_threshold
@@ -932,6 +1060,8 @@ REGISTRY = {
     "bl_connect_cancel_releases": bl_connect_cancel_releases,
     "bl_ssh_stalled_handshake_named": bl_ssh_stalled_handshake_named,
     "bl_mcp_server_actions_vs_buttons": bl_mcp_server_actions_vs_buttons,
+    "bl_mcp_server_actions_vs_buttons_part3": bl_mcp_server_actions_vs_buttons_part3,
+    "bl_mcp_server_actions_vs_buttons_part2": bl_mcp_server_actions_vs_buttons_part2,
     "bl_mcp_capture_refusal_names_job": bl_mcp_capture_refusal_names_job,
     "bl_mcp_job_refusals_name_no_api": bl_mcp_job_refusals_name_no_api,
     "bl_cbor2_missing_reported": bl_cbor2_missing_reported,
@@ -1060,21 +1190,100 @@ REGISTRY = {
     "bl_mcp_refusal_writes_nothing": bl_mcp_refusal_writes_nothing,
     "bl_mcp_show_console_headless": bl_mcp_show_console_headless,
     "bl_mcp_refusal_snapshot": bl_mcp_refusal_snapshot,
+    "bl_mcp_refusal_snapshot_part6": bl_mcp_refusal_snapshot_part6,
+    "bl_mcp_refusal_snapshot_part5": bl_mcp_refusal_snapshot_part5,
+    "bl_mcp_refusal_snapshot_part4": bl_mcp_refusal_snapshot_part4,
+    "bl_mcp_refusal_snapshot_part3": bl_mcp_refusal_snapshot_part3,
+    "bl_mcp_refusal_snapshot_part2": bl_mcp_refusal_snapshot_part2,
     "bl_mcp_sequence_fuzz": bl_mcp_sequence_fuzz,
+    "bl_mcp_sequence_fuzz_part4": bl_mcp_sequence_fuzz_part4,
+    "bl_mcp_sequence_fuzz_part3": bl_mcp_sequence_fuzz_part3,
+    "bl_mcp_sequence_fuzz_part2": bl_mcp_sequence_fuzz_part2,
     "bl_mcp_unregistered_modal_operator": bl_mcp_unregistered_modal_operator,
     "bl_encoder_unresolved_assigned_object": bl_encoder_unresolved_assigned_object,
     "bl_legacy_dyn_params_settle_values": bl_legacy_dyn_params_settle_values,
     "bl_mcp_accepted_effects": bl_mcp_accepted_effects,
+    "bl_mcp_accepted_effects_part2": bl_mcp_accepted_effects_part2,
     "bl_mcp_accepted_without_a_window": bl_mcp_accepted_without_a_window,
+    "bl_mcp_accepted_without_a_window_part2": bl_mcp_accepted_without_a_window_part2,
+    "bl_mcp_accepted_without_a_window_part3": bl_mcp_accepted_without_a_window_part3,
+    "bl_mcp_accepted_without_a_window_part4": bl_mcp_accepted_without_a_window_part4,
     "bl_mcp_reads_without_a_window": bl_mcp_reads_without_a_window,
+    "bl_mcp_reads_without_a_window_part2": bl_mcp_reads_without_a_window_part2,
     "bl_ambient_state_restored": bl_ambient_state_restored,
     "bl_mcp_ambient_accepted": bl_mcp_ambient_accepted,
+    "bl_mcp_ambient_accepted_part2": bl_mcp_ambient_accepted_part2,
     "bl_mcp_ambient_refusals": bl_mcp_ambient_refusals,
+    "bl_mcp_ambient_refusals_part6": bl_mcp_ambient_refusals_part6,
+    "bl_mcp_ambient_refusals_part5": bl_mcp_ambient_refusals_part5,
+    "bl_mcp_ambient_refusals_part4": bl_mcp_ambient_refusals_part4,
+    "bl_mcp_ambient_refusals_part3": bl_mcp_ambient_refusals_part3,
+    "bl_mcp_ambient_refusals_part2": bl_mcp_ambient_refusals_part2,
     "bl_panel_ambient_state": bl_panel_ambient_state,
     "bl_mcp_refusal_after_valid_args": bl_mcp_refusal_after_valid_args,
+    "bl_mcp_refusal_after_valid_args_part3": bl_mcp_refusal_after_valid_args_part3,
+    "bl_mcp_refusal_after_valid_args_part4": bl_mcp_refusal_after_valid_args_part4,
+    "bl_mcp_refusal_after_valid_args_part5": bl_mcp_refusal_after_valid_args_part5,
+    "bl_mcp_refusal_after_valid_args_part6": bl_mcp_refusal_after_valid_args_part6,
+    "bl_mcp_refusal_after_valid_args_part2": bl_mcp_refusal_after_valid_args_part2,
     "bl_mcp_refusal_in_a_stale_scene": bl_mcp_refusal_in_a_stale_scene,
+    "bl_mcp_refusal_in_a_stale_scene_part12": bl_mcp_refusal_in_a_stale_scene_part12,
+    "bl_mcp_refusal_in_a_stale_scene_part13": bl_mcp_refusal_in_a_stale_scene_part13,
+    "bl_mcp_refusal_in_a_stale_scene_part14": bl_mcp_refusal_in_a_stale_scene_part14,
+    "bl_mcp_refusal_in_a_stale_scene_part15": bl_mcp_refusal_in_a_stale_scene_part15,
+    "bl_mcp_refusal_in_a_stale_scene_part16": bl_mcp_refusal_in_a_stale_scene_part16,
+    "bl_mcp_refusal_in_a_stale_scene_part17": bl_mcp_refusal_in_a_stale_scene_part17,
+    "bl_mcp_refusal_in_a_stale_scene_part18": bl_mcp_refusal_in_a_stale_scene_part18,
+    "bl_mcp_refusal_in_a_stale_scene_part19": bl_mcp_refusal_in_a_stale_scene_part19,
+    "bl_mcp_refusal_in_a_stale_scene_part20": bl_mcp_refusal_in_a_stale_scene_part20,
+    "bl_mcp_refusal_in_a_stale_scene_part21": bl_mcp_refusal_in_a_stale_scene_part21,
+    "bl_mcp_refusal_in_a_stale_scene_part22": bl_mcp_refusal_in_a_stale_scene_part22,
+    "bl_mcp_refusal_in_a_stale_scene_part23": bl_mcp_refusal_in_a_stale_scene_part23,
+    "bl_mcp_refusal_in_a_stale_scene_part24": bl_mcp_refusal_in_a_stale_scene_part24,
+    "bl_mcp_refusal_in_a_stale_scene_part25": bl_mcp_refusal_in_a_stale_scene_part25,
+    "bl_mcp_refusal_in_a_stale_scene_part26": bl_mcp_refusal_in_a_stale_scene_part26,
+    "bl_mcp_refusal_in_a_stale_scene_part27": bl_mcp_refusal_in_a_stale_scene_part27,
+    "bl_mcp_refusal_in_a_stale_scene_part28": bl_mcp_refusal_in_a_stale_scene_part28,
+    "bl_mcp_refusal_in_a_stale_scene_part29": bl_mcp_refusal_in_a_stale_scene_part29,
+    "bl_mcp_refusal_in_a_stale_scene_part30": bl_mcp_refusal_in_a_stale_scene_part30,
+    "bl_mcp_refusal_in_a_stale_scene_part31": bl_mcp_refusal_in_a_stale_scene_part31,
+    "bl_mcp_refusal_in_a_stale_scene_part32": bl_mcp_refusal_in_a_stale_scene_part32,
+    "bl_mcp_refusal_in_a_stale_scene_part33": bl_mcp_refusal_in_a_stale_scene_part33,
+    "bl_mcp_refusal_in_a_stale_scene_part34": bl_mcp_refusal_in_a_stale_scene_part34,
+    "bl_mcp_refusal_in_a_stale_scene_part35": bl_mcp_refusal_in_a_stale_scene_part35,
+    "bl_mcp_refusal_in_a_stale_scene_part36": bl_mcp_refusal_in_a_stale_scene_part36,
+    "bl_mcp_refusal_in_a_stale_scene_part11": bl_mcp_refusal_in_a_stale_scene_part11,
+    "bl_mcp_refusal_in_a_stale_scene_part10": bl_mcp_refusal_in_a_stale_scene_part10,
+    "bl_mcp_refusal_in_a_stale_scene_part9": bl_mcp_refusal_in_a_stale_scene_part9,
+    "bl_mcp_refusal_in_a_stale_scene_part8": bl_mcp_refusal_in_a_stale_scene_part8,
+    "bl_mcp_refusal_in_a_stale_scene_part7": bl_mcp_refusal_in_a_stale_scene_part7,
+    "bl_mcp_refusal_in_a_stale_scene_part6": bl_mcp_refusal_in_a_stale_scene_part6,
+    "bl_mcp_refusal_in_a_stale_scene_part5": bl_mcp_refusal_in_a_stale_scene_part5,
+    "bl_mcp_refusal_in_a_stale_scene_part4": bl_mcp_refusal_in_a_stale_scene_part4,
+    "bl_mcp_refusal_in_a_stale_scene_part3": bl_mcp_refusal_in_a_stale_scene_part3,
+    "bl_mcp_refusal_in_a_stale_scene_part2": bl_mcp_refusal_in_a_stale_scene_part2,
     "bl_mcp_refusal_under_jobs": bl_mcp_refusal_under_jobs,
+    "bl_mcp_refusal_under_jobs_part8": bl_mcp_refusal_under_jobs_part8,
+    "bl_mcp_refusal_under_jobs_part9": bl_mcp_refusal_under_jobs_part9,
+    "bl_mcp_refusal_under_jobs_part10": bl_mcp_refusal_under_jobs_part10,
+    "bl_mcp_refusal_under_jobs_part11": bl_mcp_refusal_under_jobs_part11,
+    "bl_mcp_refusal_under_jobs_part12": bl_mcp_refusal_under_jobs_part12,
+    "bl_mcp_refusal_under_jobs_part13": bl_mcp_refusal_under_jobs_part13,
+    "bl_mcp_refusal_under_jobs_part14": bl_mcp_refusal_under_jobs_part14,
+    "bl_mcp_refusal_under_jobs_part15": bl_mcp_refusal_under_jobs_part15,
+    "bl_mcp_refusal_under_jobs_part16": bl_mcp_refusal_under_jobs_part16,
+    "bl_mcp_refusal_under_jobs_part7": bl_mcp_refusal_under_jobs_part7,
+    "bl_mcp_refusal_under_jobs_part6": bl_mcp_refusal_under_jobs_part6,
+    "bl_mcp_refusal_under_jobs_part5": bl_mcp_refusal_under_jobs_part5,
+    "bl_mcp_refusal_under_jobs_part4": bl_mcp_refusal_under_jobs_part4,
+    "bl_mcp_refusal_under_jobs_part3": bl_mcp_refusal_under_jobs_part3,
+    "bl_mcp_refusal_under_jobs_part2": bl_mcp_refusal_under_jobs_part2,
     "bl_mcp_undo_every_edit": bl_mcp_undo_every_edit,
+    "bl_mcp_undo_every_edit_part3": bl_mcp_undo_every_edit_part3,
+    "bl_mcp_undo_every_edit_part4": bl_mcp_undo_every_edit_part4,
+    "bl_mcp_undo_every_edit_part5": bl_mcp_undo_every_edit_part5,
+    "bl_mcp_undo_every_edit_part6": bl_mcp_undo_every_edit_part6,
+    "bl_mcp_undo_every_edit_part2": bl_mcp_undo_every_edit_part2,
     "bl_migrate_every_scene": bl_migrate_every_scene,
     "bl_mcp_viewport_vs_panel": bl_mcp_viewport_vs_panel,
     "bl_mcp_kept_text_is_english": bl_mcp_kept_text_is_english,
@@ -1113,9 +1322,12 @@ REGISTRY = {
     "bl_mcp_console_reads_current": bl_mcp_console_reads_current,
     "bl_timer_failures_are_loud": bl_timer_failures_are_loud,
     "bl_mcp_keys_on_locked_curves": bl_mcp_keys_on_locked_curves,
+    "bl_mcp_key_interpolation": bl_mcp_key_interpolation,
     "bl_mcp_example_whole_float": bl_mcp_example_whole_float,
     "bl_mcp_accept_readback_args": bl_mcp_accept_readback_args,
     "bl_mcp_examples_bounded": bl_mcp_examples_bounded,
+    "bl_mcp_examples_bounded_part3": bl_mcp_examples_bounded_part3,
+    "bl_mcp_examples_bounded_part2": bl_mcp_examples_bounded_part2,
     "bl_mcp_frames_stop_at_the_timeline": bl_mcp_frames_stop_at_the_timeline,
     "bl_mcp_force_field_object_named_script": bl_mcp_force_field_object_named_script,
     "bl_mcp_panel_readouts": bl_mcp_panel_readouts,
@@ -1228,6 +1440,9 @@ REGISTRY = {
     "bl_mesh_cleaning": bl_mesh_cleaning,
     "bl_bulk_edits_walk_once": bl_bulk_edits_walk_once,
     "bl_stepped_ops_yield": bl_stepped_ops_yield,
+    "bl_stepped_ops_yield_part4": bl_stepped_ops_yield_part4,
+    "bl_stepped_ops_yield_part3": bl_stepped_ops_yield_part3,
+    "bl_stepped_ops_yield_part2": bl_stepped_ops_yield_part2,
     "bl_bake_yields": bl_bake_yields,
 
     # Tier 1: bug-fix-driven coverage (commits ea4303cb, 92546e18, a8766a08,
@@ -1277,6 +1492,12 @@ REGISTRY = {
     "bl_stale_solver_kill": bl_stale_solver_kill,
     "bl_stitch_merge": bl_stitch_merge,
     "bl_blender_examples": bl_blender_examples,
+    "bl_blender_examples_part7": bl_blender_examples_part7,
+    "bl_blender_examples_part6": bl_blender_examples_part6,
+    "bl_blender_examples_part5": bl_blender_examples_part5,
+    "bl_blender_examples_part4": bl_blender_examples_part4,
+    "bl_blender_examples_part3": bl_blender_examples_part3,
+    "bl_blender_examples_part2": bl_blender_examples_part2,
     "bl_examples_populate": bl_examples_populate,
     "bl_static_transform_sampling": bl_static_transform_sampling,
     "bl_encode_refusals": bl_encode_refusals,
@@ -1287,6 +1508,8 @@ REGISTRY = {
     "bl_cbor_arrays": bl_cbor_arrays,
     "bl_mcp_staged_tools_headless": bl_mcp_staged_tools_headless,
     "bl_mcp_staged_tools_yield": bl_mcp_staged_tools_yield,
+    "bl_mcp_staged_tools_yield_part3": bl_mcp_staged_tools_yield_part3,
+    "bl_mcp_staged_tools_yield_part2": bl_mcp_staged_tools_yield_part2,
     "bl_staged_encode_same_bytes": bl_staged_encode_same_bytes,
     "bl_staged_encode_yields": bl_staged_encode_yields,
     "bl_pc2_append_truncates": bl_pc2_append_truncates,
@@ -1423,6 +1646,7 @@ REGISTRY = {
     "bl_mcp_solver_sized_values": bl_mcp_solver_sized_values,
     "bl_mcp_job_refusal_reasons": bl_mcp_job_refusal_reasons,
     "bl_mcp_poll_cause_order": bl_mcp_poll_cause_order,
+    "bl_mcp_empty_text_is_not_omitted": bl_mcp_empty_text_is_not_omitted,
     "bl_mcp_profile_entry_refusals": bl_mcp_profile_entry_refusals,
     "bl_job_refusal_matrix": bl_job_refusal_matrix,
     "bl_job_matrix_real_jobs": bl_job_matrix_real_jobs,
@@ -1430,6 +1654,7 @@ REGISTRY = {
     "bl_mcp_real_solve_object_types": bl_mcp_real_solve_object_types,
     "bl_mcp_real_solve_runtime": bl_mcp_real_solve_runtime,
     "bl_mcp_resume_drops_statistics": bl_mcp_resume_drops_statistics,
+    "bl_mcp_resume_waits_for_frames": bl_mcp_resume_waits_for_frames,
     "bl_mcp_selected_rows": bl_mcp_selected_rows,
     "bl_mcp_capture_available_and_poll_reason": bl_mcp_capture_available_and_poll_reason,
     "bl_mcp_empty_setters_refuse": bl_mcp_empty_setters_refuse,
@@ -1461,6 +1686,8 @@ REGISTRY = {
     "bl_mcp_shared_group_cache": bl_mcp_shared_group_cache,
     "bl_mcp_appended_duplicate_uuid": bl_mcp_appended_duplicate_uuid,
     "bl_mcp_reads_survive_save_and_reload": bl_mcp_reads_survive_save_and_reload,
+    "bl_mcp_reads_survive_save_and_reload_part3": bl_mcp_reads_survive_save_and_reload_part3,
+    "bl_mcp_reads_survive_save_and_reload_part2": bl_mcp_reads_survive_save_and_reload_part2,
     "bl_mcp_pin_rename_move_failure": bl_mcp_pin_rename_move_failure,
     "bl_mcp_repair_refuses_malformed_pin": bl_mcp_repair_refuses_malformed_pin,
     "bl_capture_refuses_unhidable_cache": bl_capture_refuses_unhidable_cache,
@@ -1513,6 +1740,8 @@ REGISTRY = {
     "bl_mcp_object_locks": bl_mcp_object_locks,
     "bl_mcp_zero_direction_pairs": bl_mcp_zero_direction_pairs,
     "bl_mcp_real_solve_bakes": bl_mcp_real_solve_bakes,
+    "bl_mcp_real_solve_bakes_part3": bl_mcp_real_solve_bakes_part3,
+    "bl_mcp_real_solve_bakes_part2": bl_mcp_real_solve_bakes_part2,
     "bl_mcp_real_solve_jobs": bl_mcp_real_solve_jobs,
     "bl_mcp_bake_across_first_save": bl_mcp_bake_across_first_save,
     "bl_shared_mesh_across_group_types": bl_shared_mesh_across_group_types,
@@ -1558,16 +1787,43 @@ REGISTRY = {
     # same-group, self and narrowed layouts) so the cells spread over shards.
     "bl_intersection_allowance_matrix_shell_held":
         bl_intersection_allowance_matrix_shell_held,
+    "bl_intersection_allowance_matrix_shell_held_part7": bl_intersection_allowance_matrix_shell_held_part7,
+    "bl_intersection_allowance_matrix_shell_held_part6": bl_intersection_allowance_matrix_shell_held_part6,
+    "bl_intersection_allowance_matrix_shell_held_part5": bl_intersection_allowance_matrix_shell_held_part5,
+    "bl_intersection_allowance_matrix_shell_held_part4": bl_intersection_allowance_matrix_shell_held_part4,
+    "bl_intersection_allowance_matrix_shell_held_part3": bl_intersection_allowance_matrix_shell_held_part3,
+    "bl_intersection_allowance_matrix_shell_held_part2": bl_intersection_allowance_matrix_shell_held_part2,
     "bl_intersection_allowance_matrix_solid_held":
         bl_intersection_allowance_matrix_solid_held,
+    "bl_intersection_allowance_matrix_solid_held_part7": bl_intersection_allowance_matrix_solid_held_part7,
+    "bl_intersection_allowance_matrix_solid_held_part6": bl_intersection_allowance_matrix_solid_held_part6,
+    "bl_intersection_allowance_matrix_solid_held_part5": bl_intersection_allowance_matrix_solid_held_part5,
+    "bl_intersection_allowance_matrix_solid_held_part4": bl_intersection_allowance_matrix_solid_held_part4,
+    "bl_intersection_allowance_matrix_solid_held_part3": bl_intersection_allowance_matrix_solid_held_part3,
+    "bl_intersection_allowance_matrix_solid_held_part2": bl_intersection_allowance_matrix_solid_held_part2,
     "bl_intersection_allowance_matrix_static_rest":
         bl_intersection_allowance_matrix_static_rest,
+    "bl_intersection_allowance_matrix_static_rest_part6": bl_intersection_allowance_matrix_static_rest_part6,
+    "bl_intersection_allowance_matrix_static_rest_part5": bl_intersection_allowance_matrix_static_rest_part5,
+    "bl_intersection_allowance_matrix_static_rest_part4": bl_intersection_allowance_matrix_static_rest_part4,
+    "bl_intersection_allowance_matrix_static_rest_part3": bl_intersection_allowance_matrix_static_rest_part3,
+    "bl_intersection_allowance_matrix_static_rest_part2": bl_intersection_allowance_matrix_static_rest_part2,
     "bl_intersection_allowance_matrix_static_anim":
         bl_intersection_allowance_matrix_static_anim,
+    "bl_intersection_allowance_matrix_static_anim_part6": bl_intersection_allowance_matrix_static_anim_part6,
+    "bl_intersection_allowance_matrix_static_anim_part5": bl_intersection_allowance_matrix_static_anim_part5,
+    "bl_intersection_allowance_matrix_static_anim_part4": bl_intersection_allowance_matrix_static_anim_part4,
+    "bl_intersection_allowance_matrix_static_anim_part3": bl_intersection_allowance_matrix_static_anim_part3,
+    "bl_intersection_allowance_matrix_static_anim_part2": bl_intersection_allowance_matrix_static_anim_part2,
     "bl_intersection_allowance_matrix_same_group":
         bl_intersection_allowance_matrix_same_group,
+    "bl_intersection_allowance_matrix_same_group_part4": bl_intersection_allowance_matrix_same_group_part4,
+    "bl_intersection_allowance_matrix_same_group_part3": bl_intersection_allowance_matrix_same_group_part3,
+    "bl_intersection_allowance_matrix_same_group_part2": bl_intersection_allowance_matrix_same_group_part2,
     "bl_intersection_allowance_matrix_self":
         bl_intersection_allowance_matrix_self,
+    "bl_intersection_allowance_matrix_self_part3": bl_intersection_allowance_matrix_self_part3,
+    "bl_intersection_allowance_matrix_self_part2": bl_intersection_allowance_matrix_self_part2,
 
     "bl_self_intersection_build_reject": bl_self_intersection_build_reject,
     "bl_solid_zero_volume_reject": bl_solid_zero_volume_reject,

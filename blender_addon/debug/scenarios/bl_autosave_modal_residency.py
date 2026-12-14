@@ -285,7 +285,7 @@ def connected_autosave_watch():
     CONNECT_TIMEOUT = 60.0
     # Blender's interval is in whole minutes, one at least. The blocker has
     # to outlast one interval for J to mean anything.
-    BLOCK_S = 70.0
+    BLOCK_S = 62.0
     WRITE_TIMEOUT = 20.0
     autosave_dir = os.path.join(os.path.dirname(RESULT_PATH), "autosave")
     os.makedirs(autosave_dir, exist_ok=True)
@@ -315,6 +315,26 @@ def connected_autosave_watch():
     def note(msg):
         result["phases"].append((round(time.time(), 3), msg))
 
+    # Blender's interval is whole minutes, so J's wait of one interval cannot
+    # be shortened. It is overlapped with the connect instead: the interval
+    # starts, the scene is edited and the blocker held BEFORE the Connect
+    # button is pressed, and the connection is made while the interval runs.
+    # The blocker is released only once the connection is ONLINE and the
+    # interval plus margin has passed, so K and L are still measured connected.
+    # 2 then 1 forces the interval's update, which restarts Blender's
+    # auto-save timer from now, whatever the interval was.
+    bpy.utils.register_class(PPF_RIG_OT_hold_modal)
+    prefs = bpy.context.preferences.filepaths
+    prefs.temporary_directory = autosave_dir
+    prefs.use_auto_save_temporary_files = True
+    prefs.auto_save_time = 2
+    prefs.auto_save_time = 1
+    bpy.ops.mesh.primitive_cube_add()
+    bpy.ops.ed.undo_push(message="owe an auto-save")
+    with bpy.context.temp_override(window=window):
+        bpy.ops.ppf_rig.hold_modal("INVOKE_DEFAULT")
+    note("blocker held, dirty=" + str(bpy.data.is_dirty))
+    st["t_interval"] = time.monotonic()
     root_data = groups.get_addon_data(bpy.context.scene)
     select_platform_native(pkg, root_data.ssh_state, LOCAL_PATH, SERVER_PORT)
     root_data.state.project_name = "autosave_while_connected"
@@ -329,21 +349,8 @@ def connected_autosave_watch():
             if online():
                 record("I_connect_button_reaches_online", True,
                        {"seconds": round(elapsed, 1), **snapshot()})
-                # Edit the scene so an auto-save is owed, then set the
-                # interval, whose update restarts Blender's auto-save timer
-                # from now. 2 then 1 forces that update whatever it was.
-                prefs = bpy.context.preferences.filepaths
-                prefs.temporary_directory = autosave_dir
-                prefs.use_auto_save_temporary_files = True
-                prefs.auto_save_time = 2
-                prefs.auto_save_time = 1
-                bpy.ops.mesh.primitive_cube_add()
-                bpy.ops.ed.undo_push(message="owe an auto-save")
-                with bpy.context.temp_override(window=window):
-                    bpy.ops.ppf_rig.hold_modal("INVOKE_DEFAULT")
-                note("blocker held, dirty=" + str(bpy.data.is_dirty))
                 st.update(phase="blocked", t=now)
-                return 1.0
+                return 0.25
             if elapsed > CONNECT_TIMEOUT:
                 record("I_connect_button_reaches_online", False,
                        {"seconds": round(elapsed, 1), **snapshot()})
@@ -353,9 +360,10 @@ def connected_autosave_watch():
             st["offline_polls"].append((st["phase"], round(elapsed, 1)))
         if st["phase"] == "blocked":
             early = autosaves()
-            if early or elapsed >= BLOCK_S:
+            held = now - st["t_interval"]
+            if early or held >= BLOCK_S:
                 record("J_blocker_defers_autosave", not early,
-                       {"held_s": round(elapsed, 1), **snapshot()})
+                       {"held_s": round(held, 1), **snapshot()})
                 PPF_RIG_OT_hold_modal.release = True
                 note("blocker released")
                 st.update(phase="released", t=now)
@@ -375,7 +383,6 @@ def connected_autosave_watch():
             return None
         return 0.25
 
-    bpy.utils.register_class(PPF_RIG_OT_hold_modal)
     return tick
 """
 

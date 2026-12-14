@@ -1,0 +1,44 @@
+[[shot]]
+image = "tour/backend_communicator.png"
+panel = "MAIN_PT_RemotePanel"
+widget = "Connect"
+pre = "capture_connection.py"
+
+[[shot]]
+image = "tour/debug_options.png"
+panel = "MAIN_PT_RemotePanel"
+widget = "Debug Options"
+pre = "capture_connection.py"
+env = { PPF_CAPTURE_DEBUG = "1", PPF_CAPTURE_COLLAPSED = "1" }
+
+[[shot]]
+image = "tour/solver.png"
+panel = "SSH_PT_SolverPanel"
+pre = "capture_scene.py"
+
+[[shot]]
+image = "tour/scene_configuration.png"
+panel = "SSH_PT_ObjectGroupsManager"
+pre = "capture_scene.py"
+
+[[shot]]
+image = "tour/dynamics_groups.png"
+panel = "DYNAMICS_PT_Groups"
+
+[[shot]]
+image = "tour/mesh_repair.png"
+panel = "UTILITY_PT_UtilityTools"
+
+[[shot]]
+image = "tour/visualization.png"
+panel = "VISUALIZATION_PT_Visualization"
+
+[[shot]]
+image = "tour/examples.png"
+panel = "EXAMPLES_PT_Examples"
+pre = "capture_examples.py"
+
+[[shot]]
+image = "tour/examples_populate.png"
+panel = "WINDOW"
+action = "open_populate_dialog.py"

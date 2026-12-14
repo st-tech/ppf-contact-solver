@@ -64,6 +64,14 @@ button reads **Bake** for one object and **Bake All** on the **Solver**
 panel. When modifiers will be deleted, the dialog lists them by name under
 *These deforming modifiers will also be removed:*.
 
+```{figure} ../../images/baking/bake_dialog.png
+:alt: Bake Animation confirmation dialog asking "Bake animation for all objects in active groups?", with Cancel and Bake All buttons
+:width: 420px
+
+The dialog of the **Solver** panel's **Bake Animation**. Nothing changes until
+you press **Bake All**.
+```
+
 :::{note}
 **A captured deformation is not part of that cleanup.** If the object
 carried a **Capture Deformation** recording, as a deforming Static collider
@@ -110,7 +118,15 @@ cache files, modifiers and group setup) stays intact as a fallback:
    ```
 
 4. **Press the Migrate button**. A **Migrate PC2 Cache** dialog shows the
-   *From* and *To* folders and a **Keep Copy** checkbox, on by default.
+   *From* and *To* folders and a **Keep Copy** checkbox, on by default:
+
+   ```{figure} ../../images/baking/migrate_dialog.png
+   :alt: Migrate PC2 Cache dialog showing From data/project/, To data/project_baked/, the Keep Copy checkbox turned on, and Cancel and OK buttons
+   :width: 420px
+
+   The **Migrate PC2 Cache** dialog.
+   ```
+
    Leave **Keep Copy** on: the add-on copies `data/<old>/` to
    `data/<new>/` and rewrites the **File Path** of every
    `ContactSolverCache` modifier to the new folder. The original
@@ -179,13 +195,12 @@ unfetched (*Unfetched animation frames exist. Fetch all animation frames
 first.*): press **Fetch All Animation** first. **Bake Single Frame** has no
 such check.
 
-While a bake runs, **Run**, **Resume**, **Fetch All Animation**, **Clear
-Local Animation**, the bake buttons themselves and everything in the
-**Deformations** and **Export** boxes are grayed out. **Transfer**,
-**Update Params on Remote** and **Delete Remote Data** are not grayed out
-during a bake, but do not press any of the three until the progress bar
-finishes, or press **Abort** first. The **JupyterLab** and **MCP Server**
-boxes stay available.
+While a bake runs, **Transfer**, **Update Params on Remote**, **Run**,
+**Resume**, **Fetch All Animation**, **Clear Local Animation**, the bake
+buttons themselves, **Transfer without Build** in the **JupyterLab** box and
+everything in the **Deformations** and **Export** boxes are grayed out.
+**Delete Remote Data** and **Build** are not, since they act only on the
+solver host.
 
 ## The Dynamics Groups Panel (Bake One Object)
 
@@ -265,7 +280,12 @@ Each bake button ends with a line in Blender's status bar:
 | **Bake Animation** (one object or all) | *Baked N frame(s) for M object(s)*. *Bake aborted* after **Abort**. |
 | **Bake Single Frame** (one object) | *Baked frame F as Frame 1 for 'Cloth'*. F is the **Starting Frame**, where the playhead ends up; the report says *Frame 1* whatever the **Starting Frame** is. *No animation data on 'Cloth'* when the object has no fetched animation, and *No object selected* or *Object 'Cloth' not found* when the group's list has no usable selection. |
 | **Bake Single Frame** (all) | *Baked single frame for N object(s)*. *UUID resolve failed for:* followed by the object names when an object cannot be matched to the add-on's record of it. |
+| Any bake button | *Cannot bake, and nothing was changed:* followed by each object's name and why its cache cannot be read onto it, for example *its cache holds 120 points and the object has 100* after the mesh was edited, a damaged or unreadable cache file, or a solve still kept in the old `data` folder of a renamed or copied `.blend` (migrate it first, as above). Otherwise restore the object or fetch the animation again, or discard the solve with **Clear Local Animation**. |
 | Either **Bake Animation** | *No bakeable objects* when the bake finds no mesh or curve to queue: the selected object is gone or is neither a mesh nor a curve, or no active group holds one. *Another bake job is in progress* when a bake is already running, and *Static-collider capture is in progress; wait for it to finish* (or the pin-capture counterpart) while a Capture Deformation job runs: the capture drives the frame and the collider's modifiers, which a bake would strip under it. |
+| Either **Bake Single Frame** | *'...' is disabled in viewports* (enable it) or *evaluates to N vertices where its mesh has M* (disable the modifier that changes the count). |
+| Any bake button | *The object data of ... is linked* or *The mesh of ... is shared*: make it local or single-user. |
+| Either **Bake Animation** | *... is no longer in the group it was queued from* or *Bake stopped by undo*: the bake stopped and the animation caches are kept, so bake again. |
+| Any bake button | *Nothing was baked: the solver cache of '...' could not be deleted* and *The solver cache could not be cleaned up, and these objects stay in their groups*: close whatever holds the file, or fix its permissions, and bake again. |
 
 The per-group buttons are grayed out unless the selected object holds fetched
 animation, and every bake button is grayed out while a bake or a Capture
@@ -314,9 +334,13 @@ bpy.ops.solver.bake_all_single_frame()       # synchronous
 bpy.ops.object.bake_animation(group_index=0)
 bpy.ops.object.bake_single_frame(group_index=0)
 
-# Abort the running bake (no-op if none is running).
+# Abort the running bake (raises RuntimeError when none is running).
 bpy.ops.solver.bake_abort()
 ```
+
+A renamed or duplicated file is migrated from MCP with `get_cache_status`,
+whose `migration` names the two folders, and then
+`migrate_pc2_cache(keep_copy=True)`.
 
 For LLM and MCP-driven flows, the same actions are the
 `bake_all_animation`, `bake_all_single_frame`, `bake_group_animation` and

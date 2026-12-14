@@ -478,7 +478,7 @@ def _resolve_owner(kind: str, group_uuid: str | None):
     """
     spec = _PROFILE_KINDS[kind]
     if spec["needs_group"]:
-        if not group_uuid:
+        if group_uuid is None:
             raise MCPError(
                 f"A {kind} profile belongs to one dynamics group, so "
                 "group_uuid is required. Call get_active_groups for the "
@@ -486,7 +486,7 @@ def _resolve_owner(kind: str, group_uuid: str | None):
             )
         group = get_active_group_by_uuid_helper(group_uuid)
         return group, group
-    if group_uuid:
+    if group_uuid is not None:
         raise MCPError(
             f"A {kind} profile is not per group, so group_uuid is not "
             "accepted. Drop it, or pass kind MATERIAL or PIN."
@@ -540,14 +540,14 @@ def _resolve_pin_item(group, vertex_group_identifier: str):
 def _resolve_pin_argument(kind: str, group, vertex_group_identifier: str | None):
     """The pin a PIN profile reads or writes, or (None, None) for the rest."""
     if not _PROFILE_KINDS[kind]["needs_pin"]:
-        if vertex_group_identifier:
+        if vertex_group_identifier is not None:
             raise MCPError(
                 f"A {kind} profile does not address a pin, so "
                 "vertex_group_identifier is not accepted. Drop it, or pass "
                 "kind PIN."
             )
         return None, None
-    if not vertex_group_identifier:
+    if vertex_group_identifier is None:
         raise MCPError(
             "A PIN profile holds the operations of one pin, so "
             "vertex_group_identifier is required, in "
@@ -598,7 +598,15 @@ def _resolve_path(kind: str, owner, path: str | None) -> tuple[str, str]:
     # A '~' the caller passes is expanded before it is bound: the panel's
     # profile row asks the disk for the bound path without expanding one, so
     # a bound '~/p.toml' read as a file that is not there.
-    stored = os.path.expanduser(path) if path else getattr(owner, spec["path_prop"])
+    if path is not None and not path.strip():
+        raise MCPError(
+            "path is empty; leave it out to use the file the scene binds, or "
+            "name a file"
+        )
+    stored = (
+        getattr(owner, spec["path_prop"]) if path is None
+        else os.path.expanduser(path)
+    )
     if not stored:
         raise MCPError(
             f"No {kind} profile file is bound to {_binder(kind)}, so there is "

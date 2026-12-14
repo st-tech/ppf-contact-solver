@@ -12,6 +12,7 @@
 # key these tools write is one Transfer samples.
 
 import math
+from typing import Literal, Optional
 
 import bpy  # pyright: ignore
 
@@ -58,7 +59,8 @@ def _data_path(group, name: str) -> str:
 
 
 def _keys_of(group) -> dict:
-    """``{property: [{frame, value}]}`` for every keyed slider of *group*."""
+    """``{property: [{frame, value, interpolation}]}`` for every keyed slider
+    of *group*."""
     prefix = _data_path(group, "")
     out = {}
     for fcurve in get_id_fcurves(bpy.context.scene):
@@ -66,7 +68,8 @@ def _keys_of(group) -> dict:
             continue
         name = fcurve.data_path[len(prefix):]
         out[name] = [
-            {"frame": float(point.co[0]), "value": float(point.co[1])}
+            {"frame": float(point.co[0]), "value": float(point.co[1]),
+             "interpolation": point.interpolation}
             for point in fcurve.keyframe_points
         ]
     return out
@@ -152,6 +155,36 @@ def _insert_key(owner, path: str, value, frame: int) -> None:
         )
 
 
+# Blender's own choices for a key's interpolation (Graph Editor: Key >
+# Interpolation Mode, T), in the order its menu lists them, read from the
+# keyframe type so a mode a later Blender adds is offered too.
+_INTERPOLATIONS = tuple(
+    item.identifier
+    for item in bpy.types.Keyframe.bl_rna.properties["interpolation"].enum_items
+)
+
+
+def _set_key_interpolation(owner, path: str, frame: int, interpolation: str) -> None:
+    """Set *interpolation* on the key of *owner*'s *path* at *frame*, on every
+    curve of the property, as Interpolation Mode does to selected keys. It
+    shapes the segment from that key to the next."""
+    full = owner.path_from_id(path)
+    done = 0
+    for fcurve in get_id_fcurves(owner.id_data):
+        if fcurve.data_path != full:
+            continue
+        for point in fcurve.keyframe_points:
+            if int(round(point.co[0])) == int(frame):
+                point.interpolation = interpolation
+                done += 1
+        fcurve.update()
+    if not done:
+        raise MCPError(
+            f"Blender kept no key of '{path}' at frame {frame} to set "
+            f"{interpolation} on"
+        )
+
+
 def _delete_keys(owner, path: str, frames) -> None:
     """Delete *owner*'s keys on *path* at each of *frames*, or refuse with
     none deleted."""
@@ -201,6 +234,7 @@ def _check_frame(frame: int) -> None:
 @group_handler
 def set_group_material_keyframe(
     group_uuid: str, property_name: str, frame: int, value: float,
+    interpolation: Optional[Literal[_INTERPOLATIONS]] = None,
 ):
     """Keyframe one of a group's material sliders at a frame.
 
@@ -221,6 +255,11 @@ def set_group_material_keyframe(
     A slider the panel hides, such as one behind a switch that is off, is
     refused.
 
+    `interpolation` is what the Graph Editor's Interpolation Mode sets on the
+    key: CONSTANT holds the value until the next key (a step), the others
+    ease toward it. Left out, the key keeps what Blender gives it.
+    list_group_material_keyframes reports each key's interpolation.
+
     Args:
         group_uuid: UUID of the group
         property_name: The slider to keyframe, as
@@ -228,6 +267,7 @@ def set_group_material_keyframe(
             friction or pdrd_restitution)
         frame: Blender frame the key sits on, at most 1048574
         value: The slider's value at that frame, in its own units
+        interpolation: How the curve leaves this key toward the next one
     """
     from ...core.encoder.param_anim import refuse_shrink_conflicts
     from ...models.groups import iterate_active_object_groups
@@ -256,6 +296,8 @@ def set_group_material_keyframe(
     except ValueError as exc:
         raise MCPError(str(exc)) from None
     _insert_key(group, name, value, frame)
+    if interpolation is not None:
+        _set_key_interpolation(group, name, frame, interpolation)
     return {
         "message": f"Keyframed {name} = {getattr(group, name)} at frame {frame}",
         "group_uuid": group_uuid,
@@ -303,7 +345,8 @@ def remove_group_material_keyframe(group_uuid: str, property_name: str, frame: i
 
 
 def _scene_keys(scene) -> dict:
-    """``{setting: [{frame, value}]}`` for every keyed scene setting."""
+    """``{setting: [{frame, value, interpolation}]}`` for every keyed scene
+    setting."""
     keyed = keyed_scene_settings(scene)
     state = get_addon_data(scene).state
     out = {}
@@ -325,7 +368,17 @@ def _scene_keys(scene) -> dict:
                 ]
             else:
                 value = float(curves[0].evaluate(frame))
-            rows.append({"frame": frame, "value": value})
+            kinds = {
+                p.interpolation for c in curves for p in c.keyframe_points
+                if p.co[0] == frame
+            }
+            rows.append({
+                "frame": frame, "value": value,
+                # The key's interpolation, which shapes the segment to the
+                # next key; MIXED when a Graph Editor edit gave the
+                # components of one vector key different ones.
+                "interpolation": kinds.pop() if len(kinds) == 1 else "MIXED",
+            })
         out[name] = rows
     return out
 
@@ -361,14 +414,18 @@ def _restore_points(fcurve, saved: list) -> None:
             setattr(kp, name, value)
 
 
-def _refuse_wind_key_change(scene, state, prop_name: str, frame, new=None) -> None:
+def _refuse_wind_key_change(
+    scene, state, prop_name: str, frame, new=None, interpolation=None,
+) -> None:
     """Refuse a wind key write or removal that leaves a zero-length wind
     direction carrying a strength at a frame Transfer samples.
 
     The curves the call leaves are measured before the key is written: the
     key goes into the F-curves already there and is taken out again, and a
     component with no curve yet holds the new value alone. *new* is the value
-    keyed at *frame*, or None to remove the keys there. Nothing stays written.
+    keyed at *frame*, or None to remove the keys there. *interpolation* is
+    the one the new key is given, None for the one Blender gives it. Nothing
+    stays written.
     """
     if prop_name not in _WIND_PROPS:
         return
@@ -392,7 +449,10 @@ def _refuse_wind_key_change(scene, state, prop_name: str, frame, new=None) -> No
             if fc is None:
                 probes[(prop_name, i)] = ConstantCurve(value)
             else:
-                fc.keyframe_points.insert(frame, value)
+                point = fc.keyframe_points.insert(frame, value)
+                if interpolation is not None:
+                    point.interpolation = interpolation
+                    fc.update()
         # A keyed field is driven by its curve, which the probe carries, so
         # the value written beside the key is not what Transfer reads.
         refusal = wind_sample_refusal(
@@ -433,6 +493,7 @@ def set_scene_keyframe(
     frame: int,
     value: float | None = None,
     vector: list[float] | None = None,
+    interpolation: Optional[Literal[_INTERPOLATIONS]] = None,
 ):
     """Keyframe a scene setting at a frame.
 
@@ -448,12 +509,18 @@ def set_scene_keyframe(
     nothing is written: the curves are judged as the key would leave them,
     Blender's interpolation between keys included.
 
+    `interpolation` is what the Graph Editor's Interpolation Mode sets on the
+    key: CONSTANT holds the value until the next key (a step), the others
+    ease toward it. Left out, the key keeps what Blender gives it.
+    list_scene_keyframes reports each key's interpolation.
+
     Args:
         setting: gravity, wind_direction, wind_strength, air_density,
             air_friction, vertex_air_damp or step_size
         frame: Blender frame the key sits on, at most 1048574
         value: The value, for every setting but gravity and wind_direction
         vector: [x, y, z], for gravity and wind_direction
+        interpolation: How the curve leaves this key toward the next one
     """
     _check_frame(frame)
     prop_name = _scene_property(setting)
@@ -492,8 +559,10 @@ def set_scene_keyframe(
                 "with remove_dynamic_param first"
             )
     _refuse_unkeyable(state, prop_name, "inserts")
-    _refuse_wind_key_change(scene, state, prop_name, frame, new)
+    _refuse_wind_key_change(scene, state, prop_name, frame, new, interpolation)
     _insert_key(state, prop_name, new, frame)
+    if interpolation is not None:
+        _set_key_interpolation(state, prop_name, frame, interpolation)
     return {
         "message": f"Keyframed {setting} at frame {frame}",
         "setting": setting,

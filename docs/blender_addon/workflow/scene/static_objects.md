@@ -58,7 +58,10 @@ Mesh Cleaning**, and click **Remove Loose Vertices** (see
 [Mesh Cleaning](mesh_cleaning.md)). In Edit Mode, **Select > Select All by
 Trait > Loose Geometry** followed by **Mesh > Clean Up > Delete Loose** does
 the same and also removes edges that belong to no face. Then **Transfer**
-again. The message is also listed under
+again. Over [MCP](../../integrations/mcp.md),
+`detect_isolated_static_vertices` lists the stray vertices of every
+**Static** collider without changing anything, and
+`remove_isolated_static_vertices` is **Remove Isolated Vertices**. The message is also listed under
 [Transfer, run, fetch](../../troubleshooting.md#transfer-run-fetch).
 :::
 
@@ -142,9 +145,13 @@ From top to bottom it holds:
    The eye shows a preview of that op in the 3D viewport and is off by
    default: an arrow for **Move By**, a circle with a sweep arc for **Spin**,
    and arrows from each vertex to its scaled position for **Scale**. Beside
-   the list, the plus button opens a menu with **Move By**, **Spin** and
-   **Scale**, the minus button removes the selected op, and the up and down
-   arrows move it in the list.
+   the list, the plus button (**Add Static Op**) opens a menu with **Move
+   By**, **Spin** and **Scale**, the minus button (**Remove Static Op**)
+   removes the selected op, and the up and down arrows (**Move Static Op**)
+   move it in the list. The minus and arrow buttons stay lit when there is
+   nothing to act on, and then do nothing. Over [MCP](../../integrations/mcp.md),
+   `set_viewport_preview(group_uuid, object_name, static_op_index, show)`
+   sets an op's eye.
 3. **The editor for the selected op**, with these fields:
    - **Start** / **End**: Blender frames. The op is active across the closed
      range. A new op spans frames 1 to 60, or 60 frames beginning at the
@@ -206,13 +213,14 @@ enabled, **Clear Deformation Cache** stays grayed out because nothing is
 recorded yet, and a hint appears under the buttons.
 
 ```{figure} ../../images/static_objects/armature_panel_pre_capture.png
-:alt: Dynamics Groups panel showing a Static group "Mannequin" with the deforming Cube assigned and its row selected. The Capture Deformation button is enabled, the Clear Deformation Cache button is grayed out, and a hint reads "Deforming modifier detected; capture to encode".
+:alt: Dynamics Groups panel showing a Static group "Mannequin" with the object Post assigned and its row selected. The Capture Deformation button is enabled, the Clear Deformation Cache button is grayed out, and a hint reads "Deforming modifier detected; capture to encode".
 :width: 500px
 
-A **Static** group after a deforming mesh is assigned and its row is
-selected. **Capture Deformation** is enabled, **Clear Deformation Cache** is
-grayed out because nothing is recorded yet, and the line under the buttons
-reads *Deforming modifier detected; capture to encode*.
+A **Static** group after a deforming mesh (here a post bent by an armature) is
+assigned and its row is selected. **Capture Deformation** is enabled, **Clear
+Deformation Cache** is grayed out because nothing is recorded yet, and the
+line under the buttons reads *Deforming modifier detected; capture to
+encode*.
 ```
 
 The line under the two buttons depends on the selected row. With no row
@@ -245,16 +253,28 @@ While it runs, a progress bar with an **Abort** button appears below the
 playhead moves during the capture and returns to where it was.
 **Abort** stops the capture without saving a partial recording.
 
+A capture also stops, writing nothing and saying why, when:
+
+- the object is disabled in viewports at a captured frame, since Blender then
+  evaluates no deformation;
+- the mesh's vertex count changes partway through;
+- the object leaves its **Static** group while the capture runs;
+- the active scene is switched while the capture runs (run it again on the
+  scene it was started on).
+
+A capture that would need more than 4 GiB of memory is refused before it
+starts, and the message asks you to shorten the frame range.
+
 When the capture finishes, the line under the buttons shows *Deform cache: N
 frame(s)* and **Clear Deformation Cache** becomes available.
 
-```{figure} ../../images/static_objects/armature_btn_capture_deformation.png
-:alt: The Dynamics Groups panel with a Static group "Mannequin" holding the object Cube. A red box marks the Capture Deformation button, which sits left of the Clear Deformation Cache button on the row under Bake Animation and Bake Single Frame. The line below the buttons reads "Deform cache: 60 frame(s)" and Clear Deformation Cache is enabled.
+```{figure} ../../images/static_objects/armature_panel_captured.png
+:alt: The same Static group after a capture. Capture Deformation and Clear Deformation Cache are both enabled and the line below them reads "Deform cache: 60 frame(s)".
 :width: 500px
 
-After a capture. The red box marks **Capture Deformation**; press it again
-whenever the animation changes. The line below the buttons shows the
-recorded frame count, and **Clear Deformation Cache** is available.
+After a capture. The line below the buttons shows the recorded frame count and
+**Clear Deformation Cache** is available. Press **Capture Deformation** again
+whenever the animation changes.
 ```
 
 :::{warning}
@@ -282,13 +302,6 @@ object back into a rigid collider), or when an edit changed the mesh's vertex
 count and the recording does not match the mesh. The line under the
 buttons then shows the hint for that object again, and **Capture Deformation**
 stays enabled while the object still deforms.
-
-```{figure} ../../images/static_objects/armature_btn_clear_deformation_cache.png
-:alt: The same Dynamics Groups panel as in the previous figure. A red box marks the Clear Deformation Cache button, which sits right of the Capture Deformation button.
-:width: 500px
-
-The red box marks **Clear Deformation Cache**.
-```
 
 ## Re-capturing Every Deformation at Once
 

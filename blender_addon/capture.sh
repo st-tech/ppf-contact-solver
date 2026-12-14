@@ -179,6 +179,19 @@ OPTIONS
 
     --hide P1,P2,...    Comma-separated extra panel ids to force-hide.
 
+    --action PATH       Capture what a panel cannot show (a dialog, a popup,
+                        a menu, a viewport overlay).  PATH is a Python file
+                        run with the 3D viewport's sidebar as context; `bpy`
+                        is imported, the mouse is at the viewport centre and
+                        `invoke` calls an operator there, e.g.
+                        invoke(bpy.ops.object.add_group, confirm=True).
+                        The frame is saved as WINDOW.png.
+
+    --crop MODE         With --action: "changed" (default, the rectangle the
+                        action changed: a popup or dialog), "section" (the
+                        part of the sidebar it changed, over a plain
+                        viewport), "viewport", "sidebar" or "window".
+
     -h, --help          Show this help and exit.
 
 ENVIRONMENT
@@ -331,6 +344,8 @@ HIDE_PANELS=""
 PROFILE=""
 PRE_PYTHON=""
 BLEND_FILE=""
+ACTION=""
+CROP="changed"
 TARGETS=()
 ALL_PANELS=()  # Array — multiple --all flags allowed
 
@@ -348,6 +363,8 @@ while [[ $# -gt 0 ]]; do
         --pre-python) PRE_PYTHON="$2"; shift 2 ;;
         --blend-file) BLEND_FILE="$2"; shift 2 ;;
         --interactive) INTERACTIVE=1; shift ;;
+        --action)     ACTION="$2"; shift 2 ;;
+        --crop)       CROP="$2"; shift 2 ;;
         -*)           echo "Unknown option: $1" >&2; exit 1 ;;
         *)            TARGETS+=("$1"); shift ;;
     esac
@@ -366,7 +383,12 @@ if [ "$PANEL_ONLY" -eq 1 ] && [ "${#ALL_PANELS[@]}" -eq 0 ] && [ "${#TARGETS[@]}
     exit 1
 fi
 
-if [ "$INTERACTIVE" -eq 0 ] && [ "${#TARGETS[@]}" -eq 0 ] && [ "${#ALL_PANELS[@]}" -eq 0 ]; then
+case "$CROP" in changed|section|viewport|sidebar|window) ;; *) echo "Error: unknown --crop $CROP" >&2; exit 1 ;; esac
+if [ -n "$ACTION" ] && [ ! -f "$ACTION" ]; then
+    echo "Error: --action '$ACTION' does not exist" >&2; exit 1
+fi
+
+if [ "$INTERACTIVE" -eq 0 ] && [ -z "$ACTION" ] && [ "${#TARGETS[@]}" -eq 0 ] && [ "${#ALL_PANELS[@]}" -eq 0 ]; then
     echo "Error: specify at least one panel:label or --all PANEL, or use --interactive" >&2
     exit 1
 fi
@@ -408,6 +430,8 @@ INTERACTIVE = os.environ.get("_CAPTURE_INTERACTIVE", "0") == "1"
 MCP_PORT = int(os.environ.get("_CAPTURE_MCP_PORT", "9633"))
 RELOAD_PORT = int(os.environ.get("_CAPTURE_RELOAD_PORT", "8765"))
 PRE_PYTHON = os.environ.get("_CAPTURE_PRE_PYTHON", "")
+ACTION = os.environ.get("_CAPTURE_ACTION", "")
+CROP = os.environ.get("_CAPTURE_CROP", "changed")
 
 # The addon is enabled before this script runs via --addons on the
 # Blender command line, so its modules are already in sys.modules.
@@ -417,6 +441,11 @@ PRE_PYTHON = os.environ.get("_CAPTURE_PRE_PYTHON", "")
 _PKG = next(n.removesuffix(".ui.solver") for n in sys.modules if n.endswith(".ui.solver"))
 cap = __import__(_PKG + ".ui.capture", fromlist=["capture"])
 groups_mod = __import__(_PKG + ".models.groups", fromlist=["groups"])
+
+# Fresh preferences mean a first-run splash over the panels. This runs from
+# the command line, before Blender decides whether to show one.
+bpy.context.preferences.view.show_splash = False
+bpy.context.preferences.view.show_tooltips = False
 
 def _run_pre_python():
     """Exec an optional prep script path after the profile is applied.
@@ -586,13 +615,116 @@ def _assign_unique_project_name():
     otherwise clobber each other's state."""
     import uuid as _uuid
     root = groups_mod.get_addon_data()
-    root.state.project_name = f"capture-{_uuid.uuid4().hex[:8]}"
+    # A fixed name keeps a regenerated screenshot identical to the last one.
+    root.state.project_name = (os.environ.get("PPF_CAPTURE_PROJECT")
+                               or f"capture-{_uuid.uuid4().hex[:8]}")
+
+def _view3d_region(kind):
+    win = bpy.context.window_manager.windows[0]
+    area = next(a for a in win.screen.areas if a.type == "VIEW_3D")
+    return win, area, next(r for r in area.regions if r.type == kind)
+
+def _move_pointer():
+    try:
+        _setup_sidebar()
+        win, area, region = _view3d_region("WINDOW")
+        win.event_simulate("MOUSEMOVE", "NOTHING",
+                           x=region.x + region.width // 2,
+                           y=region.y + region.height // 2)
+        bpy.app.timers.register(_run_action, first_interval=1.0)
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        print(f"capture.sh: FAILED: {e}", file=sys.stderr)
+        bpy.ops.wm.quit_blender()
+    return None
+
+def _run_action():
+    """Perform the action, let Blender draw it, then grab the screen.
+
+    A popup only draws once the timer has returned to the event loop, so the
+    grab is a second timer step."""
+    try:
+        win, area, _ = _view3d_region("WINDOW")
+        scratch = os.path.join(OUTDIR, ".scratch")
+        os.makedirs(scratch, exist_ok=True)
+        if CROP == "section":
+            # The viewport's grid redraws a little differently from one frame
+            # to the next, which would be read as part of the section.
+            area.spaces.active.overlay.show_overlays = False
+            area.spaces.active.show_gizmo = False
+        cap.force_redraw(iterations=3)
+        before = os.path.join(scratch, "before.png")
+        cap.screenshot(before)
+
+        _, _, ui = _view3d_region("UI")
+
+        def invoke(operator, **kwargs):
+            where = _view3d_region("WINDOW")
+            with bpy.context.temp_override(window=where[0], area=where[1], region=where[2]):
+                return operator("INVOKE_DEFAULT", **kwargs)
+
+        with open(ACTION) as f:
+            code = compile(f.read(), ACTION, "exec")
+        with bpy.context.temp_override(window=win, area=area, region=ui):
+            exec(code, {"bpy": bpy, "invoke": invoke, "__name__": "__main__",
+                        "__file__": os.path.abspath(ACTION)})
+        bpy.app.timers.register(_grab_action, first_interval=1.5)
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        print(f"capture.sh: FAILED: {e}", file=sys.stderr)
+        bpy.ops.wm.quit_blender()
+    return None
+
+def _grab_action():
+    try:
+        scratch = os.path.join(OUTDIR, ".scratch")
+        for area in bpy.context.window_manager.windows[0].screen.areas:
+            area.tag_redraw()
+        after = os.path.join(scratch, "after.png")
+        cap.screenshot(after)
+        entry = {"panel": "WINDOW", "draw_string": "", "op_idname": "",
+                 "status": "ok", "panel_only": True, "file": "WINDOW.png",
+                 "baseline": "after.png"}
+        width, height = cap._png_size(after)
+        if CROP in ("changed", "section"):
+            # The status bar along the bottom changes with any popup.
+            bar = int(cap.row_height_px() * 1.5)
+            roi = (0, 0, width, height - bar)
+            if CROP == "section":
+                _, _, ui = _view3d_region("UI")
+                roi = (ui.x, 0, ui.x + ui.width, height - bar)
+            box = cap.diff_bbox(os.path.join(scratch, "before.png"), after,
+                                threshold=5, roi=roi)
+        elif CROP == "window":
+            box = cap.Rect(0, 0, width, height)
+        else:
+            _, _, r = _view3d_region("WINDOW" if CROP == "viewport" else "UI")
+            box = cap.Rect(r.x, height - r.y - r.height, r.x + r.width, height - r.y)
+        bboxes = {}
+        if box:
+            bboxes["WINDOW"] = list(box)
+        else:
+            entry = dict(entry, status="error", error="the action changed nothing on screen")
+        with open(os.path.join(OUTDIR, "manifest.json"), "w") as f:
+            json.dump({"panel_bboxes": bboxes, "results": [entry]}, f, indent=2)
+        print(f"capture.sh: action shot {entry['status']}")
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        print(f"capture.sh: FAILED: {e}", file=sys.stderr)
+    bpy.ops.wm.quit_blender()
+    return None
 
 def _run_capture():
     try:
         _assign_unique_project_name()
         _apply_connection_profile()
         _run_pre_python()
+        if ACTION:
+            bpy.app.timers.register(_move_pointer, first_interval=0.5)
+            return None
         _do_capture()
     except Exception as e:
         import traceback
@@ -601,7 +733,31 @@ def _run_capture():
     bpy.ops.wm.quit_blender()
     return None
 
+# Panels hidden from the current shot. Blender asks a panel's poll only if
+# the class had one when it was registered, so hiding goes through a poll
+# every add-on panel is registered with.
+_HIDDEN: set = set()
+
+def _hideable_poll(original):
+    """A poll for one panel class: hidden, else what the class said."""
+    def poll(cls, context):
+        if cls.bl_idname in _HIDDEN:
+            return False
+        return original.__func__(cls, context) if original else True
+    return classmethod(poll)
+
+def _make_hideable():
+    category = bpy.types.MAIN_PT_RemotePanel.bl_category
+    classes = [c for c in (getattr(bpy.types, n) for n in dir(bpy.types))
+               if getattr(c, "bl_category", "") == category and hasattr(c, "bl_idname")]
+    for cls in sorted(classes, key=lambda c: getattr(c, "bl_order", 0)):
+        original = cls.__dict__.get("poll")
+        bpy.utils.unregister_class(cls)
+        cls.poll = _hideable_poll(original)
+        bpy.utils.register_class(cls)
+
 def _do_capture():
+    _make_hideable()
     if OPEN_CLOSED:
         wanted = list(ALL_PANELS) + [t.split(":", 1)[0] for t in TARGETS if ":" in t]
         _open_closed_panels(wanted)
@@ -669,24 +825,11 @@ def _do_capture():
     results = []
     panel_bboxes = {}
 
-    @classmethod
-    def _false_poll(cls, context):
-        return False
-
     for panel, items in by_panel.items():
         # Hide every addon panel EXCEPT the target one
-        saved_polls = {}
-        others = [p for p in all_addon_panels if p != panel]
-        # Also hide any explicitly requested panels
-        for extra in HIDE_PANELS:
-            if extra and extra not in others:
-                others.append(extra)
-        for pid in others:
-            cls = getattr(bpy.types, pid, None)
-            if cls is None:
-                continue
-            saved_polls[pid] = cls.__dict__.get("poll")
-            cls.poll = _false_poll
+        _HIDDEN.clear()
+        _HIDDEN.update(p for p in all_addon_panels if p != panel)
+        _HIDDEN.update(p for p in HIDE_PANELS if p)
 
         cap.force_redraw(iterations=5)
 
@@ -707,7 +850,10 @@ def _do_capture():
                     parsed = cap._parse_rna_ref(rna) if rna else None
                     if parsed:
                         rc, ra, _ = parsed
-                        if ra.startswith("show_"):
+                        # show_overlay_color is a setting the panel draws
+                        # as a checkbox, not a section's fold: closing it
+                        # would shoot a new group with its box unticked.
+                        if ra.startswith("show_") and ra != "show_overlay_color":
                             owner = cap._find_prop_owner_by_rna_class(owners_cache, rc)
                             if owner:
                                 bl = getattr(type(owner), "bl_rna", None)
@@ -750,6 +896,16 @@ def _do_capture():
         except Exception:
             pass
 
+        # The viewport's grid and gizmos redraw a little differently from one
+        # frame to the next, which the diff below would read as panel, so a
+        # panel is measured and shot over a plain viewport.
+        for window in bpy.context.window_manager.windows:
+            for area in window.screen.areas:
+                if area.type == "VIEW_3D":
+                    area.spaces.active.overlay.show_overlays = False
+                    area.spaces.active.show_gizmo = False
+        cap.force_redraw(iterations=3)
+
         # Measure tight panel crop via noop-stub diff
         baseline = os.path.join(scratch, f"baseline_{panel}.png")
         cap.screenshot(baseline)
@@ -757,7 +913,14 @@ def _do_capture():
         try:
             with cap.stub_panel_draw(panel, cap.stub_noop()):
                 cap.screenshot(noop_png)
-            tight_bbox = cap.diff_bbox(baseline, noop_png, threshold=5)
+            # A panel is inside the sidebar, so only the sidebar's pixels
+            # are compared: the 3D viewport redraws on its own.
+            win = bpy.context.window_manager.windows[0]
+            ui = next(r for a in win.screen.areas if a.type == "VIEW_3D"
+                      for r in a.regions if r.type == "UI")
+            height = cap._png_size(baseline)[1]
+            tight_bbox = cap.diff_bbox(baseline, noop_png, threshold=5,
+                                       roi=(ui.x, 0, ui.x + ui.width, height))
         except Exception:
             tight_bbox = None
         if tight_bbox:
@@ -856,14 +1019,7 @@ def _do_capture():
         for owner, attr, old in collapsed:
             setattr(owner, attr, old)
 
-        # Restore polls
-        for pid, poll in saved_polls.items():
-            cls = getattr(bpy.types, pid)
-            if poll is None:
-                if "poll" in cls.__dict__:
-                    del cls.poll
-            else:
-                cls.poll = poll
+        _HIDDEN.clear()
         cap.force_redraw(iterations=2)
 
     # Write results manifest
@@ -920,8 +1076,42 @@ case "$CAPTURE_GEOMETRY" in
 esac
 
 XVFB_PID=""
+# The run loads the add-on beside this script, not whichever one the user
+# installed: its own extension directory links to it. Preferences and theme
+# are Blender's defaults there too, so two hosts draw the same panels.
+USER_RESOURCES="$(mktemp -d "${TMPDIR:-/tmp}/ppf-capture.XXXXXX")"
+mkdir -p "$USER_RESOURCES/extensions/user_default"
+ln -s "$(cd "$(dirname "$0")" && pwd)" \
+    "$USER_RESOURCES/extensions/user_default/ppf_contact_solver"
+export BLENDER_USER_RESOURCES="$USER_RESOURCES"
+# Blender installs an extension's bundled wheels when it installs the
+# extension; a linked directory is never installed, so unpack them here.
+case "$(uname -s)-$(uname -m)" in
+    Linux-x86_64)  WHEEL_TAG="manylinux*x86_64" ;;
+    Linux-aarch64) WHEEL_TAG="manylinux*aarch64" ;;
+    Darwin-arm64)  WHEEL_TAG="macosx*arm64" ;;
+    *) echo "Error: no bundled wheel for $(uname -s) $(uname -m)" >&2; exit 1 ;;
+esac
+PYVER="$("$BLENDER" --background --factory-startup --python-expr \
+    'import sys; print("PYVER=%d.%d" % sys.version_info[:2])' 2>/dev/null \
+    | sed -n 's/^PYVER=//p' || true)"
+if [ -z "$PYVER" ]; then
+    echo "Error: $BLENDER does not run with --background; set PPF_BLENDER_BIN to a Blender binary" >&2
+    rm -f "$USER_RESOURCES/extensions/user_default/ppf_contact_solver"
+    rm -rf "$USER_RESOURCES"
+    exit 1
+fi
+SITE="$USER_RESOURCES/extensions/.local/lib/python$PYVER/site-packages"
+mkdir -p "$SITE"
+for wheel in "$(cd "$(dirname "$0")" && pwd)"/wheels/*-cp"${PYVER/./}"-cp"${PYVER/./}"-$WHEEL_TAG.whl; do
+    [ -f "$wheel" ] || { echo "Error: no bundled wheel matches Python $PYVER; run wheels/fetch.py" >&2; exit 1; }
+    python3 -m zipfile -e "$wheel" "$SITE"
+done
 cleanup_display() {
     [ -n "$XVFB_PID" ] && kill "$XVFB_PID" 2>/dev/null || true
+    # The link is removed first, so the removal never follows it.
+    rm -f "$USER_RESOURCES/extensions/user_default/ppf_contact_solver"
+    rm -rf "$USER_RESOURCES"
 }
 trap cleanup_display EXIT
 
@@ -968,6 +1158,8 @@ export _CAPTURE_HIDE_PANELS="$HIDE_PANELS"
 export _CAPTURE_TARGETS="$TARGETS_JSON"
 export _CAPTURE_PROFILE="$PROFILE"
 export _CAPTURE_PRE_PYTHON="$PRE_PYTHON"
+export _CAPTURE_ACTION="$ACTION"
+export _CAPTURE_CROP="$CROP"
 export _CAPTURE_INTERACTIVE="$INTERACTIVE"
 export _CAPTURE_MCP_PORT="$MCP_PORT"
 export _CAPTURE_RELOAD_PORT="$RELOAD_PORT"

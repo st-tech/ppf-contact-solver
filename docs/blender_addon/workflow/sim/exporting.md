@@ -25,6 +25,14 @@ tab, and find the **Export** box in the **Solver** panel, below the
 **Deformations** box and above **JupyterLab**. It holds two buttons side by
 side: **Export USD** and **Export Alembic (ABC)**.
 
+```{figure} ../../images/workflow/export_usd.png
+:alt: Solver panel with fetched animation in the scene, with Export USD highlighted beside Export Alembic (ABC) in the Export box
+:width: 500px
+
+The **Export** box with animation fetched into the scene. The red box marks
+**Export USD**.
+```
+
 Both are grayed out until the view layer holds at least one mesh carrying a
 `ContactSolverCache` modifier. They also gray out while a bake, a **Capture
 Deformation** on a collider or a pin, a solve, or a server build is running.
@@ -63,7 +71,7 @@ completion first (see [Running the Simulation](simulating.md)).
 :::
 
 When an export cannot go ahead, it stops and puts the reason in the status
-bar. The first four messages are preconditions, checked before the file
+bar. The first five messages are preconditions, checked before the file
 browser opens. The buttons are already grayed out while another solver
 activity runs, so *Another solver activity is in progress* appears only when
 the export is called from [Python or MCP](#python--mcp-api). The last two
@@ -75,6 +83,7 @@ file, and the reason after *Export failed:* is Blender's own.
 | *Unfetched animation frames exist. Fetch all animation frames first.* | The run produced frames that are still on the server. Press **Fetch All Animation** and let it finish. |
 | *Another solver activity is in progress* | A bake, a **Capture Deformation** on a collider or a pin, a solve, or a server build is still running. Wait for it to finish, press **Abort** on a bake or capture, or stop the solve with **Terminate** or **Save and Quit** on the **Backend Communicator** panel. |
 | *Exit Edit/Sculpt mode before exporting* | Return to Object Mode. |
+| *Cannot export 'Cloth' (cache file ...): ...* | That cache cannot be read onto its mesh, for example because vertices were added or removed since the fetch, or the file is damaged. Restore the object or fetch the animation again. |
 | *No simulated mesh sequence to export* | No mesh in the view layer carries a `ContactSolverCache` modifier whose cache file exists and holds at least one frame. Run the **Transfer → Run → Fetch All Animation** loop first. |
 | *Export failed: ...* | Blender's USD or Alembic exporter reported the error shown after the colon. The scene is restored either way. |
 | *Export wrote nothing* | Blender's exporter ended without finishing the export. |
@@ -103,6 +112,11 @@ A Hair Curves object in a **Rod** group is skipped and named the same way.
 It cannot be baked either, so its motion stays on the add-on's cache (see
 [Hair Curves](../scene/hair_curves.md#what-hair-does-not-do)).
 :::
+
+A mesh that has the modifier but whose cache file is missing or holds no
+frame is left out too, and named in a warning: *"N mesh(es) with a solver
+cache modifier were not exported, since the cache file is missing or holds no
+frame: names"*.
 
 Two other things are not carried:
 
@@ -178,9 +192,10 @@ For LLM / MCP-driven flows the same two actions are the `export_usd` and
 `export_alembic` handlers (see [MCP Server](../../integrations/mcp.md)).
 They answer a failed precondition with an error that carries its own
 message instead of a bare cancel, require the destination folder to exist,
-and list the skipped curve objects in an `excluded_curves` field, so a
-skipped rod is visible to the caller rather than only to whoever reads the
-status bar. The `get_fetch_status` handler reports `export_ready`, whether
+and report what was left out, so that it is visible to the caller rather than
+only to whoever reads the status bar: `excluded_curves` for rods,
+`hidden_not_exported` for hidden objects, and `no_cache_not_exported` for
+meshes whose cache file is missing or empty. The `get_fetch_status` handler reports `export_ready`, whether
 the preconditions above hold, and `export_blocked_reason`, the message of the
 one that does not.
 

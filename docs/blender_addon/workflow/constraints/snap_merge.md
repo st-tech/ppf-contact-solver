@@ -60,7 +60,11 @@ The **Snap and Merge** panel sits below **Scene Configuration** and
 expand it. The panel has three parts:
 
 - A **Snap To Nearby Vertices** box with the **Object A (moves):** and
-  **Object B (target):** pickers and the **Snap A to B** button.
+  **Object B (target):** pickers and the **Snap A to B** button. The
+  eyedropper beside each picker (**Pick from Selection**) puts the active
+  object into that field. It is gray while there is no active object, and an
+  object the picker cannot list is refused with a warning that it *is not a
+  snap-eligible object*.
 - A **Merge Pairs** box, drawn once at least one pair exists.
 - The **Post Snap Exactly** checkbox, always drawn below the boxes.
 
@@ -80,6 +84,10 @@ Before you snap:
   shape at the current frame, with its modifiers and rig applied, while
   **Transfer** reads it at the starting frame. Snapping there records the
   stitch against the pose the solver starts from.
+- Enable both objects in viewports and keep them in the view layer, or the snap
+  reports *'name' is disabled in viewports or excluded from the view layer*.
+- Do not change frame while a snap runs: it stops with *The frame changed;
+  nothing was moved*.
 
 To snap:
 
@@ -106,7 +114,7 @@ Snap moves an object by changing its location, so the mesh data is
 untouched, and it also works when the object has a parent.
 
 ```{figure} ../../images/snap_merge/panel.png
-:alt: Snap and Merge panel expanded. The Snap To Nearby Vertices box shows Object A (moves) set to PatchA and Object B (target) set to PatchB, each with an eyedropper button, above the Snap A to B button.
+:alt: Snap and Merge panel expanded. The Snap To Nearby Vertices box shows Object A (moves) set to PatchA and Object B (target) set to PatchB, each with an eyedropper button, above the Snap A to B button. Below the box is the Post Snap Exactly checkbox, ticked.
 :width: 500px
 
 The **Snap To Nearby Vertices** box with **PatchA** chosen as Object A

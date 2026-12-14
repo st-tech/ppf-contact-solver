@@ -82,6 +82,50 @@ collider positions) are Blender world positions. You do not need to
 subtract an object's origin.
 :::
 
+## Hiding Viewport Overlays
+
+The add-on draws pins, direction arrows, group colors and snaps over the 3D
+viewport. The **Visualization** panel (collapsed by default) hides each kind
+for the whole scene, which helps when they cover the geometry you are looking
+at. It changes only what is drawn, never what is simulated.
+
+| Checkbox | What it hides |
+| -------- | ------------- |
+| **Hide all pins** | The pin vertex overlays of every group. |
+| **Hide all directional arrows** | The gravity, wind and per-object velocity arrows. |
+| **Hide all overlaid colors** | The per-group object color tinting. |
+| **Hide all snaps** | The snap correspondence lines and merge-pair markers. |
+| **Hide all pin operations** | The pin operation overlays: spin circles, move and scale trajectories, torque arcs. |
+
+All five are off by default. Single items are turned on and off with the eye
+icons beside them in their own panels.
+
+```{figure} ../images/tour/visualization.png
+:alt: Visualization panel with its five Hide checkboxes
+:width: 500px
+
+The **Visualization** panel.
+```
+
+From MCP, `get_visualization_settings` and `set_visualization_settings` read
+and write these five switches, together with the gravity and wind direction
+previews (`preview_gravity_direction`, `preview_wind_direction`), and
+`get_viewport_previews` and `set_viewport_preview` do the same for the single
+eye icons. `capture_viewport_image` shows what these switches leave drawn.
+
+## Buttons That Take a While
+
+On a heavy scene some buttons work in small slices so that Blender keeps
+redrawing: **Add Selected Objects**, **Scan Selected Meshes**, the mesh
+repairs, **Snap A to B**, **Re-snap**, **Make Keyframe**, **Delete All
+Keyframes** and the scene-wide **Bake Single Frame**. A run that does not
+finish at once shows its progress in the status bar, for example *Scan
+Selected Meshes: 40% (Esc to cancel)*, and stops playback until it ends.
+Meanwhile you can still move around the viewport, but another button or MCP
+call that edits the scene is refused with *... is running; wait for it to
+finish or press Esc*. Press <kbd>Esc</kbd> or right-click to cancel. If the
+run had already changed something, that part stays and Undo takes it back.
+
 ## Where Each Parameter Is Set
 
 The main sidebar panels and the page that covers each. The
@@ -99,8 +143,8 @@ The main sidebar panels and the page that covers each. The
 | **Scene Configuration → Invisible Colliders** | Walls and spheres with keyframed position and radius. | [Invisible Colliders](constraints/colliders.md) |
 | **Snap and Merge** | Snap and merge pairs with optional stitch stiffness. | [Snap and Merge](constraints/snap_merge.md) |
 | **Solver** | The buttons that transfer, run, fetch and bake a simulation. | [Running the Simulation](sim/simulating.md), [Baking Animation](sim/baking.md) |
-| **Mesh Repair** | **Mesh Cleaning** (scan and repair), **Symmetric Triangulate**, **Intersection Correction** (separates overlapping **Solid** and **Pdrd** objects) and **Resolve All Intersections** (also reshapes **Shell** cloth). | [Mesh Cleaning](scene/mesh_cleaning.md) |
-| **Visualization** | Checkboxes that hide overlays in the viewport. | [Tour: Visualization](../getting_started/tour.md#visualization) |
+| **Mesh Repair** | **Mesh Cleaning** (scan and repair), **Symmetric Triangulate**, **Intersection Correction** (separates overlapping **Solid** and **PDRD** objects) and **Resolve All Intersections** (also reshapes **Shell** cloth). | [Mesh Cleaning](scene/mesh_cleaning.md) |
+| **Visualization** | Checkboxes that hide overlays in the viewport. | [Hiding Viewport Overlays](#hiding-viewport-overlays) |
 | **Object Statistics** | Read-only numbers for one object on the frame under the playhead. | [Reading Per-Frame Statistics](sim/simulating.md#reading-per-frame-statistics) |
 
 :::{note}

@@ -37,7 +37,8 @@ from bl_ext.user_default.ppf_contact_solver.ops.api import solver
 
 Every example below assumes `solver` is imported. The snippets continue from
 the ones before them: `cloth` is the group created under [Groups](#groups),
-and `pin` is a pin created from it.
+and `pin` is a pin created from it. The [Reset](#reset) snippet deletes the
+groups, so it belongs at the top of a script, not between the other snippets.
 
 ## Scene Parameters
 
@@ -100,7 +101,11 @@ alias `gravity`. See [Dynamic Parameters](../workflow/params/dynamic.md) for
 the supported properties, **Constant** interpolation and what **Transfer**
 refuses.
 
-`solver.param.dyn()` is a builder for the same kind of schedule. It records
+`solver.param.dyn()` is a builder for the same kind of schedule. Use one way
+or the other for a property: the builder raises `ValueError` for a property
+that already carries timeline keyframes, such as `gravity_3d` after the
+snippet above, so run the snippet below in place of that one, not after it.
+It records
 its keyframes in a list that **Transfer** reads, and it takes **frames**,
 where the [JupyterLab Python API](../../jupyterlab_api/index.rst)'s
 `session.param.dyn()` takes seconds.
@@ -256,8 +261,9 @@ it names a model the panel no longer offers, such as `shell_model =
 "STABLE_NEOHOOKEAN"`, which the property keeps only so older files load. A
 number past the parameter's limits is not refused: Blender stores the
 nearest limit. A NaN, an infinity or a number past single precision is
-refused with `ValueError`, here and on `solver.param`, the collider and pin
-builders and `create_curve`, as the MCP tools refuse it. The whitelist is the
+refused with `ValueError`, here and on `solver.param`, `add_wall`, a
+collider's `.param` and later keyframes, `pull` and the pin operations, and
+`create_curve`, as the MCP tools refuse it. The whitelist is the
 set `set_group_material_properties` takes, damping, the warp and weft bend,
 the intersection allowances and the static soft constraint included. See
 [Material Parameters](../workflow/params/material.md) for the full list.
@@ -744,6 +750,11 @@ solver.transfer_data()
 # Keyword args are forwarded as the operator's properties.
 solver.set(key="project_name", value="hero_shot")
 ```
+
+`solver.set` runs the **Set Property** operator, which has no button. `key`
+names a property and `value` is a string that is converted to the property's
+type. With `group_uuid` (**Group UUID**) it sets a property of that object
+group, and without it a scene or connection setting.
 
 Every MCP tool name (see [MCP Server](./mcp.md)) has a matching
 operator. These limits apply to a call made this way:

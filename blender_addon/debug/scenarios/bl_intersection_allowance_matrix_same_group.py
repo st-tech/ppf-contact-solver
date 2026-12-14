@@ -39,7 +39,7 @@ BACKENDS = ("real",)
 # another scenario's solver: `frontend.Utils.busy()` scans every process.
 NOT_PARALLELIZABLE = True
 
-CELLS = (
+ALL_CELLS = (
     am.same_group_cells("SHELL")
     + am.same_group_cells("SOLID")
     + am.same_group_cells("ROD")
@@ -49,9 +49,15 @@ CELLS = (
 )
 
 
-def build_driver(ctx: r.ScenarioContext) -> str:
-    return am.build_driver(CELLS, ctx)
+# This matrix is registered as 4 scenarios (this one and ``bl_intersection_allowance_matrix_same_group_part2`` to
+# ``_part4``). Each runs every 4-th cell from its own position
+# (``_allowance_matrix.shard_cells``), so together they run every cell once.
+SHARD = (0, 4)
 
 
-def run(ctx: r.ScenarioContext) -> dict:
-    return am.run(ctx, CELLS)
+def build_driver(ctx: r.ScenarioContext, shard: tuple[int, int] = SHARD) -> str:
+    return am.build_driver(am.shard_cells(ALL_CELLS, shard), ctx)
+
+
+def run(ctx: r.ScenarioContext, shard: tuple[int, int] = SHARD) -> dict:
+    return am.run(ctx, am.shard_cells(ALL_CELLS, shard))

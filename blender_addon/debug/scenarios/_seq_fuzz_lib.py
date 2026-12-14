@@ -3481,7 +3481,7 @@ def SEQ_MAIN():
             result["replay"].append({"seed": rec["seed"], "kind": rec["kind"],
                                      "again": None if viol is None else viol.kind + ": " + viol.detail[:400]})
         return
-    seeds = list(SEQ.get("seeds") or range(4))
+    seeds = shard(list(SEQ.get("seeds") or range(4)))
     found_kinds = {}
     t_start = time.time()
     budget_s = SEQ.get("seconds")
@@ -3515,7 +3515,7 @@ def SEQ_MAIN():
             outf.write(json.dumps(rec, default=str) + "\n")
             outf.flush()
     if SEQ.get("scripts", True) and not SEQ.get("seeds_only"):
-        for name, steps in SCRIPTS.items():
+        for name, steps in shard(list(SCRIPTS.items())):
             ALIAS.clear()
             REV.clear()
             POOLS["vgid"].clear()

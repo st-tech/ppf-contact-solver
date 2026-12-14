@@ -57,6 +57,12 @@ try:
     # answer that differed (no data="READY") made the state read as not ready
     # to the poll of the call under test, on a slow host.
     answering = {}
+    # The status polls the stub answered since the case was staged. The
+    # ping thread polls on its own clock, and a poll answered READY that the
+    # engine processes after the staged loss puts the server back to RUNNING
+    # ahead of the request, which a tool then takes up (a Windows run did,
+    # once in 596). The scenario holds the ping off and counts what got in.
+    polled = []
 
     class _Stub:
         backend_type = "linux_native"
@@ -66,6 +72,8 @@ try:
         def query(self, request, project, chunk):
             if request:
                 sent.append(dict(request))
+            else:
+                polled.append(1)
             return ({
                 "protocol_version": protocol.PROTOCOL_VERSION,
                 "upload_id": "", "status": protocol.STATUS_READY, "error": "",
@@ -106,6 +114,13 @@ try:
 
     def stage(response, other_solvers=0, server=stm.Server.RUNNING):
         drain()
+        # The worker is serial and runs commands before polls: once a
+        # command queued now has run, no poll is mid-flight, and none is
+        # slotted once the slot is emptied with the ping off.
+        with runner._io_lock:
+            runner._poll_slot = None
+        runner._submit_cmd(lambda: None)
+        drain()
         engine.reset()
         sent.clear()
         runner._backend = _Stub()
@@ -120,6 +135,7 @@ try:
         answering.update(response)
         runner._response_cache.clear()
         runner._response_cache.record(response)
+        polled.clear()
 
     ready = {"status": protocol.STATUS_READY, "data": "READY"}
     running = {"status": protocol.STATUS_BUSY, "data": "READY"}
@@ -140,15 +156,18 @@ try:
     )
 
     saved_name, saved_backend = runner.project_name, runner._backend
+    saved_ping = runner.ping_interval_s
+    runner.ping_interval_s = 1e12
     saved_field = state.project_name
     try:
         state.project_name = PROJECT
-        refused, accepted = {}, {}
+        refused, accepted, strays = {}, {}, {}
         for name, arguments, response, others, loss in CASES:
             server = (stm.Server.UNKNOWN if name == "start_remote_server"
                       else stm.Server.RUNNING)
             stage(response, others, server)
             engine.dispatch(loss())
+            strays[name] = len(polled)
             answer = registry[name]["func"](dict(arguments))
             drain()
             refused[name] = {
@@ -167,12 +186,16 @@ try:
                       for v in refused.values()),
             "details": refused,
         }
+        result["checks"]["C_no_poll_between_stage_and_call"] = {
+            "ok": not any(strays.values()), "details": strays,
+        }
         result["checks"]["B_accepted_without_the_loss"] = {
             "ok": all(v["status"] == "success" for v in accepted.values()),
             "details": accepted,
         }
     finally:
         drain()
+        runner.ping_interval_s = saved_ping
         runner._backend = saved_backend
         runner.project_name = saved_name
         runner._response_cache.clear()

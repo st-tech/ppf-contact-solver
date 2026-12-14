@@ -1,0 +1,341 @@
+# File: addon_host_tests/_docs_coverage_.py
+# Code: Claude Code
+# Review: Ryoichi Ando (ryoichi.ando@zozo.com)
+# License: GPL-3.0-or-later
+#
+# The add-on's documentation keeps up with the add-on: every panel, button and
+# property is named on some page (or listed below with the reason it is not),
+# what a page tells the reader to click exists, the defaults the tables quote
+# are the code's, and every image, link and screenshot entry resolves. The
+# add-on is read from its sources, so no Blender is needed. MCP tools and
+# arguments are covered by _mcp_docs_agree_.py.
+#
+#   python -m pytest addon_host_tests/_docs_coverage_.py
+
+from __future__ import annotations
+
+import ast
+import re
+import tomllib
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+ADDON = ROOT / "blender_addon"
+DOCS = ROOT / "docs"
+PAGES = sorted([*(DOCS / "blender_addon").rglob("*.md"),
+                *(DOCS / "blender_addon").rglob("*.rst"),
+                DOCS / "index.rst"])
+IMAGES = DOCS / "blender_addon" / "images"
+# The generated references repeat the sources, so naming something there does
+# not document it.
+GENERATED = {"mcp_reference.rst", "python_api_reference.rst"}
+
+# Operators no page needs to name, by bl_idname, each with why.
+UNDOCUMENTED_OPERATORS: dict[str, str] = {
+    "ppf.report_refusal": "internal: shows another operator's refusal",
+    "ppf.frame_pump": "internal: drives timers, has no button",
+    "scene.select_statistics_object": "internal: the row click of a list",
+}
+# Property UI names no page needs to use, each with why.
+UNDOCUMENTED_PROPERTIES: dict[str, str] = {
+    "Cross Stitch JSON": "hidden storage: a merge pair's stitch points",
+    "Current Group UUID": "hidden storage: set by Create Group, never drawn",
+    "Fetched Frame": "hidden storage: the record of fetched frames",
+    "GPU Index": "hidden storage behind the dropdown the panel shows as GPU",
+    "GPU UUID": "hidden storage behind the dropdown the panel shows as GPU",
+    "JupyterLab Port": "drawn as Port",
+    "MCP Port": "drawn as Port",
+    "Reload Port": "drawn as Port",
+    "Last Export Path": "hidden storage: where Export last wrote",
+    "Last Export Server": "hidden storage: the server Export wrote through",
+    "Last Session": "hidden storage: the last connection's session id",
+    "Mesh Hash JSON": "hidden storage: hashes of the transferred meshes",
+    "Pending Mesh Hash JSON": "hidden storage: hashes awaiting the upload",
+    "Transfer World Matrices JSON": "hidden storage: transforms at Transfer",
+    "Pending Transfer World Matrices JSON": "hidden storage: transforms awaiting the upload",
+    "Statistics Object": "hidden storage behind the menu drawn as Object",
+    "Log Path": "drawn with no text, under the heading Console Log Export",
+    "MCP Settings": "drawn as a triangle beside the MCP Server header",
+    "Show Group": "drawn as the triangle on a group's header row",
+    "Show Overlay": "drawn as an eye icon",
+    "Material Preset": "drawn as Preset",
+    "Pin Size": "drawn as Size",
+    "Reference Source": "drawn as Source",
+    "UUID Migration Result": "drawn as its value, the line under Run UUID Migration",
+}
+
+
+def _constant_value(node) -> str | None:
+    return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else None
+
+
+def _sources() -> list[ast.Module]:
+    skip = {"debug", "tests", "wheels", "__pycache__"}
+    return [ast.parse(p.read_text(encoding="utf-8"))
+            for p in sorted(ADDON.rglob("*.py"))
+            if not skip & set(p.relative_to(ADDON).parts)]
+
+
+TREES = _sources()
+
+
+def _classes() -> tuple[dict[str, str], dict[str, str]]:
+    """``{bl_idname: bl_label}`` of the operators and of the panels."""
+    operators, panels = {}, {}
+    for tree in TREES:
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.ClassDef):
+                continue
+            attrs = {t.id: _constant_value(st.value) for st in node.body if isinstance(st, ast.Assign)
+                     for t in st.targets if isinstance(t, ast.Name)}
+            label = attrs.get("bl_label")
+            if not label:
+                continue
+            bases = " ".join(ast.unparse(b) for b in node.bases)
+            if "Panel" in bases:
+                panels[attrs.get("bl_idname") or node.name] = label
+            elif "Operator" in bases:
+                operators[attrs.get("bl_idname") or node.name] = label
+    return operators, panels
+
+
+def _properties() -> tuple[set[str], dict[str, list]]:
+    """Every property's UI name, and ``{identifier: [defaults]}``."""
+    names, defaults, unknown = set(), {}, set()
+    tables = {}
+    for tree in TREES:
+        for node in tree.body:
+            if (isinstance(node, (ast.Assign, ast.AnnAssign)) and isinstance(node.value, ast.Dict)):
+                target = node.target if isinstance(node, ast.AnnAssign) else node.targets[0]
+                try:
+                    tables[ast.unparse(target)] = ast.literal_eval(node.value)
+                except ValueError:
+                    continue
+    for tree in TREES:
+        for node in ast.walk(tree):
+            if isinstance(node, ast.AnnAssign):
+                key, call = node.target, node.annotation
+                if not isinstance(call, ast.Call):
+                    call = node.value
+            else:
+                continue
+            if not (isinstance(key, ast.Name) and isinstance(call, ast.Call)
+                    and ast.unparse(call.func).endswith("Property")):
+                continue
+            kwargs = {k.arg: k.value for k in call.keywords}
+            name = _constant_value(kwargs.get("name"))
+            if name:
+                names.add(name)
+            given = kwargs.get("default")
+            if isinstance(given, ast.Subscript) and ast.unparse(given.value) in tables:
+                value = tables[ast.unparse(given.value)][ast.literal_eval(given.slice)]
+            elif given is not None:
+                try:
+                    value = ast.literal_eval(given)
+                except ValueError:
+                    unknown.add(key.id)
+                    continue
+            elif ast.unparse(call.func).endswith("BoolProperty"):
+                value = False
+            else:
+                continue
+            defaults.setdefault(key.id, []).append(value)
+    for table in tables.values():
+        for key, value in table.items():
+            if key in defaults:
+                defaults[key].append(value)
+    return names, {k: v for k, v in defaults.items() if k not in unknown}
+
+
+OPERATORS, PANELS = _classes()
+PROPERTY_NAMES, DEFAULTS = _properties()
+GUIDE = re.sub(r"\s+", " ", "\n".join(
+    p.read_text(encoding="utf-8") for p in PAGES if p.name not in GENERATED))
+
+
+def unnamed(labels, text: str) -> list[str]:
+    """The labels *text* never spells."""
+    return sorted(label for label in labels
+                  if not re.search(r"(?<![A-Za-z])" + re.escape(label) + r"(?![A-Za-z])", text))
+
+
+def _literal_strings() -> set[str]:
+    return {s.strip().rstrip(":.…") for tree in TREES for node in ast.walk(tree)
+            if (s := _constant_value(node))}
+
+
+# Buttons of Blender itself that a page may tell the reader to press.
+BLENDER_BUTTONS = {
+    "Install from Disk", "OK", "Apply", "Edit Mode", "Object Mode", "Save",
+    "Save As", "Install", "Get Extensions", "Add", "Delete", "Allow Access",
+    "Repositories",
+}
+_PRESS = re.compile(r"\b(?:[Cc]lick|[Pp]ress)(?:es|ing)?\s+(?:on\s+)?(?:the\s+)?\*\*([^*\n]+)\*\*")
+
+
+def unknown_buttons(text: str, known: set[str]) -> list[str]:
+    """What *text* says to click that neither the add-on nor Blender names."""
+    def exists(label: str) -> bool:
+        label = label.strip().rstrip(":.…")
+        if label.endswith(" N"):  # "Add Frame 12" is built from "Add Frame {frame}"
+            return any(k.startswith(label[:-1] + "{") for k in known)
+        return label in known
+
+    return sorted({m.group(1) for m in _PRESS.finditer(text) if not exists(m.group(1))})
+
+
+def _cells(line: str) -> list[str]:
+    return [c.strip() for c in re.split(r"(?<!\\)\|", line.strip().strip("|"))]
+
+
+def _shown(value) -> set[str]:
+    if isinstance(value, bool):
+        return {"on" if value else "off", str(value)}
+    if isinstance(value, (int, float)):
+        return {f"{value:g}", str(value), str(float(value))}
+    return {str(value), f'"{value}"'}
+
+
+def wrong_defaults(text: str, defaults: dict[str, list]) -> list[str]:
+    """Table rows whose Default cell is a plain value the code does not give.
+
+    Only rows that name a property key in backticks are read, and only when
+    the cell starts with a number or on/off/True/False."""
+    wrong, column = [], None
+    for line in text.splitlines():
+        if not line.lstrip().startswith("|"):
+            column = None
+            continue
+        cells = _cells(line)
+        if "Default" in cells:
+            column = cells.index("Default")
+            continue
+        if column is None or column >= len(cells):
+            continue
+        cell = re.sub(r"(?<=\d)[ ,](?=\d{3}(?!\d))", "", cells[column].strip("`* "))
+        plain = re.match(r"(?:on|off|True|False|-?\d+(?:\.\d+)?)(?![\w.])", cell)
+        keys = [k for i, c in enumerate(cells) if i != column
+                for k in re.findall(r"^`([a-z][a-z0-9_]*)`", c) if k in defaults]
+        if plain and keys:
+            allowed = set().union(*(_shown(v) for k in keys for v in defaults[k]))
+            if plain.group(0) not in allowed:
+                wrong.append(f"{keys[0]}: page says {plain.group(0)}, code {sorted(allowed)}")
+    return wrong
+
+
+def _links(page: Path) -> list[str]:
+    text = re.sub(r"```(?!\{).*?```|`[^`\n]*`", "", page.read_text(encoding="utf-8"), flags=re.S)
+    return (re.findall(r"\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)", text)
+            + re.findall(r"(?:\{(?:figure|image)\}|\.\. (?:figure|image)::)\s+(\S+)", text)
+            + re.findall(r"<(?:img|source|video)[^>]*?\b(?:src|poster)=\"([^\"]+)\"", text))
+
+
+def _slugs(page: Path) -> set[str]:
+    """The anchors a page offers: its headings, as MyST names them, and labels."""
+    text = page.read_text(encoding="utf-8")
+    slugs = set(re.findall(r"^\(([\w-]+)\)=", text, re.M))
+    for title in re.findall(r"^#{1,6} +(.+?) *$", re.sub(r"```.*?```", "", text, flags=re.S), re.M):
+        title = re.sub(r"\[([^\]]*)\]\([^)]*\)|[`*]", r"\1", title)
+        slug = re.sub(r"[^\w\- ]", "", title.strip().lower()).replace(" ", "-")
+        n, unique = 1, slug
+        while unique in slugs:
+            unique, n = f"{slug}-{n}", n + 1
+        slugs.add(unique)
+    return slugs
+
+
+# Pages the docs build writes, each mapped to its generator: they are not in a
+# fresh clone, so a link to one holds while its generator does.
+GENERATED_PAGES = {
+    ROOT / "docs" / "blender_addon" / "integrations" / f"{page}.rst": ROOT / "docs" / script
+    for page, script in (
+        ("mcp_reference", "generate_mcp_reference.py"),
+        ("python_api_reference", "generate_blender_api_reference.py"),
+    )
+}
+
+
+def broken_links(page: Path) -> list[str]:
+    broken = []
+    for link in _links(page):
+        if re.match(r"[a-z][a-z+.-]*:", link):
+            continue
+        path, _, anchor = link.partition("#")
+        target = (page.parent / path).resolve() if path else page
+        if not target.exists() and path.startswith("../") and page.parent.name == "blender_addon":
+            target = IMAGES / "gallery" / path[3:]
+        if target in GENERATED_PAGES and GENERATED_PAGES[target].is_file():
+            continue
+        if not target.exists():
+            broken.append(f"{page.relative_to(ROOT)}: {link}")
+        elif anchor and target.suffix == ".md" and anchor not in _slugs(target):
+            broken.append(f"{page.relative_to(ROOT)}: no anchor {link}")
+    return broken
+
+
+def test_every_panel_and_button_is_named_in_a_page():
+    labels = {**{i: l for i, l in OPERATORS.items() if i not in UNDOCUMENTED_OPERATORS}, **PANELS}
+    assert unnamed(set(labels.values()), GUIDE) == []
+
+
+def test_every_property_is_named_in_a_page():
+    assert unnamed(PROPERTY_NAMES - set(UNDOCUMENTED_PROPERTIES), GUIDE) == []
+
+
+def test_exclusions_name_what_exists_and_is_still_unnamed():
+    assert set(UNDOCUMENTED_OPERATORS) - set(OPERATORS) == set()
+    assert set(UNDOCUMENTED_PROPERTIES) - PROPERTY_NAMES == set()
+
+
+def test_what_a_page_says_to_click_exists():
+    known = _literal_strings() | BLENDER_BUTTONS
+    assert unknown_buttons(GUIDE, known) == []
+
+
+def test_quoted_defaults_are_the_codes():
+    assert [f"{p.name}: {w}" for p in PAGES if p.suffix == ".md"
+            for w in wrong_defaults(p.read_text(encoding="utf-8"), DEFAULTS)] == []
+
+
+def test_links_and_anchors_resolve():
+    pages = [p for p in PAGES if p.suffix == ".md" or p.name == "index.rst"]
+    assert [b for p in pages for b in broken_links(p)] == []
+
+
+def test_every_image_is_used():
+    used = {(p.parent / link.partition("#")[0]).resolve()
+            for p in PAGES for link in _links(p) if not re.match(r"[a-z][a-z+.-]*:", link)}
+    used |= {IMAGES / "gallery" / link[3:]
+             for link in _links(DOCS / "blender_addon" / "gallery.md") if link.startswith("../")}
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    assert [str(i.relative_to(ROOT)) for i in sorted(IMAGES.rglob("*"))
+            if i.is_file() and i.resolve() not in used
+            and str(i.relative_to(ROOT)) not in readme] == []
+
+
+def test_every_screenshot_entry_has_its_image_and_scripts():
+    tools = DOCS / "tools"
+    wrong = []
+    for path in sorted((tools / "shots").glob("*.toml")):
+        for shot in tomllib.loads(path.read_text(encoding="utf-8")).get("shot", []):
+            if not (IMAGES / shot["image"]).is_file():
+                wrong.append(f"{path.name}: no image {shot['image']}")
+            wrong += [f"{path.name}: no script {shot[k]}" for k in ("pre", "action")
+                      if k in shot and not (tools / shot[k]).is_file()]
+    assert wrong == []
+
+
+def test_the_checks_see_a_defect(tmp_path):
+    assert unnamed({"Transfer", "Run"}, "Click **Run**, then Transferred") == ["Transfer"]
+    assert unknown_buttons("Click **Transmit** then press **Run**", {"Run"}) == ["Transmit"]
+    table = "| UI | Key | Default |\n| --- | --- | --- |\n| FPS | `frame_rate` | 30 |\n"
+    assert wrong_defaults(table, {"frame_rate": [60]}) == ["frame_rate: page says 30, code ['60', '60.0']"]
+    assert wrong_defaults(table.replace("30", "60"), {"frame_rate": [60]}) == []
+    page = tmp_path / "p.md"
+    page.write_text("# A Title\n[a](#a-title) [b](#gone) ![c](missing.png)\n", encoding="utf-8")
+    global ROOT
+    root, ROOT = ROOT, tmp_path
+    try:
+        assert broken_links(page) == ["p.md: no anchor #gone", "p.md: missing.png"]
+    finally:
+        ROOT = root

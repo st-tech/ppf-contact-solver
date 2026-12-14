@@ -130,9 +130,9 @@ error afterwards.
 - **`Server port N is already in use on the remote host ...`** - the
   server could not bind the port. Despite the wording, **remote host** means
   the container here. A stale `ppf-cts-server` is a likely cause: press
-  **Force Terminate Process** (the message calls it "Kill Process"). To use
-  another port, press **Disconnect**, set a different **Docker Port** (the
-  container must publish it), and press **Connect** again.
+  **Force Terminate Process**. To use another port, press **Disconnect**,
+  set a different **Docker Port** (the container must publish it), and press
+  **Connect** again.
 - **`Server reached SERVER_READY but the client cannot reach it ...`** -
   the server started, but this machine cannot reach it on **Docker Port**.
   Check that the container publishes the port; see

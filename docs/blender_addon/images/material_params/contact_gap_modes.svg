@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 820 480" role="img" aria-label="Absolute vs ratio contact gap illustration">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 820 520" role="img" aria-label="Absolute vs ratio contact gap illustration">
   <title>Absolute vs ratio contact gap</title>
   <desc>
     Two side-by-side columns, each showing a small and a large object with
@@ -40,7 +40,7 @@
   <!-- Large object in absolute mode: obj r=80, gap ring +20px (SAME as small) -->
   <circle cx="275" cy="370" r="100" class="gap" />
   <circle cx="275" cy="370" r="80" class="obj" />
-  <text x="275" y="480" text-anchor="middle" class="label" style="font-size:13px">large</text>
+  <text x="275" y="512" text-anchor="middle" class="label" style="font-size:13px">large</text>
 
   <!-- Callout: same halo thickness -->
   <path d="M 70 165 L 50 165 L 50 185 L 70 185" class="bracket" />
@@ -69,7 +69,7 @@
   <!-- Large object in ratio mode: obj r=80, gap ring = +50% (r=120) -->
   <circle cx="685" cy="370" r="120" class="gap" />
   <circle cx="685" cy="370" r="80" class="obj" />
-  <text x="685" y="480" text-anchor="middle" class="label" style="font-size:13px">large</text>
+  <text x="685" y="512" text-anchor="middle" class="label" style="font-size:13px">large</text>
 
   <!-- Callout: proportional halo -->
   <path d="M 493 165 L 473 165 L 473 185 L 493 185" class="bracket" />

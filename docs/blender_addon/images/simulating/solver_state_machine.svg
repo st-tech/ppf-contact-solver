@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 566" role="img" aria-label="Solver panel state machine: five states, which buttons are enabled in each, and which buttons transition between them">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 584" role="img" aria-label="Solver panel state machine: five states, which buttons are enabled in each, and which buttons transition between them">
   <title>Solver panel state machine</title>
   <desc>
     Five state boxes arranged left to right (Connected, Ready,
@@ -8,13 +8,14 @@
     via Transfer, Ready to Running via Run, Running to Complete on
     solver exit, Complete to Fetched via Fetch All Animation. Purple
     dashed arrows mark loops and recovery transitions: Update Params
-    as a self-loop on Ready, Terminate from Running to Complete, Save
-    and Quit from Running back to Connected, Resume from Complete back
-    to Running, and Clear Local Animation from Fetched back to Ready.
+    as a self-loop on Ready, Terminate and Save and Quit from Running
+    to Complete, Resume from Complete back to Running (enabled when a
+    saved state exists), and Clear Local Animation from Fetched back to Ready.
     A footer line notes that Delete Remote Data is available from Ready,
     Complete and Fetched and returns the solver to Connected, and that
-    Abort only interrupts an in-flight transfer or fetch. While
-    Running, the panel is otherwise fully inert.
+    Abort and Cancel interrupt a transfer, a fetch, a build or the
+    preparation of the scene. While Running, every button in the main
+    block of the panel is grayed out.
   </desc>
 
   <defs>
@@ -116,12 +117,12 @@
   <!-- Complete -->
   <rect x="590" y="140" width="160" height="260" rx="10" class="st-box" />
   <text x="670" y="164" text-anchor="middle" class="st-title">Complete</text>
-  <text x="670" y="182" text-anchor="middle" class="st-stat">"Ready to Run"</text>
-  <text x="670" y="196" text-anchor="middle" class="st-stat">(sim finished)</text>
+  <text x="670" y="182" text-anchor="middle" class="st-stat">"Ready to Run" or</text>
+  <text x="670" y="196" text-anchor="middle" class="st-stat">"Resumable"</text>
   <line x1="602" y1="208" x2="738" y2="208" class="st-divider" />
   <text x="602" y="226" class="check">✓</text><text x="618" y="226" class="btn-on">Transfer</text>
   <text x="602" y="244" class="check">✓</text><text x="618" y="244" class="btn-on">Run</text>
-  <text x="602" y="262" class="btn-off">   Resume</text>
+  <text x="602" y="262" class="check">✓</text><text x="618" y="262" class="btn-on">Resume ‡</text>
   <text x="602" y="280" class="check">✓</text><text x="618" y="280" class="btn-on">Update Params</text>
   <text x="602" y="298" class="check">✓</text><text x="618" y="298" class="btn-on">Fetch</text>
   <text x="602" y="316" class="btn-off">   Bake</text>
@@ -148,17 +149,17 @@
   <text x="792" y="388" class="btn-off">   Save and Quit †</text>
 
   <!-- ============ Forward arrows (blue) ============ -->
-  <line x1="180" y1="270" x2="210" y2="270" class="arr-main" marker-end="url(#s-arrow-b)" />
-  <text x="195" y="262" text-anchor="middle" class="lbl-main">Transfer</text>
+  <line x1="180" y1="170" x2="210" y2="170" class="arr-main" marker-end="url(#s-arrow-b)" />
+  <text x="195" y="162" text-anchor="middle" class="lbl-main">Transfer</text>
 
-  <line x1="370" y1="270" x2="400" y2="270" class="arr-main" marker-end="url(#s-arrow-b)" />
-  <text x="385" y="262" text-anchor="middle" class="lbl-main">Run</text>
+  <line x1="370" y1="170" x2="400" y2="170" class="arr-main" marker-end="url(#s-arrow-b)" />
+  <text x="385" y="162" text-anchor="middle" class="lbl-main">Run</text>
 
-  <line x1="560" y1="270" x2="590" y2="270" class="arr-main" marker-end="url(#s-arrow-b)" />
-  <text x="575" y="262" text-anchor="middle" class="lbl-main">(sim ends)</text>
+  <line x1="560" y1="170" x2="590" y2="170" class="arr-main" marker-end="url(#s-arrow-b)" />
+  <text x="575" y="162" text-anchor="middle" class="lbl-main">(sim ends)</text>
 
-  <line x1="750" y1="270" x2="780" y2="270" class="arr-main" marker-end="url(#s-arrow-b)" />
-  <text x="765" y="262" text-anchor="middle" class="lbl-main">Fetch</text>
+  <line x1="750" y1="170" x2="780" y2="170" class="arr-main" marker-end="url(#s-arrow-b)" />
+  <text x="765" y="162" text-anchor="middle" class="lbl-main">Fetch</text>
 
   <!-- ============ Recovery / loop arrows (purple dashed) ============ -->
 
@@ -176,15 +177,16 @@
 
   <!-- Clear Local: Fetched -> Ready (below) -->
   <path d="M 860 400 L 860 438 L 290 438 L 290 400" class="arr-alt" marker-end="url(#s-arrow-p)" />
-  <text x="575" y="432" text-anchor="middle" class="lbl-alt">Clear Local Animation</text>
+  <text x="400" y="432" text-anchor="middle" class="lbl-alt">Clear Local Animation</text>
 
-  <!-- Save & Quit: Running -> Connected (below, curves under Ready box) -->
-  <path d="M 450 400 L 450 462 L 100 462 L 100 400" class="arr-alt" marker-end="url(#s-arrow-p)" />
-  <text x="275" y="456" text-anchor="middle" class="lbl-alt">Save and Quit</text>
+  <!-- Save & Quit: Running -> Complete (below) -->
+  <path d="M 510 400 L 510 462 L 670 462 L 670 400" class="arr-alt" marker-end="url(#s-arrow-p)" />
+  <text x="590" y="456" text-anchor="middle" class="lbl-alt">Save and Quit</text>
 
   <!-- ============ Footer notes ============ -->
   <text x="20" y="496" class="foot"><tspan class="foot-lbl">Delete Remote Data</tspan> is available from Ready, Complete, and Fetched; it returns the solver to <tspan class="foot-lbl">Connected</tspan>.</text>
-  <text x="20" y="514" class="foot"><tspan class="foot-lbl">Abort</tspan> only interrupts an in-flight <tspan class="foot-lbl">Transfer</tspan> or <tspan class="foot-lbl">Fetch</tspan>; it does not stop a running simulation; use <tspan class="foot-lbl">Terminate</tspan> for that.</text>
-  <text x="20" y="532" class="foot">While <tspan class="foot-lbl">Running</tspan>, every Solver-panel button is grayed out so you cannot start a second action or change the state mid-solve.</text>
+  <text x="20" y="514" class="foot"><tspan class="foot-lbl">Abort</tspan> and <tspan class="foot-lbl">Cancel</tspan> interrupt a transfer, fetch, build or scene preparation, not a running simulation; use <tspan class="foot-lbl">Terminate</tspan> for that.</text>
+  <text x="20" y="532" class="foot">While <tspan class="foot-lbl">Running</tspan>, every button in the main block of the Solver panel is grayed out.</text>
   <text x="20" y="550" class="foot">† <tspan class="foot-lbl">Terminate</tspan> and <tspan class="foot-lbl">Save and Quit</tspan> are drawn on the Backend Communicator panel above, not on the Solver panel.</text>
+  <text x="20" y="568" class="foot">‡ <tspan class="foot-lbl">Resume</tspan> is enabled when a saved state exists, and the status line then reads <tspan class="foot-lbl">Resumable</tspan>.</text>
 </svg>

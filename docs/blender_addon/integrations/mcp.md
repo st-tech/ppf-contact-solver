@@ -45,12 +45,12 @@ expose)"; see [Security](#security).
    port in place of `9633`.
 
 ```{figure} ../images/integrations/mcp_row.png
-:alt: The MCP Server box in the Solver panel, expanded, with the server stopped. The header reads MCP Server (Stopped). Below it, the Start MCP Server on Local button is outlined in red under a red label reading Start, next to a Port field that reads 59864.
+:alt: The Solver panel with the MCP Server box expanded and the server stopped. The header reads MCP Server (Stopped). Below it, the Start MCP Server on Local button is outlined in red, next to a Port field that reads 9633.
 :width: 500px
 
-The expanded **MCP Server** box with the server stopped. The red outline
-and the red label mark **Start MCP Server on Local**. The **Port** field
-shows an example value; the default is `9633`. While the server runs, the
+The expanded **MCP Server** box, at the bottom of the **Solver** panel, with
+the server stopped. The red outline marks **Start MCP Server on Local**, and
+the **Port** field shows the default, `9633`. While the server runs, the
 button reads **Stop MCP Server** and the **Port** field is grayed out.
 ```
 
@@ -336,8 +336,8 @@ continues in Blender. Poll for the outcome:
 | `bake_group_animation`, `bake_all_animation`, `capture_static_deformation`, `capture_pin_deformation`, `recapture_all_deformations` | `get_modal_job_status`: the running bake or capture job, and a Resolve All Intersections run started from the panel; `get_resolve_intersections_report` for how a Resolve Intersections or Resolve All Intersections run ended |
 
 To stop work that has started, call `abort_operation` for a transfer, a
-fetch or the scene's preparation for an upload that the panel started (its Cancel
-beside the progress bar), `abort_bake` for a keyframe bake, `abort_static_deformation_capture`
+fetch, a build, or the scene's preparation for an upload that the panel
+started (its Cancel beside the progress bar), `abort_bake` for a keyframe bake, `abort_static_deformation_capture`
 or `abort_pin_deformation_capture` for a capture, `abort_resolve_intersections`
 for the panel's Resolve All Intersections run, and `stop_render_animation`
 for a Debug Render, then poll the same status tool until the job stops.
@@ -545,7 +545,9 @@ it was stopped, whether it arrived after **Stop MCP Server** or was still queued
 when the server stopped: it gets the JSON-RPC error `-32603` ("The MCP server
 was stopped, so this request was not carried out") with HTTP `503`, in every
 revision, and never an `isError` result, so a client cannot mistake it for a
-tool that ran and failed.
+tool that ran and failed. A call that had waited so long that its answer was
+already on an event stream (see "Slow tool calls") has sent its `200` status
+by then, so the same error arrives as the stream's last event.
 
 Some refusals happen before any JSON-RPC handling: `403` for a disallowed
 `Origin` or `Host`, `404` for any path other than `/mcp`, `405` for a `GET`
@@ -557,7 +559,10 @@ onto a second line, an HTTP/1.1 request with no `Host`, or a single-valued
 header (`Content-Type`, `Content-Length`, `Host` and the `Mcp-*` headers) sent
 twice. A header section over 64 KiB, or a chunked trailer over
 8 KiB, is answered `431`; a chunk-size line over 4 KiB, or chunk framing over
-1 MiB in all, `400`. A request that does not arrive whole within 60 seconds is
+1 MiB in all, `400`. A request whose line and header section do not arrive within
+5 seconds is dropped without an answer (so a client that connects and
+sends nothing cannot hold one of the 256 connection slots), and a body that does
+not arrive within 60 seconds of the connection is
 answered `408`, an `Expect` other than `100-continue` `417`, a
 `Transfer-Encoding` other than `chunked` `501`, and a request line with no HTTP
 version `505`. Every refusal, these included, carries a JSON-RPC error

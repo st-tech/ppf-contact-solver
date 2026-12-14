@@ -67,6 +67,18 @@ _CHECKS = (
     "H_bake_all_single_frame",
 )
 
+# The scenario is registered as three (this one, ``_part2`` and ``_part3``) so
+# that each takes a third of the time on a CI runner. Each one builds the
+# scene and solves and fetches it (A), then runs its own sections, in the
+# order they have here; the sections do not use each other's results, except
+# F, G and H, which stay together because Bake All in H takes whatever F and G
+# left in a group.
+SECTIONS = (
+    ("A", "B", "C"),
+    ("A", "D", "E"),
+    ("A", "F", "G", "H"),
+)
+
 _DRIVER_BODY = r"""
 import faulthandler
 import importlib
@@ -86,8 +98,12 @@ PROJECT = "mcp_real_solve_bakes"
 FRAMES = 12
 
 
+_T0 = __import__("time").monotonic()
+
+
 def mark(msg):
-    print("[real_solve_bakes] " + msg, flush=True)
+    # With the seconds since the driver began: where a long run spends its time.
+    print("[real_solve_bakes] +%.1fs %s" % (__import__("time").monotonic() - _T0, msg), flush=True)
 
 
 def failed(exc):
@@ -246,13 +262,19 @@ try:
             yield every
         return False, p, seen
 
+    def com_busy():
+        # The communicator of the add-on as it is now: a reload replaces the
+        # module, and the helper's handle keeps pointing at the old one, which
+        # stays busy for good, so a wait on it ran its whole timeout.
+        return __import__(pkg + ".core.facade", fromlist=["communicator"]).communicator.busy()
+
     def wait_fetch(timeout=120.0):
         waited = 0.0
         p = {}
         while waited < timeout:
             st = yield from call("get_fetch_status")
             p = st["payload"]
-            if p.get("last_fetch") is not None and not dh.com.busy():
+            if p.get("last_fetch") is not None and not com_busy():
                 return p
             waited += 0.25
             yield 0.2
@@ -307,18 +329,22 @@ try:
 
     def session():
         # ---- A ---------------------------------------------------------
+        mark("A: start")
         sent = yield from call("transfer_data")
         ok, last, seen = yield from wait_remote(
             lambda s: s["status"] == "Ready to Run" or s["error"], 240.0)
         if not ok or last.get("error"):
             raise RuntimeError("build: %r %r" % (sent, seen[-5:]))
+        mark("A: built")
         started = yield from call("run_simulation")
         ended, last, seen = yield from wait_remote(
             lambda s: s["status"] in ("Ready to Run", "Resumable")
             and (s["frame"] or 0) >= FRAMES - 1, 240.0)
+        mark("A: run ended")
         yield 1.0
         fetch = yield from call("fetch_animation")
         status = yield from wait_fetch()
+        mark("A: fetched")
         stop_playback()
         last_pose = poses(LAST)
         first_pose = poses(START)
@@ -375,20 +401,26 @@ try:
         # ---- D ---------------------------------------------------------
         mark("D: clear, fetch, reload")
         cleared = yield from call("clear_local_animation")
+        mark("D: cleared")
         refetch = yield from call("fetch_animation")
-        busy_at_reload = dh.com.busy()
+        mark("D: fetch asked")
+        busy_at_reload = com_busy()
         outcome = yield from reload_addon()
         mark("D: reloaded %r busy=%r" % (outcome, busy_at_reload))
         info = yield from call("get_connection_info")
+        mark("D: connection info")
         after = yield from call("get_fetch_status")
         jobs = yield from call("get_modal_job_status")
         files_ok, caches = yield from cache_files_ok(after["payload"])
         fetched_after = after["payload"].get("fetched_frames") or []
         joined = yield from call("connect")
+        mark("D: connect asked")
         back, _p, seen_c = yield from wait_remote(
             lambda s: s["status"] in ("Ready to Run", "Resumable"), 60.0)
+        mark("D: back online %r" % (back,))
         again = yield from call("fetch_animation")
         status2 = yield from wait_fetch()
+        mark("D: second fetch done")
         stop_playback()
         same = {n: moved(poses(LAST)[n], last_pose[n]) for n in ALL}
         dh.record("D_reload_during_fetch",
@@ -538,20 +570,37 @@ except Exception as exc:
 """
 
 
-def build_driver(ctx: r.ScenarioContext) -> str:
+def _body(sections: tuple) -> str:
+    """The driver body with only the sections in *sections*: each section runs
+    from its ``# ---- X ----`` line to the next such line (or the end of the
+    session), and the rest of the body is the same."""
+    import re
+    marks = list(re.finditer(r"^        # ---- ([A-H]) -+\n", _DRIVER_BODY, re.MULTILINE))
+    end = _DRIVER_BODY.index("\n    steps = session()")
+    out = _DRIVER_BODY[:marks[0].start()]
+    for k, m in enumerate(marks):
+        stop = marks[k + 1].start() if k + 1 < len(marks) else end
+        if m.group(1) in sections:
+            out += _DRIVER_BODY[m.start():stop]
+    return out + _DRIVER_BODY[end:]
+
+
+def build_driver(ctx: r.ScenarioContext, shard: int = 0) -> str:
     return dl.DRIVER_LIB + ml.MCP_LIB + (
-        _DRIVER_BODY
+        _body(SECTIONS[shard])
         .replace("<<LOCAL_PATH>>", REPO_ROOT_POSIX)
         .replace("<<SERVER_PORT>>", str(ctx.server_port))
     )
 
 
-def run(ctx: r.ScenarioContext) -> dict:
+def run(ctx: r.ScenarioContext, shard: int = 0) -> dict:
     result, err = r.wait_blender_result(ctx, timeout=max(ctx.timeout, 900.0))
     if err is not None:
         return err
     checks = dict(result.get("checks", {}))
     for name in _CHECKS:
+        if name[0] not in SECTIONS[shard]:
+            continue
         checks.setdefault(name, {"ok": False, "details": "not recorded"})
     verdict = r.report_named_checks(checks)
     if result.get("errors"):

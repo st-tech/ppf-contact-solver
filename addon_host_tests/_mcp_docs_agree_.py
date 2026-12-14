@@ -84,7 +84,7 @@ _CALL = re.compile(r"`([a-z][a-z0-9_]+)\(([^`()]*(?:\([^`()]*\)[^`()]*)*)\)`")
 def _readme_mcp_part() -> str:
     text = README.read_text(encoding="utf-8")
     start = text.index("### `mcp/` - Model Context Protocol Server")
-    end = text.index("### `lib/`")
+    end = text.index("### Python Dependencies")
     return text[start:end]
 
 
@@ -294,7 +294,8 @@ def test_the_framing_limits_the_page_states_are_the_ones_the_transport_enforces(
     assert const["_MAX_TRAILER_BYTES"] == 8 * 1024 and "chunked trailer over 8 KiB" in text
     assert const["_MAX_CHUNK_LINE_BYTES"] == 4 * 1024 and "chunk-size line over 4 KiB" in text
     assert const["_MAX_CHUNK_FRAMING_BYTES"] == 1024 * 1024 and "chunk framing over 1 MiB" in text
-    assert const["_REQUEST_READ_SECONDS"] == 60 and "within 60 seconds is answered `408`" in text
+    assert const["_REQUEST_READ_SECONDS"] == 60 and "within 60 seconds of the connection is answered `408`" in text
+    assert const["_HEADER_READ_SECONDS"] == 5 and "header section do not arrive within 5 seconds is dropped" in text
     page = " ".join(MCP_PAGE.read_text(encoding="utf-8").split())
     assert const["_TOOL_CALL_MAX_SECONDS"] == 900 and "after 900 seconds" in page
     assert const["_TOOL_CALL_INLINE_SECONDS"] == 1.0 and "within about a second" in page

@@ -14,8 +14,8 @@ viewport visibility settings do not affect it. Colliders are saved with the
    add-on tab.
 2. In the **Scene Configuration** panel, expand the **Invisible Colliders**
    box with its disclosure triangle.
-3. Click **Add** (the button with the plus icon) and choose **Wall** or
-   **Sphere**.
+3. Click **Add** (the button with the plus icon, **Add Invisible Collider**)
+   and choose **Wall** or **Sphere**.
 4. The new collider appears in the list above the **Add** / **Remove** row,
    named `Wall 1`, `Sphere 1`, and so on, using the lowest unused number for
    its type.
@@ -39,8 +39,8 @@ A sphere's row adds `(Inv)`, `(Hemi)` or `(Inv, Hemi)` after its name while
 **Invert**, **Hemisphere** or both are on, for example `Sphere 1 (Inv, Hemi)`,
 so you can tell the variants apart in the list.
 
-To remove a collider, select it and click **Remove**, to the right of
-**Add**. **Remove** is grayed out when nothing is selected.
+To remove a collider, select it and click **Remove** (**Remove Invisible
+Collider**), to the right of **Add**. **Remove** is grayed out when nothing is selected.
 
 After you add, remove or edit a collider, click **Update Params on Remote**.
 No new **Transfer** is needed (see [Running the Simulation](../sim/simulating.md)).
@@ -48,15 +48,15 @@ The checks described on this page run at that point as well as at
 **Transfer**.
 
 ```{figure} ../../images/invisible_colliders/sub_panel.png
-:alt: Scene Configuration panel with the Invisible Colliders box expanded. The list holds Wall 1 (selected) and Sphere 1, each with a closed preview eye, the properties box shows the fields of Wall 1, and the keyframe list below holds one entry, Frame 1 (Initial).
+:alt: Scene Configuration panel with the Invisible Colliders box expanded. The list holds Wall 1 (selected) and Sphere 1, each with an open preview eye, the properties box shows the fields of Wall 1, and the keyframe list below holds one entry, Frame 1 (Initial).
 :width: 500px
 
 The **Invisible Colliders** box with two entries (`Wall 1` and `Sphere 1`)
 and the properties box open for the selected wall (**Name**, **Position**,
 **Normal**, **Contact Gap**, **Friction**, **Thickness**, **Active
 Duration**). Below, the keyframe list shows the automatic **Frame 1
-(Initial)** keyframe. Both preview eyes are closed in this capture, so
-neither collider draws in the viewport.
+(Initial)** keyframe. Both preview eyes are open, so both colliders draw in
+the viewport.
 ```
 
 ## Preview Overlay
@@ -68,7 +68,9 @@ starts with its preview on (open eye) and draws in the 3D viewport, updating
 as you edit **Position**, **Normal** or **Radius** and as the timeline moves
 through keyframes. Click the eye to hide the preview and click it again to
 show it. A collider created through the Python API or MCP, or loaded from a
-scene profile, starts hidden, so click its eye to see it.
+scene profile, starts hidden, so click its eye to see it. Over
+[MCP](../../integrations/mcp.md), `set_viewport_preview(collider_index, show)`
+sets the eye.
 
 Previews are per collider, so you can show one and hide the others. A preview
 also follows the **Active Duration** cutoff: once the current frame reaches
@@ -145,11 +147,13 @@ To animate the selected collider:
    1 whatever the **Starting Frame** is, so **Add Keyframe** at frame 1 is
    always refused. A frame at or before the **Starting Frame** is accepted
    here and refused later, at **Transfer** or **Update Params on Remote**.
+   The button is grayed while **Render Animation**, a bake or a deformation
+   capture runs, since those step the current frame.
 3. The new keyframe is selected, and a details box shows its **Frame**,
    **Hold** and, while **Hold** is off, the value rows (**Position**, plus
    **Radius** for a sphere).
 4. Adjust the values in place. To delete a keyframe, select it and click
-   **Remove**.
+   **Remove** (**Remove Keyframe**) under the keyframe list.
 
 The first keyframe in the list is marked **Initial**. It holds the collider's
 state at the solve's **Starting Frame**, so the list labels it with that frame

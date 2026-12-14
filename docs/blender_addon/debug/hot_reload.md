@@ -40,7 +40,9 @@ it from the sidebar:
 2. Under **Add-on Local Debug Server**, set **Port** if you need another one
    (default 8765, range 1024 to 65535; the field is grayed out while the
    server runs).
-3. Press **Start**. Press **Stop** to end the server.
+3. Press **Start** (the **Start Reload Server** operator). While the server
+   runs, the same button reads **Stop** (**Stop Reload Server**); press it to
+   end the server.
 
 The server listens on `localhost` only.
 
@@ -51,9 +53,12 @@ and stop it afterward. See
 [Security](../security.md#debug-server).
 :::
 
-The debug section of the panel also holds **Reload Add-on Now** and **Full
-Reload**. They do what the `reload` and `full_reload` commands do, without the
-CLI, and both report an error until the server has been started. See
+The debug section of the panel also holds **Reload Add-on Now** (the
+**Trigger Reload** operator) and **Full Reload** (**Trigger Full Reload**).
+They do what the `reload` and `full_reload` commands do, without the CLI, and
+both report an error until the server has been started. From Python the four
+operators are `bpy.ops.addon.start_reload_server`, `stop_reload_server`,
+`trigger_reload` and `trigger_full_reload`. See
 [Add-on Local Debug Server](../troubleshooting.md#add-on-local-debug-server).
 
 A client opens one connection per command, sends one JSON object with a
@@ -221,8 +226,10 @@ is not cleared by a full disable and enable cycle.
 
 Teardown avoids running code in freed module state after a reload:
 
-- Every one-shot timer that was scheduled at registration (the group-name
-  cleanup, the post-reload server restart, and so on) is canceled.
+- Every one-shot timer that has not run yet is canceled: those scheduled at
+  registration (the group-name cleanup, the post-reload server restart, and so
+  on) and the ones that put a dialog, a report or a cleanup off to the next
+  tick.
 - The frame-pump modal operator is asked to exit on its next timer event
   *before* its class is unregistered. Unregistering a class whose modal is
   still alive crashes Blender.

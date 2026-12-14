@@ -16,14 +16,13 @@ Everything in this panel applies to the whole scene, not to one object
 group.
 
 ```{figure} ../../images/scene_params/panel_overview.png
-:alt: Scene Configuration panel in its default state, top to bottom. An Open Profile row with a Save icon; a Take FPS from Scene box holding FPS and Time Scale; a Take Starting Frame from Scene box holding Starting Frame; Frame Count, Step Size, Min Newton Steps, Air Density, Air Friction, World Scaling, Gravity, Preview Direction and a grayed Inactive Momentum Frames; then the collapsed box headers Save and Checkpoints, Wind, Invisible Colliders, Linear System Solver and Advanced Params
+:alt: Scene Configuration panel in its default state, top to bottom. An Open Profile row with a Save icon; a Take FPS from Scene box holding FPS and Time Scale; a Take Starting Frame from Scene box holding Starting Frame; Frame Count, Step Size, Min Newton Steps, Air Density and Air Friction; a Take Unit Scale from Scene box holding World Scaling; a Take Gravity from Scene box holding Gravity; Preview Direction and Inactive Momentum Frames; then the collapsed box headers Save and Checkpoints, Wind, Force Fields, Invisible Colliders, Linear System Solver and Advanced Params
 :width: 500px
 
 Default layout of the **Scene Configuration** panel. Top-down: the
-profile row, the basic settings, and the collapsible box headers. The
-**Force Fields** header is between **Wind** and **Invisible Colliders**
-and is not in this capture. A grayed row (**Inactive Momentum Frames**
-here) is gated on the scene's contents.
+profile row, the basic settings, and the collapsible box headers. A row
+that does not apply to the scene's contents, such as **Inactive Momentum
+Frames** in a scene without a **Shell** group, is grayed out.
 ```
 
 From top to bottom the panel holds:
@@ -83,7 +82,11 @@ The four buttons show icons only. Hover over one to read its name.
 | Circular arrows | **Reload Scene Profile**  | Re-read the file and apply the selected entry again.                                                           |
 | Floppy disk     | **Save Scene Profile**    | Overwrite the selected entry. With no file open, ask for a file and an **Entry Name**.                         |
 
-Picking another entry in the dropdown applies it at once.
+Picking another entry in the dropdown applies it at once. An entry that cannot
+be applied, for example one holding a value of the wrong kind, changes
+nothing: the dropdown stays on the entry applied last, and the reason is drawn
+in red under the row and reported in the status bar, as for
+[connection profiles](../../connections/profiles.md).
 
 ### Saving a Profile
 
@@ -111,16 +114,17 @@ file that cannot be parsed is refused and left as it is.
 
 ### What a Profile Holds
 
-A profile stores most of the settings in the [Basic](#basic),
-[Wind](#wind), [Linear System Solver](#linear-system-solver) and
+A profile stores the settings in the [Basic](#basic), [Wind](#wind),
+[Linear System Solver](#linear-system-solver) and
 [Advanced Params](#advanced-params) tables, under the property name shown
-there (**Gravity** is stored as `gravity`). It also stores **Auto Save**,
-**Auto Save Interval** and the scene's invisible colliders. It does not
-store:
+there (**Gravity** is stored as `gravity`), except those listed below. It also
+stores **Auto Save**, **Auto Save Interval**, **Keep Saved States**, **Save
+State on Finish**, [Post Snap Exactly](../constraints/snap_merge.md#post-snap-exactly)
+and the scene's invisible colliders. It does not store:
 
-- **World Scaling** and **Take Unit Scale from Scene**, **Friction Mode**,
-  `fix_xz`, **Save State on Finish**,
-  **Keep Saved States** and the **Save Checkpoints** list.
+- **World Scaling**, **Take Unit Scale from Scene** and `fix_xz`, which are a
+  size or a height in the scene's own units, and the **Save Checkpoints**
+  list.
 - The **Preview Direction** toggles and whether a box is open.
 - The **Force Fields** settings.
 - Keyframes drawn on a slider. They stay in the `.blend`.
@@ -150,6 +154,7 @@ min_newton_steps = 1
 air_density = 0.001
 air_friction = 0.2
 gravity = [0.0, 0.0, -9.8]
+use_scene_gravity = false
 frame_count = 180
 frame_start = 1
 use_scene_frame_start = false
@@ -170,6 +175,10 @@ precond = "BLOCK_JACOBI"
 schwarz_levels = "LEVEL_2"
 include_face_mass = false
 disable_contact = false
+friction_mode = "MIN"
+keep_states = 0
+save_state_on_finish = false
+post_snap_exactly = true
 
 [[Default.colliders]]
 collider_type = "SPHERE"
@@ -404,7 +413,8 @@ The toggles are viewport overlays only. They do not affect the
 simulation. They are also available from Python as
 `solver.param.preview_gravity_direction` and
 `solver.param.preview_wind_direction` (see
-[Blender Python API](#blender-python-api)).
+[Blender Python API](#blender-python-api)), and over
+[MCP](../../integrations/mcp.md) with `set_visualization_settings`.
 
 ## Linear System Solver
 

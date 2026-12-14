@@ -180,8 +180,26 @@ shows the same builder.
 
 ### From MCP
 
-Five [MCP](../../integrations/mcp.md) tools edit the same keyframe list as
-`solver.param.dyn()`:
+Three [MCP](../../integrations/mcp.md) tools key the sliders themselves, the
+same as **Insert Keyframe** does:
+
+- `set_scene_keyframe(setting, frame, value)` sets a setting's value and keys
+  it at `frame`, replacing a key already there. `gravity` and `wind_direction`
+  take `vector` (`[x, y, z]`) in place of `value`. `setting` is one of
+  `gravity`, `wind_direction`, `wind_strength`, `air_density`,
+  `air_friction`, `vertex_air_damp` and `step_size`. A value outside the
+  field's range is refused. So is `gravity` while **Take Gravity from Scene**
+  is on, and a setting that still has a keyframe-list entry
+  (`remove_dynamic_param` drops the entry). `interpolation` is what the
+  Graph Editor's **Interpolation Mode** (`T`) sets on the key: `CONSTANT` for
+  a step, or any other mode of that menu (`LINEAR`, `BEZIER`, `SINE`, ...).
+  Left out, the key keeps what Blender gives a new key.
+- `list_scene_keyframes` reports which settings can be keyed and the keys of
+  each keyed one, each with its `interpolation`.
+- `remove_scene_keyframe(setting, frame)` removes one key. With its last key
+  gone, a setting holds its value for the whole solve.
+
+Five more tools edit the same keyframe list as `solver.param.dyn()`:
 `add_dynamic_param`, `add_dynamic_param_keyframe`,
 `remove_dynamic_param_keyframe`, `remove_dynamic_param` and
 `list_dynamic_params`. **Transfer** applies the same checks to the list. A
@@ -200,6 +218,16 @@ on its slider.
 - `remove_dynamic_param_keyframe` removes the keyframe at a frame, except
   the initial one. `remove_dynamic_param` removes the whole entry.
 - `list_dynamic_params` reports every entry with its keyframes.
+
+No panel draws this list, so it has no buttons. From Python, four operators
+edit it: **Add Dynamic Parameter**
+(`bpy.ops.scene.add_dyn_param(param_type="GRAVITY")`) adds an entry and
+selects it, and refuses a setting that already has one. The other three act on
+the selected entry, `state.dyn_params_index`: **Remove Dynamic Parameter**
+(`bpy.ops.scene.remove_dyn_param()`), **Add Keyframe**
+(`bpy.ops.scene.add_dyn_param_keyframe()`, at the current frame) and **Remove
+Keyframe** (`bpy.ops.scene.remove_dyn_param_keyframe()`, which removes the
+selected keyframe and never the initial one).
 
 :::{admonition} Under the hood
 :class: toggle

@@ -497,6 +497,9 @@ class Unkey(Keyframe):
 
 CASES = ([Scan(), Assign(), Snap(), Resnap(), Keyframe(), Unkey()]
          + [Repair(name) for name in REPAIRS])
+# This scenario's share of the operators: every <<SHARD_N>>-th one from
+# <<SHARD_I>> (subtests A to E run per operator).
+CASES = [case for j, case in enumerate(CASES) if j % <<SHARD_N>> == <<SHARD_I>>]
 
 
 def running():
@@ -746,8 +749,21 @@ def DEFERRED():
 _DRIVER_TEMPLATE = dl.DRIVER_LIB + _DRIVER_BODY
 
 
-def build_driver(ctx: r.ScenarioContext) -> str:
-    return _DRIVER_TEMPLATE
+# Registered as 4 scenarios (this one and ``bl_stepped_ops_yield_part2`` to
+# ``_part4``). Each runs subtests A to E on every 4th operator from its own
+# position, so together they run every operator once; F to I (what is refused
+# beside a run, an undo, the stitch overlay, a file load) do not loop over
+# operators and run in this one, the first.
+SHARD = (0, 4)
+
+
+def build_driver(ctx: r.ScenarioContext, shard: tuple[int, int] = SHARD) -> str:
+    body = _DRIVER_TEMPLATE
+    if shard[0] != 0:
+        start = body.index("    # What is refused beside a run, and an undo under it.")
+        end = body.index("# A loaded machine's slow loop")
+        body = body[:start] + "\n\n" + body[end:]
+    return body.replace("<<SHARD_I>>", str(shard[0])).replace("<<SHARD_N>>", str(shard[1]))
 
 
 def run(ctx: r.ScenarioContext) -> dict:

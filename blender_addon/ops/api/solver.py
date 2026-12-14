@@ -560,6 +560,12 @@ class _Solver:
         Returns:
             A :class:`Curve` builder.
 
+        Raises:
+            ValueError: If ``name`` is empty, unreadable or longer than
+                Blender keeps, ``bevel_depth`` is not a finite number, or
+                ``dimensions`` is not ``"3D"`` or ``"2D"``.  Nothing is
+                removed or created.
+
         Example::
 
             curve = solver.create_curve("Strands", bevel_depth=3e-3)

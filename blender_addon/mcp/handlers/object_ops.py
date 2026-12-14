@@ -620,7 +620,8 @@ def add_pin_operation(
 
     A center is read by one center mode: spin_center by ABSOLUTE,
     spin_center_vertex by VERTEX, spin_center_direction by MAX_TOWARDS, and
-    the scale_ fields likewise. With no mode given, the one center argument
+    scale_center, scale_center_vertex and scale_center_direction likewise.
+    With no mode given, the one center argument
     selects it (the default is CENTROID); two arguments of different modes,
     or one the given mode does not read, are refused.
 

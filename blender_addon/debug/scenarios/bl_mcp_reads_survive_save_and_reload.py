@@ -37,7 +37,7 @@ NEEDS_EVENT_LOOP = True
 # the panel holds in memory, and ``scan_meshes`` (a read-only tool in this
 # sweep, since it changes no mesh) leaves its report there, so the read differs
 # by whether the scan ran since; a load drops them.
-def build_driver(ctx: r.ScenarioContext) -> str:
+def _build_driver(ctx: r.ScenarioContext) -> str:
     cfg = (
         "import tempfile\n"
         'FUZZ_CFG = {"tools": None, "out": None, "trim": True, "reads": True, "reload": 8,\n'
@@ -47,6 +47,17 @@ def build_driver(ctx: r.ScenarioContext) -> str:
         '            "dir": tempfile.mkdtemp(prefix="ppf_reads_")}\n'
     )
     return cfg + ac.ACCEPT_CASES_SRC + _EXTRA_CASES + fl.FUZZ_LIB
+
+
+# This sweep is registered as 3 scenarios (this one and ``bl_mcp_reads_survive_save_and_reload_part2`` to
+# ``_part3``). Each runs every 3-th case of the sweep from its own position
+# (``_fuzz_lib.shard``), so together they run every case once, each with the
+# checks of the whole.
+SHARD = (0, 3)
+
+
+def build_driver(ctx: r.ScenarioContext, shard: tuple[int, int] = SHARD) -> str:
+    return fl.with_shard(_build_driver(ctx), shard)
 
 
 def run(ctx: r.ScenarioContext) -> dict:

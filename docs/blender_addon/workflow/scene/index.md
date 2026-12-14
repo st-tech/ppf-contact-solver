@@ -23,7 +23,7 @@ every object type, with two exceptions: a **Static** collider may overlap
 another **Static** collider or itself, and a pinned vertex is exempt from the
 wall and sphere check.
 
-To move overlapping **Solid** and **Pdrd** objects apart, or to reshape
+To move overlapping **Solid** and **PDRD** objects apart, or to reshape
 **Shell** cloth that passes through itself, without running the solver, use
 [Intersection Correction](mesh_cleaning.md#intersection-correction) in
 **Mesh Repair**.

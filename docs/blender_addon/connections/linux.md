@@ -48,6 +48,14 @@ download the distribution or use the [Docker](docker.md) backend.
 
 ## Setup
 
+```{figure} ../images/connections/linux.png
+:alt: Backend Communicator panel with Type set to Linux Native, a Solver Path marked Solver path valid, the GPU and CPU toggle with GPU selected, the GPU Backend dropdown set to Automatic, and a Project Name
+:width: 500px
+
+**Type** set to **Linux Native** with a **Solver Path** that holds a CUDA, a
+ROCm and a CPU build, so **GPU Backend** is drawn.
+```
+
 1. Set **Type** to **Linux Native**.
 2. Set **Solver Path** to the root of the distribution or checkout: the
    folder that has `target/release/ppf-cts-server` under it, or a

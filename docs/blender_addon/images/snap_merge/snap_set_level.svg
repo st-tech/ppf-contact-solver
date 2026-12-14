@@ -17,8 +17,8 @@
     A's right edge is too far above any B-vertex. A single red
     dashed line connects A's bottom-right corner to B's top-left
     corner. A badge reads 1 out of 4 edge pairs recorded. The
-    right caption reads "Only that single corner falls within the
-    contact gap. The other three A-edge vertices find no
+    right caption reads "Only that single corner is within
+    reach. The other three A-edge vertices find no
     counterpart; the seam stays open even after snap plus merge."
     A central vertical dashed divider separates the two panels. A
     footer note warns that snap is a geometric alignment step, not
@@ -66,12 +66,12 @@
 
   <!-- Top title band -->
   <text x="500" y="30" text-anchor="middle" class="title">Snap is a set operation, not a single-vertex operation</text>
-  <text x="500" y="52" text-anchor="middle" class="subtitle">Seam stitching pairs every A-edge vertex already within the contact gap of a B-edge vertex, and nothing else.</text>
+  <text x="500" y="52" text-anchor="middle" class="subtitle">A snap stitches every A vertex that ends up within reach of B, and no other vertex.</text>
 
   <!-- ==============================================
        Left panel: edges aligned (the expected result)
        ============================================== -->
-  <rect x="20" y="72" width="470" height="430" class="panel-ok" rx="6" />
+  <rect x="20" y="72" width="470" height="442" class="panel-ok" rx="6" />
   <text x="255" y="100" text-anchor="middle" class="col-title">Edges aligned</text>
   <text x="255" y="120" text-anchor="middle" class="col-sub">seam vertices of A and B sit at the same row heights</text>
 
@@ -154,9 +154,9 @@
   <text x="232" y="200" text-anchor="middle" class="callout-tx" style="fill:#a02828">seam</text>
 
   <!-- Pair count badge (left) -->
-  <text x="410" y="280" text-anchor="end" class="count-badge count-ok">4 / 4</text>
-  <text x="410" y="299" text-anchor="end" class="legend-sub">edge pairs</text>
-  <text x="410" y="314" text-anchor="end" class="legend-sub">recorded</text>
+  <text x="450" y="280" text-anchor="end" class="count-badge count-ok">4 / 4</text>
+  <text x="450" y="299" text-anchor="end" class="legend-sub">edge pairs</text>
+  <text x="450" y="314" text-anchor="end" class="legend-sub">recorded</text>
 
   <!-- Legend -->
   <circle cx="40" cy="400" r="4.5" class="vert-a" />
@@ -177,7 +177,7 @@
   <!-- ==============================================
        Right panel: edges misaligned
        ============================================== -->
-  <rect x="510" y="72" width="470" height="430" class="panel-warn" rx="6" />
+  <rect x="510" y="72" width="470" height="442" class="panel-warn" rx="6" />
   <text x="745" y="100" text-anchor="middle" class="col-title">Edges misaligned</text>
   <text x="745" y="120" text-anchor="middle" class="col-sub">seam vertices of A and B don't sit at matching heights</text>
 
@@ -250,7 +250,7 @@
 
   <!-- Callout for the single pair, placed safely below the seam. -->
   <path d="M 680 320 Q 693 290 708 265" class="callout" />
-  <text x="635" y="335" class="callout-tx">only pair recorded</text>
+  <text x="605" y="335" class="callout-tx">only pair recorded</text>
 
   <!-- Highlight the three unstitched A-edge vertices (top three in A's right column) -->
   <g>

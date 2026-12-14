@@ -216,12 +216,17 @@ def _validate_class_docstring(path: Path, cls: ast.ClassDef) -> str:
     return doc
 
 
+# A single-backtick span that is not a reST role (``:attr:`x```), a literal
+# or a link: docstrings write code names that way.
+_CODE_SPAN = re.compile(r"(?<![`:\w])`(?!`)([^`]+)`(?![`_])")
+
+
 def _render_docstring(doc: str) -> str:
     """Google-style docstring → reST via sphinx.ext.napoleon.
 
     Strip trailing whitespace so the generated output diffs cleanly.
     """
-    return str(GoogleDocstring(doc)).rstrip()
+    return _CODE_SPAN.sub(r"``\1``", str(GoogleDocstring(doc))).rstrip()
 
 
 def _indent(text: str, prefix: str = "   ") -> str:
@@ -268,6 +273,13 @@ def _render_class(
         _indent(_render_docstring(class_doc)),
         "",
     ]
+    for name, type_name in _class_attributes(cls, aliases):
+        parts.append(_indent(
+            f".. py:attribute:: {display_name}.{name}\n\n"
+            f"   :type: {type_name}\n\n"
+            f"   The :class:`{type_name}` proxy."
+        ))
+        parts.append("")
     for child in cls.body:
         if not isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
@@ -278,6 +290,25 @@ def _render_class(
         parts.append(_indent(_render_method(path, display_name, child, aliases)))
         parts.append("")
     return "\n".join(parts).rstrip() + "\n"
+
+
+def _class_attributes(
+    cls: ast.ClassDef, aliases: dict[str, str]
+) -> list[tuple[str, str]]:
+    """``(name, class name)`` for each public ``name = _ApiClass()`` in *cls*."""
+    found = []
+    for node in cls.body:
+        if (
+            isinstance(node, ast.Assign)
+            and len(node.targets) == 1
+            and isinstance(node.targets[0], ast.Name)
+            and not node.targets[0].id.startswith("_")
+            and isinstance(node.value, ast.Call)
+            and isinstance(node.value.func, ast.Name)
+            and node.value.func.id in aliases
+        ):
+            found.append((node.targets[0].id, aliases[node.value.func.id]))
+    return found
 
 
 def _build_toc(classes: list[tuple[str, ast.ClassDef]]) -> str:

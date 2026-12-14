@@ -761,9 +761,31 @@ def enrich_tool_schema(schema: dict, func) -> dict:
                 **argument,
                 "description": (said + " " + ENUM_SPELLING_NOTE).strip(),
             }
+    # Every number a call carries is read as a whole 32-bit number or a
+    # single-precision one (decorators.integer_argument and _check_storable
+    # refuse the rest by name), so the schema says so wherever a property or a
+    # stated bound has not already narrowed it.
+    for name, argument in properties.items():
+        properties[name] = _with_storable_limits(argument)
     input_schema["properties"] = properties
     enriched["inputSchema"] = input_schema
     return enriched
+
+
+def _with_storable_limits(argument: dict) -> dict:
+    """*argument* with the storable range of its numbers (and of the numbers
+    its list holds) stated where it states none."""
+    from .decorators import _FLOAT_LIMIT, _INT_MAX, _INT_MIN
+
+    kind = argument.get("type")
+    if kind == "integer":
+        return {"minimum": _INT_MIN, "maximum": _INT_MAX, **argument}
+    if kind == "number":
+        return {"minimum": -_FLOAT_LIMIT, "maximum": _FLOAT_LIMIT, **argument}
+    items = argument.get("items")
+    if kind == "array" and isinstance(items, dict):
+        return {**argument, "items": _with_storable_limits(items)}
+    return argument
 
 
 def _float32_image(value: float) -> float:

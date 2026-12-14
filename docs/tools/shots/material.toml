@@ -1,0 +1,36 @@
+[[shot]]
+image = "material_params/box_shell.png"
+panel = "DYNAMICS_PT_Groups"
+pre = "capture_groups.py"
+env = { PPF_CAPTURE_VIEW = "shell", PPF_BLENDER_WINDOW = "1920x3600" }
+
+[[shot]]
+image = "material_params/ftetwild_expanded.png"
+panel = "DYNAMICS_PT_Groups"
+pre = "capture_groups.py"
+env = { PPF_CAPTURE_VIEW = "solid", PPF_BLENDER_WINDOW = "1920x3600" }
+
+[[shot]]
+image = "material_params/profile_copy_paste_row.png"
+panel = "DYNAMICS_PT_Groups"
+pre = "capture_groups.py"
+env = { PPF_CAPTURE_VIEW = "cloth" }
+
+[[shot]]
+image = "material_params/profile_row_loaded.png"
+panel = "DYNAMICS_PT_Groups"
+pre = "capture_groups.py"
+env = { PPF_CAPTURE_VIEW = "profile" }
+
+[[shot]]
+image = "material_params/velocity_overwrite.png"
+panel = "DYNAMICS_PT_Groups"
+pre = "capture_groups.py"
+env = { PPF_CAPTURE_VIEW = "velocity", PPF_BLENDER_WINDOW = "1920x3600" }
+
+[[shot]]
+image = "material_params/group_type_popdown.png"
+panel = "WINDOW"
+action = "action_group_type.py"
+pre = "capture_groups.py"
+env = { PPF_CAPTURE_VIEW = "cloth", PPF_CAPTURE_ONLY = "DYNAMICS_PT_Groups" }

@@ -45,7 +45,7 @@ NEEDS_BLENDER = True
 BACKENDS = ("real",)
 
 
-def build_driver(ctx: r.ScenarioContext) -> str:
+def _build_driver(ctx: r.ScenarioContext) -> str:
     cfg = (
         "import tempfile\n"
         'FUZZ_CFG = {"tools": None, "out": None, "trim": True,\n'
@@ -57,6 +57,17 @@ def build_driver(ctx: r.ScenarioContext) -> str:
     full = os.environ.get("PPF_SWEEP_FULL") == "1"
     cfg = cfg.replace("FUZZ_CFG = {", "FUZZ_CFG = {\"full\": %r, " % full, 1)
     return cfg + ac.ACCEPT_CASES_SRC + fl.FUZZ_LIB
+
+
+# This sweep is registered as 36 scenarios (this one and ``bl_mcp_refusal_in_a_stale_scene_part2`` to
+# ``_part36``). Each runs every 36-th case of the sweep from its own position
+# (``_fuzz_lib.shard``), so together they run every case once, each with the
+# checks of the whole.
+SHARD = (0, 36)
+
+
+def build_driver(ctx: r.ScenarioContext, shard: tuple[int, int] = SHARD) -> str:
+    return fl.with_shard(_build_driver(ctx), shard)
 
 
 def run(ctx: r.ScenarioContext) -> dict:

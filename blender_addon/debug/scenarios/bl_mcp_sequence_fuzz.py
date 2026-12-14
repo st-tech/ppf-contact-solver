@@ -52,7 +52,7 @@ def _seeds() -> list[int]:
     return out
 
 
-def build_driver(ctx: r.ScenarioContext) -> str:
+def _build_driver(ctx: r.ScenarioContext) -> str:
     seq = {
         "seeds": _seeds(),
         "min": int(os.environ.get("PPF_SEQ_MIN", "20")),
@@ -82,6 +82,17 @@ def build_driver(ctx: r.ScenarioContext) -> str:
         '            "dir": tempfile.mkdtemp(prefix="ppf_seq_")}\n' % (seq,)
     )
     return cfg + ml.MCP_LIB + sl.SEQ_LIB + fl.FUZZ_LIB
+
+
+# This sweep is registered as 4 scenarios (this one and ``bl_mcp_sequence_fuzz_part2`` to
+# ``_part4``). Each runs every 4-th case of the sweep from its own position
+# (``_fuzz_lib.shard``), so together they run every case once, each with the
+# checks of the whole.
+SHARD = (0, 4)
+
+
+def build_driver(ctx: r.ScenarioContext, shard: tuple[int, int] = SHARD) -> str:
+    return fl.with_shard(_build_driver(ctx), shard)
 
 
 def run(ctx: r.ScenarioContext) -> dict:

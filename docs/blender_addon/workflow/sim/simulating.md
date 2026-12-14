@@ -53,7 +53,8 @@ The notices are:
 | *Click "Transfer" to upload data* | The solver host holds no scene yet. |
 | *Clear local animation before running* | The scene still holds fetched animation, which is the only thing keeping **Run** grayed out. Press **Clear Local Animation**. |
 | *N frames unfetched. Press "Fetch All Animation".* | The solver host has more frames than the scene. |
-| *Data path: ... does not exist.* | The folder with the fetched animation is missing, usually after the `.blend` was renamed or copied. A button named after the two folders, such as **Migrate data/project/ → data/project_baked/**, appears when the old folder can be copied; see [Baking Animation](baking.md). |
+| *Data path: ... does not exist.* | The folder with the fetched animation is missing, usually after the `.blend` was renamed or copied. A **Missing files (N):** list underneath names every missing file, and a button named after the two folders, such as **Migrate data/project/ → data/project_baked/**, appears when the old folder can be copied; see [Baking Animation](baking.md). |
+| *Cannot list the data folder: ...* | The folder with the fetched animation is there but cannot be read, for example because of its permissions. The line carries the operating system's reason. |
 | *Stale cache on 'Cube' (not in any group)* | Duplicating a simulated object copies its `ContactSolverCache` modifier onto a copy that belongs to no group. **Remove Stale Cache** deletes those modifiers and leaves the cache files in place. |
 | *No dynamics to simulate* | No active group of a dynamic type holds an object, so **Transfer** is grayed out. Drawn below the button box. |
 
@@ -86,6 +87,7 @@ or a running solve:
 | **Save and Quit** | Asks the running solve to write a state and stop. The status line then reads *Resumable*, and **Resume** lists the new state. | A solve is running. |
 | **Abort** | Interrupts the transfer or fetch in progress. It does not stop a running solve. | Data is being sent, received or fetched, under the progress bar. |
 | **Cancel** | Interrupts the transfer in progress, like **Abort**. | Data is being sent or the scene is building, under the status line. |
+| **Cancel** | Stops the preparation of the scene at its next slice. Nothing is sent. | The add-on is preparing the scene for **Transfer**, **Update Params on Remote**, **Run** or **Resume**, under that progress bar. |
 
 Neither **Terminate** nor **Save and Quit** disconnects from the solver
 host or stops the server. **Stop Server on Remote** stops the server.
@@ -99,9 +101,8 @@ flow; purple dashed arrows are loops and recovery. Read the **Complete**
 column as a run that finished with nothing fetched into the scene yet,
 for example after reconnecting. When frames streamed into the scene
 during the run, **Run** is grayed out and the bake buttons and **Clear
-Local Animation** are enabled instead; see [Run](#run). The figure does
-not draw the *Resumable* state: after **Save and Quit**, the status line
-reads *Resumable* and **Resume** is enabled. The **Deformations** buttons
+Local Animation** are enabled instead; see [Run](#run). The **Deformations**
+buttons
 follow what the scene holds, and the **Export** buttons are also grayed out
 while a solve runs.
 ```
@@ -170,6 +171,8 @@ The state names in the table apply when no such text is present.
 | *Saving In Progress...* | **Save and Quit** was pressed and the solver is writing its state before it stops. | Wait. The line then reads *Resumable*. |
 | *Simulation Failed* | The last run failed, or the last build did. The line reads *Simulation Failed (Resumable)* while the solver host holds a saved state. | See [Recovery Scenarios](#recovery-scenarios), or [Transfer](#transfer) for a failed build. |
 | *Fetching Animation...*, *Applying Downloaded Animation...* | **Fetch All Animation** is downloading frames and then applying them. | See [Fetch](#fetch). |
+| *Data Receiving...* | A download from the solver host that has no text of its own is under way. The panel's one such download, **Data Receive** under **Debug Options**, shows *Downloading Test Data...* instead. | Wait, or press **Abort**. |
+| *Unknown Status* | The add-on's fallback name for a state it cannot describe. No connection, server or solver condition leads to it. | If you do see it, report it with the console lines from **Show Console**. |
 | *Aborting...* | **Abort** or **Cancel** was pressed and the add-on is stopping the transfer, build or fetch, or **Terminate** was pressed and the solve is stopping. | Wait. |
 | *Executing Command...* | **Execute Shell Command on Remote** under **Debug Options** is running. **Exec Command via Server** in the same block shows its own text, *Communicating with Server...*, until the reply arrives. | Wait. |
 
@@ -302,7 +305,8 @@ scene holds animation.
 
 ### Aborting a Transfer or Fetch
 
-**Cancel** and **Abort** interrupt only the transfer or fetch in progress.
+**Cancel** and **Abort** interrupt only the work in progress: a transfer, a
+fetch, a build, or the preparation of the scene before an upload or a run.
 They do not stop a running solve; use **Terminate** for that. An aborted
 fetch discards the frames that were downloaded but not yet applied. Press
 **Fetch All Animation** again to continue from the first missing frame.
@@ -317,7 +321,7 @@ Counts of 1000 or more read with a `k`, `M` or `B` suffix. Ratios and
 
 | Row | Meaning | Realtime | Average |
 | --- | ------- | -------- | ------- |
-| `frame` | The newest simulated frame, counted from 1. | Shown. | Not shown. |
+| `frame` | The timeline frame the newest simulated frame plays at. | Shown. | Not shown. |
 | `time-per-frame` | Wall-clock time to compute one frame. | Latest frame. | Average over all frames. |
 | `time-per-step` | Wall-clock time of one solver step. | Latest step. | Average over all steps. |
 | `matrix-assembly` | Wall-clock time to assemble the system matrix, per Newton iteration. | Average over the latest step. | Average over all iterations. |
@@ -489,7 +493,8 @@ statistics along with the fetched animation. The panel then reads
 **Fetch All Animation** brings it back.
 
 **Export CSV** opens a menu of the values the selected object supports.
-Pick one, and it writes that value for every fetched frame to a file named
+Pick one and a file browser opens; its **Export Statistics CSV** button
+writes that value for every fetched frame to a file named
 `<object>_<value>.csv` by default (for example `Cloth_speed.csv`), with
 three columns:
 
@@ -529,6 +534,12 @@ three tools:
 `object_name` is the object's name, or its UUID from the list when the
 object has left the scene. Without fetched statistics, each tool refuses
 with *Statistics unavailable; rerun the simulation*.
+
+`export_statistics_csv(object_name, value, filepath)` writes the file that
+**Export CSV** writes. `value` is one of the menu's values, such as `SPEED`,
+`SURFACE_AREA` or `CONTACT_COUNT` (a vector such as `VELOCITY` is one value
+here, not three channels), and `filepath` ends in `.csv`, in a folder that
+exists. A file already there is overwritten.
 
 A vector is read one component at a time (`LOCATION_X`, `LOCATION_Y`,
 `LOCATION_Z`), and the stretch ratios `AREA_STRETCH`, `LENGTH_STRETCH` and
@@ -639,6 +650,34 @@ What to do depends on what stopped:
 | You pressed **Terminate**. | The frames simulated so far, and any saved states. | The status line reads *Resumable* when a saved state exists, otherwise *Ready to Run*. Press **Resume** and pick a saved state, or press **Clear Local Animation** (when it is enabled) and then **Run** to start over. |
 | The run failed (a frame did not converge, or the solver stopped on an error). | The frames up to the failure, and any saved states. | The status line reads *Simulation Failed*, or *Simulation Failed (Resumable)* while a saved state exists. Press **Resume** and pick an earlier state to continue past the trouble spot, or fix the scene and press **Run** again. See [Status: "Simulation Failed"](../../troubleshooting.md#status-simulation-failed) for the crash report, **Show Console** and **Open Session Folder**. |
 | The solver process crashed (segfault, out of memory) or the solver host rebooted. | Whatever was saved (when **Auto Save** was on), plus the frames already written. | Reconnect, and press **Start Server on Remote** if the status line asks for it. With a saved state, **Resume** lists it. Without one, press **Run** to simulate again. |
+
+## MCP Tools
+
+An MCP client drives the same loop with one tool per button. A tool refuses
+when its button is grayed out, with the reason, and a tool that starts long
+work returns as soon as it has started (see
+[Tool Calls and Long-Running Tools](../../integrations/mcp.md#tool-calls-and-long-running-tools)).
+
+| In the sidebar | MCP tool | Then |
+| -------------- | -------- | ---- |
+| **Transfer** | `transfer_data` | Poll `get_remote_status` until the build has ended. |
+| **Update Params on Remote** | `update_params` | Poll `get_remote_status`. |
+| **Run** | `run_simulation` | Poll `get_remote_status`. |
+| **Resume** | `resume_simulation` (the latest saved state), or `resume_simulation_from(frame)` with a frame from `list_checkpoint_frames` | Poll `get_remote_status`. |
+| **Fetch All Animation** | `fetch_animation` | `get_fetch_status` lists the frames that arrived and how the fetch ended. |
+| **Clear Local Animation** | `clear_local_animation` | |
+| **Delete Remote Data** | `delete_remote_data` | Poll `get_remote_status`. |
+| **Terminate**, **Save and Quit** | `terminate_simulation`, `save_and_quit_simulation` | Poll `get_remote_status`. |
+| **Stop Other Solvers** | `kill_other_solvers` | `get_remote_status` counts what is left as `other_solvers`. |
+| **Abort**, **Cancel** (transfer, fetch, build or scene preparation) | `abort_operation` | Poll `get_remote_status`. |
+| **Update Stat**, the status line, statistics and **Scene Info** | `update_remote_status`, `get_remote_status` | |
+| The panel's missing-file, migration and stale-cache notices | `get_cache_status`, then `migrate_pc2_cache` or `remove_stale_caches` | |
+| **Re-capture All Deformations**, **Clear All Deformations** | `recapture_all_deformations`, `clear_all_deformations` | `get_modal_job_status` follows a re-capture. |
+
+Baking, exporting and JupyterLab have their own tools; see
+[Baking Animation](baking.md), [Exporting](exporting.md#python--mcp-api) and
+[JupyterLab](jupyterlab.md#python--mcp). **Object Statistics** is covered
+[above](#from-mcp).
 
 ## Blender Python API
 

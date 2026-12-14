@@ -1,0 +1,55 @@
+[[shot]]
+image = "snap_merge/snap_before.png"
+panel = "WINDOW"
+action = "action_frame.py"
+crop = "viewport"
+pre = "capture_view.py"
+env = { PPF_CAPTURE_VIEW = "snap_before", PPF_CAPTURE_ANGLE = "25,40,8", PPF_CAPTURE_TARGET = "1.3,0,0", PPF_BLENDER_WINDOW = "1600x900" }
+
+[[shot]]
+image = "snap_merge/snap_after.png"
+panel = "WINDOW"
+action = "action_frame.py"
+crop = "viewport"
+pre = "capture_view.py"
+env = { PPF_CAPTURE_VIEW = "snap_after", PPF_CAPTURE_ANGLE = "25,40,8", PPF_CAPTURE_TARGET = "1.0,0,0", PPF_BLENDER_WINDOW = "1600x900" }
+
+[[shot]]
+image = "snap_merge/stitch_overlay.png"
+panel = "WINDOW"
+action = "action_frame.py"
+crop = "viewport"
+pre = "capture_view.py"
+env = { PPF_CAPTURE_VIEW = "snap_stitch", PPF_CAPTURE_ANGLE = "25,25,8", PPF_CAPTURE_TARGET = "1.0,0,-0.4", PPF_BLENDER_WINDOW = "1600x900" }
+
+[[shot]]
+image = "invisible_colliders/preview_wall.png"
+panel = "WINDOW"
+action = "action_frame.py"
+crop = "viewport"
+pre = "capture_view.py"
+env = { PPF_CAPTURE_VIEW = "wall", PPF_CAPTURE_ANGLE = "35,28,9", PPF_CAPTURE_TARGET = "0,0,0.2", PPF_BLENDER_WINDOW = "1600x900" }
+
+[[shot]]
+image = "invisible_colliders/preview_spheres.png"
+panel = "WINDOW"
+action = "action_frame.py"
+crop = "viewport"
+pre = "capture_view.py"
+env = { PPF_CAPTURE_VIEW = "spheres", PPF_CAPTURE_ANGLE = "0,18,13", PPF_CAPTURE_TARGET = "0,0,0", PPF_BLENDER_WINDOW = "1600x900" }
+
+[[shot]]
+image = "object_groups/overlay_color_preview.png"
+panel = "WINDOW"
+action = "action_frame.py"
+crop = "viewport"
+pre = "capture_view.py"
+env = { PPF_CAPTURE_VIEW = "overlay", PPF_CAPTURE_ANGLE = "35,30,12", PPF_CAPTURE_TARGET = "0,0,0", PPF_BLENDER_WINDOW = "1200x800" }
+
+# The add-on can draw Object A as garbled characters in this shot; look at
+# the image after a run and run it again if so.
+[[shot]]
+image = "snap_merge/panel.png"
+panel = "SNAPMERGE_PT_SnapAndMerge"
+pre = "capture_view.py"
+env = { PPF_CAPTURE_VIEW = "snap_panel", PPF_CAPTURE_ONLY = "SNAPMERGE_PT_SnapAndMerge" }

@@ -176,9 +176,12 @@ def test_the_schema_of_a_bound_argument_carries_its_property_limits(bindings, bo
     arguments = enriched["inputSchema"]["properties"]
     assert arguments["friction"] == {"type": "number", "description": "A friction",
                                      "minimum": 0.0, "maximum": 1.0}
-    assert arguments["gravity"] == {"type": "array", "items": {"type": "number"},
+    assert arguments["gravity"] == {"type": "array", "items": {"type": "number", "minimum": -3.4028234663852886e38,
+                                  "maximum": 3.4028234663852886e38},
                                     "minItems": 3, "maxItems": 3}
-    assert arguments["levels"] == {"type": "integer"}
+    # An unbound whole number states the 32 bits every tool reads it within.
+    assert arguments["levels"] == {"type": "integer", "minimum": -2**31,
+                                   "maximum": 2**31 - 1}
     assert arguments["group_uuid"] == {"type": "string"}
     # The declared schema is left as it was.
     assert schema["inputSchema"]["properties"]["friction"] == {

@@ -46,6 +46,7 @@ OUT = CFG.get("out")
 TRIM = bool(CFG.get("trim"))
 FUZZDIR = CFG["dir"]
 FINDINGS = []
+_CASE_SECONDS = []  # (seconds, label) per case of stale_main
 _STALE_SECONDS = {"reset_file": 0.0, "build_fixture": 0.0, "resets": 0}  # seconds spent per phase of stale_main
 _WROTE_WHAT = {}  # (tool, label) -> (reply message, first changed fields) of a STALE_WROTE
 
@@ -410,6 +411,33 @@ def ambient_dump():
     return a
 
 
+_OG = __import__(pkg + ".ui.object_group", fromlist=["x"])
+_OG_ORIG = _OG._build_assigned_object_enum_items
+_ITEMS_MEMO = {}
+
+
+def _memo_items_on():
+    """Reading one dropdown property of a group builds its item list several
+    times (the property's getter, then Blender's value lookup), and the dump
+    reads each dropdown of each group: that was 40% of a snapshot. Nothing
+    changes while a snapshot is read, so each group's list is built once per
+    snapshot; every value read is the one the unmemoized read gives."""
+    _ITEMS_MEMO.clear()
+
+    def memo(group):
+        key = group.as_pointer()
+        items = _ITEMS_MEMO.get(key)
+        if items is None:
+            items = _ITEMS_MEMO[key] = _OG_ORIG(group)
+        return items
+    _OG._build_assigned_object_enum_items = memo
+
+
+def _memo_items_off():
+    _OG._build_assigned_object_enum_items = _OG_ORIG
+    _ITEMS_MEMO.clear()
+
+
 def snapshot():
     # What earlier calls wrote to the console is still queued: the console's
     # timer flushes it, and the flush creates its text block. That is the
@@ -419,6 +447,7 @@ def snapshot():
     except Exception:
         pass
     s = {"scenes": {}, "objects": {}, "data": {}}
+    _memo_items_on()
     for sc in bpy.data.scenes:
         try:
             a = rna_dump(grp.get_addon_data(sc))
@@ -428,6 +457,7 @@ def snapshot():
                                 "fps": sc.render.fps, "objs": sorted(o.name for o in sc.objects),
                                 "unit": [sc.unit_settings.system, _scalar(sc.unit_settings.scale_length)],
                                 "keys": sorted(sc.keys())}
+    _memo_items_off()
     for o in bpy.data.objects:
         # Two libraries each bring an object of the same name: the library tells them apart.
         s["objects"][o.name if o.library is None else "%s@%s" % (o.name, o.library.name)] = obj_dump(o)
@@ -1649,7 +1679,7 @@ def undo_main():
     current_tool = [None]
     checks = result.setdefault("checks", {})
     n_run = 0
-    for case in ACCEPT_CASES:  # noqa: F821
+    for case in shard(ACCEPT_CASES):  # noqa: F821
         tool = case["tool"]
         label = case.get("label", tool)
         current_tool[0] = tool
@@ -1752,7 +1782,7 @@ def reads_main():
     checks = result.setdefault("checks", {})
     n_run = 0
     base_dir = FUZZDIR + "_reads"
-    for case in ACCEPT_CASES:  # noqa: F821
+    for case in shard(ACCEPT_CASES):  # noqa: F821
         tool = case["tool"]
         label = case.get("label", tool)
         reset_file()
@@ -1841,7 +1871,7 @@ def reads_without_a_window_main():
     skip = set(CFG.get("volatile", ()))
     checks = result.setdefault("checks", {})
     n_run = 0
-    for case in ACCEPT_CASES:  # noqa: F821
+    for case in shard(ACCEPT_CASES):  # noqa: F821
         tool = case["tool"]
         label = case.get("label", tool)
         reset_file()
@@ -2049,6 +2079,21 @@ def poison_candidates(tool, args):
 # case in many hostile states: minutes long, so a CI run takes a deterministic
 # sample, always with the tools whose bugs the sweeps were written for. The
 # whole table runs with PPF_SWEEP_FULL=1 (a campaign, not a gate step).
+def shard(items):
+    """This scenario's share of *items*: every ``n``-th one from position
+    ``i`` of ``CFG["shard"] = (i, n)``, all of them when it is not set. A slow
+    sweep is registered as several scenarios that each run one share, so the
+    shares together are the whole sweep and each check keeps its oracle."""
+    i, n = CFG.get("shard") or (0, 1)
+    return [x for j, x in enumerate(items) if j % n == i]
+
+
+def first_shard():
+    """True in the one scenario of a set that runs the checks which do not
+    loop over the sweep's items (they would be run again by every share)."""
+    return (CFG.get("shard") or (0, 1))[0] == 0
+
+
 SWEEP_STRIDE = 6
 SWEEP_KEEP = (
     "populate_example", "set_solver_gpu", "set_connection_settings",
@@ -2076,7 +2121,7 @@ def poison_main():
     global _FRESH
     f = _OUTF[0]
     n = 0
-    for case in sweep_cases(list(ACCEPT_CASES) + list(POISON_ONLY)):  # noqa: F821
+    for case in shard(sweep_cases(list(ACCEPT_CASES) + list(POISON_ONLY))):  # noqa: F821
         tool = case["tool"]
         reset_file()
         yield
@@ -2146,7 +2191,7 @@ def poison_main():
                     pre()
                     yield
                 cur = None
-    for case in BAD_CASES:  # noqa: F821
+    for case in shard(BAD_CASES):  # noqa: F821
         tool = case["tool"]
         label = "bad / " + case["label"]
         reset_file()
@@ -2545,6 +2590,11 @@ def stale_main():
     (STALE_WROTE); an accepted call is not judged here."""
     f = _OUTF[0]
     n = 0
+    # The share is of (case, state) pairs, not of cases: a case that builds a
+    # whole example costs seconds under every state, and a share of pairs
+    # spreads that cost over the scenarios.
+    mine, of = CFG.get("shard") or (0, 1)
+    pair = 0
     for case in sweep_cases(list(ACCEPT_CASES) + list(POISON_ONLY)):  # noqa: F821
         tool = case["tool"]
         mode = CFG.get("stale")
@@ -2556,7 +2606,12 @@ def stale_main():
             states += [("job_" + j, (lambda a, _s=sf: (_s(True), True)[1])) for j, _w, sf in tuple(JOBS) + COM_STATES]
         if want("retarget"):
             states += RETARGETS
+        everything, states = len(states), [st for k, st in enumerate(states, pair) if k % of == mine]
+        pair += everything
+        if not states:
+            continue
         dirty = True
+        _case_t0 = time.perf_counter()
         for sname, apply in states:
             if dirty:
                 _t0 = time.perf_counter()
@@ -2602,6 +2657,8 @@ def stale_main():
                 record(f, "STALE_ACCEPTED", tool, label, args, reply)
             if st == "success" or changed:
                 dirty = True
+        _CASE_SECONDS.append((round(time.perf_counter() - _case_t0, 2), case.get("label", tool)))
+    result["stale_slowest_cases"] = sorted(_CASE_SECONDS, reverse=True)[:8]
     result.setdefault("checks", {})
     hits = [f"{t}:{lab}" for k, t, lab in FINDINGS if k == "STALE_WROTE"]
     what = {f"{t}:{lab}": _WROTE_WHAT.get((t, lab)) for k, t, lab in FINDINGS if k == "STALE_WROTE"}
@@ -2620,7 +2677,7 @@ def accept_main():
     prove nothing else changed (every changed path must match the case's allow
     list). ``ACCEPT_CASES`` is defined by the caller."""
     n_ok = 0
-    for case in ACCEPT_CASES:  # noqa: F821
+    for case in shard(ACCEPT_CASES):  # noqa: F821
         tool = case["tool"]
         label = case.get("label", tool)
         reset_file()
@@ -2740,7 +2797,7 @@ def panel_main():
     f = _OUTF[0]
     ops = [o for o in panel_operators() if not CFG.get("panel_only") or o in CFG["panel_only"]]
     n = 0
-    for bl in ops:
+    for bl in shard(ops):
         reset_file()
         yield
         build_fixture()
@@ -2798,7 +2855,8 @@ def _timed(name, fn):
     return timed
 
 
-for _name in ("reset_file", "build_fixture", "snapshot", "zero_directions", "job_pass", "changes"):
+for _name in ("reset_file", "build_fixture", "snapshot", "zero_directions", "job_pass", "changes",
+              "extra_dump", "ambient_dump", "obj_dump", "files_dump"):
     globals()[_name] = _timed(_name, globals()[_name])
 
 
@@ -2848,7 +2906,7 @@ def main():
             _OUTF[0] = f
             yield from accept_main()
         return
-    names = CFG.get("tools") or list(TOOLS)
+    names = shard(CFG.get("tools") or list(TOOLS))
     stats = {"calls": 0, "noop": 0, "skipped": []}
     import contextlib
     if OUT:
@@ -2860,14 +2918,14 @@ def main():
         view.use_translate_tooltips = True
         view.use_translate_reports = True
     with (open(OUT, "w") if OUT else contextlib.nullcontext()) as f:
-        if "NAMED" in globals():
+        if "NAMED" in globals() and first_shard():
             yield from NAMED()
         reset_file()
         yield
         build_fixture()
         yield
         _FRESH = True
-        if CFG.get("reply_fields", TRIM):
+        if CFG.get("reply_fields", TRIM) and first_shard():
             reply_field_checks(f)
             reset_file()
             yield
@@ -2931,3 +2989,11 @@ else:
         return 0.02
 
 '''
+
+
+def with_shard(driver: str, shard: tuple[int, int]) -> str:
+    """*driver* with ``CFG["shard"]`` set: it then runs only its share of the
+    sweep (``shard`` in the library source)."""
+    marker = "FUZZ_CFG = {"
+    assert marker in driver
+    return driver.replace(marker, 'FUZZ_CFG = {"shard": %r, ' % (tuple(shard),), 1)

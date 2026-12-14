@@ -2,7 +2,7 @@
 
 This directory holds the addon's UI translations. Blender's
 `bpy.app.translations` system swaps the English UI text for a translation
-when the user turns on **Preferences > Interface > Translation** and picks a
+when the user turns on **Preferences > Interface > Language** and picks a
 language. The loader in `__init__.py` reads every catalog here and registers
 it when the addon starts.
 
@@ -45,7 +45,7 @@ Rules:
 ## Adding a language
 
 1. Copy `en.json` to `<locale>.json`, where `<locale>` is a Blender language
-   code (see the list in Preferences > Interface > Translation, for example
+   code (see the list in Preferences > Interface > Language, for example
    `fr_FR`, `de_DE`, `es`, `zh_HANT`).
 2. Replace each value with your translation, or leave it empty to defer.
 3. That is all. The loader picks the file up automatically on the next start.

@@ -79,7 +79,7 @@
   <rect x="650" y="98" width="280" height="72" rx="8" class="box-client" />
   <text x="790" y="122" text-anchor="middle" class="hdr-title">Python user</text>
   <text x="790" y="140" text-anchor="middle" class="hdr-sub">Blender text editor,</text>
-  <text x="790" y="156" text-anchor="middle" class="hdr-sub">JupyterLab notebooks, add-on code</text>
+  <text x="790" y="156" text-anchor="middle" class="hdr-sub">Python console, add-on code</text>
 
   <!-- ============ Arrows clients -> protocols ============ -->
   <line x1="170" y1="170" x2="170" y2="210" class="arr" marker-end="url(#e-arrow)" />
@@ -93,7 +93,7 @@
   <rect x="30" y="240" width="280" height="100" rx="8" class="box-proto" />
   <text x="170" y="264" text-anchor="middle" class="hdr-title">MCP Streamable HTTP</text>
   <text x="170" y="282" text-anchor="middle" class="hdr-mono">POST/GET/DELETE /mcp</text>
-  <text x="170" y="300" text-anchor="middle" class="hdr-mono">:9633 (fallback +1…+9)</text>
+  <text x="170" y="300" text-anchor="middle" class="hdr-mono">port 9633 by default</text>
   <rect x="75" y="310" width="190" height="20" rx="10" class="pill-warn" />
   <text x="170" y="324" text-anchor="middle" class="pill-tx">localhost only (do not expose)</text>
 

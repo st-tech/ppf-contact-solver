@@ -2031,8 +2031,8 @@ class EffectRunner:
                     if "Address already in use" in tail_text or "os error 98" in tail_text:
                         raise _PortInUseError(
                             f"Server port {port} is already in use on the remote "
-                            "host, so ppf-cts-server could not bind it. Press Kill "
-                            "Process to end a stale ppf-cts-server there, stop "
+                            "host, so ppf-cts-server could not bind it. Press Force "
+                            "Terminate Process to end a stale ppf-cts-server there, stop "
                             "whatever else holds the port (a Docker container "
                             f"publishing it with `-p {port}:{port}`), or choose a "
                             f"different server port.\n{tail_text}"
@@ -2066,7 +2066,7 @@ class EffectRunner:
             # The port's holder is not the server this launch started (that
             # one failed to bind and ended): ending "the server on the port"
             # here ended another's, a healthy one that may be mid-run. The
-            # error says to press Kill Process if that is what is wanted.
+            # error says to press Force Terminate Process if that is what is wanted.
             raise
         except BaseException:
             self._end_failed_remote_launch(backend, launch_gen, port, in_container)

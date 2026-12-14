@@ -267,3 +267,16 @@ def test_capture_cleanup_always_resumes_the_caches_and_ends_the_job():
         start = src[src.index("    suspended: dict = {}"):]
         start = start[:start.index("_capture_job.update(")]
         assert "except BaseException:" in start and "resume_mesh_cache_display" in start, name
+
+
+def test_a_scene_handed_a_copy_does_not_keep_the_originals_fetched_record():
+    from pathlib import Path
+
+    src = (Path(__file__).resolve().parents[1] / "blender_addon" / "core" / "uuid_registry.py").read_text(encoding="utf-8")
+    fn = src[src.index("def _hand_over_copies"):]
+    fn = fn[:fn.index("\n\n\ndef ")] if "\n\n\ndef " in fn else fn
+    given = fn.index("given = {mapping[uid][0] for uid in changed}")
+    note = fn.index("state.note_dropped_cache(new)")
+    # Noted for the new UUIDs the scene now names, before its pins are looked at.
+    assert given < note < fn.index("for group in iterate_object_groups(scene):")
+    assert "for new in given:" in fn[given:note]

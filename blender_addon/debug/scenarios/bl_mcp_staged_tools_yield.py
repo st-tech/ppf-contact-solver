@@ -458,8 +458,41 @@ def DEFERRED():
 _DRIVER_TEMPLATE = dl.DRIVER_LIB + _DRIVER_BODY
 
 
-def build_driver(ctx: r.ScenarioContext) -> str:
-    return _DRIVER_TEMPLATE
+# Registered as 3 scenarios (this one and ``bl_mcp_staged_tools_yield_part2`` and
+# ``_part3``). Subtests A, B, C and E loop over the tools (or the refusal cases
+# built from them): each scenario runs every 3rd one from its own position, so
+# together they run every tool and case once. D and F do not loop and run in
+# this one, the first.
+SHARD = (0, 3)
+
+_MINE = """def mine(items):
+    return [x for j, x in enumerate(items) if j % <<N>> == <<I>>]
+
+
+def script():"""
+
+
+def build_driver(ctx: r.ScenarioContext, shard: tuple[int, int] = SHARD) -> str:
+    body = _DRIVER_TEMPLATE
+    for old, new in (
+            ("    for tool, args, stages in TOOLS:", "    for tool, args, stages in mine(TOOLS):"),
+            ("    for tool, args, _ in TOOLS:\n        prepare(tool)\n        yield from answer(",
+             "    for tool, args, _ in mine(TOOLS):\n        prepare(tool)\n        yield from answer("),
+            ("    for name, tool, args, raises, setup in cases:",
+             "    for name, tool, args, raises, setup in mine(cases):")):
+        assert old in body, old
+        body = body.replace(old, new)
+    assert body.count("def script():") == 1
+    body = body.replace("def script():", _MINE.replace("<<N>>", str(shard[1])).replace("<<I>>", str(shard[0])), 1)
+    if shard[0] != 0:
+        # D and F, which do not loop over the tools, run in the first share.
+        d0 = body.index("    # D. A call queued behind a staged one.")
+        d1 = body.index("    # E. An edit between two slices.")
+        body = body[:d0] + body[d1:]
+        f0 = body.index("    # F. A file loaded while a call encodes.")
+        f1 = body.index("_steps = script()")
+        body = body[:f0] + "\n\n" + body[f1:]
+    return body
 
 
 def run(ctx: r.ScenarioContext) -> dict:

@@ -160,7 +160,7 @@
   <circle cx="445" cy="270" r="11" class="num-solve" />
   <text x="445" y="274" text-anchor="middle" class="num-tx">8</text>
   <text x="463" y="274" class="box-ttl">Run + Fetch</text>
-  <text x="435" y="300" class="box-sub">Solve on GPU, pull frames back.</text>
+  <text x="435" y="300" class="box-sub">Run the solve, pull frames back.</text>
   <text x="435" y="316" class="box-mono">per-frame mesh data</text>
   <text x="435" y="330" class="box-mono">ContactSolverCache modifier</text>
   <text x="435" y="350" class="opt-tag">survives Blender quit / reconnect</text>

@@ -3382,6 +3382,32 @@ def test_a_body_that_stops_arriving_is_a_408_at_the_read_limit(server, mcp_modul
     assert "did not arrive within" in _message(body)
 
 
+def _time_until_dropped(port: int, first: bytes, limit: float = 8.0) -> float:
+    """Seconds until the server closes a connection that sent *first* and no more."""
+    started = time.monotonic()
+    with socket.create_connection(("127.0.0.1", port), timeout=limit) as sock:
+        sock.sendall(first)
+        try:
+            while sock.recv(65536):
+                pass
+        except socket.timeout:
+            return limit
+    return time.monotonic() - started
+
+
+def test_a_client_that_stops_in_the_header_section_is_dropped_at_the_header_bound(
+        server, mcp_module, monkeypatch):
+    # A client that connects and sends nothing, or stops inside its headers,
+    # holds one of the connection slots; it is let go at the header bound,
+    # while a client that finished its headers keeps the longer body bound.
+    monkeypatch.setattr(mcp_module, "_HEADER_READ_SECONDS", 0.5)
+    monkeypatch.setattr(mcp_module, "_REQUEST_READ_SECONDS", 6.0)
+    assert _time_until_dropped(server, b"") < 3.0
+    assert _time_until_dropped(server, b"POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\n") < 3.0
+    body_stalled = _post_head([], length=len(_DISCOVER)) + b"\r\n\r\n" + _DISCOVER[:5]
+    assert _time_until_dropped(server, body_stalled, limit=3.0) >= 3.0
+
+
 def _size_line(total: int) -> bytes:
     """A chunk-size line of *total* bytes, CRLF included, for the discover body."""
     size = f"{len(_DISCOVER):x}".encode()

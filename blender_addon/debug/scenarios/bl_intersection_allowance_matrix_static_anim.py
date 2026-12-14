@@ -48,12 +48,18 @@ NOT_PARALLELIZABLE = True
 # changing the allowance rule or the contact filter.
 ON_DEMAND = True
 
-CELLS = am.pair_cells("STATIC_ANIM")
+ALL_CELLS = am.pair_cells("STATIC_ANIM")
 
 
-def build_driver(ctx: r.ScenarioContext) -> str:
-    return am.build_driver(CELLS, ctx)
+# This matrix is registered as 6 scenarios (this one and ``bl_intersection_allowance_matrix_static_anim_part2`` to
+# ``_part6``). Each runs every 6-th cell from its own position
+# (``_allowance_matrix.shard_cells``), so together they run every cell once.
+SHARD = (0, 6)
 
 
-def run(ctx: r.ScenarioContext) -> dict:
-    return am.run(ctx, CELLS)
+def build_driver(ctx: r.ScenarioContext, shard: tuple[int, int] = SHARD) -> str:
+    return am.build_driver(am.shard_cells(ALL_CELLS, shard), ctx)
+
+
+def run(ctx: r.ScenarioContext, shard: tuple[int, int] = SHARD) -> dict:
+    return am.run(ctx, am.shard_cells(ALL_CELLS, shard))

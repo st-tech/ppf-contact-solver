@@ -79,6 +79,11 @@ explains the term in full.
   after a capture when the pin has no keyframes from **Make Keyframe**. See
   [Pins That Follow Animation](workflow/constraints/pins.md#pins-that-follow-animation).
 
+**Examples**
+: The sidebar panel, collapsed by default, that builds
+  one of the bundled example scenes without downloading a script. See
+  [Examples](getting_started/tour.md#examples).
+
 **Hair Curves**
 : Blender's hair object, which **Empty Hair**, **Fur** and **Quick Fur**
   create. It joins a **Rod** group, and every point of every curve is a
@@ -178,7 +183,7 @@ explains the term in full.
 
 **Resolve All Intersections**
 : The button in the **Mesh Repair** panel that moves overlapping **Solid** and
-  **Pdrd** objects apart and then reshapes **Shell** cloth until no surface is
+  **PDRD** objects apart and then reshapes **Shell** cloth until no surface is
   inside another's contact offsets or its own. It edits the cloth's vertex
   coordinates, runs in the background and can be aborted. See
   [Resolve All Intersections](workflow/scene/mesh_cleaning.md#resolve-all-intersections).
@@ -266,7 +271,7 @@ explains the term in full.
 : The panel of five checkboxes that each hide one overlay category in the
   viewport: pins, directional arrows, overlaid colors, snaps, and pin
   operations. They change only what the viewport draws. See
-  [Tour of the UI](getting_started/tour.md#visualization).
+  [Hiding Viewport Overlays](workflow/index.md#hiding-viewport-overlays).
 
 ## Parameters and Simulation
 

@@ -45,13 +45,24 @@ NEEDS_BLENDER = True
 BACKENDS = ("real",)
 
 
-def build_driver(ctx: r.ScenarioContext) -> str:
+def _build_driver(ctx: r.ScenarioContext) -> str:
     cfg = (
         "import tempfile\n"
         'FUZZ_CFG = {"tools": None, "out": None, "trim": True,\n'
         '            "dir": tempfile.mkdtemp(prefix="ppf_accept_")}\n'
     )
     return cfg + ac.ACCEPT_CASES_SRC + fl.FUZZ_LIB
+
+
+# This sweep is registered as 2 scenarios (this one and ``bl_mcp_accepted_effects_part2`` to
+# ``_part2``). Each runs every 2-th case of the sweep from its own position
+# (``_fuzz_lib.shard``), so together they run every case once, each with the
+# checks of the whole.
+SHARD = (0, 2)
+
+
+def build_driver(ctx: r.ScenarioContext, shard: tuple[int, int] = SHARD) -> str:
+    return fl.with_shard(_build_driver(ctx), shard)
 
 
 def run(ctx: r.ScenarioContext) -> dict:

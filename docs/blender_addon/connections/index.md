@@ -118,8 +118,8 @@ by a script or MCP waits, the panel reads *Still on project '...': the next
 Transfer or Run switches*, and that action switches once it can (see
 [Troubleshooting](../troubleshooting.md#project-is-still-busy-wait-for-it-to-finish-or-abort-it-before-switching-to)).
 When the `.blend` is saved and **Project Name** is empty or reads
-`unnamed`, a copy icon beside the field fills in the `.blend` file name
-without its extension.
+`unnamed`, a copy icon beside the field (**Use Filename**) fills in the
+`.blend` file name without its extension.
 
 (connect-unavailable)=
 
@@ -211,6 +211,38 @@ Remote** refuses with *Ping Interval (N s) must be shorter than Stop Idle
 Server After (M s), or the server stops while connected*. A value of `0` for the
 idle time turns the check off.
 
+(connections-from-mcp)=
+
+## Connecting from MCP
+
+Every control in **Backend Communicator** that sets up or drives a
+connection has a tool on the [MCP server](../integrations/mcp.md). The
+[MCP Tool Reference](../integrations/mcp_reference.rst) lists their
+arguments. A tool is refused wherever the panel would refuse the button.
+
+| Panel | MCP tool |
+| ----- | -------- |
+| **Type** and the fields, then **Connect** | `connect_ssh` (**SSH**, or **Docker over SSH** with a `container`), `connect_docker`, `connect_linux_native`, `connect_win_native`, `connect_mac_native` |
+| Any field without connecting, the **Advanced** settings, and the **SSH Command** field of the two Command types | `set_connection_settings` (read with `get_connection_settings`, which also returns the panel's warning lines), then `connect` |
+| **Project Name** | `set_scene_parameters(project_name=...)` |
+| **Disconnect**, and **Cancel** while connecting | `disconnect` |
+| **Start Server on Remote** | `start_remote_server` |
+| **Stop Server on Remote**, and **Cancel** while the server starts | `stop_remote_server` |
+| **Force Terminate Process** | `force_terminate_server` |
+| **Cancel** and **Abort** of a transfer | `abort_operation` |
+| **Compute Device**, **GPU Backend** | `set_connection_settings` or the `device` and `gpu_backend` arguments; `list_solver_builds` reports what the host holds |
+| **GPU** dropdown and refresh button | `list_solver_gpus`, `set_solver_gpu`, `refresh_solver_gpus` |
+| **Open Profile**, **Save Profile** and **Clear Profile** | `list_profiles`, `load_profile`, `save_profile` and `clear_profile_path` with `kind="CONNECTION"` |
+| Status and error lines | `get_connection_info`, `get_remote_status`, `get_latest_error` |
+| **Update Stat** | `update_remote_status` |
+| **Show Console** | `show_console`, `get_console_lines` |
+
+`connect` and the `connect_*` tools return as soon as the attempt starts, as
+`start_remote_server` does. Poll `get_connection_info` until
+`connection_status.connected` (and, after a start,
+`connection_status.server_running`) is true, or until
+`connection_status.error` says why it failed.
+
 ## Port Usage at a Glance
 
 | Port | Role | Default |
@@ -289,10 +321,6 @@ listener on the port still produces the in-use error.
 - **On a remote type** it ends only a `ppf-cts-server` that was started with
   `--port N`, on the solver host or in the container. A server started by
   hand without `--port` is not matched.
-
-The remote launch error *Server port N is already in use on the remote
-host ...* names a "Kill Process" button. That is the
-**Force Terminate Process** button.
 
 ### When the Force Terminate Process row is drawn
 
@@ -678,16 +706,19 @@ build.
 
 **Start Server step**
 
-On the remote types the add-on writes a small script on the solver host and
-runs it. The script activates `$HOME/.local/share/ppf-cts/venv` if
-it exists (the build worker that the server starts needs the Python modules
-installed there), exports `CARGO_TARGET_DIR` for the build directory the
-chosen server came out of, and starts the server under `nohup`:
+On the remote types the add-on runs a short script on the solver host with
+`bash -c`; no script file is written there. The script exports
+`CARGO_TARGET_DIR` for the build directory the chosen server came out of and
+starts the server in the background, detached from the session. Before the
+server, it activates `$HOME/.local/share/ppf-cts/venv` if that exists (the
+build worker that the server starts needs the Python modules installed
+there):
 
 ```sh
+cd "<root>" || exit 1
 export CARGO_TARGET_DIR="<root>/target/cuda"
-nohup bash -c "...; CUDA_VISIBLE_DEVICES=<gpu> <root>/target/cuda/release/ppf-cts-server --host 0.0.0.0 --port <port>" \
-  > server.log 2>&1 &
+( trap "" HUP; exec bash -c '...; CUDA_VISIBLE_DEVICES=<gpu> <root>/target/cuda/release/ppf-cts-server --host 0.0.0.0 --port <port> --idle-timeout <seconds>' ) \
+  > "<root>/server.log" 2>&1 < /dev/null &
 ```
 
 `CUDA_VISIBLE_DEVICES=<gpu>` is present only when a GPU is picked and

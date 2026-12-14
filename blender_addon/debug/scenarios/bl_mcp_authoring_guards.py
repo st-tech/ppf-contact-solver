@@ -466,12 +466,23 @@ try:
         kinds = kinds if isinstance(kinds, list) else [kinds]
         return "number" in kinds or "integer" in kinds
 
+    dec = __import__(pkg + ".mcp.decorators", fromlist=["_INT_MAX", "_FLOAT_LIMIT"])
+
+    def states_a_limit(schema):
+        # Every number states the range a call can store; only a bound narrower
+        # than that range, or an enum, is a limit of its own.
+        if "enum" in schema:
+            return True
+        storable = dec._INT_MAX if schema.get("type") == "integer" else dec._FLOAT_LIMIT
+        return (schema.get("maximum", storable) < storable
+                or schema.get("minimum", -storable) > -storable)
+
     open_ended = set()
     for tool in tools:
         for argument, schema in tool["inputSchema"].get("properties", {}).items():
             if argument == "frame" or "index" in argument:
                 continue
-            if numeric(schema) and not {"minimum", "maximum", "enum"} & set(schema):
+            if numeric(schema) and not states_a_limit(schema):
                 open_ended.add(tool["name"] + "." + argument)
     mcp_check(result, "F_unbounded_numbers_are_listed",
               open_ended == UNBOUNDED,

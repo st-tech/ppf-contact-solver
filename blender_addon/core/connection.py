@@ -712,7 +712,7 @@ def win_native_not_found_message(root: str, device: str | None = None) -> str:
         f"extracted Windows bundle, or a repo checkout you built), not at the "
         f"folder you extracted the bundle into and not at the .zip. If you "
         f"are building from source, run "
-        f"`cargo build --release -p ppf-cts-server` first."
+        f"`cargo build --release` first."
     )
 
 
@@ -1131,7 +1131,7 @@ def mac_native_not_found_message(root: str, device: str | None = None) -> str:
         f"folder that has target/release/ppf-cts-server in it (the extracted "
         f"macOS distribution, or a repo checkout you built), not at the folder "
         f"you extracted it into. If you are building from source, run "
-        f"`cargo build --release -p ppf-cts-server` first."
+        f"`cargo build --release` first."
     )
 
 
@@ -1240,7 +1240,7 @@ def linux_native_not_found_message(root: str, device: str | None = None) -> str:
         f"target/cuda/release, target/rocm/release or target/cpu/release (the "
         f"extracted Linux distribution, or a repo checkout you built), not at "
         f"the folder you extracted it into. If you are building from source, "
-        f"run `cargo build --release -p ppf-cts-server` first."
+        f"run `cargo build --release` first."
     )
 
 
@@ -2203,7 +2203,7 @@ def remote_not_found_message(root, listing, device=None, gpu_backend=None):
             f"layout (target/release, target/cuda/release, target/rocm/release "
             f"or target/cpu/release). Point Remote Path at the folder that "
             f"holds a built solver, and build one there with "
-            f"`cargo build --release -p ppf-cts-server` if there is none."
+            f"`cargo build --release` if there is none."
         )
     return (
         f"No {device} build of the solver is under {root} on the solver host."

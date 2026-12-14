@@ -130,7 +130,7 @@ def test_an_envelope_is_one_request_or_notification(proto):
     for method in (None, "", 5, ["ping"]):
         refuse({"jsonrpc": "2.0", "method": method}, "non-empty")
     refuse({"jsonrpc": "2.0"}, "non-empty")
-    refuse({**good, "id": None}, "must be a string or a number")
+    refuse({**good, "id": None}, "must be a string or an integer")
     refuse({**good, "id": True}, "string or an integer")
     refuse({**good, "id": 1.5}, "string or an integer")
     refuse({**good, "id": []}, "string or an integer")

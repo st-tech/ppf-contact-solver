@@ -56,7 +56,7 @@ pin can do.
    [Running the Simulation](../sim/simulating.md)).
 
 ```{figure} ../../images/pins/pin_example_rest.png
-:alt: Vertical subdivided plane with the top row of vertices marked by white pin dots
+:alt: Vertical square of cloth with the vertices of its top edge marked by white pin dots
 :width: 520px
 
 Rest pose at frame 1. The white dots along the top edge are the pin overlay,
@@ -128,10 +128,11 @@ laid out top to bottom as follows:
      The vertex group itself stays on the mesh. The pin that was below the
      removed one is selected afterward, or the new last pin when the last one
      was removed. Grayed out when no pin is selected.
-   - **Rename**: opens a dialog prefilled with the selected pin's
-     vertex-group name. Confirming renames the vertex group (on a curve, the
+   - **Rename** (**Rename Pin**): opens a dialog whose **New Name** field is
+     prefilled with the selected pin's vertex-group name. Confirming renames the vertex group (on a curve, the
      pin's recorded control points; on hair, the attribute), and the pin
-     follows. Grayed out when no pin is selected.
+     follows. Grayed out when no pin is selected. Over
+     [MCP](../../integrations/mcp.md) this is `rename_pin_vertex_group`.
    - **Create**: available only in Edit Mode with vertices (or the points of
      a curve or of hair) selected. See [Creating a Pin](#creating-a-pin).
 
@@ -162,7 +163,9 @@ laid out top to bottom as follows:
 
 4. **Size and order.** The **Size** field below the list sets the dot size for
    all pins of the group (4 to 32, default 12). The **▲** / **▼** buttons
-   beside it move the selected pin up or down. For a vertex covered by more
+   beside it (**Move Pin**) move the selected pin up or down, and do nothing
+   at the end of the list; over MCP this is `move_pin_vertex_group`. For a
+   vertex covered by more
    than one pin, the lower entry in the list wins, whatever its settings: a
    plain pin listed below a pin with **Pull** on holds the vertices the two
    share exactly, and listed above it, it leaves them to the pull.
@@ -204,8 +207,8 @@ There are two ways to create a pin from the buttons above the pin list:
    already a pin adds nothing.
 2. **From an Edit Mode selection.** Enter Edit Mode on a mesh or curve that
    belongs to this group, select the vertices (or curve control points) to
-   pin, and click **Create**. Name the vertex group in the dialog (it
-   defaults to `pin`) and confirm. The add-on makes the group from the
+   pin, and click **Create**. Name the vertex group in the dialog's
+   **Vertex Group Name** field (it defaults to `pin`) and confirm. The add-on makes the group from the
    selection and registers it as a pin. If a vertex group with that name
    already exists on the mesh, its members are replaced by the selection. In
    the panel, **Create** is the only way to make a pin on a curve object.
@@ -313,15 +316,20 @@ gray until something has been copied.
   - **Scale**: scale the pinned vertices uniformly from a pivot.
   - **Torque**: apply a rotational force about an axis derived from the
     pinned vertices (see [Torque](#torque)).
-- **Remove**: deletes the selected operation. Removing an **[Embedded] Move**
-  row that **Make Keyframe** created stops the solver from reading the
+- **Remove** (**Remove Operation**): deletes the selected operation. The
+  **[Embedded] Move** row of a captured pin is refused with *This row is the
+  pin's captured motion; remove it with Clear Deformation Cache*. Removing an
+  **[Embedded] Move** row that **Make Keyframe** created stops the solver from reading the
   keyframes. The vertex keyframes stay on the mesh, where the Dope Sheet and
   Graph Editor show them. To delete them as well, use **Delete All
   Keyframes**. To discard a captured deformation, use **Clear Deformation
   Cache**.
-- **▲** / **▼**: move the selected operation up or down. The order sets the
-  sequence in which the operations are applied when several are stacked on one
-  pin.
+- **▲** / **▼** (**Move Operation**): move the selected operation up or down.
+  The order sets the sequence in which the operations are applied when several
+  are stacked on one pin.
+
+Over [MCP](../../integrations/mcp.md) these two are `remove_pin_operation` and
+`move_pin_operation`.
 
 **[Embedded] Move** is not in the dropdown. It appears on its own when you
 press **Make Keyframe** or **Capture Deformation**. Every entry in the dropdown
@@ -411,7 +419,7 @@ companion field:
 | **Centroid**    | *(none)*                                           | The mean of the pinned vertex positions.                                                                           |
 | **Fixed**       | **Center** XYZ and **Pick from Selected**          | A fixed position in world space. With the mesh in Edit Mode and vertices selected, **Pick from Selected** writes the world-space centroid of the selection into the XYZ fields. The button is gray outside Edit Mode. |
 | **Max Towards** | **Direction** (XYZ)                                | The centroid of the pinned vertices that lie furthest along **Direction**, measured at the operation's **Start** frame. A **Direction** of `(0, 0, 0)` picks no vertex, and **Transfer** refuses it, naming the pin. |
-| **Vertex**      | **Vertex Index** and an eyedropper                 | The position of that vertex when you press **Transfer** or **Update Params on Remote**, held at that position. The eyedropper next to **Vertex Index** reads the one vertex selected in Edit Mode, and shows the warning *Select exactly one vertex* when none or several are selected. With no vertex picked, **Transfer** refuses the operation, naming the pin. |
+| **Vertex**      | **Vertex Index** and an eyedropper                 | The position of that vertex when you press **Transfer** or **Update Params on Remote**, held at that position. The eyedropper next to **Vertex Index** (**Pick Vertex**) reads the one vertex selected in Edit Mode, and shows the warning *Select exactly one vertex* when none or several are selected. It is gray outside Edit Mode on a mesh, and refuses a vertex of any object but the pin's own. With no vertex picked, **Transfer** refuses the operation, naming the pin. |
 
 In **Max Towards** mode the editor adds a **Show Max Towards** toggle, and in
 **Vertex** mode a **Show Vertex** toggle. Each draws the pivot in the viewport
@@ -445,16 +453,27 @@ The **Profile** row, below the **Operations:** label, saves the selected pin's
 operations to a TOML file and loads them back, so one set of operations can be
 reused on other pins and in other scenes. The row has two states:
 
-- **No file loaded.** The row shows an **Open Profile** button (folder icon)
-  and a save icon. **Open Profile** picks a profile file. The save icon asks
-  for a file and an **Entry Name** (default `Default`) and writes the
+- **No file loaded.** The row shows an **Open Profile** button (folder icon,
+  **Open Pin Operations Profile**) and a check-mark icon (**Save Pin
+  Operations Profile**). **Open Profile** picks a profile file. The check mark
+  asks for a file and an **Entry Name** (default `Default`) and writes the
   operations as one named entry.
 - **File loaded.** The row shows a **Profile** dropdown listing the entries of
   the file, followed by four icons: open another file, clear (unload the
-  file), reload (apply the selected entry again), and save (write the selected
-  pin's operations over the selected entry, without a dialog). Choosing an
+  file), reload (**Reload Pin Profile**, the circular arrows, applies the
+  selected entry again), and save (**Save Pin Operations Profile**, the check
+  mark, writes the selected pin's operations over the selected entry, without
+  a dialog). Choosing an
   entry in the dropdown replaces the selected pin's operations with that
   entry.
+
+An entry that cannot be applied changes nothing: the dropdown stays on the
+entry applied last, and the reason is drawn in red under the row and reported
+in the status bar.
+
+Over [MCP](../../integrations/mcp.md), `load_profile` and `save_profile` with
+`kind="PIN"` read and write an entry, and `clear_profile_path` unloads the
+file (see [Profiles](../../integrations/mcp_scene_setup.md#profiles)).
 
 A profile holds operations only, never the pin, its vertex group,
 **Duration**, or **Pull**. The loaded file belongs to the group, so it stays
@@ -517,7 +536,8 @@ count are **Armature**, **Cast**, **Cloth**, **Corrective Smooth**, **Curve**,
 a **Geometry Nodes** modifier whose node group changes vertex positions (for
 example with **Set Position** or **Transform Geometry**). Shape keys or drivers
 alone do not enable it. **Make Keyframe** records only poses you set by hand;
-to feed evaluated positions in, use `set_animation` from the Python API.
+to feed evaluated positions in, use `set_animation` from the Python API or
+the MCP tool `set_pin_animation`.
 
 On Windows the captured deformation is a file named after the pin's vertex
 group, so a group whose name holds `<`, `>`, `:`, `"`, `|`, `?`, `*`, a
@@ -589,6 +609,11 @@ refresh on its own. To redo every capture in the scene at once, use
 
 **Clear Deformation Cache** discards the capture. If the pin has no keyframes
 from **Make Keyframe**, the **[Embedded] Move** row is removed too.
+
+A capture stops, writing nothing and saying why, when the object is disabled
+in viewports at a captured frame, or when the pin is removed or its group is
+switched off or made **Static** while it runs. A capture that would need more
+than 4 GiB of memory is refused before it starts.
 
 Capture works on any mesh a pin sits on: a **Shell** or **Solid**, a mesh
 **Rod**, or a **Sand** body, and on a Hair Curves object in a **Rod** group.
@@ -975,8 +1000,10 @@ Deformation** writes, with no deformer needed; see
 An MCP client reaches the same controls through tools. Most of them address a
 group by its `group_uuid` (from `create_group`, or the `uuid` of an entry of
 `get_active_groups`) and a pin by a `vertex_group_identifier` of the form
-`object_name::vertex_group_name`, for example `Shirt::ShoulderPins`. `list_pins(group_uuid)` reports that identifier
-for each pin, with its **Duration** and **Pull** settings, whether it is a
+`object_name::vertex_group_name`, for example `Shirt::ShoulderPins`. The form
+`[object_name][vertex_group_name]` is accepted too, and is the one to use
+when the object's name contains `::`. `list_pins(group_uuid)` reports the
+identifier for each pin, with its **Duration** and **Pull** settings, whether it is a
 weighted pin (`weighted`) and its number of operations, in the order of the
 list.
 
@@ -1000,6 +1027,13 @@ list.
   group together with the pin. `move_pin_vertex_group(..., direction)` moves a
   pin one place `UP` or `DOWN`. For a vertex covered by two pins, the lower pin
   in the list supplies the settings.
+- **Edit Mode selection.** `select_pin_vertices(group_uuid,
+  vertex_group_identifier, select)` is the **Select** button, or **Deselect**
+  with `select=false`. Like them it needs the pin's object in Edit Mode.
+- **Viewport previews.** `set_viewport_preview` sets the pin's eye icon
+  (`show`), the group's **Size** (`pin_size`), and, with `operation_index`,
+  an operation's eye (`show`) and its **Show Vertex** or **Show Max Towards**
+  checkbox (`show_center`). `get_viewport_previews` reports them.
 - **Pin settings.** `set_pin_settings` takes `use_pin_duration`,
   `pin_duration`, `use_pull`, `pull_strength`, `fix_weight_threshold`,
   `allow_intersection` and `track_rest_pose_deformation`, and an omitted
@@ -1039,8 +1073,17 @@ list.
   `abort_pin_deformation_capture` stops a running capture.
   `capture_pin_deformation` is refused for a pin whose object has no enabled
   deforming modifier, as the grayed button is. `add_pin_keyframe` records only
-  poses set by hand; to send the positions of shape keys or drivers, use
-  `set_animation` from Python.
+  poses set by hand.
+- **Positions from outside Blender's deformers.**
+  `set_pin_animation(group_uuid, vertex_group_identifier, positions)` writes
+  the same data a capture does from positions you supply, one entry per frame
+  from the **Starting Frame**, each listing every vertex of the mesh in the
+  mesh's own coordinates. It is the MCP form of `set_animation` from Python
+  (see [Blender Python API](#blender-python-api)), and suits shape keys and
+  drivers.
+- **Full-pin check.** `refresh_full_pin_state(group_uuid,
+  vertex_group_identifier)` is the **Refresh** button beside **Track Rest-Pose
+  Deformation**. Run it again after editing the vertex group.
 
 See the [MCP Tool Reference](../../integrations/mcp_reference.rst) for the
 signatures.

@@ -731,7 +731,7 @@ def validate_envelope(message: Any) -> None:
     if "id" in message and message["id"] is None:
         raise ProtocolError(
             INVALID_REQUEST,
-            "A request id must be a string or a number; use a notification "
+            "A request id must be a string or an integer; use a notification "
             '(omit "id") when no response is wanted',
         )
     if "id" in message and not is_request_id(message["id"]):

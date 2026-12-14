@@ -21,7 +21,7 @@ This page covers:
 - [The repairs](#the-repairs): six buttons, what each one fixes, and the
   **Triangulate Faces** button in the refused-Transfer dialog
 - [Symmetric Triangulate](#symmetric-triangulate)
-- [Intersection Correction](#intersection-correction): push overlapping **Solid** and **Pdrd** objects apart, and
+- [Intersection Correction](#intersection-correction): push overlapping **Solid** and **PDRD** objects apart, and
   reshape **Shell** cloth that passes through itself or other surfaces with
   [Resolve All Intersections](#resolve-all-intersections)
 - [What a vertex-count change invalidates](#what-a-vertex-count-change-invalidates):
@@ -40,7 +40,7 @@ boxes: **Mesh Cleaning**,
 
 Everything here works in **Object Mode**. **Mesh Cleaning** and **Symmetric
 Triangulate** act on the **selected mesh objects**; **Intersection Correction**
-acts on the objects of your **Solid** and **Pdrd** groups, and **Resolve All
+acts on the objects of your **Solid** and **PDRD** groups, and **Resolve All
 Intersections** also on those of your **Shell** groups, or on the selected ones
 only when **Selected Only** is on. In Edit Mode, or with no mesh selected,
 the **Mesh Cleaning** and **Symmetric Triangulate** buttons are grayed out and a
@@ -81,6 +81,10 @@ To scan at other values, use a script; see
 | ------------------- | -------- | ------------------- | ------------ |
 | **Merge Distance**  | `0.0001` | local mesh units    | Vertex pairs closer together than this are reported as near-coincident. Matches Blender's own **Merge by Distance** default, so the scan agrees with what **Mesh > Merge > By Distance** would weld. |
 | **Degenerate Area** | `0`      | local units squared | Faces at or below this area are reported as degenerate. At the default, only exactly zero-area faces are reported. |
+
+The scan refuses a **Merge Distance** wider than the spacing of a mesh's
+vertices (*Merge Distance N is wider than the spacing of the mesh's
+vertices*). Pass a smaller one from a script or MCP.
 
 A fix button drawn inside a report carries the distance that scan used, so
 the repair covers exactly what the report described rather than reverting
@@ -416,12 +420,12 @@ whole, by the smallest motions that separate every overlapping pair. Press
 
 | Setting | Default | What it does |
 | ------- | ------- | ------------ |
-| **Max Iterations** | `50` | The number of passes to spend. Each pass finds the overlaps that are left and moves the objects once. The minimum is 1. |
-| **Clearance** | `1.0` | How far apart to leave surfaces that overlap, beyond their contact offsets, in multiples of each object's contact gap. Surfaces closer than half of this count as overlapping. The minimum is 0.1. |
+| **Max Iterations** | `50` | The number of passes to spend. Each pass finds the overlaps that are left and moves the objects once. The range is 1 to 1000 (the slider stops at 200). |
+| **Clearance** | `1.0` | How far apart to leave surfaces that overlap, beyond their contact offsets, in multiples of each object's contact gap. Surfaces closer than half of this count as overlapping. The range is 0.1 to 10. |
 | **Selected Only** | off | Moves only the selected objects. The others stay where they are, and the selected ones move around them. |
 
 The button is grayed out outside Object Mode, and when fewer than two objects
-are in **Solid** or **Pdrd** groups. The panel then says *Switch to Object
+are in **Solid** or **PDRD** groups. The panel then says *Switch to Object
 Mode* or *Needs two or more objects in SOLID or PDRD groups*. With two or more
 it reads *N SOLID or PDRD object(s)*.
 
@@ -437,7 +441,7 @@ After a run, a box under that label summarizes it:
 | *N object(s) left out: surface not closed* | Objects skipped for the reason under **What it leaves out**. |
 
 **What takes part.** The included mesh objects of active **Solid** and
-**Pdrd** groups, because those are the types whose surface encloses a volume.
+**PDRD** groups, because those are the types whose surface encloses a volume.
 A **Shell** has no inside, so **Resolve Intersections** leaves its overlaps
 alone; [**Resolve All Intersections**](#resolve-all-intersections) handles them.
 
@@ -483,8 +487,8 @@ it refuses.
 
 **Resolve All Intersections** is a fourth box in **Mesh Repair**, below
 **Intersection Correction**. It does what **Resolve Intersections** does for the
-**Solid** and **Pdrd** objects, and then reshapes **Shell** cloth that passes
-through itself, through another cloth, or through a **Solid**, **Pdrd** or
+**Solid** and **PDRD** objects, and then reshapes **Shell** cloth that passes
+through itself, through another cloth, or through a **Solid**, **PDRD** or
 **Static** object. **Transfer** refuses all of these, and moving a whole object
 cannot free a sleeve that is caught in its own body. Press **Transfer** again
 afterward.
@@ -493,13 +497,13 @@ afterward.
 2. Optionally adjust **Max Iterations**, **Clearance** and **Selected Only**.
    They are the three settings above, and both buttons read them. **Max
    Iterations** limits only the first step, the one that moves **Solid** and
-   **Pdrd** objects.
+   **PDRD** objects.
 3. Click **Resolve All Intersections**.
 
-**What it does.** The **Solid** and **Pdrd** objects move apart first, as rigid
+**What it does.** The **Solid** and **PDRD** objects move apart first, as rigid
 bodies, exactly as **Resolve Intersections** moves them. Then the vertex
 coordinates of the **Shell** meshes are edited until no triangle is inside
-another's contact offsets, or inside its own. **Solid**, **Pdrd** and **Static**
+another's contact offsets, or inside its own. **Solid**, **PDRD** and **Static**
 objects stay where the first step left them, and the cloth goes around them. A
 second step pulls the cloth back toward its original shape as far as it can
 without overlapping again. A mesh keeps its vertex order, vertex groups, pins
@@ -527,7 +531,7 @@ followed by the reason. A box under the button summarizes the last run:
 | *Last run: N overlapping pair(s) opened in S s* | Every overlapping pair that was found is separated. |
 | *Last run: M of N pair(s) still inside their margin* | `M` of the `N` pairs found are still closer than their contact offsets allow. |
 | *Last run: aborted* | You pressed **Abort**. |
-| *Rigid: N object(s) moved, M pair(s) still overlap* | What the first step did for the **Solid** and **Pdrd** objects. |
+| *Rigid: N object(s) moved, M pair(s) still overlap* | What the first step did for the **Solid** and **PDRD** objects. |
 | *N shell object(s) moved, by at most D* | `D` is the farthest any vertex traveled, in scene units. |
 | *N shell object(s) held in place* | Cloth objects that stayed where they were, for a reason under **What stays in place**. |
 | *N pair(s) of held triangles overlap and cannot be moved* | Two parts that both stay put overlap each other, for example one collider through another. Move one of them yourself. |
@@ -622,6 +626,15 @@ captured deformation for each object whose count actually moved, and
 reports what it cleared. Objects in the selection whose count did not move
 keep theirs.
 
+### When a Repair Changes Nothing
+
+- *Switch ... to Object Mode before repairing*: leave Edit Mode on the objects
+  it names.
+- *... is linked from another .blend*: make the objects local first.
+- *'...' changed while it was being repaired*: run the repair again.
+- *These caches no longer match the mesh and could not be deleted*: clear them
+  (close whatever holds the files) before the next **Transfer**.
+
 ## Python / MCP API
 
 The whole surface is available to an MCP client as thirteen tools. Eight of
@@ -663,7 +676,7 @@ result: `moved` (each object's name and its largest vertex displacement),
 name and the reason: `pinned`, `driven`, `linked` or `unselected`), `skipped`
 (the objects left out), `iterations` and the counts. A call is refused when a
 name is missing or is not a mesh, when an argument is out of range, or when
-there are not two closed **Solid** or **Pdrd** objects with one of them free to
+there are not two closed **Solid** or **PDRD** objects with one of them free to
 move.
 
 The eleventh tool, `resolve_all_intersections`, is the counterpart of **Resolve
@@ -683,7 +696,7 @@ per object), `skipped`, the pair counts, `held_pair_count`, `seconds` and
 the button, a call runs in the foreground and holds Blender until it finishes,
 and it cannot be aborted. A call is refused when a name is missing or is not a
 mesh, when an argument is out of range, or when there is no **Shell** object
-that may deform and not two closed **Solid** or **Pdrd** objects with one of
+that may deform and not two closed **Solid** or **PDRD** objects with one of
 them free to move.
 
 The twelfth tool, `get_resolve_intersections_report`, reads what the last

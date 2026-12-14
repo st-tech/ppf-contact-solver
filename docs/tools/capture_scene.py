@@ -38,10 +38,17 @@ file:
 """
 
 import os
+import random
+import uuid
 
 import bpy
 
 from bl_ext.user_default.ppf_contact_solver.ops.api import solver
+
+# Object and group ids show up in cache file names, so this session draws the
+# same ones every run and a rerun gives the same picture.
+_ids = random.Random(0)
+uuid.uuid4 = lambda: uuid.UUID(int=_ids.getrandbits(128), version=4)
 
 CLOTH = os.environ.get("PPF_CAPTURE_CLOTH", "Cloth")
 PIN = os.environ.get("PPF_CAPTURE_PIN", "")

@@ -93,7 +93,7 @@
 
   <rect x="540" y="283" width="320" height="40" rx="6" class="hdr-container" />
   <text x="700" y="300" text-anchor="middle" class="hdr-title">ppf-cts-server</text>
-  <text x="700" y="316" text-anchor="middle" class="lbl-mono">nohup ./ppf-cts-server :PORT</text>
+  <text x="700" y="316" text-anchor="middle" class="lbl-mono">./ppf-cts-server :PORT &amp;</text>
 
   <line x1="265" y1="295" x2="540" y2="295" class="arr-ctl" marker-end="url(#f-arrow-b)" />
   <line x1="265" y1="311" x2="540" y2="311" class="arr-data" marker-end="url(#f-arrow-p)" />

@@ -152,6 +152,16 @@ try:
             yield 0.2
         return p
 
+    def wait_frames_landed(timeout=120.0):
+        waited = 0.0
+        while waited < timeout:
+            st = yield from call("get_fetch_status")
+            if not st["payload"].get("frames_arriving"):
+                return True
+            waited += 0.25
+            yield 0.2
+        return False
+
     def stop_playback():
         for window in bpy.context.window_manager.windows:
             screen = window.screen
@@ -245,13 +255,16 @@ try:
         quit_, st, seen_q = yield from wait_remote(
             lambda s: s["status"] in ENDED, 120.0)
         frame_saved = st["frame"] or 0
+        # The run's last frames land after it has ended; Resume is refused
+        # while they do, so it waits for get_fetch_status to say they have.
+        landed = yield from wait_frames_landed()
         checkpoints = yield from call("list_checkpoint_frames")
         resumed = yield from call("resume_simulation")
         on, st, seen_r = yield from wait_remote(
             lambda s: s["status"] in RUNNING and (s["frame"] or 0) > frame_saved, 120.0)
         dh.record("D_save_quit_then_resume",
                   cleared["ok"] and restarted["ok"] and going and saved["ok"] and quit_
-                  and frame_saved < FRAMES - 1
+                  and landed and frame_saved < FRAMES - 1
                   and (checkpoints["payload"].get("count") or 0) > 0
                   and resumed["ok"] and on,
                   {"cleared": cleared["text"][:200], "restarted": restarted["text"][:200],

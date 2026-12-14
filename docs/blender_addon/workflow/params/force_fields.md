@@ -117,7 +117,8 @@ image, any other color space, and a texture setting the solver does not read
 when it is not at its default: **Flip Axis**, **Crop**, **Repeat** and
 **Mirror** under the Repeat extension, **Brightness**, **Contrast**,
 **Saturation**, the color factors, a color ramp, **Filter Size** and
-**Calculate Alpha**.
+**Calculate Alpha**. With **Use Coordinates**, it also refuses a sheared
+transform (a rotated child of a non-uniformly scaled parent).
 
 ### Fluid Flow
 
@@ -156,12 +157,32 @@ sends, and it shows the reason when the field is refused. **Transfer** reads the
 source at every solve frame, so a problem first reached at a later frame, or in
 a voxel, appears there.
 
+Messages about a **Volume** source and their fixes:
+
+- *names no velocity grid*, or *holds no grid named '...'*: set **Velocity
+  Grid** in the Volume's properties to a grid the file holds (the message lists
+  them).
+- *the velocity grid ... is ..., not ...* (or *the density grid*): pick a grid
+  of the listed type.
+- *is a Mantaflow cache file*: point the field at its fluid domain.
+- *Apply Density is on and ... holds no density grid*: turn **Apply Density**
+  off, or supply a `density` grid.
+
+A **Transfer** carries a limited amount of data. *... past the ... a transfer
+carries* asks you to lower a fluid domain's resolution, shorten the solve or
+use a smaller image; with no fluid or image in the scene, send a smaller
+scene, and for a Volume with stray voxels, prune or clip them. A texture whose
+image *has no pixels* needs a different image. For one that *reads a color
+float32 cannot hold*, make every color finite or turn off the texture's **Use
+Alpha**.
+
 ## Script
 
 For a field no object describes, write it as Python.
 
 1. In the **Script** box, choose a text from the dropdown, or click **+**
-   to create a text named `force_field.py` that holds a working template.
+   (**New Script**) to create a text named `force_field.py` that holds a
+   working template.
 2. Edit the text in Blender's Text Editor.
 3. Click **Compile and Check** (see below).
 
@@ -268,9 +289,16 @@ The answer stays shown until the text is edited.
 Every field object, and the script, pushes every simulated group by
 default. To limit one:
 
-1. Click its **Apply to All Groups** checkbox off.
-2. Click **+** and pick a group. Repeat for each group it should push.
-3. To drop a group, select its row in the list and click **-**.
+1. Click its **Apply to All Groups** checkbox off. On a field that was never
+   limited, the ticked box is the **Choose Groups** button.
+2. Click **+** (**Add Group**) and pick a group. Repeat for each group it
+   should push.
+3. To drop a group, select its row in the list and click **-** (**Remove
+   Group**).
+
+Over [MCP](../../integrations/mcp.md), `set_force_field_targets(source,
+group_uuids)` does the same, where `source` is a field object's name or
+`"SCRIPT"`, and omitting `group_uuids` returns to every group.
 
 The list follows your groups: renaming a group renames it here, and
 deleting a group removes it from every list. Static groups cannot be

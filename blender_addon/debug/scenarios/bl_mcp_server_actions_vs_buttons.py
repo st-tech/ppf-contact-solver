@@ -33,6 +33,8 @@
 
 from __future__ import annotations
 
+import re
+
 from . import _driver_lib as dl
 from . import _runner as r
 from . import REPO_ROOT_POSIX
@@ -51,6 +53,22 @@ _CHECKS = (
     "F_delete_remote_data",
 )
 
+# Registered as three scenarios (this one, ``_part2`` and ``_part3``), each
+# building and running the scene once and then running its own sections, which
+# do not use each other's results.
+SECTIONS = (
+    ("A", "B", "C"),
+    ("D",),
+    ("E", "F"),
+)
+
+# The run's length per share. Each frame costs about 0.6 s here (the 150 ms
+# step delay and the solve), and a share needs only enough frames to stop a
+# run past its third frame and still have frames left to run after it: D
+# quits at frame 3 and checks the run ended short of its last; E resumes from
+# the quit and runs to the end.
+FRAMES_BY_SHARD = (24, 20, 14)
+
 _DRIVER_BODY = r"""
 import importlib
 import traceback
@@ -61,7 +79,7 @@ result.setdefault("checks", {})
 LOCAL_PATH = "<<LOCAL_PATH>>"
 SERVER_PORT = <<SERVER_PORT>>
 PROJECT = "mcp_server_actions"
-FRAMES = 40
+FRAMES = <<FRAMES>>
 RUNNING = ("Simulation Running...", "Initializing...", "Loading Solver...")
 ENDED = ("Ready to Run", "Resumable")
 
@@ -159,6 +177,24 @@ try:
             raise RuntimeError("run: %r %s %r" % (started, status(), com.info.response))
         yield 1.0
 
+        def run_slow():
+            # Clear is refused while frames of the last run still arrive, so
+            # it is asked again until it is taken.
+            waited = 0.0
+            cleared = tool("clear_local_animation")
+            while not cleared["ok"] and waited < 30.0:
+                waited += 0.5
+                yield 0.5
+                cleared = tool("clear_local_animation")
+            yield 0.5
+            return tool("run_simulation")
+
+        def at_frame(n):
+            # The response keeps the last run's frame until this run answers,
+            # so only a status that says it is simulating counts.
+            return (status() == "Simulation Running..."
+                    and (com.info.response or {}).get("frame", 0) >= n)
+
         # ---- A: read-only actions ---------------------------------------
         before = snap()
         b1 = button(bpy.ops.solver.update_status)
@@ -226,24 +262,6 @@ try:
                    notes={"button": bu["text"], "tool": tu["text"]})
 
         # ---- D: save and quit, resume, terminate -------------------------
-        def run_slow():
-            # Clear is refused while frames of the last run still arrive, so
-            # it is asked again until it is taken.
-            waited = 0.0
-            cleared = tool("clear_local_animation")
-            while not cleared["ok"] and waited < 30.0:
-                waited += 0.5
-                yield 0.5
-                cleared = tool("clear_local_animation")
-            yield 0.5
-            return tool("run_simulation")
-
-        def at_frame(n):
-            # The response keeps the last run's frame until this run answers,
-            # so only a status that says it is simulating counts.
-            return (status() == "Simulation Running..."
-                    and (com.info.response or {}).get("frame", 0) >= n)
-
         trail = {}
         for who in ("button", "tool"):
             started = yield from run_slow()
@@ -252,7 +270,8 @@ try:
                 q = button(bpy.ops.solver.save_quit)
             else:
                 q = tool("save_and_quit_simulation")
-            quit_ = yield from wait(lambda: status() in ENDED, 120.0)
+            quit_ = yield from wait(
+                lambda: status() in ENDED and not com.frames_arriving(), 120.0)
             s_q = snap()
             frame_q = (com.info.response or {}).get("frame", 0)
             if who == "button":
@@ -285,7 +304,8 @@ try:
             started = yield from run_slow()
             going = yield from wait(lambda: at_frame(3), 90.0)
             q = tool("save_and_quit_simulation")
-            quit_ = yield from wait(lambda: status() in ENDED, 120.0)
+            quit_ = yield from wait(
+                lambda: status() in ENDED and not com.frames_arriving(), 120.0)
             frames = payload("list_checkpoint_frames").get("checkpoint_frames") or []
             frame_q = (com.info.response or {}).get("frame", 0)
             if who == "resume":
@@ -338,20 +358,36 @@ except Exception as exc:
 """
 
 
-def build_driver(ctx: r.ScenarioContext) -> str:
+def _body(sections: tuple) -> str:
+    """The driver body with only the sections in *sections*: each runs from its
+    ``# ---- X:`` line to the next such line, or to the end of the session."""
+    marks = list(re.finditer(r"^        # ---- ([A-F]):.*\n", _DRIVER_BODY, re.MULTILINE))
+    end = _DRIVER_BODY.index("\n    steps = session()")
+    out = _DRIVER_BODY[:marks[0].start()]
+    for k, m in enumerate(marks):
+        stop = marks[k + 1].start() if k + 1 < len(marks) else end
+        if m.group(1) in sections:
+            out += _DRIVER_BODY[m.start():stop]
+    return out + _DRIVER_BODY[end:]
+
+
+def build_driver(ctx: r.ScenarioContext, shard: int = 0) -> str:
     return dl.DRIVER_LIB + (
-        _DRIVER_BODY
+        _body(SECTIONS[shard])
+        .replace("<<FRAMES>>", str(FRAMES_BY_SHARD[shard]))
         .replace("<<LOCAL_PATH>>", REPO_ROOT_POSIX)
         .replace("<<SERVER_PORT>>", str(ctx.server_port))
     )
 
 
-def run(ctx: r.ScenarioContext) -> dict:
+def run(ctx: r.ScenarioContext, shard: int = 0) -> dict:
     result, err = r.wait_blender_result(ctx, timeout=max(ctx.timeout, 900.0))
     if err is not None:
         return err
     checks = dict(result.get("checks", {}))
     for name in _CHECKS:
+        if name[0] not in SECTIONS[shard]:
+            continue
         checks.setdefault(name, {"ok": False, "details": "not recorded"})
     verdict = r.report_named_checks(checks)
     if result.get("errors"):

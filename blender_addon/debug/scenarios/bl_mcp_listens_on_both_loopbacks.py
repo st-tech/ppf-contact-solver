@@ -35,6 +35,7 @@ PLATFORMS = ("linux", "win32")
 _DRIVER_BODY = r"""
 import socket
 import threading
+import time
 import traceback
 
 result.setdefault("phases", [])
@@ -66,7 +67,7 @@ def refused(family, host, port):
 try:
     v6 = has_ipv6()
     port = mcp_alloc_free_port()
-    threads_before = threading.active_count()
+    threads_before = set(threading.enumerate())
     actual_port, mcp_mod = mcp_start_server(pkg, port)
     url6 = "http://[::1]:%d/mcp" % actual_port
     url4 = "http://127.0.0.1:%d/mcp" % actual_port
@@ -87,14 +88,29 @@ try:
               {"ipv6_host": v6, "mcp_server": shown})
 
     # ----- C (stop) -------------------------------------------------
+    run_threads = [t for t in (mcp_mod.mcp_server.thread, mcp_mod.mcp_server.thread6)
+                   if t is not None]
     mcp_mod.stop_mcp_server()
+    # The threads of the run: its accept loops, and the ones that served its
+    # connections. Stop ends the loops and leaves a connection's thread to
+    # finish its own reply, so a thread count taken the moment Stop returns
+    # reads one still finishing as a leak (it failed once in a loaded gate:
+    # 4 against 3). A thread of the run is waited for, and a thread still
+    # alive at the end is the leak.
+    run_threads += [t for t in threading.enumerate()
+                    if t not in threads_before
+                    and "process_request_thread" in t.name]
+    deadline = time.monotonic() + 5.0
+    for t in run_threads:
+        t.join(max(0.0, deadline - time.monotonic()))
+    leaked = [t.name for t in run_threads if t.is_alive()]
     closed4 = refused(socket.AF_INET, "127.0.0.1", actual_port)
     closed6 = refused(socket.AF_INET6, "::1", actual_port) if v6 else True
     mcp_check(result, "C_stop_closes_both_and_leaks_no_thread",
               closed4 and closed6
-              and threading.active_count() <= threads_before,
+              and not leaked,
               {"closed4": closed4, "closed6": closed6,
-               "threads": threading.active_count(), "before": threads_before})
+               "run_threads": len(run_threads), "leaked": leaked})
 
     # ----- B --------------------------------------------------------
     reload_mod = __import__(pkg + ".core.reload_server",

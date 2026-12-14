@@ -35,14 +35,12 @@ from it, and fetching the result.
 :alt: Sequence diagram with three lanes. Blender (1) on the left transferring the scene and exporting the notebook to JupyterLab, then quitting; JupyterLab in the middle running app.session.run / preview / stream while frames land on disk; Blender (2) on the right launching later and pulling the animation back via Connect and Fetch
 :width: 760px
 
-The three-lane loop. The first Blender session transfers the scene and
-exports the notebook, then quits. JupyterLab drives
+The three-lane loop. The first Blender session starts the server if it is
+not already running (see [Prerequisites](#prerequisites)), transfers the
+scene and exports the notebook, then quits. JupyterLab drives
 `run() / preview() / stream()` on the solver host while frames land on
 disk, and the notebook starts the solver itself. A later Blender session
-connects and fetches the animation onto the original meshes. The figure
-draws **Start Server** after the export, but the server has to be running
-before you press **Transfer** and **Export**, so start it first unless it
-is already running (see [Prerequisites](#prerequisites)).
+connects and fetches the animation onto the original meshes.
 ```
 
 The loop works because the solver host holds the scene that **Transfer**
@@ -111,9 +109,8 @@ Animation** first for any you want to keep.
 :alt: JupyterLab box in the Solver panel showing the notice Connect to server to export/delete, the Export, Open URL and Delete buttons, the Transfer without Build and Build buttons, and the Port field set to 8080, with every button grayed out
 :width: 500px
 
-The JupyterLab box before a connection exists: the buttons are grayed out
-and a notice reads *Connect to server to export/delete*. The red box marks
-**Export**.
+The **JupyterLab** box, expanded, before a connection exists: the buttons are
+grayed out and a notice reads *Connect to server to export/delete*.
 ```
 
 **Export** needs a connection. Its dialog asks for a notebook path relative
@@ -142,6 +139,22 @@ Each button reports its result in Blender's status bar:
 | **Export** | Success: *Exported blender-export/shirt.ipynb via solver server* (with the path you confirmed). Errors: *Filepath is empty*, *Filename must end with .ipynb*, *Not connected to solver server. Connect first.*, *Server rejected notebook:* followed by the server's reason (the server answered with an error, for example because the path leaves the root folder), and *Export failed:* followed by the reason (the request did not complete). |
 | **Open URL** | *Opened* followed by the URL, for example `http://localhost:8080/lab/tree/blender-export/shirt.ipynb`. |
 | **Delete** | Success: *Deleted blender-export/shirt.ipynb* (with the recorded path). Errors: *Not connected to solver server. Connect first.*, *Server rejected delete:* followed by the server's reason, and *Delete failed:* followed by the reason. |
+
+## Python / MCP
+
+The box's buttons have these MCP tools. Each needs what its button needs.
+
+| Button | MCP tool |
+| ------ | -------- |
+| **Export** | `export_jupyter_notebook(filepath)`. `filepath` is the dialog's path, relative to JupyterLab's root and ending in `.ipynb`; leave it out for the dialog's default. The reply carries the written `filepath` and the `url` that **Open URL** opens. |
+| **Delete** | `delete_jupyter_notebook()`, which deletes the last exported notebook. It is refused when this scene has exported none, or when the connection is to another server than the one that wrote it. |
+| **Transfer without Build** | `debug_transfer_without_build()`, then poll `get_remote_status`. |
+| **Build** | `build_remote_scene()`, then poll `get_remote_status` and read `error` and `violations` for a refusal. |
+
+**Open URL** has no tool: it only opens a browser. From a script, the same
+tools are methods of `solver`, for example
+`solver.export_jupyter_notebook(filepath="blender-export/shirt.ipynb")` (see
+[Blender Python API](../../integrations/python_api.md)).
 
 ## The Generated Notebook
 
@@ -306,8 +319,8 @@ Transport topology. The add-on sends the scene, parameters, and notebook
 file through the solver connection, then opens the JupyterLab URL in the
 browser. Once loaded, the notebook attaches back to the solver host through
 `BlenderApp.open(...)`. **Open URL** launches the browser on the machine
-running Blender at `http://localhost:<Port>/lab/tree/<path>` (the host and
-port drawn in the figure are placeholders), so a remote host needs the
+running Blender at `http://localhost:<Port>/lab/tree/<path>` (the figure
+draws the default port), so a remote host needs the
 port forward described under Prerequisites.
 ```
 

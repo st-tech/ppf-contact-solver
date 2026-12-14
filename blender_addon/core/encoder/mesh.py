@@ -662,9 +662,9 @@ def _encode_bend_reference_verts(group, assigned, source_obj, context):
     if ref_obj is None:
         raise ValueError(
             iface_(
-                "Object '{object}' in group '{group}' has Reference Rest Angle "
-                "enabled but its reference object ('{reference}') is missing. "
-                "Re-pick the reference or turn off Reference Rest Angle."
+                "Object '{object}' in group '{group}' takes its rest angle From "
+                "Reference Geometry but its reference object ('{reference}') is "
+                "missing. Re-pick the reference or change Rest Angle."
             ).format(
                 object=source_obj.name,
                 group=group.name,
@@ -1518,7 +1518,7 @@ def _encode_obj_inner(context, scene, state, data):
                                 "deformation cache has {cache_count} vertices but "
                                 "the mesh now has {mesh_count}. Edit since the "
                                 "last capture changed the topology; click 'Clear "
-                                "Cache' and re-run 'Capture Deformation'."
+                                "Deformation Cache' and re-run 'Capture Deformation'."
                             ).format(
                                 object=obj.name,
                                 group=group.name,

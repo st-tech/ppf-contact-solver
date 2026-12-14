@@ -1322,7 +1322,7 @@ class SOLVER_OT_Resume(AsyncOperator):
 
     @classmethod
     def poll(cls, _):
-        if not _poll_frame_delivery(cls):
+        if not _poll_frame_delivery(cls) or not _poll_frames_landed(cls):
             return False
         if is_bake_running():
             return False
@@ -1439,7 +1439,7 @@ class SOLVER_OT_ResumeFrom(AsyncOperator):
 
     @classmethod
     def poll(cls, _):
-        if not _poll_frame_delivery(cls):
+        if not _poll_frame_delivery(cls) or not _poll_frames_landed(cls):
             return False
         if is_bake_running():
             return False
@@ -1855,6 +1855,24 @@ def _server_work_refusal() -> str:
     if is_running(response):
         return iface_("The server is building the scene; wait for it to finish")
     return ""
+
+
+def _poll_frames_landed(cls) -> bool:
+    """False, with the reason as the poll message, while frames of an earlier
+    fetch or of the run just ended are still on their way onto the scene
+    (:func:`frames_arriving_refusal`).
+
+    Resume and Resume From check the scene a slice per tick, and the frame
+    pump writes each frame it applies between two slices, which the check
+    reads as an edit and ends with "The scene was edited while preparing".
+    A resume also rewrites the caches those frames are written to.
+    """
+    # A run still going or a build is named by the refusals of those states.
+    if com.frames_arriving() and not _server_work_refusal():
+        cls.poll_message_set(iface_(
+            "The solver is fetching or applying frames; wait for it to finish"))
+        return False
+    return True
 
 
 def _poll_frame_delivery(cls) -> bool:

@@ -1,0 +1,23 @@
+[[shot]]
+image = "object_groups/panel_overview.png"
+panel = "DYNAMICS_PT_Groups"
+pre = "capture_groups.py"
+env = { PPF_CAPTURE_VIEW = "empty" }
+
+[[shot]]
+image = "object_groups/assigned_objects.png"
+panel = "DYNAMICS_PT_Groups"
+pre = "capture_groups.py"
+env = { PPF_CAPTURE_VIEW = "cloth" }
+
+[[shot]]
+image = "static_objects/armature_panel_captured.png"
+panel = "DYNAMICS_PT_Groups"
+pre = "capture_groups.py"
+env = { PPF_CAPTURE_VIEW = "static_captured" }
+
+[[shot]]
+image = "static_objects/armature_panel_pre_capture.png"
+panel = "DYNAMICS_PT_Groups"
+pre = "capture_groups.py"
+env = { PPF_CAPTURE_VIEW = "static" }

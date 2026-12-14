@@ -142,6 +142,12 @@ _MAX_CONNECTIONS = 256
 # that runs for minutes and a stream that stays open for hours are not touched,
 # while a client that stalls cannot hold a request thread for good.
 _REQUEST_READ_SECONDS = 60.0
+# The request line and header section have a shorter bound of their own: a
+# real client sends them in one packet, while a client that connects and sends
+# nothing (or a byte a second) holds one of the _MAX_CONNECTIONS slots, and 300
+# of them held every slot, so a status call waited a whole read deadline. Once
+# the header section is in, the body has the rest of _REQUEST_READ_SECONDS.
+_HEADER_READ_SECONDS = 5.0
 _WRITE_SECONDS = 60.0
 _SSE_KEEPALIVE_SECONDS = 15.0
 # How often an open event stream looks for its client having left.
@@ -306,10 +312,12 @@ class _RequestReader(io.RawIOBase):
     the bound of a write.
     """
 
-    def __init__(self, connection, seconds: float):
+    def __init__(self, connection, seconds: float, header_seconds: float):
         super().__init__()
         self._connection = connection
-        self._deadline = time.monotonic() + seconds
+        now = time.monotonic()
+        self._body_deadline = now + seconds
+        self._deadline = now + min(header_seconds, seconds)
         # While set, the bytes the reader may still take for the header
         # section; spent, it reads as the end of the stream and says so.
         self.header_room: int | None = None
@@ -317,6 +325,10 @@ class _RequestReader(io.RawIOBase):
 
     def readable(self) -> bool:
         return True
+
+    def headers_received(self) -> None:
+        """The header section is in: the body may take the rest of the time."""
+        self._deadline = self._body_deadline
 
     def readinto(self, buffer) -> int:
         left = self._deadline - time.monotonic()
@@ -478,7 +490,9 @@ class MCPRequestHandler(BaseHTTPRequestHandler):
         super().setup()
         self.connection.settimeout(_WRITE_SECONDS)
         self.rfile.close()
-        self._reader = _RequestReader(self.connection, _REQUEST_READ_SECONDS)
+        self._reader = _RequestReader(
+            self.connection, _REQUEST_READ_SECONDS, _HEADER_READ_SECONDS
+        )
         self.rfile = io.BufferedReader(self._reader)
 
     def log_message(self, format, *args):
@@ -495,6 +509,7 @@ class MCPRequestHandler(BaseHTTPRequestHandler):
             parsed = super().parse_request()
         finally:
             self._reader.header_room = None
+            self._reader.headers_received()
         if self._reader.header_room_spent:
             self.send_error(
                 HTTPStatus.REQUEST_HEADER_FIELDS_TOO_LARGE,

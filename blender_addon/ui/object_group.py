@@ -658,7 +658,7 @@ class ObjectGroup(PropertyGroup):
         min=0.001,
         max=0.01,
         precision=3,
-        description="Contact gap (scaled by World Scale before use)",
+        description="Contact gap (scaled by World Scaling before use)",
     )  # pyright: ignore
     use_group_bounding_box_diagonal: BoolProperty(
         name="Use Object Bounding Box Diagonal",
@@ -704,7 +704,7 @@ class ObjectGroup(PropertyGroup):
         min=0.0,
         max=0.03,
         precision=3,
-        description="Contact offset (scaled by World Scale before use)",
+        description="Contact offset (scaled by World Scaling before use)",
     )  # pyright: ignore
     contact_offset_rat: FloatProperty(
         name="Contact Offset Ratio",
@@ -1046,7 +1046,7 @@ class ObjectGroup(PropertyGroup):
     # Intersections links a tangled pair, so they keep no contact for the
     # whole run. For a dense fiber network (a felt) whose fibers start nearly
     # touching. One value for the whole group; between two groups the mean of
-    # the two is the distance. Scaled by World Scale like the contact gap. Not
+    # the two is the distance. Scaled by World Scaling like the contact gap. Not
     # on SAND. Off ships 0, and keeps the distance for when it is turned on.
     allow_rest_proximity: BoolProperty(
         name="Allow Rest Proximity",
@@ -1068,7 +1068,7 @@ class ObjectGroup(PropertyGroup):
         description=(
             "Pairs that start closer than this pass through each other. "
             "Between two groups the mean of their two distances is used, so "
-            "one side alone covers half its distance (scaled by World Scale "
+            "one side alone covers half its distance (scaled by World Scaling "
             "before use)"
         ),
         options=NOT_ANIMATABLE,

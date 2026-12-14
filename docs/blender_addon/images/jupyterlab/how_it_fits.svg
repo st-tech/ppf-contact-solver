@@ -71,7 +71,7 @@
   <!-- Open arrow: add-on -> browser (spans both gaps) -->
   <line x1="150" y1="220" x2="710" y2="220" class="arr-k" marker-end="url(#h-arrow-k)" />
   <text x="430" y="213" text-anchor="middle" class="lbl">Open</text>
-  <text x="430" y="236" text-anchor="middle" class="lbl-mono">http://host:8080/lab/tree/…</text>
+  <text x="430" y="236" text-anchor="middle" class="lbl-mono">http://localhost:8080/lab/tree/…</text>
 
   <!-- BlenderApp.open arrow: browser -> solver host (notebook attach) -->
   <line x1="710" y1="280" x2="440" y2="280" class="arr-g" marker-end="url(#h-arrow-g)" />

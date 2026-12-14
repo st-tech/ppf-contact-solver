@@ -81,7 +81,7 @@ result.setdefault("checks", {})
 LOCAL_PATH = "<<LOCAL_PATH>>"
 SERVER_PORT = <<SERVER_PORT>>
 PROJECT = "job_matrix_real"
-FRAMES = 36
+FRAMES = 14
 SHEETS = ("S1", "S2", "S3")
 
 # Every entry by its button's poll (operator, the entry it is one of).

@@ -30,6 +30,8 @@
 
 from __future__ import annotations
 
+import re
+
 from . import _runner as r
 
 NEEDS_BLENDER = True
@@ -156,12 +158,53 @@ except Exception as exc:
 """
 
 
-def build_driver(ctx: r.ScenarioContext) -> str:
-    return _DRIVER_BODY
+# Registered as 3 scenarios (this one, ``bl_mcp_examples_bounded_part2`` and
+# ``_part3``): the first runs A, C, D and E; B builds every example at the
+# lowest of each of its limits, and the second does so for yarn alone (its
+# finest offset is one build of about ten seconds) and the third for the
+# other examples.
+SHARDS = (
+    (("A", "C", "D", "E"), None),
+    (("B",), ("yarn",)),
+    (("B",), ("not", "yarn")),
+)
 
 
-def run(ctx: r.ScenarioContext) -> dict:
-    result, err = r.wait_blender_result(ctx)
+def _body(sections: tuple, share: tuple | None) -> str:
+    """The driver with only the sections in *sections* (each runs from its
+    ``# ----- X`` line to the next one), and subtest B on this share of the
+    examples."""
+    marks = list(re.finditer(r"^    # ----- ([A-E]) -+\n", _DRIVER_BODY, re.MULTILINE))
+    end = _DRIVER_BODY.index("except Exception as exc:")
+    out = _DRIVER_BODY[:marks[0].start()]
+    for k, m in enumerate(marks):
+        stop = marks[k + 1].start() if k + 1 < len(marks) else end
+        if m.group(1) in sections:
+            out += _DRIVER_BODY[m.start():stop]
+    out += _DRIVER_BODY[end:]
+    old = "    for key, example in catalogue.items():\n        for name, lowest, highest in example.limits:\n            reply = tool("
+    assert (old in out) == ("B" in sections)
+    if share is None:
+        return out
+    wanted = ("yarn",) == share
+    return out.replace(old, "    for key, example in catalogue.items():\n"
+                       "        if (key == \"yarn\") != %r:\n            continue\n"
+                       "        for name, lowest, highest in example.limits:\n            reply = tool(" % wanted)
+
+
+def build_driver(ctx: r.ScenarioContext, shard: int = 0) -> str:
+    return _body(*SHARDS[shard])
+
+
+# One tick of the main thread builds every example at every corner of its box:
+# 54 s alone on a loaded host, 86 s with ten Blenders at once, and past the
+# default 90 s with the gate's sixteen (four gate runs timed out at 90.1 to 91.5 s
+# and passed alone).
+RESULT_TIMEOUT_S = 420.0
+
+
+def run(ctx: r.ScenarioContext, shard: int = 0) -> dict:
+    result, err = r.wait_blender_result(ctx, timeout=max(ctx.timeout, RESULT_TIMEOUT_S))
     if err is not None:
         return err
     verdict = r.report_named_checks(result.get("checks", {}))

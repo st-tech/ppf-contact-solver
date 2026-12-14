@@ -33,13 +33,24 @@ BACKENDS = ("real",)
 PLATFORMS = ("linux", "win32")
 
 
-def build_driver(ctx: r.ScenarioContext) -> str:
+def _build_driver(ctx: r.ScenarioContext) -> str:
     cfg = (
         "import tempfile\n"
         'FUZZ_CFG = {"tools": None, "out": None, "trim": True, "nowindow": True,\n'
         '            "dir": tempfile.mkdtemp(prefix="ppf_nowin_")}\n'
     )
     return cfg + ac.ACCEPT_CASES_SRC + fl.FUZZ_LIB
+
+
+# This sweep is registered as 4 scenarios (this one and ``bl_mcp_accepted_without_a_window_part2`` to
+# ``_part4``). Each runs every 4-th case of the sweep from its own position
+# (``_fuzz_lib.shard``), so together they run every case once, each with the
+# checks of the whole.
+SHARD = (0, 4)
+
+
+def build_driver(ctx: r.ScenarioContext, shard: tuple[int, int] = SHARD) -> str:
+    return fl.with_shard(_build_driver(ctx), shard)
 
 
 def run(ctx: r.ScenarioContext) -> dict:

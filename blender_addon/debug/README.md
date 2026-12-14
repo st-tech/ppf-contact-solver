@@ -59,9 +59,13 @@ the in-addon draw-time profiler:
 
 ```sh
 python blender_addon/debug/perf.py enable    # start collecting timings
-python blender_addon/debug/perf.py report    # dump aggregated frame times
+python blender_addon/debug/perf.py sample    # enable, force redraws, report
+python blender_addon/debug/perf.py report    # dump aggregated draw times
+python blender_addon/debug/perf.py reset     # clear the collected timings
 python blender_addon/debug/perf.py disable
 ```
+
+See [Profiling](../../docs/blender_addon/debug/profiling.md).
 
 ## Headless test rig
 
