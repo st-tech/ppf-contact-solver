@@ -282,10 +282,9 @@ def add_invisible_sphere(
     keeps the lower half plus a cylinder above it."""
     from .utils import check_vec3
     pos = check_vec3("position", position, MutationError)
-    try:
-        r = float(radius)
-    except (TypeError, ValueError):
-        raise MutationError(f"radius must be numeric, got {radius!r}")
+    from ..mcp.decorators import number_argument
+
+    r = number_argument("radius", radius, MutationError)
     if r <= 0.0:
         raise MutationError(f"radius must be positive, got {r}")
     with _mutation_lock:

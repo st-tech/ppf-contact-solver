@@ -74,14 +74,13 @@ To run a script:
    **Transfer**, **Run**, and **Fetch All Animation**.
 
 Each script starts with `solver.clear()`. This resets the add-on's state and
-deletes animation data on every mesh object's mesh data, such as vertex
-keyframes (see [Reset](integrations/python_api.md#reset)). Use a new file, or
-one where you do not need that.
+removes the solver's caches and the vertex keyframes of keyframed pins. Other
+animation stays (see [Reset](integrations/python_api.md#reset)).
 
 More scripts are in
 [`examples/blender`](https://github.com/st-tech/ppf-contact-solver/tree/main/examples/blender).
-The add-on's **Examples** panel builds any of them, with editable parameters and
-no download (see [Examples](getting_started/tour.md#examples)).
+The add-on's **Examples** panel builds all but `character-anim.py` (it needs
+files the add-on does not ship), with editable parameters and no download (see [Examples](getting_started/tour.md#examples)).
 
 <div class="gallery-grid">
   <figure class="gallery-card">

@@ -93,7 +93,7 @@ The collapsible **JupyterLab** and **MCP Server** sections are here too; see
 [MCP](../integrations/mcp.md).
 
 ```{figure} ../images/tour/solver.png
-:alt: Solver panel with the Transfer, Update Params, Run, Resume, Fetch, Delete, Bake and Clear buttons, the Deformations and Export boxes, and the collapsed JupyterLab and MCP Server boxes
+:alt: Solver panel with the Transfer, Update Params on Remote, Run, Resume, Fetch, Delete, Bake and Clear buttons, the Deformations and Export boxes, and the collapsed JupyterLab and MCP Server boxes
 :width: 500px
 
 The Solver panel before connecting.

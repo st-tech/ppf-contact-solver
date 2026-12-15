@@ -96,8 +96,8 @@ How it behaves:
 - Other `ssh` options are ignored, including `-F`: `~/.ssh/config` is always read.
 - A repeated setting keeps the first value.
 - Missing settings come from the alias's `~/.ssh/config` entry.
-- As in `ssh`, options may follow the destination. Anything past a second bare
-  word is ignored.
+- As in `ssh`, options may follow the destination. The second bare word and
+  everything after it are ignored.
 
 **Connect** reports and refuses:
 
@@ -248,6 +248,8 @@ setup.
   [SSH Keys](#ssh-keys).
 - **`The connection names no directory on the solver host, so its solver
   builds could not be listed.`**: enter **Remote Path**.
+- **`Listing the solver builds on the solver host failed: ...`**: the host's
+  error follows the colon, such as a **Remote Path** that does not exist there.
 - **`ppf-cts-server not found under <root> on the solver host, in any
   layout`**: point **Remote Path** at a built solver root. Or build there with
   `cargo build --release`, which puts the Python extension next to the server.

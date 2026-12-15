@@ -39,9 +39,9 @@ Then read the details:
 - `get_scene_parameters`: the scene settings.
 
 `clear_solver` is `solver.clear()`: use it only to start over. It resets the
-active scene's add-on state. It deletes mesh-data animation on every mesh
-object in the file, grouped or not. An object a group of another scene holds is
-kept ([Reset](python_api.md#reset)).
+active scene's add-on state. It removes the vertex keyframes of keyframed pins
+and leaves other mesh-data animation alone. An object a group of another scene
+holds is kept ([Reset](python_api.md#reset)).
 
 ## A Tool Takes What the Panel Offers
 
@@ -233,6 +233,11 @@ edges, so `get_average_edge_length` returns `0.0`.
 
 For a coarse mesh, prefer **subdivision** over remeshing. Pins and vertex
 groups survive it.
+
+A pin can grow: new vertices near a pinned one join its vertex group with
+partial weight. A pin holds every vertex in the group, at any weight. Check with
+`get_object_vertices`, and rewrite the group with `create_vertex_group` and
+`replace=true`.
 
 A merge pair does not survive: the object's vertex count changes, so the pair
 is refused until re-snapped. Call `resnap_merge_pair`. It moves one object (the first, or the

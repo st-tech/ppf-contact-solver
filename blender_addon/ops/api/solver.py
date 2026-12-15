@@ -5,6 +5,8 @@ scripting API.
 See :mod:`blender_addon.ops.api` for the package overview.
 """
 
+import re
+
 import bpy  # pyright: ignore
 
 from ...models.groups import get_addon_data
@@ -54,6 +56,43 @@ def _handler_result(handler, **kwargs) -> dict:
 # Solver (top-level entry point)
 # ---------------------------------------------------------------------------
 
+def _remove_pin_vertex_keys(groups, mine) -> None:
+    """Remove the vertex keyframes the keyframed pins of *groups* wrote.
+
+    Only the ``vertices[i].co`` curves of a pin's own vertices go, on a mesh
+    no group outside *mine* holds. Any other animation of the mesh stays.
+    """
+    from ...core.encoder.pin import _get_pin_indices
+    from ...core.pc2 import held_outside
+    from ...core.utils import remove_id_fcurves
+    from ...core.uuid_registry import get_object_by_uuid
+    from ...models.groups import decode_vertex_group_identifier
+
+    doomed: dict = {}
+    for group in groups:
+        for pin_item in group.pin_vertex_groups:
+            if pin_item.has_captured_anim or not pin_item.object_uuid or not any(
+                op.op_type == "EMBEDDED_MOVE" for op in pin_item.operations
+            ):
+                continue
+            obj = get_object_by_uuid(pin_item.object_uuid)
+            if (obj is None or obj.type != "MESH" or obj.data.library is not None
+                    or held_outside(pin_item.object_uuid, mine)):
+                continue
+            _, vg_name = decode_vertex_group_identifier(pin_item.name)
+            if not vg_name:
+                continue
+            entry = doomed.setdefault(obj.data.name, (obj.data, set()))
+            entry[1].update(_get_pin_indices(obj, vg_name))
+    pattern = re.compile(r"vertices\[(\d+)\]\.co$")
+    for mesh, indices in doomed.values():
+        remove_id_fcurves(
+            mesh,
+            lambda fc: (m := pattern.match(fc.data_path)) is not None
+            and int(m.group(1)) in indices,
+        )
+
+
 @blender_api
 class _Solver:
     """Top-level entry point for ZOZO's Contact Solver.
@@ -90,7 +129,7 @@ class _Solver:
         """Create a new dynamics group.
 
         Args:
-            name: Display name.  Empty keeps the auto-generated name.
+            name: Display name.  Empty leaves it blank; the panel shows ``Group N``.
             type: One of ``"SOLID"``, ``"SHELL"``, ``"ROD"``, ``"STATIC"``,
                 ``"PDRD"``, ``"SAND"``.
 
@@ -182,7 +221,12 @@ class _Solver:
         - The force field Collection, Script and target lists.
         - Merge pairs, invisible colliders, dynamic parameters and Save Checkpoints frames.
         - Fetched frames, scene-setting and material keyframes, and saved pin keyframes.
-        - ``ContactSolverCache`` modifiers on mesh objects.
+        - Solve playback on every object in the file, with its PC2 cache file.
+          Undo does not restore the files.
+        - The vertex keyframes of keyframed pins.  Other mesh-data animation,
+          such as the keys of ungrouped meshes, stays.
+
+        The last two skip objects held by another scene's group.
 
         It keeps the connection, project name, and Backend Communicator, MCP and JupyterLab fields.
         It keeps the session and last-transfer records, so Run still warns until Transfer.
@@ -219,6 +263,8 @@ class _Solver:
         from ...core.pc2 import group_pointers, held_outside
         from ...models.groups import iterate_object_groups
         mine = group_pointers(iterate_object_groups(bpy.context.scene))
+        _remove_pin_vertex_keys(
+            iterate_active_object_groups(bpy.context.scene), mine)
         for group in iterate_active_object_groups(bpy.context.scene):
             for assigned in group.assigned_objects:
                 member = resolve_assigned(assigned)
@@ -320,8 +366,6 @@ class _Solver:
                 if (get_object_uuid(obj) or obj.modifiers.get(MODIFIER_NAME)
                         or CACHE_FOLDER_KEY in obj):
                     cleanup_mesh_cache(obj)
-                if obj.data.animation_data:
-                    obj.data.animation_data_clear()
             elif obj.type in ("CURVE", "CURVES") and (
                     has_mesh_cache(obj) or CACHE_FOLDER_KEY in obj):
                 # A Curve or Hair Curves object carrying a solve: take back
@@ -382,6 +426,9 @@ class _Solver:
         Args:
             source: A force field object's name, or ``"SCRIPT"`` for the
                 script.
+
+        Raises:
+            ValueError: For a name that is neither.
         """
         from ...models import force_field_targets as targets
 
@@ -397,7 +444,7 @@ class _Solver:
         Nothing is changed.
 
         Returns:
-            One dict per object, by name:
+            One dict per object, by name, with these keys.
 
             * ``object``: the object's name.
             * ``type``: Blender's ``field.type``. Sent: ``"FORCE"``, ``"WIND"``,
@@ -553,8 +600,9 @@ class _Solver:
             ``self`` for chaining.
 
         Raises:
-            ValueError: If either object is missing, not a mesh or ROD curve,
-                or validation in the underlying mutation service fails.
+            ValueError: If either object is missing or both are the same.
+            RuntimeError: If Snap refuses the pair, for example an ungrouped
+                object.
 
         Example::
 
@@ -607,6 +655,9 @@ class _Solver:
             * ``degenerate_faces``: ``preview`` (up to eight face indices), only
               when non-zero.
             * ``duplicate_faces``: ``count`` only.
+            * ``degenerate_tessellation`` (faces with too-thin triangles):
+              ``polygons``, ``repairable_polygons``, ``triangle_polygons``,
+              ``all_repairable_by_triangulation``.
             * ``surface``: ``boundary``, ``non_manifold``, ``bad_winding``, always
               present; ``count`` is their sum.
             * ``resplittable``: ``max_fold_deg``, ``past_flip``, only when
@@ -706,6 +757,7 @@ class _Solver:
         The solver aborts on faceless vertices; their loose edges go too.
         Pinned vertices are exempt except in a SOLID group.
         SAND particle meshes are skipped.
+        On a Rod edge mesh only vertices on no edge go.
 
         The change invalidates the PC2 display cache and captured deformations, and can shift pin groups.
         Run Transfer again afterward.
@@ -922,10 +974,11 @@ class _Solver:
             max_iterations: Passes to spend; each moves the objects once.
             clearance: Gap to leave between overlapping surfaces beyond their
                 contact offsets, in multiples of each contact gap (0.1 to 10).
-                Surfaces closer than half of it count as overlapping.
+                A larger value counts as 10.  Surfaces closer than half of it
+                count as overlapping.
 
         Returns:
-            A dict: ``moved`` (object name and largest vertex displacement),
+            A dict with ``moved`` (object name and largest vertex displacement),
             ``remaining_pairs``, ``held`` (name to reason), ``skipped``,
             ``iterations`` and the counts.
 
@@ -973,10 +1026,11 @@ class _Solver:
             max_iterations: Passes the rigid step may spend.
             clearance: Gap to leave between overlapping surfaces beyond their
                 contact offsets, in multiples of each contact gap (0.1 to 10).
-                Surfaces closer than half of it count as overlapping.
+                A larger value counts as 10.  Surfaces closer than half of it
+                count as overlapping.
 
         Returns:
-            A dict: ``rigid`` (as :meth:`resolve_intersections` returns), and
+            A dict with ``rigid`` (as :meth:`resolve_intersections` returns), and
             ``shell``.  ``shell`` has ``resolved``, ``moved``, ``held`` (name to reason),
             ``pinned_vertices``, ``skipped``, pair counts and ``detail``, which
             says why the cloth was not resolved.
@@ -1091,7 +1145,7 @@ class _Solver:
             ``self`` for chaining.
 
         Raises:
-            ValueError: If validation fails for the given pair.
+            ValueError: If there is no such pair.
 
         Example::
 
@@ -1138,16 +1192,17 @@ class _Solver:
         """Add an invisible infinite-plane wall collider.
 
         Args:
-            position: ``(x, y, z)`` world-space point on the plane.
-            normal: ``(nx, ny, nz)`` outward-facing plane normal.
-                Need not be unit-length.
+            position: ``(x, y, z)`` world-space point on the plane: a list, a
+                tuple or a ``mathutils.Vector``.
+            normal: ``(nx, ny, nz)`` outward-facing plane normal, in any of
+                those forms.  Need not be unit-length.
 
         Returns:
             A chainable :class:`Wall` builder bound to the newly added
             collider.
 
         Raises:
-            ValueError: If the position or normal fails vec3 validation.
+            ValueError: If the position or normal is not three finite numbers.
 
         Example::
 
@@ -1165,15 +1220,17 @@ class _Solver:
         """Add an invisible sphere collider.
 
         Args:
-            position: ``(x, y, z)`` world-space center.
-            radius: Sphere radius.
+            position: ``(x, y, z)`` world-space center: a list, a tuple or a
+                ``mathutils.Vector``.
+            radius: Sphere radius, positive and finite.
 
         Returns:
             A chainable :class:`Sphere` builder bound to the newly added
             collider.
 
         Raises:
-            ValueError: If the position or radius fails validation.
+            ValueError: If the position is not three finite numbers, or the
+                radius is not a positive finite number.
 
         Example::
 

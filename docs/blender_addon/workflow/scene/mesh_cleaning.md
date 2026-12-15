@@ -75,6 +75,13 @@ stale report. Re-scan after editing shapes.
 
 ## What the Scan Reports
 
+```{figure} ../../images/mesh_cleaning/scan_report.png
+:alt: Mesh Repair panel after a scan of the object Crate. Rows report a near-coincident vertex pair with Merge by Distance, two isolated vertices with Remove Loose Vertices, an open surface, and faces with more than 3 corners with Triangulate.
+:width: 360px
+
+A scan report. Each finding with a repair has its button.
+```
+
 **Errors** can stop a **Transfer** or solve. **Notes** are not problems by
 themselves; an open quad panel produces only notes.
 
@@ -117,10 +124,10 @@ every **Shell**; there is nothing to fix.
 only for near-coincident vertices and shared mesh data.
 :::
 
-:::{warning}
-**Mesh Cleaning expects faces.** A **Rod** edge mesh has none, so its unpinned
-vertices show as errors. Do not press **Remove Loose Vertices** on a **Rod**
-mesh; it deletes them.
+:::{note}
+**A Rod edge mesh has no faces.** In a **Rod** group only a vertex on no edge
+counts as loose, so a valid rod scans clean. The same edge mesh in a **Shell**
+group, or in no group, still shows every vertex as an error.
 :::
 
 ### Which Errors Transfer Also Refuses
@@ -183,6 +190,7 @@ Kept:
 - **Pinned vertices**, which the scan also skips. **Solid** pins do not count:
   such vertices are flagged and deleted.
 - **Sand particle meshes**: the repair skips them.
+- **Rod edge meshes**: only vertices on no edge go.
 
 ### Dissolve Degenerate
 
@@ -451,7 +459,7 @@ MCP has thirteen tools. Eight take object names instead of the selection:
 
 - `scan_meshes` returns the panel's report, including what a count change would
   invalidate.
-- `get_mesh_scan_reports` reads held reports without rescanning, listing
+- The ninth, `get_mesh_scan_reports`, reads held reports without rescanning, listing
   unscanned meshes in `unscanned`.
 - Over MCP, the three count-changing repairs require `acknowledge: true`, or are
   refused, naming what would be invalidated.
@@ -460,10 +468,10 @@ The report's `defects` table has every finding above plus
 `degenerate_tessellation`: `count`, thin `polygons` and `repairable_polygons`
 (fixable by **Triangulate Faces**). It counts toward `n_errors`.
 
-The ninth, `triangulate_degenerate_faces`, is **Triangulate Faces**. It takes no
+The tenth, `triangulate_degenerate_faces`, is **Triangulate Faces**. It takes no
 object list, and is refused if nothing is repairable.
 
-The tenth, `resolve_intersections`, is **Resolve Intersections** (see
+The eleventh, `resolve_intersections`, is **Resolve Intersections** (see
 [Intersection Correction](#intersection-correction)):
 
 - Arguments: `object_names` (movable objects; omit for all free ones),
@@ -476,9 +484,10 @@ The tenth, `resolve_intersections`, is **Resolve Intersections** (see
   - `held`: names and reason (`pinned`, `driven`, `linked` or `unselected`);
   - `remaining_pairs`, `skipped`, `iterations` and counts.
 - Refused for a missing or non-mesh name, out-of-range argument, or without two
-  closed **Solid** or **PDRD** objects, one free.
+  closed **Solid** or **PDRD** objects, one free. From Python, a `clearance`
+  above 10 counts as 10.
 
-The eleventh, `resolve_all_intersections`, is
+The twelfth, `resolve_all_intersections`, is
 [Resolve All Intersections](#resolve-all-intersections):
 
 - Arguments as `resolve_intersections`; with names given, all others are held.
@@ -494,7 +503,7 @@ The eleventh, `resolve_all_intersections`, is
 - Refused for a missing or non-mesh name or out-of-range argument. Also refused
   with no deformable **Shell** and no movable closed **Solid** or **PDRD** pair.
 
-The twelfth, `get_resolve_intersections_report`, reads both tools' last results,
+The thirteenth, `get_resolve_intersections_report`, reads both tools' last results,
 as in the **Last run** boxes. After a panel run, wait until
 `get_modal_job_status` shows it stopped. Each entry has its tool's return
 fields. Entries are `null` if no run was made on
@@ -509,6 +518,14 @@ report. No `acknowledge` is needed there. Both surfaces take
 ```python
 report = solver.scan_meshes("Cloth")
 solver.merge_by_distance("Cloth")
+
+# The other repairs. Each takes one or more object names.
+solver.remove_loose_vertices("Cloth")
+solver.dissolve_degenerate_faces("Cloth")
+solver.delete_duplicate_faces("Cloth")
+solver.recalculate_normals_outside("Cloth")
+solver.triangulate_for_solver("Cloth")     # Triangulate
+solver.symmetric_triangulate("Cloth")      # Symmetric Triangulate
 
 # Scan at non-default thresholds.
 report = solver.scan_meshes("Cloth", merge_threshold=1e-3, area_eps=1e-8)

@@ -13,6 +13,7 @@ import contextlib
 import functools
 import inspect
 import math
+import numbers
 import os
 import re
 import types
@@ -599,6 +600,31 @@ def canonical_choice(value: Any, choices) -> str | None:
     return matches[0] if len(matches) == 1 else None
 
 
+def number_argument(name: str, value: Any, error: type[Exception] = ValidationError) -> float:
+    """The finite number *value* names, or *error* naming *name*.
+
+    The one reader of a numeric argument, for a tool, a script and an
+    operator's text alike. A number given as text is read as what it names.
+    A boolean is not a number, although bool is a subclass of int. "nan"
+    and "inf" parse, and no property or solver parameter holds them, so they
+    are refused, and so is a magnitude past single precision.
+    """
+    if isinstance(value, bool) or not isinstance(value, str | numbers.Real):
+        raise error(f"Parameter '{name}' must be a number, got {value!r}")
+    try:
+        number = float(value)
+    except (ValueError, OverflowError) as exc:
+        raise error(f"Invalid value for parameter '{name}': {exc}") from exc
+    if not math.isfinite(number):
+        raise error(f"Parameter '{name}' must be a finite number, got {value!r}")
+    if abs(number) > _FLOAT_LIMIT:
+        raise error(
+            f"Parameter '{name}' must be a finite number a setting can "
+            f"hold, got {value!r}"
+        )
+    return number
+
+
 def checked_argument(name: str, value: Any, hint: Any) -> Any:
     """*value* as the type *hint* asks for, or a ValidationError naming *name*.
 
@@ -655,22 +681,7 @@ def checked_argument(name: str, value: Any, hint: Any) -> Any:
         return integer_argument(name, value)
 
     if hint is float:
-        # bool is a subclass of int, so float() would read JSON true as 1.0:
-        # a boolean is not a number.
-        if isinstance(value, bool) or not isinstance(value, int | float | str):
-            raise ValidationError(
-                f"Parameter '{name}' must be a number, got {value!r}"
-            )
-        try:
-            number = float(value)
-        except (ValueError, OverflowError) as exc:
-            raise ValidationError(f"Invalid value for parameter '{name}': {exc}") from exc
-        # "nan" and "inf" parse, and no property or solver parameter holds them.
-        if not math.isfinite(number):
-            raise ValidationError(
-                f"Parameter '{name}' must be a finite number, got {value!r}"
-            )
-        return number
+        return number_argument(name, value)
 
     if hint is bool:
         if isinstance(value, bool):
@@ -786,6 +797,25 @@ def api_value(name: str, value: Any) -> Any:
     except ValidationError as exc:
         raise ValueError(str(exc)) from exc
     return plain
+
+
+def api_number(name: str, value: Any) -> float:
+    """*value* as the finite number a script's argument *name* names, or a
+    ValueError naming it. The tool reads the same argument by
+    :func:`number_argument`."""
+    try:
+        return number_argument(name, _plain(value))
+    except ValidationError as exc:
+        raise ValueError(str(exc)) from exc
+
+
+def api_integer(name: str, value: Any) -> int:
+    """*value* as the whole number a script's argument *name* names, or a
+    ValueError naming it, as the tool reads an integer argument."""
+    try:
+        return integer_argument(name, _plain(value))
+    except ValidationError as exc:
+        raise ValueError(str(exc)) from exc
 
 
 def api_arguments(func: Callable, kwargs: dict[str, Any]) -> dict[str, Any]:

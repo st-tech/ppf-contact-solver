@@ -86,6 +86,7 @@ for layer in anim.action.layers:
 `solver.param.dyn(...)` records keyframes in a list the panel does not show, not in animation curves.
 
 - An animation curve on the same setting wins over the list.
+- Adding a list keyframe to such a setting raises `ValueError`. Use one method per setting.
 - On opening a `.blend`, entries with two or more keyframes become curves and leave the list. One exception is under **Keyframe list conversion** below.
 - It accepts `gravity`, `wind`, `air_density`, `air_friction` and `vertex_air_damp`, not `step_size`.
 

@@ -14,7 +14,7 @@ from ...models.collection_utils import (
     validate_no_duplicate_frame,
 )
 from ...models.groups import get_addon_data
-from .._api_markers import blender_api
+from .._api_markers import blender_api, blender_api_hide
 
 
 # ---------------------------------------------------------------------------
@@ -27,8 +27,6 @@ def _vec3(name, value):
     other sequence of three is taken."""
     from ...core.utils import check_vec3
 
-    if not isinstance(value, (list, tuple, str, bytes, dict)) and hasattr(value, "__len__"):
-        value = tuple(value)
     return check_vec3(name, value, ValueError)
 
 
@@ -167,6 +165,7 @@ class _InvisibleWallBuilder:
 
     Returned by :meth:`Solver.add_wall`.
     Keyframe frames must strictly increase.
+    Call :meth:`time` before each keyframe, or ``ValueError`` is raised.
     Mutating methods return ``self``.
 
     Example::
@@ -185,6 +184,7 @@ class _InvisibleWallBuilder:
         self._frame = 1
 
     @classmethod
+    @blender_api_hide
     def attach_to_last(cls) -> "_InvisibleWallBuilder":
         """Return a builder bound to the most-recently-added collider
         without re-adding.  Used by ``_Solver.add_wall`` after the service
@@ -230,7 +230,9 @@ class _InvisibleWallBuilder:
             (solver.add_wall((0, 0, 0), (0, 0, 1))
                    .time(60).move_to((0, 0, 0.5)))
         """
-        frame = int(frame)
+        from ...mcp.decorators import api_integer
+
+        frame = api_integer("frame", frame)
         if frame <= self._frame:
             raise ValueError(f"Frame must be increasing: {frame} <= {self._frame}")
         self._frame = frame
@@ -326,6 +328,7 @@ class _InvisibleSphereBuilder:
 
     Returned by :meth:`Solver.add_sphere`.
     Keyframe frames must strictly increase.
+    Call :meth:`time` before each keyframe, or ``ValueError`` is raised.
     Mutating methods return ``self``.
 
     Example::
@@ -344,6 +347,7 @@ class _InvisibleSphereBuilder:
         self._frame = 1
 
     @classmethod
+    @blender_api_hide
     def attach_to_last(cls) -> "_InvisibleSphereBuilder":
         """Bind to the most-recently-added sphere collider without
         adding a new one (the service already did)."""
@@ -416,7 +420,9 @@ class _InvisibleSphereBuilder:
             (solver.add_sphere((0, 0, 0), 1.0)
                    .time(60).move_to((0, 0, 1.0)))
         """
-        frame = int(frame)
+        from ...mcp.decorators import api_integer
+
+        frame = api_integer("frame", frame)
         if frame <= self._frame:
             raise ValueError(f"Frame must be increasing: {frame} <= {self._frame}")
         self._frame = frame
@@ -460,7 +466,7 @@ class _InvisibleSphereBuilder:
         """Keyframe a new radius at the current cursor frame.
 
         Args:
-            r: New radius.
+            r: New radius.  Values below 0.001 are stored as 0.001.
 
         Returns:
             ``self`` for chaining.
@@ -517,13 +523,10 @@ class _InvisibleSphereBuilder:
             placed = _vec3(
                 "position",
                 previous_position if position is None else position)
-            from ...mcp.decorators import api_value
+            from ...mcp.decorators import api_number
 
-            try:
-                sized = float(previous_radius if radius is None else radius)
-            except (TypeError, ValueError):
-                raise ValueError(f"radius must be numeric, got {radius!r}")
-            sized = api_value("radius", sized)
+            sized = api_number(
+                "radius", previous_radius if radius is None else radius)
         kf = self._item.keyframes.add()
         kf.frame = self._frame
         kf.use_hold = use_hold

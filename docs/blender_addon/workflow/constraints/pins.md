@@ -243,8 +243,15 @@ The **Operations** area sits at the bottom of the pin settings:
 - The editor of the selected operation.
 
 The clipboard icons are **Copy Pin Operations** and **Paste Pin Operations**.
-Copy stores the pin's list for the Blender session. Paste replaces the selected
+Copy stores the pin's list until you open another file or quit Blender. Paste replaces the selected
 pin's operations, and is gray until something is copied.
+
+```{figure} ../../images/pins/pin_operations.png
+:alt: Pins section of a group box. The Operations list holds Spin and Move. The selected Spin shows Center Centroid, Axis 1, 0, 0, Angular Velocity 360, Flip Direction, Start 1, End 60 and Transition Linear.
+:width: 360px
+
+A pin with two operations, **Spin** selected.
+```
 
 ### Adding an Operation
 
@@ -375,7 +382,7 @@ pins and scenes.
 - **No file loaded:**
   - **Open Profile** (folder icon, **Open Pin Operations Profile**) picks a
     file.
-  - The check mark (**Save Pin Operations Profile**) asks for a file and
+  - The floppy-disk icon (**Save Pin Operations Profile**) asks for a file and
     **Entry Name** (default `Default`), and writes one named entry.
 - **File loaded:** a **Profile** dropdown of entries, then four icons:
   - open another file;
@@ -902,7 +909,8 @@ contains `::`.
     in `list_pin_operations` order.
   - `clear_pin_operations` empties the list.
   - `copy_pin_operations` and `paste_pin_operations` use the **Copy Pin
-    Operations** clipboard. Paste replaces; a Blender restart empties it.
+    Operations** clipboard. Paste replaces; opening another file or restarting
+    Blender empties it.
   - Panel rules apply: **Torque** is exclusive, and a pin takes operations or
     keyframes, not both.
 - **Profiles.** `list_profiles`, `load_profile`, `save_profile`, and

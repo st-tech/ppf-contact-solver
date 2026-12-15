@@ -191,6 +191,13 @@ Allowed Python:
 Every path must end with `return (ax, ay, az)`. **Built-in Functions** lists all
 functions. **Compile and Check** refuses others and names the available ones.
 
+```{figure} ../../images/force_fields/builtins.png
+:alt: The Built-in Functions popup. It states the form of eval and the allowed statements, then lists the noise functions and their settings, the math functions, the math constants and the Python builtins.
+:width: 560px
+
+The **Built-in Functions** popup.
+```
+
 ### Built-in Noise
 
 - `noise(x, y, z, octaves=1, seed=0, time=0.0, frequency=1.0, decay=0.0)`: a
@@ -312,6 +319,7 @@ built-ins (see
 | `collection`         | **Collection**                                                                      |
 | `script_text`        | Name of the Text chosen in the **Script** box                                       |
 | `script_source`      | Source of that Text, or of a new `force_field.py` when none is chosen               |
+| `new_script`         | **+** (**New Script**): creates and chooses a template Text                         |
 | `visualize`          | **Visualize**                                                                       |
 | `preview_resolution` | **Preview Resolution**                                                              |
 

@@ -73,7 +73,9 @@ To snap:
 2. Choose **Object B (target):** likewise.
 3. Click **Snap A to B** (needs two different objects). The status bar reports,
    for example, *Stitched PatchA to PatchB (was 0.5000 apart, positioned at gap
-   0.00221)*. It appears even if nothing was stitched.
+   0.00221)*. It appears even if nothing was stitched. When the closest points
+   coincide, nothing moves and it reads *Stitched PatchA to PatchB without
+   moving either: the closest points coincide*.
 4. Check the stitch lines and **Merge Pairs**. An error line about no stitch
    points means no source vertex was in reach. Move a source vertex closer and
    click **Re-snap**, or remove the pair.
@@ -113,6 +115,13 @@ meshes. The gap is too small to see at this scale.
 ```
 
 ### The Merge Pairs Box
+
+```{figure} ../../images/snap_merge/merge_pairs.png
+:alt: Snap and Merge panel after a snap. The Merge Pairs list holds PatchA and PatchB, selected, with its eye icon on. Re-snap, Remove and Stitch Stiffness 1.00 are below.
+:width: 360px
+
+The **Merge Pairs** box with one pair selected.
+```
 
 - A list of pairs as *A ↔ B*. The eye (**Show Stitch**) toggles stitch lines. An
   error icon means an object is missing from the file.

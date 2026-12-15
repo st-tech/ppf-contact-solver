@@ -56,6 +56,7 @@ from ..core.pc2 import (
     get_pc2_path,
     object_pc2_key_readonly,
     remove_orphan_solver_cache,
+    remove_orphan_curve_playback,
 )
 from ..core.file_identity import same_file
 from ..core.uuid_registry import get_object_uuid
@@ -1131,7 +1132,7 @@ class SOLVER_OT_Run(AsyncOperator):
             raise StageAbort(
                 iface_(
                     "Parameters have changed since the last transfer. "
-                    "Click \"Update Params\" before running."
+                    "Click \"Update Params on Remote\" before running."
                 )
             )
 
@@ -1183,10 +1184,10 @@ def _refuse_drifted_resume(op, context) -> bool:
     Returns True, with the reason reported on *op*, when the resume must not
     go ahead. Resume does NOT re-upload or rebuild; it continues the run
     already on the server from a checkpoint (a rebuild happens only on
-    "Transfer" or "Update Params"). So, like Run, it is refused when the live
+    "Transfer" or "Update Params on Remote"). So, like Run, it is refused when the live
     encoding has drifted from what the server last echoed: a geometry change
     invalidates the saved state entirely (a fresh Transfer + Run is
-    required), and a parameter change must be pushed via "Update Params"
+    required), and a parameter change must be pushed via "Update Params on Remote"
     (which preserves the checkpoints) before resuming. Both Resume operators
     run it, the dialog both before its checkpoint picker opens and at its OK.
     """
@@ -1240,7 +1241,7 @@ def _refuse_drifted_resume(op, context) -> bool:
 _DRIFTED_GEOMETRY = ("Geometry has changed; resume is not possible. Click "
                      "\"Transfer\" and \"Run\" for a fresh simulation.")
 _DRIFTED_PARAMS = ("Parameters have changed since the last transfer. Click "
-                   "\"Update Params\" before resuming.")
+                   "\"Update Params on Remote\" before resuming.")
 
 
 def _drift_message(local_data: str, local_param: str, texts=None) -> str:
@@ -1965,7 +1966,8 @@ class SOLVER_OT_RemoveStaleCaches(Operator):
     group, which is what duplicating a simulated object leaves behind. The
     PC2 files stay on disk: a copy's modifier normally points at the
     original's cache, and deleting that would take the original's animation
-    with it"""
+    with it. A curve that still plays a solve after its group was deleted loses
+    the playback and its own cache file"""
 
     bl_idname = "solver.remove_stale_caches"
     bl_label = "Remove Stale Cache"
@@ -1986,7 +1988,7 @@ class SOLVER_OT_RemoveStaleCaches(Operator):
         removed = [
             obj.name
             for obj in find_orphan_solver_caches()
-            if remove_orphan_solver_cache(obj)
+            if remove_orphan_solver_cache(obj) or remove_orphan_curve_playback(obj)
         ]
         if not removed:
             self.report({"INFO"}, iface_("No stale caches to remove."))

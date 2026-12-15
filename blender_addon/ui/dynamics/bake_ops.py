@@ -723,12 +723,9 @@ def _bake_refusal() -> str:
     per object or for all, and by ``_start_job``."""
     from .static_deform_ops import capture_refusal
     from ..solver import solver_writes_refusal
-    refusal = capture_refusal("BAKE") or solver_writes_refusal()
-    if refusal:
-        return refusal
-    if _solver_active():
-        return iface_("Wait for the solver to finish, or stop it, before baking")
-    return ""
+    # ``solver_writes_refusal`` already names every state ``_solver_active``
+    # tests (busy, frames arriving, a run or build, a start in flight).
+    return capture_refusal("BAKE") or solver_writes_refusal()
 
 
 def _bake_poll_refused(cls) -> bool:
@@ -1486,7 +1483,7 @@ class OBJECT_OT_BakeAnimation(_ModalBakeBase, Operator):
 
 @refuse_when_unavailable
 class OBJECT_OT_BakeSingleFrame(Operator):
-    """Bake current frame as Frame 1 and remove object from the group"""
+    """Make the pose at the current frame the object's shape, and remove it from the group"""
 
     bl_idname = "object.bake_single_frame"
     bl_label = "Bake Single Frame"
@@ -1508,7 +1505,7 @@ class OBJECT_OT_BakeSingleFrame(Operator):
     def draw(self, context):
         _draw_bake_dialog(
             self.layout,
-            "Bake the current frame as Frame 1 for the selected object?",
+            "Make the pose at the current frame the shape of the selected object?",
             getattr(self, "_removable", []),
         )
 
@@ -1562,6 +1559,8 @@ class OBJECT_OT_BakeSingleFrame(Operator):
             return {"CANCELLED"}
 
         data = obj.data
+        # The frame the pose is read at; the playhead moves afterwards.
+        baked_frame = scene.frame_current
 
         # Capture the pose FIRST, while the cache is there.
         if obj.type == "CURVE":
@@ -1600,7 +1599,7 @@ class OBJECT_OT_BakeSingleFrame(Operator):
         group.assigned_objects_index = safe_update_index(index, len(group.assigned_objects))
 
         apply_object_overlays()
-        self.report({"INFO"}, iface_("Baked frame {frame} as Frame 1 for '{name}'").format(frame=scene.frame_current, name=obj_name))
+        self.report({"INFO"}, iface_("Baked the pose of frame {frame} as the shape of '{name}'").format(frame=baked_frame, name=obj_name))
         return {"FINISHED"}
 
 
@@ -1652,7 +1651,7 @@ class SOLVER_OT_BakeAllAnimation(_ModalBakeBase, Operator):
 
 @refuse_when_unavailable
 class SOLVER_OT_BakeAllSingleFrame(SteppedOperator, Operator):
-    """Bake current frame as Frame 1 for all objects and remove them from their groups"""
+    """Make the pose at the current frame the shape of every object, and remove them from their groups"""
 
     bl_idname = "solver.bake_all_single_frame"
     bl_label = "Bake Single Frame"
@@ -1682,7 +1681,7 @@ class SOLVER_OT_BakeAllSingleFrame(SteppedOperator, Operator):
     def draw(self, context):
         _draw_bake_dialog(
             self.layout,
-            "Bake the current frame as Frame 1 for all objects in active groups?",
+            "Make the pose at the current frame the shape of all objects in active groups?",
             getattr(self, "_removable", []),
         )
 

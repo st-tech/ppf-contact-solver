@@ -21,6 +21,7 @@ from ...models.groups import (
 from ..profile_selection import draw_refusal
 from ..state import iterate_active_object_groups
 from . import status_notes
+from .list_buttons import can_move, can_remove
 from ...core.uuid_registry import with_object_index
 from .utils import assigned_resolver, get_assigned_by_selection_uuid
 from ...models.material_locks import is_locked, lock_name
@@ -91,7 +92,10 @@ def _draw_velocity_keyframes(
     col = row.column(align=True)
     add_op = col.operator("object.add_velocity_keyframe", icon="ADD", text="")
     add_op.group_index = actual_index
-    rm_op = col.operator("object.remove_velocity_keyframe", icon="REMOVE", text="")
+    rm_col = col.column(align=True)
+    rm_col.enabled = can_remove(
+        assigned.velocity_keyframes, assigned.velocity_keyframes_index)
+    rm_op = rm_col.operator("object.remove_velocity_keyframe", icon="REMOVE", text="")
     rm_op.group_index = actual_index
 
     if assigned.velocity_keyframes and 0 <= assigned.velocity_keyframes_index < len(assigned.velocity_keyframes):
@@ -382,7 +386,9 @@ def _draw_force_field_targets(layout, context, params, source, source_name):
     op = col.operator_menu_enum("scene.force_field_add_group", "group", text="", icon="ADD")
     op.source = source_name
     op.is_script = source == targets.SCRIPT
-    op = col.operator("scene.force_field_remove_group", text="", icon="REMOVE")
+    rm_col = col.column(align=True)
+    rm_col.enabled = can_remove(groups, getattr(owner, index_attr))
+    op = rm_col.operator("scene.force_field_remove_group", text="", icon="REMOVE")
     op.source = source_name
     op.is_script = source == targets.SCRIPT
     if len(groups) == 0:
@@ -606,7 +612,9 @@ def _draw_material_maps(param_box, group, actual_index):
     buttons.operator(
         "object.ppf_add_material_map", text="", icon="ADD"
     ).slot = actual_index
-    buttons.operator(
+    rm_col = buttons.column(align=True)
+    rm_col.enabled = can_remove(group.material_maps, group.material_maps_index)
+    rm_col.operator(
         "object.ppf_remove_material_map", text="", icon="REMOVE"
     ).slot = actual_index
     if group.object_type == "SOLID":
@@ -636,7 +644,9 @@ def _draw_material_maps(param_box, group, actual_index):
         sample_buttons.operator(
             "object.ppf_add_material_map_sample", text="", icon="ADD"
         ).slot = actual_index
-        sample_buttons.operator(
+        rm_col = sample_buttons.column(align=True)
+        rm_col.enabled = can_remove(selected.samples, selected.samples_index)
+        rm_col.operator(
             "object.ppf_remove_material_map_sample", text="", icon="REMOVE"
         ).slot = actual_index
         if 0 <= selected.samples_index < len(selected.samples):
@@ -695,7 +705,10 @@ def _draw_collision_windows(param_box, group, actual_index):
     col = row.column(align=True)
     add_op = col.operator("object.add_collision_window", icon="ADD", text="")
     add_op.group_index = actual_index
-    rm_op = col.operator("object.remove_collision_window", icon="REMOVE", text="")
+    rm_col = col.column(align=True)
+    rm_col.enabled = can_remove(
+        assigned.collision_windows, assigned.collision_windows_index)
+    rm_op = rm_col.operator("object.remove_collision_window", icon="REMOVE", text="")
     rm_op.group_index = actual_index
 
     if assigned.collision_windows and 0 <= assigned.collision_windows_index < len(assigned.collision_windows):
@@ -754,12 +767,19 @@ def _draw_static_ops(pin_box, group, actual_index):
         "object.add_static_op", "op_type", icon="ADD", text="",
     )
     add_op.group_index = actual_index
-    rm_op = btn_col.operator("object.remove_static_op", icon="REMOVE", text="")
+    ops, op_index = assigned.static_ops, assigned.static_ops_index
+    sub = btn_col.column(align=True)
+    sub.enabled = can_remove(ops, op_index)
+    rm_op = sub.operator("object.remove_static_op", icon="REMOVE", text="")
     rm_op.group_index = actual_index
-    up_op = btn_col.operator("object.move_static_op", icon="TRIA_UP", text="")
+    sub = btn_col.column(align=True)
+    sub.enabled = can_move(ops, op_index, -1)
+    up_op = sub.operator("object.move_static_op", icon="TRIA_UP", text="")
     up_op.group_index = actual_index
     up_op.direction = -1
-    down_op = btn_col.operator("object.move_static_op", icon="TRIA_DOWN", text="")
+    sub = btn_col.column(align=True)
+    sub.enabled = can_move(ops, op_index, 1)
+    down_op = sub.operator("object.move_static_op", icon="TRIA_DOWN", text="")
     down_op.group_index = actual_index
     down_op.direction = 1
 
@@ -829,10 +849,16 @@ def _draw_pdrd_pins(pin_box, group, actual_index, context):
     )
     row = col.row(align=True)
     row.prop(group, "pin_overlay_size", text="Size")
-    up = row.operator("object.move_pin_vertex_group", icon="TRIA_UP", text="")
+    sub = row.row(align=True)
+    sub.enabled = can_move(
+        group.pin_vertex_groups, group.pin_vertex_groups_index, -1)
+    up = sub.operator("object.move_pin_vertex_group", icon="TRIA_UP", text="")
     up.group_index = actual_index
     up.direction = -1
-    dn = row.operator("object.move_pin_vertex_group", icon="TRIA_DOWN", text="")
+    sub = row.row(align=True)
+    sub.enabled = can_move(
+        group.pin_vertex_groups, group.pin_vertex_groups_index, 1)
+    dn = sub.operator("object.move_pin_vertex_group", icon="TRIA_DOWN", text="")
     dn.group_index = actual_index
     dn.direction = 1
 
@@ -893,12 +919,18 @@ def _draw_pdrd_pins(pin_box, group, actual_index, context):
     ro = row.operator("object.add_pin_operation", text="Rotate", icon="ADD")
     ro.group_index = actual_index
     ro.op_type = "SPIN"
-    rmop = row.operator("object.remove_pin_operation", text="Remove", icon="REMOVE")
+    sub = row.row(align=True)
+    sub.enabled = can_remove(pin_item.operations, pin_item.operations_index)
+    rmop = sub.operator("object.remove_pin_operation", text="Remove", icon="REMOVE")
     rmop.group_index = actual_index
-    upop = row.operator("object.move_pin_operation", text="", icon="TRIA_UP")
+    sub = row.row(align=True)
+    sub.enabled = can_move(pin_item.operations, pin_item.operations_index, -1)
+    upop = sub.operator("object.move_pin_operation", text="", icon="TRIA_UP")
     upop.group_index = actual_index
     upop.direction = -1
-    dnop = row.operator("object.move_pin_operation", text="", icon="TRIA_DOWN")
+    sub = row.row(align=True)
+    sub.enabled = can_move(pin_item.operations, pin_item.operations_index, 1)
+    dnop = sub.operator("object.move_pin_operation", text="", icon="TRIA_DOWN")
     dnop.group_index = actual_index
     dnop.direction = 1
     if not pin_item.operations:
@@ -1824,11 +1856,17 @@ class DYNAMICS_PT_Groups(Panel):
                     # pins.
                     row = col.row(align=True)
                     row.prop(group, "pin_overlay_size", text="Size")
-                    up = row.operator(
+                    sub = row.row(align=True)
+                    sub.enabled = can_move(
+                        group.pin_vertex_groups, group.pin_vertex_groups_index, -1)
+                    up = sub.operator(
                         "object.move_pin_vertex_group", icon="TRIA_UP", text="")
                     up.group_index = actual_index
                     up.direction = -1
-                    down = row.operator(
+                    sub = row.row(align=True)
+                    sub.enabled = can_move(
+                        group.pin_vertex_groups, group.pin_vertex_groups_index, 1)
+                    down = sub.operator(
                         "object.move_pin_vertex_group", icon="TRIA_DOWN", text="")
                     down.group_index = actual_index
                     down.direction = 1
@@ -2035,12 +2073,18 @@ class DYNAMICS_PT_Groups(Panel):
                             text="Add", icon="ADD",
                         )
                         add_op.group_index = actual_index
-                        rm_op = row.operator("object.remove_pin_operation", text="Remove", icon="REMOVE")
+                        sub = row.row(align=True)
+                        sub.enabled = can_remove(pin_item.operations, pin_item.operations_index)
+                        rm_op = sub.operator("object.remove_pin_operation", text="Remove", icon="REMOVE")
                         rm_op.group_index = actual_index
-                        up_op = row.operator("object.move_pin_operation", text="", icon="TRIA_UP")
+                        sub = row.row(align=True)
+                        sub.enabled = can_move(pin_item.operations, pin_item.operations_index, -1)
+                        up_op = sub.operator("object.move_pin_operation", text="", icon="TRIA_UP")
                         up_op.group_index = actual_index
                         up_op.direction = -1
-                        dn_op = row.operator("object.move_pin_operation", text="", icon="TRIA_DOWN")
+                        sub = row.row(align=True)
+                        sub.enabled = can_move(pin_item.operations, pin_item.operations_index, 1)
+                        dn_op = sub.operator("object.move_pin_operation", text="", icon="TRIA_DOWN")
                         dn_op.group_index = actual_index
                         dn_op.direction = 1
 

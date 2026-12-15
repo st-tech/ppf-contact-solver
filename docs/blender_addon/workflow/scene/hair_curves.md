@@ -122,7 +122,7 @@ hold the point.
 A weighted pin is a Float point attribute. Make one in any of three ways:
 
 1. **From a soft selection.** In Sculpt Mode, paint partial values with the
-   **Select** brush, or use **Select > Random** with **Partial** on. Switch to
+   **Select** brush, or use **Select > Select Random** with **Partial** on. Switch to
    Edit Mode and click **Create**. A selection with any partial point stores
    weights; a fully in-or-out selection makes a Boolean pin.
 2. **From Geometry Nodes.** Use **Store Named Attribute** on the point domain.
@@ -289,8 +289,9 @@ from bl_ext.user_default.ppf_contact_solver.ops.api import solver
 fur = solver.create_group("Fur", "ROD")
 fur.add("Fur")            # reports what joining set, as the panel does
 
-# Hair with a Surface already has its Roots pin. On hair without one:
-roots = fur.create_pin("Fur", "Roots")
+# Hair with a Surface already has its Roots pin, and adding it again raises.
+# On hair without a Surface, add it:
+# fur.create_pin("Fur", "Roots")
 
 # A pull that fades over points 2 to 5 of one strand. Point indices count
 # through every curve in order.

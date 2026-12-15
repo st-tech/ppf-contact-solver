@@ -1,0 +1,4 @@
+[[shot]]
+image = "mesh_cleaning/scan_report.png"
+panel = "UTILITY_PT_UtilityTools"
+pre = "capture_mesh_scan.py"

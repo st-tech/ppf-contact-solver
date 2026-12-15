@@ -109,6 +109,18 @@ def rename_target_refusal(obj, vg_name: str, new_name: str) -> str:
             new_name=new_name, why=bad_name)
     other = pin_anim_key_clash(obj, new_name, renaming=vg_name)
     if other:
+        from .capture_names import same_capture_file
+
+        # Two reasons put names in one file: a space and '/' written as '_',
+        # which holds on every system, and a file system that ignores letter
+        # case (Windows, macOS), which holds only there.
+        if not same_capture_file(new_name, other, "linux"):
+            return (
+                iface_("'{new_name}' and the pin '{other}' on '{obj_name}' would keep "
+                "their captured deformation in the same file, because a space and "
+                "'/' are written as '_' and this file system ignores letter "
+                "case. Pick a name that differs in more than that.").format(new_name=new_name, other=other, obj_name=obj.name)
+            )
         return (
             iface_("'{new_name}' and the pin '{other}' on '{obj_name}' would keep "
             "their captured deformation in the same file, because a space and "

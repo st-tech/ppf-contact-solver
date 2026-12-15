@@ -148,6 +148,11 @@ from . import bl_pin_compose_spin_move
 from . import bl_pin_compose_full
 from . import bl_pin_op_type_enum_stable
 from . import bl_pin_vgroup_enum_ref
+from . import bl_enum_items_survive_getter
+from . import bl_snap_coincident_message
+from . import bl_list_buttons_follow_poll
+from . import bl_ui_texts_and_order
+from . import bl_allowance_note_cases
 from . import bl_enum_props_guard
 from . import bl_i18n_no_leaks
 from . import bl_cbor_twin_agrees
@@ -346,6 +351,9 @@ from . import bl_symmetric_triangulate_by_datablock
 from . import bl_capture_poll_greys_while_busy
 from . import bl_edits_during_jobs
 from . import bl_api_param_refusals
+from . import bl_api_set_material_properties_operator
+from . import bl_api_numeric_arguments
+from . import bl_api_refusal_wording
 from . import bl_api_surface_matches_tools
 from . import bl_bake_refused_while_capture_runs
 from . import bl_refused_request_keeps_fetch
@@ -877,6 +885,10 @@ from . import bl_abort_resolves
 # Clear-Local-Animation enable signal: stateless, fast object-modifier scan
 # (scene_has_solver_cache) that reflects cache presence on every redraw.
 from . import bl_clear_anim_poll
+from . import bl_rod_loose_vertices
+from . import bl_clear_keeps_mesh_animation
+from . import bl_orphan_curve_playback
+from . import bl_deform_clear_spares_other_sessions
 
 # Every MCP message shape, validated on the host against its revision's schema.
 from . import bl_mcp_schema_conformance
@@ -1110,6 +1122,11 @@ REGISTRY = {
     "bl_pin_compose_full": bl_pin_compose_full,
     "bl_pin_op_type_enum_stable": bl_pin_op_type_enum_stable,
     "bl_pin_vgroup_enum_ref": bl_pin_vgroup_enum_ref,
+    "bl_enum_items_survive_getter": bl_enum_items_survive_getter,
+    "bl_snap_coincident_message": bl_snap_coincident_message,
+    "bl_list_buttons_follow_poll": bl_list_buttons_follow_poll,
+    "bl_ui_texts_and_order": bl_ui_texts_and_order,
+    "bl_allowance_note_cases": bl_allowance_note_cases,
     "bl_enum_props_guard": bl_enum_props_guard,
     "bl_i18n_no_leaks": bl_i18n_no_leaks,
     "bl_cbor_twin_agrees": bl_cbor_twin_agrees,
@@ -1308,6 +1325,9 @@ REGISTRY = {
     "bl_capture_poll_greys_while_busy": bl_capture_poll_greys_while_busy,
     "bl_edits_during_jobs": bl_edits_during_jobs,
     "bl_api_param_refusals": bl_api_param_refusals,
+    "bl_api_set_material_properties_operator": bl_api_set_material_properties_operator,
+    "bl_api_numeric_arguments": bl_api_numeric_arguments,
+    "bl_api_refusal_wording": bl_api_refusal_wording,
     "bl_api_surface_matches_tools": bl_api_surface_matches_tools,
     "bl_bake_refused_while_capture_runs": bl_bake_refused_while_capture_runs,
     "bl_refused_request_keeps_fetch": bl_refused_request_keeps_fetch,
@@ -1883,6 +1903,10 @@ REGISTRY = {
 
     # Clear-Local-Animation stateless enable signal.
     "bl_clear_anim_poll": bl_clear_anim_poll,
+    "bl_rod_loose_vertices": bl_rod_loose_vertices,
+    "bl_clear_keeps_mesh_animation": bl_clear_keeps_mesh_animation,
+    "bl_orphan_curve_playback": bl_orphan_curve_playback,
+    "bl_deform_clear_spares_other_sessions": bl_deform_clear_spares_other_sessions,
 
     # Every MCP message shape, validated on the host against its revision's schema.
     "bl_mcp_schema_conformance": bl_mcp_schema_conformance,

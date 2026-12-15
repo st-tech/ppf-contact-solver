@@ -6,6 +6,8 @@ viewport. ``PPF_CAPTURE_VIEW`` picks the scene:
 
 ``snap_panel`` / ``snap_before``
     Two grids, chosen as Object A and Object B, not yet snapped.
+``snap_pairs``
+    The snapped pair, listed and selected in the Merge Pairs box.
 ``snap_after``
     The same after Snap A to B.
 ``snap_stitch``
@@ -94,13 +96,16 @@ clear()
     "snap_panel": lambda: patches(snap=False),
     "snap_before": lambda: patches(snap=False),
     "snap_after": lambda: patches(snap=True),
+    "snap_pairs": lambda: patches(snap=True),
     "snap_stitch": lambda: patches(snap=True, lower=True),
     "wall": lambda: colliders("wall"),
     "spheres": lambda: colliders("spheres"),
     "overlay": overlay,
 }[VIEW]()
 bpy.ops.object.select_all(action="DESELECT")
-if VIEW == "snap_panel":
+if VIEW == "snap_pairs":
+    state().merge_pairs_index = 0
+if VIEW in ("snap_panel", "snap_pairs"):
     # Keep the objects off screen: a changing viewport pixel widens the crop.
     for obj in bpy.data.objects:
         obj.location.x += 500.0

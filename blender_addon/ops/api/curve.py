@@ -6,7 +6,7 @@ See :mod:`blender_addon.ops.api` for the package overview.
 
 import bpy  # pyright: ignore
 
-from .._api_markers import blender_api
+from .._api_markers import blender_api, blender_api_hide
 
 
 def _remove_if_exists(name: str) -> None:
@@ -107,7 +107,10 @@ class _CurveBuilder:
     @property
     @blender_api
     def name(self) -> str:
-        """Object name this builder will create on :meth:`finalize`."""
+        """The requested object name.
+
+        Blender adds a suffix in :meth:`finalize` if the name is taken.
+        """
         return object.__getattribute__(self, "_name")
 
     @blender_api
@@ -183,6 +186,7 @@ class _CurveBuilder:
             "is gone: a file was loaded, an edit undone or redone, or unused "
             "data purged, after it was created; create the curve again")
 
+    @blender_api_hide
     def check_spline_index(self, spline_index: int) -> None:
         """Raise IndexError for an index no spline of this curve has."""
         curve = self._live_curve()

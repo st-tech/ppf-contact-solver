@@ -169,11 +169,11 @@ def set_force_field_settings(
         script_text: Name of the Text to use as the script.
         script_source: Replace the chosen script's text, or create force_field.py
             if none is chosen. Refused for a Text linked from another .blend.
-        new_script: Create and choose a Text holding the template, like New
-            Script. Not with script_text; script_source replaces the template.
         visualize: Draw the field as arrows in the viewport.
         preview_resolution: Arrows drawn along X, Y and Z (drawing only), at
             the current frame. Refused while visualize is off.
+        new_script: Create and choose a Text holding the template, like New
+            Script. Not with script_text; script_source replaces the template.
     """
     if (
         collection is None and script_text is None and script_source is None

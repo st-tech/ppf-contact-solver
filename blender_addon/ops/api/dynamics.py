@@ -39,6 +39,7 @@ class _DynParamBuilder:
     Keys: ``"gravity"``, ``"wind"``, ``"air_density"``, ``"air_friction"``, ``"vertex_air_damp"``.
 
     Frames must strictly increase within a chain.
+    Call :meth:`time` before each keyframe, or ``ValueError`` is raised.
     Mutating methods return ``self``.
 
     Example::
@@ -107,7 +108,9 @@ class _DynParamBuilder:
 
             solver.param.dyn("gravity").time(60).hold().time(61).change((0, 0, 9.8))
         """
-        frame = int(frame)
+        from ...mcp.decorators import api_integer
+
+        frame = api_integer("frame", frame)
         if frame <= self._frame:
             raise ValueError(f"Frame must be increasing: {frame} <= {self._frame}")
         self._frame = frame

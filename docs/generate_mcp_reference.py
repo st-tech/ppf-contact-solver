@@ -22,6 +22,7 @@ Run from anywhere::
 from __future__ import annotations
 
 import ast
+import copy
 import re
 import sys
 from pathlib import Path
@@ -115,9 +116,47 @@ def _validate_import_aliases(tree: ast.Module, filename: str) -> None:
                     )
 
 
-def _signature(func: ast.FunctionDef | ast.AsyncFunctionDef) -> str:
+def _module_values(tree: ast.Module) -> dict[str, ast.expr]:
+    """Module-level ``NAME = <literal or Literal[...]>`` values."""
+    values: dict[str, ast.expr] = {}
+    for node in tree.body:
+        if (
+            isinstance(node, ast.Assign)
+            and len(node.targets) == 1
+            and isinstance(node.targets[0], ast.Name)
+        ):
+            value = node.value
+            if isinstance(value, ast.Constant) or (
+                isinstance(value, ast.Subscript)
+                and isinstance(value.value, ast.Name)
+                and value.value.id == "Literal"
+            ):
+                values[node.targets[0].id] = value
+    return values
+
+
+_DEFAULTS_FILE = REPO_ROOT / "blender_addon" / "models" / "defaults.py"
+
+
+class _Resolve(ast.NodeTransformer):
+    """Replace constant and Literal alias names by their values."""
+
+    def __init__(self, values: dict[str, ast.expr]) -> None:
+        self.values = values
+
+    def visit_Name(self, node: ast.Name) -> ast.AST:
+        return self.values.get(node.id, node)
+
+
+def _signature(
+    func: ast.FunctionDef | ast.AsyncFunctionDef,
+    values: dict[str, ast.expr] | None = None,
+) -> str:
     """Render a call-site signature for a free function."""
-    args_src = ast.unparse(func.args)
+    args = func.args
+    if values:
+        args = _Resolve(values).visit(copy.deepcopy(args))
+    args_src = ast.unparse(args)
     sig = f"({args_src})"
     if func.returns is not None:
         sig += f" -> {ast.unparse(func.returns)}"
@@ -166,7 +205,8 @@ def _render_tool(
     filename: str, func: ast.FunctionDef | ast.AsyncFunctionDef
 ) -> str:
     doc = _validate_docstring(filename, func)
-    header = f".. py:function:: {func.name}{_signature(func)}"
+    values = _VALUES.get(filename, {})
+    header = f".. py:function:: {func.name}{_signature(func, values)}"
     body = _render_docstring(doc)
     return "\n".join([header, "", _indent(body)])
 
@@ -176,6 +216,9 @@ def _category_for(path: Path) -> str:
     if path.name == "blender_handlers.py":
         return "blender"
     return path.stem
+
+
+_VALUES: dict[str, dict[str, ast.expr]] = {}
 
 
 def _collect_tools() -> dict[str, list[tuple[str, ast.FunctionDef]]]:
@@ -193,6 +236,13 @@ def _collect_tools() -> dict[str, list[tuple[str, ast.FunctionDef]]]:
             _fail(f"expected handler source at {path}")
         tree = ast.parse(path.read_text(), filename=str(path))
         _validate_import_aliases(tree, path.name)
+        values = {
+            k: v
+            for k, v in _module_values(ast.parse(_DEFAULTS_FILE.read_text())).items()
+            if k.startswith("DEFAULT_")
+        }
+        values.update(_module_values(tree))
+        _VALUES[path.name] = values
         category = _category_for(path)
         bucket = by_category.setdefault(category, [])
         for node in tree.body:

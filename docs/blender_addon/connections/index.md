@@ -93,9 +93,10 @@ reconnect:
   fetches every frame. Animation on the objects stays until overwritten or
   cleared.
 - The field is grayed out while the server starts or stops, or a request is in
-  flight. It is also grayed out during a build, run, transfer or fetch.
-- A name set then by script or MCP waits. The panel reads *Still on project
-  '...': the next Transfer or Run switches*. See
+  flight. It is also grayed out during a build, run, transfer or fetch. MCP
+  refuses a change then.
+- A script can still set a name then, and it waits. The panel reads *Still on
+  project '...': the next Transfer or Run switches*. See
   [Troubleshooting](../troubleshooting.md#project-is-still-busy-wait-for-it-to-finish-or-abort-it-before-switching-to).
 
 With a saved `.blend` and an empty or `unnamed` **Project Name**, a copy icon

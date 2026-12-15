@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 640" role="img" aria-label="Three entry points (MCP Streamable HTTP, Blender UI operators, and the Python module) funnel into the same shared add-on core, through one of five transports, to ppf-cts-server">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 640" role="img" aria-label="Three entry points (MCP Streamable HTTP, Blender UI operators, and the Python module) funnel into the same shared add-on core, through a transport, to ppf-cts-server">
   <title>Three entry points converge on the same add-on surface</title>
   <desc>
     A layered block diagram. The top row shows three client categories:
@@ -14,7 +14,7 @@
     labeled scene.zozo_contact_solver, the place where pins, merges,
     colliders, and every scene mutation run through the same
     validation. A single transport row below that stands in for the
-    five connection types. At the bottom, ppf-cts-server runs on whichever
+    connection types. At the bottom, ppf-cts-server runs on whichever
     side of the transport boundary the mode places it. An orange pill
     on the MCP box notes that the HTTP server binds
     localhost only.
@@ -129,7 +129,7 @@
   <text x="490" y="512" class="lbl-mono">TCP to ppf-cts-server</text>
 
   <!-- ============ Row 4: Transport ============ -->
-  <text x="20" y="548" class="row-lbl">across one of the six transports</text>
+  <text x="20" y="548" class="row-lbl">across one of the transports</text>
 
   <rect x="30" y="558" width="900" height="46" rx="8" class="box-trans" />
   <text x="480" y="578" text-anchor="middle" class="hdr-title">Transport</text>

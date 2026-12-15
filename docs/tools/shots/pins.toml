@@ -35,3 +35,9 @@ env = { PPF_CAPTURE_VIEW = "armature", PPF_CAPTURE_ANGLE = "45,28,7", PPF_CAPTUR
 image = "hair/hair_weighted_pin_panel.png"
 panel = "DYNAMICS_PT_Groups"
 pre = "capture_hair.py"
+
+[[shot]]
+image = "pins/pin_operations.png"
+panel = "DYNAMICS_PT_Groups"
+pre = "capture_pins.py"
+env = { PPF_CAPTURE_VIEW = "operations", PPF_CAPTURE_PIN = "ShoulderPins" }

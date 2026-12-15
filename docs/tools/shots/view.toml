@@ -53,3 +53,10 @@ image = "snap_merge/panel.png"
 panel = "SNAPMERGE_PT_SnapAndMerge"
 pre = "capture_view.py"
 env = { PPF_CAPTURE_VIEW = "snap_panel", PPF_CAPTURE_ONLY = "SNAPMERGE_PT_SnapAndMerge" }
+
+# Object A can draw garbled here too, as above.
+[[shot]]
+image = "snap_merge/merge_pairs.png"
+panel = "SNAPMERGE_PT_SnapAndMerge"
+pre = "capture_view.py"
+env = { PPF_CAPTURE_VIEW = "snap_pairs", PPF_CAPTURE_ONLY = "SNAPMERGE_PT_SnapAndMerge" }

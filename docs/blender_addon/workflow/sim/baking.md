@@ -8,8 +8,8 @@ dynamics group.
 - **Bake Animation** keys **every** fetched frame, at **Starting Frame** plus the
   frame index (from frame 1 by default). Use it to hand the scene off.
 - **Bake Single Frame** makes the current pose the object's new shape, such as
-  a draped rest pose. It sets the playhead to the **Starting Frame**, which its
-  dialog and report call *Frame 1*.
+  a draped rest pose. It reads the pose at the playhead, then moves the playhead
+  to the **Starting Frame**.
 
 To keep iterating or use another application,
 [export a USD or Alembic cache](exporting.md) instead.
@@ -30,8 +30,9 @@ deleted cache file. For every baked object the add-on:
   MeshDeform and so on), which would re-deform the shape keys. A usual dynamic
   object has none above it;
 - **deletes the object's cache file** from `<blend_dir>/data/<basename>/`;
-- removes it from its group, with its pins, **Allow Intersections** entries and
-  merge pairs. Mesh vertex groups stay, and viewport color resets to white.
+- removes it from its group, with its pins, per-object settings (such as
+  **Velocity Overwrite** keyframes), **Allow Intersections** entries and merge
+  pairs. Mesh vertex groups stay, and viewport color resets to white.
 
 Every bake button first opens a confirmation dialog, with **Bake** (one object)
 or **Bake All** (**Solver** panel). It lists modifiers to delete under *These
@@ -209,7 +210,7 @@ right-click cancels a long run, and objects already baked stay baked.
 | Action | Report |
 | ------ | ------ |
 | **Bake Animation** (one object or all) | *Baked N frame(s) for M object(s)*. *Bake aborted* after **Abort**. |
-| **Bake Single Frame** (one object) | *Baked frame F as Frame 1 for 'Cloth'*, where F is the **Starting Frame** (*Frame 1* is fixed text). *No animation data on 'Cloth'* without fetched animation. *No object selected* or *Object 'Cloth' not found* without a usable list selection. |
+| **Bake Single Frame** (one object) | *Baked the pose of frame F as the shape of 'Cloth'*, where F is the frame the playhead was on. *No animation data on 'Cloth'* without fetched animation. *No object selected* or *Object 'Cloth' not found* without a usable list selection. |
 | **Bake Single Frame** (all) | *Baked single frame for N object(s)*. *UUID resolve failed for:* plus names of objects not matched to the add-on's record. |
 | Any bake button | *Cannot bake, and nothing was changed:* with each object and why, such as *its cache holds 120 points and the object has 100* (mesh edited), an unreadable cache, or a solve still in a renamed `.blend`'s old `data` folder (migrate first). Otherwise restore the object, fetch again, or **Clear Local Animation**. |
 | Either **Bake Animation** | *No bakeable objects* (no mesh or curve to queue: selection gone or wrong type, or no active group holds one). *Another bake job is in progress*. *Static-collider capture is in progress; wait for it to finish* (or the pin-capture one) during **Capture Deformation**. |

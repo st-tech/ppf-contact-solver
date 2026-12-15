@@ -31,7 +31,7 @@ The notices are:
 | *N frames unfetched. Press "Fetch All Animation".* | The solver host has more frames than the scene. |
 | *Data path: ... does not exist.* | The fetched animation folder is missing, usually after renaming or copying the `.blend`. **Missing files (N):** lists the files. A button such as **Migrate data/project/ → data/project_baked/** appears when the old folder can be copied; see [Baking Animation](baking.md). |
 | *Cannot list the data folder: ...* | The data folder exists but cannot be read (for example, permissions). The line gives the system's reason. |
-| *Stale cache on 'Cube' (not in any group)* | A duplicate of a simulated object kept its `ContactSolverCache` modifier. **Remove Stale Cache** deletes those modifiers and keeps the cache files. |
+| *Stale cache on 'Cube' (not in any group)* | A duplicate of a simulated object kept its `ContactSolverCache` modifier, or a curve still plays a solve after **Delete Group**. **Remove Stale Cache** deletes the modifiers and keeps their cache files. A curve's own cache file goes with its playback. |
 | *No dynamics to simulate* | No active dynamic group holds an object, so **Transfer** is grayed out. Drawn below the button box. |
 
 ## The Buttons
@@ -50,7 +50,7 @@ The **Solver** panel buttons:
 | **Bake Animation** | Converts fetched animation to shape keys (meshes) or control-point keyframes (rods). See [Baking Animation](baking.md). | The scene holds fetched animation, and no solve or bake is running. |
 | **Bake Single Frame** | Writes the current pose into the geometry and sets the playhead to the **Starting Frame**, without keyframes. See [Baking Animation](baking.md). | The scene holds fetched animation, and no solve or bake is running. |
 | **Re-capture All Deformations** | Re-records every deforming **Static** collider, then every animated pin, with a progress bar and **Abort**. See [Static Objects](../scene/static_objects.md). | Something can be captured, and no capture or bake is running. |
-| **Clear All Deformations** | Deletes every captured deformation, including those of deleted or ungrouped objects. | A recording exists, and no capture or bake is running. |
+| **Clear All Deformations** | Deletes every captured deformation, including those of deleted or ungrouped objects. In an unsaved file it spares captures of other Blender sessions, which share one temp folder. | A recording exists, and no capture or bake is running. |
 | **Export USD**, **Export Alembic (ABC)** | Write fetched animation to a point cache. See [Exporting USD and Alembic Caches](exporting.md). | A simulated mesh is in the view layer, and no solve, bake or capture is running. |
 
 A capture, **Render Animation** or **Resolve Intersections** also grays **Update
@@ -327,7 +327,7 @@ Press **Transfer** before running or fetching.
 | Change | **Run** says | **Resume** says |
 | ------ | ------------ | --------------- |
 | Geometry | *Geometry has changed since the last transfer. Click "Transfer" to re-upload before running.* | *Geometry has changed; resume is not possible. Click "Transfer" and "Run" for a fresh simulation.* |
-| Parameters | *Parameters have changed since the last transfer. Click "Update Params" before running.* | *Parameters have changed since the last transfer. Click "Update Params" before resuming.* |
+| Parameters | *Parameters have changed since the last transfer. Click "Update Params on Remote" before running.* | *Parameters have changed since the last transfer. Click "Update Params on Remote" before resuming.* |
 
 A material edit triggers no topology warning, but still stops **Run** until
 **Update Params on Remote**.
@@ -511,14 +511,33 @@ See also [Baking](baking.md), [Exporting](exporting.md#python--mcp-api),
 This import is for the **User Default** repository; otherwise see
 [Import](../../integrations/python_api.md#import).
 
+These calls return at once, and the job then runs on Blender's event loop. A
+call made before the previous job ends is refused. So chain them from a timer:
+
 ```python
+import bpy
 from bl_ext.user_default.ppf_contact_solver.ops.api import solver
 
-# The core loop.
-solver.transfer_data()
-solver.run_simulation()
-solver.fetch_animation()
+# Needs a running server and no fetched animation.
+def core_loop():
+    solver.transfer_data()
+    while not bpy.ops.solver.run.poll():
+        yield
+    solver.run_simulation()
+    while (bpy.ops.solver.terminate.poll()
+           or not bpy.ops.solver.fetch_remote_data.poll()):
+        yield
+    solver.fetch_animation()
 
+steps = core_loop()
+bpy.app.timers.register(lambda: None if next(steps, "end") == "end" else 0.5)
+```
+
+A refused build or run leaves this timer waiting; read **Show Console**.
+
+The other calls, each made once the previous job has ended:
+
+```python
 # Iterate on parameters without resending geometry.
 solver.param.step_size = 0.002
 solver.update_params()
@@ -539,8 +558,9 @@ solver.delete_remote_data()
 ```
 
 `resume_simulation_from` takes a frame from the **Resume** picker or MCP's
-`list_checkpoint_frames`. All calls are in the
-[Blender Python API Reference](../../integrations/python_api_reference.rst).
+`list_checkpoint_frames`. The calls other than
+`solver.param` are
+[operator dispatch](../../integrations/python_api.md#fallback-raw-operator-dispatch).
 
 :::{admonition} Under the hood
 :class: toggle

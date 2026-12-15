@@ -104,13 +104,14 @@ class _ParamProxy:
     Unlisted names raise :class:`AttributeError`.
 
     A write raises :class:`ValueError`, changing nothing, when the padlock is closed or keyframes exist.
-    So does a legacy-only identifier (``shell_model = "STABLE_NEOHOOKEAN"``).
+    So does a model kept only for old files (``shell_model = "STABLE_NEOHOOKEAN"``).
     Out-of-range numbers are stored as the nearest limit.
 
     Whitelisted attributes:
 
-    - **Solver model**: ``solid_model``, ``shell_model``, ``rod_model``
-      (``"ARAP"`` only)
+    - **Solver model**: ``solid_model`` (``"ARAP"``, ``"STABLE_NEOHOOKEAN"``),
+      ``shell_model`` (``"BARAFF_WITKIN"``, ``"ARAP"``), ``rod_model``
+      (``"ARAP"``)
     - **Density**: ``solid_density``, ``shell_density``, ``rod_density``
     - **Young's modulus**: ``solid_young_modulus``, ``shell_young_modulus``,
       ``rod_young_modulus``
@@ -279,6 +280,8 @@ class _Group:
     def name(self) -> str:
         """Display name of this group.
 
+        It is empty for a group never named; the panel then shows ``Group N``.
+
         Example::
 
             for g in solver.get_groups():
@@ -365,6 +368,9 @@ class _Group:
         Returns:
             ``self`` for chaining.
 
+        Raises:
+            ValueError: If a channel is outside ``[0, 1]``.
+
         Example::
 
             group.set_overlay_color(0.9, 0.2, 0.1)  # red overlay
@@ -419,6 +425,8 @@ class _Group:
         """Remove an object from this group.
 
         Its pins, merge pairs, allowance entries and playback cache go too.
+        So do its per-object settings, such as Velocity Overwrite, static ops
+        and collision windows.
         The cache file is deleted for good, even if the removal is undone.
 
         Args:
@@ -479,7 +487,8 @@ class _Group:
             ValueError: If the object is not in this group, the frame already has
                 a keyframe or is below 1.  Also if ``speed`` is
                 negative, ``angular_axis`` is invalid, or a non-zero ``angular_speed`` has
-                ``enable_angular=False``.
+                ``enable_angular=False``.  Also for a STATIC group, or a spin on
+                ROD or SAND.
 
         Example::
 
@@ -595,7 +604,8 @@ class _Group:
                 "WovenCylinder", "left", indices=[0, 7, 14, 21],
             )
 
-            # Hair Curves: the roots need no indices.
+            # Hair Curves without a Surface: the roots need no indices.
+            # (With a Surface, add() has already made this pin.)
             hair_pin = rod_group.create_pin("Hair", "Roots")
 
             # Hair Curves: a pull fading toward the tip.
@@ -648,6 +658,9 @@ class _Group:
     @blender_api
     def delete(self) -> None:
         """Delete this group and every pin it owns.
+
+        Raises:
+            RuntimeError: If the group no longer exists.
 
         Example::
 

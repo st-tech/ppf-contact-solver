@@ -154,7 +154,8 @@ def abort_operation():
 def install_paramiko():
     """Install the Paramiko library.
 
-    Refused when already installed (get_install_status).
+    Refused when already installed, or while another install runs
+    (get_install_status).
     """
     from ...core.module import get_installing_status, module_exists
 
@@ -171,7 +172,8 @@ def install_paramiko():
 def install_docker():
     """Install the Docker library.
 
-    Refused when already installed (get_install_status).
+    Refused when already installed, or while another install runs
+    (get_install_status).
     """
     from ...core.module import get_installing_status, module_exists
 
@@ -638,7 +640,7 @@ def install_cbor2():
 
     Transfer refuses without cbor2. It normally ships as a bundled wheel; this
     repairs a copied or migrated install. Runs pip, needing network access from
-    Blender's machine. Refused when cbor2 already imports. Returns once
+    Blender's machine. Refused when cbor2 already imports, or while another install runs. Returns once
     started; poll get_install_status until `installing` is false.
     """
     from ...core.module import cbor2_available, get_installing_status

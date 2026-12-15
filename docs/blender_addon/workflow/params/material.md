@@ -200,9 +200,9 @@ The **Copy Material Params** and **Paste Material Params** icons move material v
 - **Paste** skips padlocked rows and reports, for example, *Material params pasted; 2 locked value(s) kept*.
 - **Paste** applies type-specific rows (density, moduli, Poisson's Ratio and so on) only from the copied group's own **Type**. Pasting a **Shell** onto a **Solid** leaves the Solid's density and moduli alone.
 - **Paste** is disabled until you have copied.
-- The clipboard lasts for the current Blender session.
+- The clipboard is emptied when you open another file or quit Blender.
 
-Over MCP, use `copy_material_parameters(group_uuid)` and `paste_material_parameters(group_uuid)`. A paste before any copy in the session is refused. Its result lists padlocked rows under `kept_locked`.
+Over MCP, use `copy_material_parameters(group_uuid)` and `paste_material_parameters(group_uuid)`. A paste with an empty clipboard is refused. Its result lists padlocked rows under `kept_locked`.
 
 ### Per-Object Pulldowns
 
@@ -576,7 +576,7 @@ The box is on **Solid**, **Shell**, **Rod** and **PDRD** groups, above **Lock Tr
 The header also has:
 
 - **Copy Velocity Keyframes**: stores the object's list; grayed out while empty.
-- **Paste Velocity Keyframes**: replaces the object's list; grayed out until you copy. The clipboard lasts for the Blender session.
+- **Paste Velocity Keyframes**: replaces the object's list; grayed out until you copy. Opening another file or quitting Blender empties the clipboard.
 - **Preview Direction** (eye): shows velocity directions in the viewport.
 
 A list row reads `Frame N (summary)`: `speed m/s [x, y, z]` for translation, `ω=…°/s axis` for spin, such as `ω=90°/s PC3`. The axis is `PC1`, `PC2`, `PC3`, `X`, `Y`, `Z` or `CUSTOM`. With both overwrites, a semicolon joins the two summaries. With neither, the row shows *No Op*.
@@ -1161,7 +1161,12 @@ A ticked checkbox, except **Allow Rest Proximity**, opens an **Apply to All Obje
 2. Click **+** (**Add Selected Objects**). Only this group's objects are accepted. Messages include *Not in group 'Cloth': Body* and *Already listed*.
 3. Remove entries with **-** (**Remove**), or all with the trash button (**Remove All**).
 
-Then only listed objects get the setting. An empty list shows *No objects listed; this allowance covers none*. Entries that do not reach the solver, such as **Include** off, are counted: *2 of 3 entries reach the solver*.
+Then only listed objects get the setting. Entries with **Include** off, for example, do not reach the solver:
+
+- If some do, the box counts them: *2 of 3 entries reach the solver*.
+- If the list is empty, it shows *No objects listed; this allowance covers none*.
+- If every listed object has **Include** off, it shows *Listed objects have Include off; this allowance covers none*.
+- If none reach the solver for another reason, it shows *No listed entry reaches the solver; this allowance covers none*.
 
 Rows may read *name (Missing)* or *name (Not in Group)*. Neither reaches the solver; remove them with **-**.
 

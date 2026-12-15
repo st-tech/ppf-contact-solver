@@ -177,7 +177,7 @@ class AppState:
     # is no client-side cache. ``UpdateParams`` is always clickable
     # (subject to base connection / state guards) and just does the
     # right thing if the scene happens to be in sync; ``Run``
-    # refuses with a "Click Update Params" message when params drift,
+    # refuses with a "Click Update Params on Remote" message when params drift,
     # and a "Click Transfer" message when geometry drifts.
     server_data_hash: str = ""
     server_param_hash: str = ""

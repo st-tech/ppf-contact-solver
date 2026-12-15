@@ -33,7 +33,8 @@ def clear_solver():
     """Reset the whole solver state to defaults, including scene and material keyframes.
 
     Groups and settings are reset for the active scene only. Playback is cleared across the .blend:
-    mesh objects lose solver caches (modifier and PC2 file), and mesh data-blocks lose animation.
+    objects lose solver caches (modifier and PC2 file), and keyframed pins lose their vertex keyframes.
+    Other animation, such as an ungrouped mesh's vertex keyframes, stays.
     Objects held by another scene's group keep theirs.
 
     Refused, changing nothing, during a bake, capture, scene encode, Render Animation, Resolve Intersections, fetch, or simulation (running or starting).
@@ -415,7 +416,8 @@ def get_scene_info():
 
     Start here for a scene you did not create: it shows which objects are already assigned.
 
-    A group's "missing_object_names" are deleted members; remove them with remove_object_from_group.
+    A group's "missing_object_names" are deleted members. The add-on soon drops
+    them itself.
     Reports Blender's frame range and, separately, the solver's frame count and fps.
     `blend_file` is the .blend path, empty if never saved. Its stem is what the project-name-from-file button writes.
     '//' profile paths are relative to it.

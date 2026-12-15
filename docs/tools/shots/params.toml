@@ -35,3 +35,10 @@ action = "open_force_fields.py"
 crop = "section"
 pre = "capture_params.py"
 env = { PPF_CAPTURE_ONLY = "SSH_PT_ObjectGroupsManager", PPF_BLENDER_WINDOW = "1920x3600", PPF_CAPTURE_VIEW = "force_fields" }
+
+[[shot]]
+image = "force_fields/builtins.png"
+panel = "WINDOW"
+action = "open_force_field_builtins.py"
+pre = "capture_params.py"
+env = { PPF_CAPTURE_ONLY = "SSH_PT_ObjectGroupsManager", PPF_CAPTURE_VIEW = "force_fields", PPF_BLENDER_WINDOW = "1920x3600" }

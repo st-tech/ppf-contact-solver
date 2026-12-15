@@ -1021,7 +1021,7 @@ def _obj_data_steps(context, *, persist_topology_hash: bool):
                                 "builds a singular system and silently aborts "
                                 "before the first frame with no error. Select the "
                                 "mesh in Edit Mode, select those vertices, and run "
-                                "Mesh > Dissolve > Dissolve Vertices (or Limited "
+                                "Mesh > Delete > Dissolve Vertices (or Limited "
                                 "Dissolve) so each seam is a single edge between "
                                 "two face-connected vertices before transferring."
                             ).format(
@@ -1057,9 +1057,9 @@ def _obj_data_steps(context, *, persist_topology_hash: bool):
                                 "when a vertex has none, so stray points left in "
                                 "an imported model must be removed. Use the "
                                 "\"Remove Isolated Vertices\" button below, or "
-                                "select the mesh in Edit Mode and run Select > All "
-                                "by Trait > Loose Geometry, then Mesh > Delete > "
-                                "Loose, before transferring."
+                                "select the mesh in Edit Mode and run Select > Select "
+                                "All by Trait > Loose Geometry, then Mesh > Clean "
+                                "Up > Delete Loose, before transferring."
                             ).format(
                                 object=obj.name,
                                 group=group.name,

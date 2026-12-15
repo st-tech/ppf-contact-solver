@@ -7,6 +7,8 @@ Passed to ``blender_addon/capture.sh --pre-python`` (see
     A sheet with its top edge pinned and the Pins section open.
 ``rest``
     The banner of the pin tutorial, standing upright, for a viewport shot.
+``operations``
+    The ``section`` scene with a Spin and a Move By operation on the pin.
 ``armature``
     A banner whose pinned edge follows an animated armature, captured, at
     frame 30, for a viewport shot.
@@ -23,7 +25,7 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 VIEW = os.environ.get("PPF_CAPTURE_VIEW", "section")
 
 os.environ.setdefault("PPF_CAPTURE_COLLIDER", "0")
-if VIEW != "section":
+if VIEW not in ("section", "operations"):
     os.environ.setdefault("PPF_CAPTURE_CLOTH", "ClothBanner")
     os.environ.setdefault("PPF_CAPTURE_PIN", "TopEdge")
 runpy.run_path(os.path.join(_HERE, "capture_scene.py"), run_name="__main__")
@@ -90,6 +92,12 @@ if VIEW == "rest":
 elif VIEW == "armature":
     follow_armature()
 else:
+    if VIEW == "operations":
+        for kind in ("MOVE_BY", "SPIN"):
+            bpy.ops.object.add_pin_operation(group_index=0, op_type=kind)
+            if kind == "MOVE_BY":
+                pin = group.pin_vertex_groups[0]
+                pin.operations[0].delta = (0.0, 0.0, 0.5)
     # Off screen: a changing viewport pixel would widen a panel crop.
     cloth.location.x += 500.0
 groups_mod.invalidate_overlays()

@@ -151,6 +151,15 @@ def bridge(monkeypatch):
         setattr(props, f"{kind}Property", lambda _kind=kind, **kw: (_kind, kw))
     monkeypatch.setitem(sys.modules, "bpy.props", props)
     monkeypatch.setattr(sys.modules["bpy"].types, "Operator", object, raising=False)
+
+    class _Struct:
+        """``bpy_struct``: its attribute lookup reaches the operator's own
+        ``properties``, which an argument named ``properties`` replaces."""
+
+        def __getattribute__(self, name):
+            return object.__getattribute__(self, name)
+
+    monkeypatch.setattr(sys.modules["bpy"].types, "bpy_struct", _Struct, raising=False)
     module = load_addon_module("ops.zozo_contact_solver")
     # The class declares UNDO by the tool's undo class, so the stand-in has one.
     undo = load_addon_module("mcp.undo_steps")

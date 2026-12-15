@@ -134,7 +134,8 @@ try:
     for line in (block.group(1).splitlines() if block else []):
         m = re.match(r"- (\w+): (.*)", line)
         if m:
-            items = re.sub(r"\s*\(.*?\)", "", m.group(2)).split(". ")[0]
+            joined = re.sub(r"\s*\(.*?\)", "", m.group(2)).replace(". Also ", ", ")
+            items = joined.split(". ")[0].rstrip(".")
             listed[m.group(1)] = {w.strip() for w in items.split(",")}
     # Named in their own paragraphs, not in the per-type lists.
     SHARED = re.compile(

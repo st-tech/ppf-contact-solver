@@ -954,9 +954,19 @@ def held_outside(obj_uuid: str, ignore: "set[int]") -> bool:
     return False
 
 
+def _plays_without_modifier(obj, key) -> bool:
+    """True when a Curve plays a solve of its own key with no modifier to
+    show for it: its points are written from the in-memory cache or from the
+    file that key names, which a save and reopen brings back. A Hair Curves
+    object always plays through its modifier."""
+    return (obj.type == "CURVE" and bool(key)
+            and (key in _curve_cache or os.path.exists(get_pc2_path(key))))
+
+
 def find_orphan_solver_caches() -> list:
-    """Objects carrying a ``ContactSolverCache`` that no group of any scene
-    claims.
+    """Objects playing a solve that no group of any scene claims: a
+    ``ContactSolverCache`` modifier, or a legacy Curve that plays a cache of
+    its own key.
 
     Duplicating a simulated object copies the modifier, and the depsgraph
     handler strips the copy's inherited UUID, so the copy ends up owning a
@@ -969,6 +979,10 @@ def find_orphan_solver_caches() -> list:
     this finds and offers to remove it, so the state is visible and
     fixable rather than invisible and permanent.
 
+    A Curve has no modifier: Delete Group leaves it playing its solve, and
+    after a save and reopen it plays again from its file. It is listed as
+    well, so Remove Stale Cache can take that playback away.
+
     Membership is tested against EVERY group of every scene, not the active
     ones, so neither a deactivated setup's caches nor another scene's are
     ever called orphans. An object with no
@@ -976,13 +990,17 @@ def find_orphan_solver_caches() -> list:
     as it carries the modifier.
 
     Read-only, and called from panel draw: no UUID is stamped, no file is
-    touched, and the group set is built only once a modifier is found.
+    touched, and the group set is built only once a candidate is found.
     """
     uids = None
     orphans = []
     for obj in bpy.data.objects:
         if obj.modifiers.get(MODIFIER_NAME) is None:
-            continue
+            if obj.type != "CURVE" or obj.library is not None:
+                continue
+            key = object_pc2_key_readonly(obj)
+            if not _plays_without_modifier(obj, key):
+                continue
         if uids is None:
             uids = assigned_uuids_in_any_group()
         if object_pc2_key_readonly(obj) not in uids:
@@ -993,9 +1011,10 @@ def find_orphan_solver_caches() -> list:
 def remove_orphan_solver_cache(obj) -> bool:
     """Strip an orphaned ``ContactSolverCache`` from *obj*, keeping its PC2.
 
-    Returns True when a modifier was actually removed. The visibility
-    keyframes go first, as in :func:`cleanup_mesh_cache`, since they name
-    the modifier by data path and would linger as broken channels.
+    Returns True when a modifier was removed. The visibility keyframes go
+    first, as in :func:`cleanup_mesh_cache`, since they name the modifier by
+    data path and would linger as broken channels. A legacy Curve with no
+    modifier is :func:`remove_orphan_curve_playback`'s.
 
     **No PC2 file is deleted, and that is the difference from
     ``cleanup_mesh_cache``.** An orphan is normally a copy of a simulated
@@ -1004,7 +1023,9 @@ def remove_orphan_solver_cache(obj) -> bool:
     happens to own an unreferenced PC2 leaves it behind on disk instead,
     which costs a file and destroys nothing.
     """
-    if obj is None or obj.modifiers.get(MODIFIER_NAME) is None:
+    if obj is None:
+        return False
+    if obj.modifiers.get(MODIFIER_NAME) is None:
         return False
     remove_cache_visibility_keys(obj)
     if obj.type == "CURVES":
@@ -1013,6 +1034,25 @@ def remove_orphan_solver_cache(obj) -> bool:
         clear_playback(obj)
         return True
     remove_mesh_cache_modifier(obj)
+    return True
+
+
+def remove_orphan_curve_playback(obj) -> bool:
+    """Take the playback of a legacy Curve left in no group, and its file.
+
+    The curve plays its own PC2 file with no modifier, so the file goes with
+    the playback, or the next open plays it again, and the points return to
+    their rest shape. A copy's inherited key was stripped, so a copy is not
+    taken. Returns True when a playback was removed.
+
+    Only the Remove Stale Cache button and tool call this, both refused
+    while a job reads the caches. It deletes a cache file.
+    """
+    if obj is None or obj.modifiers.get(MODIFIER_NAME) is not None:
+        return False
+    if not _plays_without_modifier(obj, object_pc2_key_readonly(obj)):
+        return False
+    cleanup_mesh_cache(obj)
     return True
 
 
@@ -1985,11 +2025,36 @@ def remove_static_deform_pc2(obj):
     unload_static_deform_cache(key)
 
 
+def _owned_here(names) -> "list[str]":
+    """The file names of *names* this session may delete.
+
+    A saved .blend has a folder of its own, so every file there is its own.
+    Every unsaved .blend of every Blender session shares one temp folder, so
+    a file there is this file's only when an object of this file carries its
+    UUID, or this session wrote or loaded the capture. The rest are another
+    session's captures and stay.
+    """
+    if bpy.data.filepath:
+        return list(names)
+    from .uuid_registry import get_object_uuid
+
+    mine = {os.path.basename(get_pc2_path(key)) for key in
+            (*_static_deform_cache, *_pin_anim_cache, *_capture_records)}
+    uids = {get_object_uuid(obj) for obj in bpy.data.objects}
+    uids.discard("")
+    own_static = {uid + STATIC_DEFORM_SUFFIX + ".pc2" for uid in uids}
+    own_prefixes = tuple(uid + "__" for uid in uids)
+    return [n for n in names
+            if n in mine or n in own_static or n.startswith(own_prefixes)]
+
+
 def _clear_all_by_suffix(file_suffix, keep=frozenset()):
     """Delete every PC2 file in ``get_pc2_dir`` whose name ends with
-    *file_suffix*, except the names in *keep*. Walks the directory rather than
-    live objects so caches whose owning object was already removed from the
-    scene are still deleted (no orphan files left behind).
+    *file_suffix*, except the names in *keep* and, in the temp folder every
+    unsaved .blend shares, the files of another session (:func:`_owned_here`).
+    Walks the directory rather than live objects so caches whose owning object
+    was already removed from the scene are still deleted (no orphan files
+    left behind).
 
     Returns ``(deleted, failed)``: the names deleted, and ``(name, error)``
     for each file the system refused to delete, which is still there."""
@@ -1997,14 +2062,15 @@ def _clear_all_by_suffix(file_suffix, keep=frozenset()):
     gone, failed = [], []
     if not os.path.isdir(pc2_dir):
         return gone, failed
-    for fname in os.listdir(pc2_dir):
-        if fname.endswith(file_suffix) and fname not in keep:
-            try:
-                delete_cache_file(os.path.join(pc2_dir, fname))
-            except OSError as exc:
-                failed.append((fname, exc))
-                continue
-            gone.append(fname)
+    names = [f for f in os.listdir(pc2_dir)
+             if f.endswith(file_suffix) and f not in keep]
+    for fname in _owned_here(names):
+        try:
+            delete_cache_file(os.path.join(pc2_dir, fname))
+        except OSError as exc:
+            failed.append((fname, exc))
+            continue
+        gone.append(fname)
     return gone, failed
 
 
@@ -2025,8 +2091,8 @@ def _deform_cache_names(keep=frozenset()) -> "list[str]":
     if not os.path.isdir(pc2_dir):
         return []
     suffixes = (STATIC_DEFORM_SUFFIX + ".pc2", PIN_DEFORM_SUFFIX + ".pc2")
-    return [f for f in os.listdir(pc2_dir)
-            if f.endswith(suffixes) and f not in keep]
+    return _owned_here([f for f in os.listdir(pc2_dir)
+                        if f.endswith(suffixes) and f not in keep])
 
 
 def count_deform_cache_files(scene=None) -> int:

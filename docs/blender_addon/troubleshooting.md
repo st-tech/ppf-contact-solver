@@ -69,8 +69,9 @@ The connection type's fields are not all valid. Check these, or see the
 table:
 
 - *Project name should not contain spaces or special characters*: **Project
-  Name** may hold only letters, digits, `.`, `-` and `_`. An empty **Project
-  Name** also disables **Connect**, without a message.
+  Name** may hold only letters, digits, `.`, `-` and `_`. It may not start
+  with `--`, end with `.` or be a Windows device name such as `CON`. An empty
+  **Project Name** also disables **Connect**, without a message.
 - An empty required field (**Host**, **SSH Command**, **Container** or
   **Solver Path**, depending on the type): fill it in.
 - *Path cannot contain* followed by a character, under **SSH Key**,
@@ -793,7 +794,7 @@ more. Most have a fix button.
 | ----------------------------- | --- |
 | *... is a Linked Duplicate (shares mesh data with ...)* | **Object > Relations > Make Single User > Object & Data**. No scan button: a repair would edit every object using the data. |
 | *... has N duplicate face(s) ...* | **Delete Duplicate Faces** |
-| *... has N vertex(es) sitting midway along a sewing (loose) edge ...* (scan row: Hanging seam vertices) | **Mesh > Dissolve > Dissolve Vertices** in Edit Mode keeps the seam. **Remove Loose Vertices** cuts it. |
+| *... has N vertex(es) sitting midway along a sewing (loose) edge ...* (scan row: Hanging seam vertices) | **Mesh > Delete > Dissolve Vertices** in Edit Mode keeps the seam. **Remove Loose Vertices** cuts it. |
 | *... has N isolated vertex(es) ...* (Static collider only) | **Remove Isolated Vertices**, or **Remove Loose Vertices** |
 | *... tessellates into N triangle(s) with no usable rest shape ...* (the **Cannot Transfer This Mesh** dialog) | **Triangulate Faces**, offered in the dialog and under the panel error when a different split fixes every flagged face. Move or weld a vertex of a bad triangle. A face with no area or a zero-length edge needs **Merge by Distance** or **Dissolve Degenerate**. |
 | Near-coincident vertex pairs (scan only) | **Merge by Distance** |
@@ -922,7 +923,7 @@ With the button enabled, two refusals name the fix:
 
 - *Geometry has changed since the last transfer. Click "Transfer" to
   re-upload before running.*: press **Transfer**.
-- *Parameters have changed since the last transfer. Click "Update Params"
+- *Parameters have changed since the last transfer. Click "Update Params on Remote"
   before running.*: press **Update Params on Remote**.
 
 ### "Connection lost" during a run
@@ -1170,7 +1171,7 @@ grayed out until you connect.
 | Block | What it does | Needs |
 | ----- | ------------ | ----- |
 | [Shell Calls](#shell-calls) | Queries the server, or runs a shell command on the solver host. | A connection; a started server for the query |
-| [Data Transfer Tests](#data-transfer-tests) | Uploads random data to the solver folder and checks it. | A started server |
+| [Data Transfer Tests](#data-transfer-tests) | Uploads random data to the solver host and checks it. | A started server |
 | [Options](#console-max-console-lines-and-console-log-export) | **Max Console Lines**. | Nothing |
 | [Console Log Export](#console-max-console-lines-and-console-log-export) | Writes the add-on console to a file. | Nothing |
 | [GitHub Repo on Remote](#github-repo-on-remote-and-local) | Runs `git pull` and a build on the solver host; **Open GitHub Link** opens the project page. A development tool. | A connection (not for **Open GitHub Link**) |
@@ -1232,8 +1233,8 @@ damaged. The test uses random bytes, no scene or solver. A failure points at
 the connection; success near your scene's size points elsewhere.
 
 1. Set **Data Size (MB)** (1 to 256, default 1).
-2. Click **Data Send** to upload random bytes to a test file in the solver
-   folder.
+2. Click **Data Send** to upload random bytes to a test file in the project's
+   folder on the solver host.
 3. Click **Data Receive** to download it and compare byte for byte. The result
    is *Data received matches test data.* or *Data received does not match test
    data.*
@@ -1245,7 +1246,7 @@ server running. The test file stays until you delete it.
 :::{admonition} Under the hood
 :class: toggle
 
-The test file is `dummy_data.pickle`.
+The test file is `transfer/dummy_data.pickle` in the project folder.
 
 On native types, **Data Send** goes through the server's socket on this
 machine. **Data Receive** reads the file from disk, unless Blender inherited

@@ -96,6 +96,13 @@ list. Select the object, then expand **Transform**. With no row selected it show
 *"Select an assigned object above"*. An object it cannot find shows *"Object
 unresolved"*.
 
+```{figure} ../../images/static_objects/transform_box.png
+:alt: A Static group named Stirrer with the Transform box open. The ops list holds Spin and Move. The selected Spin shows Start 1, End 60, Transition Linear, Axis 0, 0, 1, Angular Velocity 360 and the line Center: object origin.
+:width: 360px
+
+The **Transform** box with two ops, **Spin** selected.
+```
+
 It holds:
 
 1. **A warning row**, *"Object has Blender keyframes"*, when the object has its
@@ -465,6 +472,6 @@ any op field, the op list or the **Starting Frame** needs a full **Transfer**.
 
 **Where ops are stored**
 
-Ops belong to the object's entry in its group. Removing the object, or clearing
-**Include**, drops its ops from the next transfer.
+Ops belong to the object's entry in its group. Removing the object deletes
+them. Clearing **Include** only leaves them out of the next transfer.
 :::

@@ -307,6 +307,8 @@ def _group_label(name: str) -> str:
 def create_group(name: str = "", type: str = "SOLID"):
     """Create a new dynamics group.
 
+    Refused when every group slot is in use.
+
     Args:
         name: Optional display name. Refused when only spaces, or holding a line break, control character or bidirectional control.
         type: Group type (SOLID, SHELL, ROD, STATIC, PDRD, SAND).
@@ -409,6 +411,8 @@ def delete_all_groups():
 def duplicate_group(group_uuid: str):
     """Duplicate a dynamics group (material params only, no objects or pins).
 
+    Refused when every group slot is in use.
+
     Args:
         group_uuid: UUID of the source group.
     """
@@ -422,7 +426,14 @@ def duplicate_group(group_uuid: str):
     before_uuids = {
         g.uuid for g in iterate_active_object_groups(scene) if g.uuid
     }
-    bpy.ops.object.duplicate_group(group_index=src_index)
+    from ...models.groups import N_MAX_GROUPS
+
+    # A warning, not an error, answers a full scene with CANCELLED in silence.
+    _refuse_cancelled(
+        bpy.ops.object.duplicate_group(group_index=src_index),
+        f"No group was duplicated: all {N_MAX_GROUPS} group slots are in use. "
+        "Delete a group first.",
+    )
 
     assign_display_indices(scene)
     new_group = None
@@ -618,7 +629,8 @@ def set_object_included(group_uuid: str, object_name: str, included: bool):
 def get_group(group_uuid: str):
     """Get one active group by UUID.
 
-    A "missing" object has been deleted. Remove its row with remove_object_from_group and the name given here.
+    A "missing" object has been deleted. The add-on soon drops its row itself;
+    until then, remove_object_from_group takes the name given here.
 
     Args:
         group_uuid: UUID of the group.
@@ -839,7 +851,7 @@ def add_objects_to_group(group_uuid: str, object_names: list[str]):
 def remove_object_from_group(group_uuid: str, object_name: str):
     """Remove an object from a dynamics group.
 
-    Its pins, intersection allowance entries, merge pairs and playback cache go too. Remove a deleted object's row by the name get_group reports ("missing").
+    Its pins, intersection allowance entries, merge pairs and playback cache go too, as do its per-object settings (velocity keyframes, static ops, collision windows, ...). Remove a deleted object's row by the name get_group reports ("missing").
 
     Refused while Render Animation runs (get_render_animation_status). A running bake or capture of the object stops, writing nothing. The cache file is deleted for good: Ctrl+Z restores the object without it.
 
@@ -2770,7 +2782,7 @@ def set_group_material_properties(group_uuid: str, properties: dict):
 
     Supported properties by group type:
 
-    - SHELL: enable_strain_limit, strain_limit_percent, shell_density, shell_young_modulus, shell_poisson_ratio, shell_model, bend, bend_warp,bend_weft, shrink_x,shrink_y, deformation_damping, bending_damping, young_mod_density_normalized, friction, enable_inflate, inflate_pressure, stitch_stiffness, enable_plasticity, plasticity, plasticity_threshold, bend_rest_angle_source, enable_bend_plasticity, bend_plasticity, bend_plasticity_threshold
+    - SHELL: enable_strain_limit, strain_limit_percent, shell_density, shell_young_modulus, shell_poisson_ratio, shell_model, bend, bend_warp, bend_weft, shrink_x, shrink_y, deformation_damping. Also bending_damping, young_mod_density_normalized, friction, enable_inflate, inflate_pressure, stitch_stiffness, enable_plasticity, plasticity, plasticity_threshold, bend_rest_angle_source, enable_bend_plasticity, bend_plasticity. Also bend_plasticity_threshold.
     - SOLID: solid_density, solid_young_modulus, solid_poisson_ratio, solid_model, shrink, deformation_damping, young_mod_density_normalized, friction, stitch_stiffness, enable_plasticity, plasticity, plasticity_threshold, enable_skin, skin_young_modulus, skin_poisson_ratio
     - ROD: rod_density, rod_young_modulus, rod_model, deformation_damping, bending_damping, young_mod_density_normalized, friction, bend, length_factor, enable_strain_limit, strain_limit_percent, bend_rest_angle_source, enable_bend_plasticity, bend_plasticity, bend_plasticity_threshold
     - PDRD: pdrd_density, pdrd_restitution, friction (the hinge is per object: set_pdrd_hinge)

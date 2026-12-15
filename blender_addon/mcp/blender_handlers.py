@@ -988,7 +988,7 @@ _MEASURED_TYPES = ("MESH", "CURVE", "CURVES")
 def get_object_bounding_box_diagonal(object_name: str):
     """Compute an object's bounding box diagonals.
 
-    The two values differ for a rotated mesh:
+    The two values can differ for a rotated mesh:
 
     - ``largest_diagonal_distance``: world-space box around the local bounding
       box corners. Rotation enlarges it.

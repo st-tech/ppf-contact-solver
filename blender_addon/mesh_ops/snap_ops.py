@@ -707,12 +707,17 @@ def _snap_pair_steps(operator, context, obj_a, obj_b, job):
 
     apply_object_overlays()
 
-    operator.report(
-        {"INFO"},
-        iface_("Stitched {object_a} to {object_b} (was {distance:.4f} apart, positioned at gap {gap:.4g})").format(
-            object_a=obj_a.name, object_b=obj_b.name, distance=min_distance, gap=keep,
-        ),
-    )
+    if approach_len > 1e-9:
+        message = iface_(
+            "Stitched {object_a} to {object_b} (was {distance:.4f} apart, positioned at gap {gap:.4g})"
+        ).format(object_a=obj_a.name, object_b=obj_b.name, distance=min_distance, gap=keep)
+    else:
+        # The closest points coincide: there is no direction to move along,
+        # so nothing moved and the gap was not applied.
+        message = iface_(
+            "Stitched {object_a} to {object_b} without moving either: the closest points coincide"
+        ).format(object_a=obj_a.name, object_b=obj_b.name)
+    operator.report({"INFO"}, message)
     return {"FINISHED"}
 
 

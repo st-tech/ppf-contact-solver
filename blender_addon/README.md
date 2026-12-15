@@ -84,7 +84,7 @@ Full list: [Material Parameters](../docs/blender_addon/workflow/params/material.
 | `min_newton_steps` | 1 | 1 to 64 |
 | `frame_count` | 180 | 10 and up |
 | `frame_rate` | 60 | 1 and up; `use_scene_fps` takes the scene's FPS instead |
-| `gravity_3d` | (0, 0, -9.8) | m/s^2 |
+| `gravity` | (0, 0, -9.8) | m/s^2 |
 | `wind_strength` | 0 | 0 to 1000 m/s, along `wind_direction` |
 | `air_density` | 0.001 | 0 to 0.01 kg/m^3 |
 | `air_friction` | 0.2 | 0 to 1 |
@@ -122,7 +122,7 @@ A **WALL** is an infinite plane (position, normal). A **SPHERE** has position, r
 3. **Transfer** the geometry and parameters (`encode_obj` and `encode_param`) and build the scene
 4. **Run** (the mesh hash is checked first)
 5. **Fetch** the animation back into Blender
-6. Optionally **Resume** from a checkpoint, or **Update Params** and run again
+6. Optionally **Resume** from a checkpoint, or **Update Params on Remote** and run again
 
 ### Coordinate System
 
@@ -369,7 +369,7 @@ cloth.set_overlay_color(0, 0.75, 0, 0.75)
 body = solver.create_group("Body", "STATIC")
 body.add("Mannequin")
 
-# Pin operations
+# Pin operations. The vertex groups must exist on the object.
 pin = cloth.create_pin("Shirt", "ShoulderPins")
 pin.spin(axis=[0, 0, 1], angular_velocity=360, frame_start=1, frame_end=60)
 pin.unpin(frame=90)

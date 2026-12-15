@@ -1041,7 +1041,7 @@ def _window_manager():
 def copy_material_parameters(group_uuid: str):
     """Copy a group's material parameters into the addon's material clipboard.
 
-    The clipboard holds one set and is lost on Blender restart. It records the source Type, which decides what a paste applies.
+    The clipboard holds one set and is lost when another file opens or Blender restarts. It records the source Type, which decides what a paste applies.
 
     Only parameters are copied: not identity, Type, overlay color, profile bindings, locks or anything assigned objects own.
 
@@ -1080,7 +1080,7 @@ def copy_material_parameters(group_uuid: str):
 def paste_material_parameters(group_uuid: str):
     """Paste the material clipboard onto a group, keeping its locked values.
 
-    Call copy_material_parameters first. The clipboard is lost on restart, and an empty one is refused.
+    Call copy_material_parameters first. The clipboard is lost when another file opens or Blender restarts, and an empty one is refused.
 
     Of the Type-specific parameters, only those of the source's Type are pasted. The target's Type never changes.
 
@@ -1144,7 +1144,7 @@ def paste_material_parameters(group_uuid: str):
 def copy_pin_operations(group_uuid: str, vertex_group_identifier: str):
     """Copy one pin's operations into the addon's pin operation clipboard.
 
-    The clipboard holds one pin and is lost on Blender restart. The pin becomes the panel's selected pin.
+    The clipboard holds one pin and is lost when another file opens or Blender restarts. The pin becomes the panel's selected pin.
 
     Args:
         group_uuid: UUID of the pin's group.
@@ -1181,7 +1181,7 @@ def copy_pin_operations(group_uuid: str, vertex_group_identifier: str):
 def paste_pin_operations(group_uuid: str, vertex_group_identifier: str):
     """Paste the pin operation clipboard onto a pin, replacing its operations.
 
-    All existing operations are discarded. Call copy_pin_operations first. The clipboard is lost on restart, and an empty one is refused.
+    All existing operations are discarded. Call copy_pin_operations first. The clipboard is lost when another file opens or Blender restarts, and an empty one is refused.
 
     Refused:
 
@@ -1279,7 +1279,7 @@ def _velocity_object(group_uuid: str, object_name: str):
 def copy_velocity_keyframes(group_uuid: str, object_name: str):
     """Copy one object's velocity keyframes into the addon's velocity clipboard.
 
-    The clipboard holds one object and is lost on Blender restart. The Velocity panel switches to this object. An object with no velocity keyframe is refused.
+    The clipboard holds one object and is lost when another file opens or Blender restarts. The Velocity panel switches to this object. An object with no velocity keyframe is refused.
 
     Args:
         group_uuid: UUID of the object's group.
@@ -1310,7 +1310,7 @@ def copy_velocity_keyframes(group_uuid: str, object_name: str):
 def paste_velocity_keyframes(group_uuid: str, object_name: str):
     """Paste the velocity clipboard onto an object, replacing its keyframes.
 
-    All existing velocity keyframes are discarded. Call copy_velocity_keyframes first. The clipboard is lost on restart, and an empty one is refused. The Velocity panel switches to this object.
+    All existing velocity keyframes are discarded. Call copy_velocity_keyframes first. The clipboard is lost when another file opens or Blender restarts, and an empty one is refused. The Velocity panel switches to this object.
 
     A STATIC group takes none. Refused with nothing pasted:
 

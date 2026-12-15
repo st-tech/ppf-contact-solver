@@ -842,19 +842,26 @@ def check_vec3(name: str, v, error_cls) -> tuple[float, float, float]:
     Callers plug in their layer's exception type (MCPError, ValidationError,
     MutationError, ...) so the message vocabulary is shared but the error
     class stays specific to the boundary that raised.
+
+    Any sequence of three is taken: a list, a tuple, a ``mathutils.Vector``
+    or a NumPy row. Text, a mapping and a set are not a position.
     """
-    if not isinstance(v, (list, tuple)) or len(v) != 3:
+    if (
+        isinstance(v, (str, bytes, dict))
+        or not hasattr(v, "__len__")
+        or not hasattr(v, "__getitem__")
+        or len(v) != 3
+    ):
         raise error_cls(f"{name} must be a length-3 list/tuple, got {v!r}")
-    try:
-        vec = tuple(float(x) for x in v)
-    except (TypeError, ValueError) as e:
-        raise error_cls(f"{name} components must be numeric: {e}")
+    items = tuple(v)
     # NaN and infinity are numbers to float() and to a range check, and
     # Blender stores them in a vector property without complaint: the solve
-    # would meet them much later.
-    if not all(math.isfinite(x) for x in vec):
-        raise error_cls(f"{name} components must be finite numbers, got {v!r}")
-    return vec
+    # would meet them much later. A boolean is not a number.
+    from ..mcp.decorators import number_argument
+
+    return tuple(
+        number_argument(f"{name}[{i}]", x, error_cls) for i, x in enumerate(items)
+    )
 
 
 def parse_vertex_index(data_path: str) -> int | None:

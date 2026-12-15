@@ -475,7 +475,7 @@ def remove_loose_vertices(
 
     Pinned vertices of a Shell are never removed.
     A Solid is rebuilt from its faces, so a pin does not keep a faceless vertex.
-    A Rod mesh has no faces, so this deletes its unpinned vertices.
+    A Rod edge mesh has no faces, so only its vertices on no edge are deleted.
 
     Refused during a bake, capture, encode, Render Animation or Resolve Intersections run.
     Also refused while a Run awaits the server, since its start puts every shape back.

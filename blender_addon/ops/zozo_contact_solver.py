@@ -139,8 +139,12 @@ def _build_operator_class(name: str, handler_info: dict[str, Any]) -> type:
         # property is passed only when set: one left out takes the handler's
         # default, or is refused by name when the handler requires it.
         args = {}
+        set_flags = bpy.types.bpy_struct.__getattribute__(self, "properties")
         for p_name, (p_type, _, p_is_json) in _params_info.items():
-            if not self.properties.is_property_set(p_name):
+            # Not `self.properties`: a handler argument named `properties`
+            # replaces that attribute with its string value. The base class
+            # lookup still reaches the operator's own property group.
+            if not set_flags.is_property_set(p_name):
                 continue
             value = getattr(self, p_name)
             # A list or dict travels as its JSON text.

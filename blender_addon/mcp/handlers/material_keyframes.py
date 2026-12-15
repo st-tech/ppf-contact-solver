@@ -85,7 +85,7 @@ def list_group_material_keyframes(group_uuid: str):
     - SOLID: friction, contact gap, contact offset and shrink.
     - PDRD: friction, restitution and contact distances.
     - STATIC: contact distances.
-    - ROD: nothing.
+    - ROD, SAND: nothing.
 
     Contact gap and offset are the absolute or relative pair, as the group authors them. `keyframes` maps each keyed slider to its keys: frame, value (slider units), interpolation and easing.
 
@@ -128,7 +128,8 @@ def _refuse_unkeyable(owner, path: str, verb: str) -> None:
             raise MCPError(
                 f"The F-curve of '{path}' is baked to samples, so Blender "
                 f"{verb} no key on it; turn it back into keyframes (Channel > "
-                "Unbake) first. Nothing was written."
+                "Samples to Keys in the Graph Editor) first. Nothing was "
+                "written."
             )
         action = fcurve.id_data
         if getattr(action, "library", None) is not None:

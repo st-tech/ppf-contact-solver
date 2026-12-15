@@ -1338,9 +1338,10 @@ def get_cache_status():
       disk, as after renaming or copying the .blend without its data folder.
     - `migration`: the move migrate_pc2_cache would make, when all such objects
       point into one data/<old>/ folder of the file's previous name; else null.
-    - `stale_caches`: objects with a ContactSolverCache modifier but in no
-      group of any scene, as after duplication. remove_stale_caches removes
-      them.
+    - `stale_caches`: objects in no group of any scene that carry a
+      ContactSolverCache modifier, as after duplication.
+      It also lists curves that still play a solve after Delete Group.
+      remove_stale_caches removes them.
     """
     from ...core.pc2 import find_orphan_solver_caches
     from ...ui.solver import _find_missing_pc2_paths
@@ -1356,10 +1357,11 @@ def get_cache_status():
 @mcp_handler
 def remove_stale_caches():
     """Remove the ContactSolverCache modifiers left on objects in no group of
-    any scene.
+    any scene, and the playback of curves whose group was deleted.
 
     The Remove Stale Cache button, for copies of simulated objects. Modifiers
     go; PC2 files stay, since a copy usually points at the original's cache.
+    A curve's own cache file goes with its playback.
     get_cache_status lists them first. With none, `removed` is empty. Refused
     while Render Animation runs (get_render_animation_status).
     """

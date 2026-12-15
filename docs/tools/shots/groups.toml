@@ -21,3 +21,9 @@ image = "static_objects/armature_panel_pre_capture.png"
 panel = "DYNAMICS_PT_Groups"
 pre = "capture_groups.py"
 env = { PPF_CAPTURE_VIEW = "static" }
+
+[[shot]]
+image = "static_objects/transform_box.png"
+panel = "DYNAMICS_PT_Groups"
+pre = "capture_groups.py"
+env = { PPF_CAPTURE_VIEW = "static_ops" }

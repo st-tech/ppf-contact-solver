@@ -180,7 +180,9 @@ After it, a deformer affects display only.
 - resets its viewport color to white;
 - discards its fetched animation (fetch again to restore; `Ctrl`-`Z` does not);
 - removes its pins, **Allow Intersections** entries and
-  [merge pairs](../constraints/snap_merge.md).
+  [merge pairs](../constraints/snap_merge.md);
+- deletes its per-object settings, such as **Velocity Overwrite** keyframes,
+  Static ops and collision windows.
 
 It is refused while **Render Animation** is running.
 
@@ -278,9 +280,14 @@ overlay color and profile-stored material parameters.
 - **Delete All Groups** does the same for all groups, after confirmation. It is
   grayed out while no group exists.
 
-Neither discards fetched animation. The **Solver** panel lists such meshes as
+Neither discards fetched animation. The **Solver** panel lists such objects as
 stale caches (see [The Solver Panel](../sim/simulating.md#the-solver-panel)); **Remove Stale Cache** clears them. To drop an object's animation, use
 **Remove Object**.
+
+A legacy curve (Bezier, Poly) keeps playing its solve, also after you save and
+reopen, and is listed the same way. **Remove Stale Cache** deletes its cache
+file and puts its points back at rest. A Hair Curves object is listed through
+its cache modifier.
 
 ## MCP Tools
 

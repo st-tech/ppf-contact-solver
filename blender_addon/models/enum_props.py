@@ -57,9 +57,10 @@ def dynamic_enum_items(fn):
 
     Wraps *fn* so the list it returns is kept referenced past the callback
     return (Blender reads freed string memory otherwise) and stamps the wrapper
-    so :func:`EnumProperty` accepts it. Exactly the most recent list is held,
-    matching the historical single-cache-per-callback behavior; the cell is
-    replaced (not appended) each call so it cannot grow across redraws.
+    so :func:`EnumProperty` accepts it. Exactly the most recent distinct list
+    is held. A call that returns equal entries gets that list back, so the
+    strings an open dropdown points to are never freed by a later call. The
+    cell is replaced (not appended), so it cannot grow across redraws.
     """
     holder: list = []
 
@@ -70,6 +71,12 @@ def dynamic_enum_items(fn):
     @functools.wraps(fn)
     def wrapper(self=None, context=None):
         items = fn(self, context)
+        if holder and holder[0] == items:
+            # Same entries as the list Blender may still be drawing from:
+            # hand that list back, so the strings it points to stay alive.
+            # Replacing it would free them, and a ``get`` or ``set`` that
+            # asks again during a draw did exactly that.
+            return holder[0]
         holder[:] = [items]
         return items
 

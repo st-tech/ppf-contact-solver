@@ -429,7 +429,7 @@ For the full `solver.*` surface, see the [Blender Python API guide](https://st-t
 
 #### 🌏 Community Translations
 
-Our add-on ships UI catalogs for 日本語, 简体中文, and 한국어, selectable from **Edit → Preferences → Interface → Translation**.
+Our add-on ships UI catalogs for 日本語, 简体中文, and 한국어, selectable from **Edit → Preferences → Interface → Language**.
 [narznarznarz](https://github.com/narznarznarz) polished our Korean catalog to match Blender's own Korean terminology [(Discussion)](https://github.com/st-tech/ppf-contact-solver/discussions/94):
 
 - 🇰🇷 [`ko_KR.json`](https://github.com/narznarznarz/ppf-contact-solver/blob/narznarznarz-patch-1/blender_addon/i18n/ko_KR.json) by [narznarznarz](https://github.com/narznarznarz)

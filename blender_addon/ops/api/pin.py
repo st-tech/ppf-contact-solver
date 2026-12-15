@@ -166,6 +166,10 @@ class _Pin:
         Returns:
             ``self`` for chaining.
 
+        Raises:
+            ValueError: For a rigid (PDRD) group's pin, or a non-finite
+                ``strength``.
+
         Example::
 
             group.create_pin("Cloth", "shoulder").pull(strength=2.5)
@@ -202,7 +206,8 @@ class _Pin:
             center_vertex: Vertex index for ``VERTEX`` mode.
             frame_start: Start frame.
             frame_end: End frame.
-            transition: ``"LINEAR"`` or ``"SMOOTH"``.
+            transition: ``"LINEAR"`` or ``"SMOOTH"``.  Stored only: a spin turns
+                at constant speed.
 
         Returns:
             ``self`` for chaining.
@@ -211,7 +216,8 @@ class _Pin:
             ValueError: Writing nothing, if the pin has a keyframed animation,
                 torque would mix with other kinds, or a rigid group disallows it.
                 Also if the center mode does not read a given center, or a center vertex
-                is out of range.  Frames below 1 are stored as 1.
+                is out of range, or ``frame_end`` is not after ``frame_start``.
+                Frames below 1 are stored as 1.
 
         Example::
 
@@ -262,8 +268,8 @@ class _Pin:
             ValueError: Writing nothing, if the pin has a keyframed animation,
                 torque would mix with other kinds, or a rigid group disallows it.
                 Also if the center mode does not read a given center, or a center vertex
-                is out of range.  Frames below 1 are stored as 1, factors below 0.01
-                as 0.01.
+                is out of range, or ``frame_end`` is not after ``frame_start``.
+                Frames below 1 are stored as 1, factors below 0.01 as 0.01.
 
         Example::
 
@@ -303,8 +309,8 @@ class _Pin:
 
         Raises:
             ValueError: Writing nothing, if the pin has a keyframed animation or
-                other operation kinds, or the group is rigid.  Frames below 1 are
-                stored as 1.
+                other operation kinds, or the group is rigid.  Also if ``frame_end``
+                is not after ``frame_start``.  Frames below 1 are stored as 1.
 
         Example::
 
@@ -335,7 +341,8 @@ class _Pin:
 
         Raises:
             ValueError: Writing nothing, if the pin has a keyframed animation or a
-                torque.  Frames below 1 are stored as 1.
+                torque, or ``frame_end`` is not after ``frame_start``.  Frames
+                below 1 are stored as 1.
 
         Example::
 
@@ -369,8 +376,9 @@ class _Pin:
             ``self`` for chaining.
 
         Raises:
-            ValueError: If the pin or group is gone, the object is not a mesh, the
-                group is STATIC.  Also if the pin has a torque or manual vertex keyframes.
+            ValueError: If the pin or group is gone, or the object is not a mesh.
+                Also if the group is STATIC or PDRD, or the pin holds no vertex.
+                Also if the pin has a torque or manual vertex keyframes.
                 Also if ``positions`` has a bad shape, too few frames or non-finite
                 values.  Also while a bake, capture, encode, Render Animation or Resolve
                 Intersections runs.
@@ -407,15 +415,22 @@ class _Pin:
 
         Args:
             frame: A frame COUNT from the Starting Frame, not a frame number.
+                A whole number; values below 1 are stored as 1.
 
         Returns:
             ``self`` for chaining.
+
+        Raises:
+            ValueError: If *frame* is ``nan``, fractional or not a number.
 
         Example::
 
             pin.move_by(delta=(0, 0, 1.0), frame_start=1, frame_end=60)
             pin.unpin(frame=120)  # released 120 frames after the solve starts
         """
+        from ...mcp.decorators import api_integer
+
+        frame = api_integer("frame", frame)
         _, pin_item = self._require_pin_item()
         pin_item.use_pin_duration = True
         pin_item.pin_duration = frame

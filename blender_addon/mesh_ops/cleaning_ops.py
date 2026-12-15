@@ -538,6 +538,50 @@ def is_particle_mesh(obj) -> bool:
     )
 
 
+def is_rod_edge_mesh(obj, members: MemberLookup | None = None) -> bool:
+    """True when *obj* is an edge mesh that only Rod groups hold.
+
+    A rod is edges and no faces, so a vertex in no face is what a rod is made
+    of. Only a vertex on no edge is loose there. An object held by any other
+    group type, or by no group, keeps the face-based test: the encoder
+    refuses a faceless shell vertex, and the scan must say so too.
+    """
+    if (obj.type != "MESH" or obj.data is None or len(obj.data.polygons)
+            or not len(obj.data.edges)):
+        return False
+    holding = list(_active_groups_holding(obj, members))
+    return bool(holding) and all(g.object_type == "ROD" for g in holding)
+
+
+def loose_vertex_steps(obj, members: MemberLookup | None = None):
+    """``(isolated, hanging)`` vertex indices of *obj* before the pin
+    exemption: what the scan reports and Remove Loose Vertices deletes.
+
+    A particle mesh has none; a Rod edge mesh has only the vertices on no
+    edge.
+    """
+    from ..core.encoder.mesh import (
+        detect_isolated_vertices,
+        hanging_stitch_steps,
+    )
+
+    mesh = obj.data
+    if is_particle_mesh(obj):
+        return [], []
+    if is_rod_edge_mesh(obj, members):
+        from ..core.numpy_mesh_utils import edge_vertex_indices
+
+        used = np.unique(edge_vertex_indices(mesh))
+        free = np.setdiff1d(np.arange(len(mesh.vertices)), used)
+        yield
+        return [int(i) for i in free], []
+    isolated = detect_isolated_vertices(mesh)
+    yield
+    hanging = yield from hanging_stitch_steps(mesh)
+    yield
+    return isolated, hanging
+
+
 def scan_object(obj, *, merge_threshold: float, area_eps: float,
                 members: MemberLookup | None = None) -> dict:
     """Build the defect report for one mesh object. Never mutates the mesh."""
@@ -548,10 +592,6 @@ def scan_object(obj, *, merge_threshold: float, area_eps: float,
 def scan_object_steps(obj, *, merge_threshold: float, area_eps: float,
                       members: MemberLookup | None = None):
     """:func:`scan_object` as steps."""
-    from ..core.encoder.mesh import (
-        detect_isolated_vertices,
-        hanging_stitch_steps,
-    )
     from ..core.utils import degenerate_tessellation_steps, duplicate_face_steps
 
     mesh = obj.data
@@ -569,10 +609,7 @@ def scan_object_steps(obj, *, merge_threshold: float, area_eps: float,
     # A pin can only ever REMOVE entries from these two lists, so when both
     # come back empty the pinned set cannot change the answer and does not
     # need to be resolved at all. That is the common case.
-    raw_isolated = [] if particles else detect_isolated_vertices(mesh)
-    yield
-    raw_hanging = [] if particles else (yield from hanging_stitch_steps(mesh))
-    yield
+    raw_isolated, raw_hanging = yield from loose_vertex_steps(obj, members)
     if raw_isolated or raw_hanging:
         pinned = pinned_vertices_for(obj, members)
         isolated = [i for i in raw_isolated if i not in pinned]
@@ -1327,28 +1364,21 @@ class MESH_OT_PPFRemoveLooseVertices(_CountChangingRepair):
     """Delete vertices that belong to no face, together with their loose
     edges. The solver averages a vertex's contact parameters over its
     incident faces and aborts when a vertex has none. Pinned vertices of a
-    Shell are kept, since a pin holds them regardless. Changes the vertex
-    count"""
+    Shell are kept, since a pin holds them regardless. On a Rod edge mesh
+    only vertices on no edge go. Changes the vertex count"""
 
     bl_idname = "object.remove_loose_vertices"
     bl_label = "Remove Loose Vertices"
     report_verb = "Removed"
 
     def repair_steps(self, obj):
-        from ..core.encoder.mesh import (
-            detect_isolated_vertices,
-            hanging_stitch_steps,
-        )
-
-        if is_particle_mesh(obj):
-            # Every grain center is legitimately face-less; deleting them
-            # would delete the whole SAND body.
-            return 0
+        # The scan's own test. A particle mesh is all face-less grain
+        # centers and a rod is all face-less edges: neither is deleted.
         # Same lazy pin resolution as scan_object: a pin can only shrink this
         # set, so skip the expensive vertex-group walk when it is empty.
-        doomed = set(detect_isolated_vertices(obj.data))
-        yield
-        doomed.update((yield from hanging_stitch_steps(obj.data)))
+        isolated, hanging = yield from loose_vertex_steps(obj, self._members)
+        doomed = set(isolated)
+        doomed.update(hanging)
         if not doomed:
             return 0
         yield

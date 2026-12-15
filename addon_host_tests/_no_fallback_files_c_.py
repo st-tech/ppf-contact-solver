@@ -55,6 +55,8 @@ def test_unreadable_cache_directory_is_not_no_files(tmp_path, monkeypatch):
     (directory / ("a" + pc2.STATIC_DEFORM_SUFFIX + ".pc2")).write_bytes(b"")
     monkeypatch.setattr(pc2, "get_pc2_dir", lambda: str(directory))
     pc2._static_deform_cache.clear()
+    # A saved file's folder is its own: every capture in it is swept.
+    monkeypatch.setattr(pc2.bpy.data, "filepath", "/x/y.blend", raising=False)
     assert pc2.count_deform_cache_files() == 1
     assert pc2.scene_has_static_deform_cache() is True
 

@@ -180,23 +180,33 @@ def density_prop(object_type: str):
     return _DENSITY_PROP.get(object_type)
 
 
-def gate_open(group, key: str) -> bool:
-    """Whether `key` reaches the solver as an authored value on `group`."""
+def _closed_gate(group, key: str):
+    """What closes `key`'s gate on `group`: ``("off", property)``,
+    ``"reference"`` or ``"shrunk"``, or None when it is open.
+
+    The one test behind `gate_open` and `gate_reason`, so a gate that is closed
+    always has a reason to give.
+    """
     gate = MATERIAL_GATE.get(key)
     if gate is not None and not getattr(group, gate):
-        return False
+        return ("off", gate)
     if (key in ("bend-plasticity", "bend-plasticity-threshold")
             and group.bend_rest_angle_source == "FROM_REFERENCE"):
         # The reference owns the rest angle, which bend plasticity would also
         # rewrite every step; the panel hides the toggle in this mode, so a
         # value it still holds must not reach the solver either.
-        return False
+        return "reference"
     if key == "strain-limit" and group.object_type == "SHELL":
         # The strain-limit solver bakes its rest shape assuming unit scaling,
         # so a shrink factor other than 1 leaves the limit undefined.
         if group.shrink_x != 1.0 or group.shrink_y != 1.0:
-            return False
-    return True
+            return "shrunk"
+    return None
+
+
+def gate_open(group, key: str) -> bool:
+    """Whether `key` reaches the solver as an authored value on `group`."""
+    return _closed_gate(group, key) is None
 
 
 def wants_anisotropic_bending(group) -> bool:
@@ -227,15 +237,19 @@ def gate_reason(group, key: str):
     no single boolean describes. Plasticity against a tracked rest shape is
     not a closed gate but a refused encode (`rest_shape_plasticity_conflict`).
     """
-    gate = MATERIAL_GATE.get(key)
-    if gate is not None and not getattr(group, gate):
-        return iface_("'{gate}' is off").format(gate=gate)
-    if key == "strain-limit" and group.object_type == "SHELL":
-        if group.shrink_x != 1.0 or group.shrink_y != 1.0:
-            return iface_(
-                "the shell is shrunk, which leaves the strain limit undefined"
-            )
-    return None
+    closed = _closed_gate(group, key)
+    if closed is None:
+        return None
+    if closed == "reference":
+        return iface_(
+            "the rest angle is From Reference Geometry, which the reference "
+            "owns and bend plasticity would rewrite"
+        )
+    if closed == "shrunk":
+        return iface_(
+            "the shell is shrunk, which leaves the strain limit undefined"
+        )
+    return iface_("'{gate}' is off").format(gate=closed[1])
 
 
 def to_solver_value(group, key: str, ui_value: float):

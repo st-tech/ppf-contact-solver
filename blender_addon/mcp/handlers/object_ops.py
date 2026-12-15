@@ -2272,6 +2272,8 @@ def add_velocity_keyframe(
 
     A zero direction needs zero speed, and a zero CUSTOM axis needs zero angular_speed.
 
+    Also refused: a frame already keyed, a STATIC group, or a spin on ROD or SAND.
+
     Args:
         group_uuid: UUID of the group.
         object_name: Name of the assigned object.
@@ -2579,6 +2581,8 @@ def clear_velocity_keyframes(group_uuid: str, object_name: str):
 @group_handler
 def set_use_collision_windows(group_uuid: str, enable: bool):
     """Toggle the per-object collision-window feature for a group.
+
+    Enabling is refused on a STATIC group.
 
     Args:
         group_uuid: UUID of the group.

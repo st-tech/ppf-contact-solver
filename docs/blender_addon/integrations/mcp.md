@@ -138,11 +138,11 @@ These tools also act outside the scene. All work with **Debug Options** off.
 | `install_paramiko`, `install_docker`, `install_cbor2` | run `pip` with Blender's Python |
 | `delete_log_file` | deletes only the file in the Console Log Export field, like the Debug panel's Delete Log |
 | `set_console_log_path` | can point that field at any file |
-| `force_terminate_server` | with no connection, ends any process listening on the configured port of this machine |
+| `force_terminate_server` | Native type with no connection: ends any process listening on the configured port of this machine |
 | `render_animation` with `overwrite` | renders over the frame files at the output paths; deletes the rest after the first frame renders |
 | `migrate_pc2_cache` | copies or moves the `.blend` file's `data/` folder |
 | `populate_example` | runs an add-on example script as Python |
-| `save_profile` with `path`, `export_usd`, `export_alembic`, `export_jupyter_notebook`, `capture_viewport_image` | write to the path you name, rewriting an existing file |
+| `save_profile` with `path`, `export_usd`, `export_alembic`, `export_statistics_csv`, `export_jupyter_notebook`, `capture_viewport_image` | write to the path you name, rewriting an existing file |
 
 None of these is marked open-world, and only `delete_log_file` is marked
 destructive. Keep your client's approval prompts on for them and for the
@@ -200,7 +200,8 @@ when to ask you:
 
 - missing cache files
 - the folder move a renamed `.blend` needs (`migrate_pc2_cache`)
-- cache modifiers on objects in no group (`remove_stale_caches`)
+- cache modifiers on objects in no group, and curves that still play a solve
+  after **Delete Group** (`remove_stale_caches`)
 
 `show_console` opens the console window. The console keeps the last
 **Max Console Lines** lines, set by `set_console_max_lines`
@@ -228,13 +229,15 @@ Some replies carry what the panel draws beside a control:
   - `set_scene_parameters` (project name)
   - `run_simulation`, `resume_simulation`, `resume_simulation_from`,
     `fetch_animation` (mesh topology changed since the last transfer)
+  - `add_static_op`, `set_static_op`, `list_static_ops`,
+    `capture_static_deformation` (static ops that a cache or keyframes replace)
 - `capture_available` (`get_pin_deformation_status`): whether
   **Capture Deformation** is enabled. It can be `true` for a pin that
   `is_deforming` does not name, such as a parent-moved hair pin.
 - `missing`: the object was deleted, drawn as **(Missing)**. It flags objects
   in `get_group`, `get_active_groups` and `get_group_objects`, and pairs in
-  `list_merge_pairs`. `remove_object_from_group` removes the row by the
-  reported name.
+  `list_merge_pairs`. The add-on soon drops such rows and pairs itself. Until
+  then, `remove_object_from_group` removes a row by the reported name.
 
 A timer or modal operator that raises writes its traceback to Blender's
 console. It also adds `[<site>] failed: <error>` to the add-on console. It then
@@ -287,9 +290,12 @@ The tools that open a connection are `connect_ssh`, `connect_docker`,
 
 Undo does not restore files on disk:
 
-- `clear_pin_deformation`, `clear_static_deformation`,
-  `clear_all_deformations` and `remove_object_from_group` delete cache files.
-  The last removes the object's playback cache.
+- `clear_pin_deformation`, `clear_static_deformation` and
+  `clear_all_deformations` delete capture files.
+- `clear_local_animation`, `clear_solver`, the bake tools and the object
+  removal tools delete playback cache files.
+- `merge_by_distance`, `remove_loose_vertices` and `dissolve_degenerate_faces`
+  delete the caches they invalidate, unless `clear_stale_caches` is false.
 - After undo, the records return without the capture or cache, as with the
   panel button.
 - A capture file that an undone call wrote stays, unreferenced, until
@@ -476,7 +482,7 @@ These results also carry `ttlMs` and `cacheScope`: `server/discover`,
 - Send that id on every later request.
 - `MCP-Protocol-Version` is optional; a value other than those two versions
   gets HTTP 400.
-- A request with no id gets HTTP 400, except `server/discover`.
+- Without `Mcp-Session-Id`, only `initialize` and `server/discover` are served; others get HTTP 400.
 - An ended session gets HTTP 404; send a new `initialize`.
 - `ping` returns an empty result.
 - `GET /mcp` with `Accept: text/event-stream` and the id opens a stream of

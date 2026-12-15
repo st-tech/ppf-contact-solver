@@ -17,7 +17,7 @@ Install the add-on, then point it at a solver (see
 
   | Hardware | Build | Platforms |
   | -------- | ----- | --------- |
-  | NVIDIA GPU | CUDA 12.8+ | Linux (x86_64, arm64), Windows (x64) |
+  | NVIDIA GPU (Turing or newer, driver 580+) | CUDA 13.2+ | Linux (x86_64, arm64), Windows (x64) |
   | AMD GPU | ROCm | Linux (x86_64), Windows (x64) |
   | Apple silicon | Metal | macOS |
   | Any CPU | CPU | macOS, Windows, Linux |

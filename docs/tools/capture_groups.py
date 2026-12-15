@@ -19,6 +19,8 @@ Passed to ``blender_addon/capture.sh --pre-python`` (see
 ``static`` / ``static_captured``
     A Static group holding a mesh bent by an animated armature, before and
     after Capture Deformation.
+``static_ops``
+    A Static group whose Transform box holds a Spin and a Move By op.
 """
 
 import os
@@ -148,6 +150,18 @@ def static_scene() -> None:
     group_with("Mannequin", "STATIC", "Post").assigned_objects_index = 0
 
 
+def static_ops() -> None:
+    bpy.ops.mesh.primitive_cube_add(size=1.0, location=(500.0, 0.0, 0.0))
+    bpy.context.active_object.name = "Paddle"
+    group = group_with("Stirrer", "STATIC", "Paddle")
+    group.assigned_objects_index = 0
+    group.show_pin = True
+    for kind in ("MOVE_BY", "SPIN"):
+        bpy.ops.object.add_static_op(group_index=0, op_type=kind)
+        if kind == "MOVE_BY":
+            group.assigned_objects[0].static_ops[0].delta = (0.0, 0.0, 0.5)
+
+
 def static_captured() -> None:
     """Capture synchronously: the button walks the frames from a timer."""
     static_scene()
@@ -174,6 +188,7 @@ clear()
     "velocity": velocity,
     "static": static_scene,
     "static_captured": static_captured,
+    "static_ops": static_ops,
 }[VIEW]()
 print(f"capture_groups: view {VIEW}")
 

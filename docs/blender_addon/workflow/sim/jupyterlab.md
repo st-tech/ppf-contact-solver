@@ -51,6 +51,9 @@ Use JupyterLab to drive, preview or inspect the run from Python.
   Both need the server too. The notebook starts the solver itself.
 - **A Transfer of this project**, from this or an earlier connection. Without it,
   `BlenderApp.open(...)` raises `FileNotFoundError`.
+- **A source build under `target/<backend>/release`** (as `target/cpu`) is not
+  fully supported here. Notebooks go to `target/examples`, not `examples`. In a
+  git checkout, `BlenderApp.open` may not find the project.
 
 ## The JupyterLab Box
 
@@ -84,8 +87,8 @@ export/delete*.
 **Export**'s path is relative to JupyterLab's root (the solver's `examples`
 folder). It defaults to the last path, or `blender-export/<Project Name>.ipynb`.
 
-- It must end with `.ipynb`; missing subfolders are created.
-- A `..` path leaving the root is refused: *Server rejected notebook: ...*.
+- It must end with `.ipynb` and have a name before it; missing subfolders are created.
+- An absolute path is refused. So is a `..` path leaving the root: *Server rejected notebook: ...*.
 - An existing file is overwritten.
 
 The notebook embeds the **Project Name**, so renaming the file is harmless.
@@ -97,7 +100,7 @@ out both until the next **Export**.
 
 | Button | Report |
 | ------ | ------ |
-| **Export** | Success: *Exported blender-export/shirt.ipynb via solver server*. Errors: *Filepath is empty*, *Filename must end with .ipynb*, *Not connected to solver server. Connect first.*, *Server rejected notebook:* with the server's reason, and *Export failed:* with the reason the request did not complete. |
+| **Export** | Success: *Exported blender-export/shirt.ipynb via solver server*. Errors: *Filepath is empty*, *Filename must end with .ipynb*, *The notebook path must be relative to the JupyterLab root*, *The notebook has no file name before .ipynb*, *Not connected to solver server. Connect first.*, *Server rejected notebook:* with the server's reason, and *Export failed:* with the reason the request did not complete. |
 | **Open URL** | *Opened* followed by the URL, for example `http://localhost:8080/lab/tree/blender-export/shirt.ipynb`. |
 | **Delete** | Success: *Deleted blender-export/shirt.ipynb*. Errors: *Not connected to solver server. Connect first.*, *Server rejected delete:* with the server's reason, and *Delete failed:* with the reason. |
 

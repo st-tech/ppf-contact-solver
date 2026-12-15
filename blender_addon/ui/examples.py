@@ -461,6 +461,8 @@ class EXAMPLES_PT_Examples(Panel):
     bl_space_type = "VIEW_3D"
     bl_region_type = "UI"
     bl_category = get_category_name()
+    # After Mesh Repair and before Visualization (100), as the tour lists them.
+    bl_order = 90
     bl_options = {"DEFAULT_CLOSED"}
 
     def draw(self, context):

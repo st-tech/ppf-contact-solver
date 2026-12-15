@@ -198,7 +198,8 @@ body.add("Mannequin")
 ```
 
 `create_group` returns a group proxy. `solver.get_group(uuid)` finds one
-(`KeyError` if none), and `get_groups` lists them:
+(`KeyError` if none), and `get_groups` lists them. `create_group` raises
+`ValueError` for an unknown type or when all 32 group slots are used:
 
 ```python
 for g in solver.get_groups():
@@ -246,9 +247,11 @@ and weft bend, intersection allowances and static soft constraint. See
 | NaN, infinity, beyond single precision | `ValueError` |
 | Past the limits | clamped to the limit |
 
-The NaN, infinity and precision refusal also applies to `solver.param` and
-`add_wall`. So do a collider's `.param` and later keyframes. It covers `pull`,
-pin operations and `create_curve` too. A `solver.param` write to a keyframed
+The NaN, infinity and precision refusal also applies to `solver.param`,
+`add_wall` and `add_sphere` (position and radius). So do a collider's `.param`
+and later keyframes. It covers `pull`, pin operations, `unpin` and
+`create_curve` too. A frame that is `nan` or fractional raises `ValueError`.
+A position is any three numbers: a list, a tuple or a `mathutils.Vector`. A `solver.param` write to a keyframed
 scene setting is refused too (`ValueError`, nothing written). `solver.clear()` removes the keys.
 
 `set_velocity` keys the object's **Velocity Overwrite** list:
@@ -285,10 +288,13 @@ A **Rod** group simulates curves. `solver.create_curve` builds a Bezier curve,
 and `create_pin` takes control-point indices:
 
 ```python
+import bpy
+
 points = [(0.1 * i, 0.0, 0.0) for i in range(8)]   # eight control points
 
 curve = solver.create_curve("Strands", bevel_depth=3e-3)
-curve.add_spline(points)                      # (n, 3) coordinates, n >= 2
+index = curve.add_spline(points)              # (n, 3) coordinates, n >= 2
+curve.set_material(index, bpy.data.materials.new("Strand"))  # optional color
 obj = curve.finalize()                        # links the curve object into the scene
 
 rod = solver.create_group("Rod", type="ROD")
@@ -301,7 +307,7 @@ rod.create_pin(obj.name, "left", indices=[0, 7])   # pin control points 0 and 7
 - Other arguments: `bevel_resolution` (tube subdivisions, default 2),
   `resolution_u` (spline resolution, default 4), `dimensions` (`"3D"` default,
   or `"2D"`).
-- `curve.name` is the name `finalize()` creates.
+- `curve.name` is the requested name. Blender adds a suffix if it is taken.
 - `add_spline(points, *, closed=False)` returns the spline index for
   `set_material(index, material)`.
 - After `finalize()`, another `finalize()`, `add_spline` or `set_material`
@@ -342,15 +348,15 @@ solver.clear()               # the add-on's state in this file
 - keeps the connection and its settings, **Project Name**, and the
   **Backend Communicator**, **MCP Server** and **JupyterLab** fields;
 - removes the **ContactSolverCache** modifier and cache file from every mesh
-  object;
-- deletes mesh-data animation on every mesh object.
+  object, and the playback of curves and Hair Curves;
+- deletes the vertex keyframes of keyframed pins.
 
 The last two skip objects held by another scene's group (Linked Copy), whose
 cache keeps playing.
 
-:::{warning}
-The last step also hits ungrouped meshes. Vertex keyframes and other mesh-data
-keys are removed from every mesh object in the file.
+:::{note}
+Other mesh-data animation stays, such as the vertex keyframes of an ungrouped
+mesh or of a grouped vertex no keyframed pin holds.
 :::
 
 ## Pins and Operations
@@ -370,6 +376,9 @@ cloth.create_pin("Shirt", "HemPins").pull(strength=2.0)
 (cloth.create_pin("Shirt", "CuffPins")
       .scale(factor=0.5, center_direction=(0, 0, -1), frame_start=1, frame_end=60)
       .spin(axis=(0, 1, 0), angular_velocity=180, center_vertex=42))
+
+# A torque needs a pin with no move, spin or scale.
+cloth.create_pin("Shirt", "BandPins").torque(magnitude=2.0, axis_component="PC1")
 ```
 
 Pinning an already-pinned vertex group raises `ValueError`, unless `indices`
@@ -401,8 +410,8 @@ the spin). Call them in reverse, or reorder in the panel. See
   `[(p.object_name, p.vertex_group_name) for p in cloth.get_pins()]`.
 - `frame_start` and `frame_end` are Blender frames, default 1 and 60. Pass both
   if **Starting Frame** is not 1.
-- **Transfer** refuses `frame_end` not after `frame_start`, or `frame_start`
-  before **Starting Frame**.
+- An operation with `frame_end` not after `frame_start` raises `ValueError`.
+  **Transfer** refuses `frame_start` before **Starting Frame**.
 - `torque` cannot mix with `move_by`, `spin` or `scale`: the call raises
   `ValueError`. **Transfer** refuses a torque pin with fewer than three
   vertices.
@@ -454,7 +463,7 @@ array. It needs no deformer and works with `--background`.
 ```python
 import numpy as np
 
-pin = cloth.create_pin("Shirt", "BandPins")
+pin = cloth.create_pin("Shirt", "WaistPins")
 pin.set_animation(np.stack(frames))   # frames: list of (n_verts, 3) arrays
 ```
 
@@ -462,6 +471,7 @@ It raises `ValueError` when:
 
 - the object is not a mesh, or its group is **Static**
 - the pin has no vertex, or has a torque or manual vertex keyframes
+- the group is **PDRD**
 - `positions` has a wrong shape, too few frames or a non-finite value
 
 ## Snap and Merge
@@ -489,11 +499,12 @@ solver.clear_merge_pairs()
 so use `solver.snap(a, b)`
 ([Merge Pairs Without Snapping](../workflow/constraints/snap_merge.md#merge-pairs-without-snapping)).
 
-Errors match MCP and the UI; an unknown name raises `ValueError`.
+Errors match MCP and the UI. An unknown name raises `ValueError`; a pair that
+**Snap** refuses raises `RuntimeError`.
 
 ## Invisible Colliders
 
-Walls and spheres return a chainable builder. `.param` covers `friction`,
+Walls and spheres return a chainable builder. A position is a list, a tuple or a `mathutils.Vector`. `.param` covers `friction`,
 `contact_gap`, `thickness`, `enable_active_duration` and `active_duration`.
 
 ```python
@@ -690,7 +701,8 @@ solver.set(key="project_name", value="hero_shot")
 ```
 
 `solver.set` runs the buttonless **Set Property** operator. `value` is a string
-converted to the type of property `key`. With `group_uuid` (**Group UUID**) it
+converted to the type of property `key`. A float that is `nan`, `inf` or past
+single precision is refused with a `RuntimeError`. With `group_uuid` (**Group UUID**) it
 sets a group property; otherwise a scene or connection setting.
 
 Every [MCP](./mcp.md) tool has a matching operator, with these limits:

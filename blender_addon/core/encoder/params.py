@@ -1154,7 +1154,7 @@ def _param_dict_steps(context):
 
     Factored out so ``compute_param_hash`` and ``encode_param_with_hash``
     can derive a stable fingerprint from the same source-of-truth dict.
-    Both call sites must see identical content; the "Update Params"
+    Both call sites must see identical content; the "Update Params on Remote"
     button's enabled state depends on the fingerprint matching what the
     server computed on the last upload.
     """

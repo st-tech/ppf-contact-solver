@@ -9,7 +9,12 @@ import bpy  # pyright: ignore
 from bpy.props import StringProperty  # pyright: ignore
 from ..i18n.text import iface_, tip_
 
-from ..mcp.decorators import integer_argument, parse_bool_text, whole_number_text
+from ..mcp.decorators import (
+    integer_argument,
+    number_argument,
+    parse_bool_text,
+    whole_number_text,
+)
 from ..models.defaults import SCENE_PARAM_ALIASES
 from ..models.groups import get_addon_data
 
@@ -28,9 +33,11 @@ def _coerce_value(prop_group, key, value_str):
     if prop_type == "FLOAT" and is_array:
         import ast
         parsed = ast.literal_eval(value_str)
-        return tuple(float(x) for x in parsed)
+        # Each element by the rule of an MCP number argument: float() takes
+        # "nan" and "inf", which no setting holds.
+        return tuple(number_argument(key, x) for x in parsed)
     elif prop_type == "FLOAT":
-        return float(value_str)
+        return number_argument(key, value_str)
     elif prop_type == "INT" and is_array:
         import ast
         parsed = ast.literal_eval(value_str)

@@ -7,8 +7,9 @@
 # property is named on some page (or listed below with the reason it is not),
 # what a page tells the reader to click exists, the defaults the tables quote
 # are the code's, and every image, link and screenshot entry resolves. The
-# add-on is read from its sources, so no Blender is needed. MCP tools and
-# arguments are covered by _mcp_docs_agree_.py.
+# add-on is read from its sources, so no Blender is needed. Every MCP tool is
+# named on a page and every Blender Python API method is written there as a
+# call. MCP arguments are covered by _mcp_docs_agree_.py.
 #
 #   python -m pytest addon_host_tests/_docs_coverage_.py
 
@@ -63,6 +64,12 @@ UNDOCUMENTED_PROPERTIES: dict[str, str] = {
     "Reference Source": "drawn as Source",
     "UUID Migration Result": "drawn as its value, the line under Run UUID Migration",
 }
+
+
+# MCP tools no page needs to name, each with why.
+UNDOCUMENTED_TOOLS: dict[str, str] = {}
+# @blender_api members no page needs to write as a call, each with why.
+UNSHOWN_API: dict[str, str] = {}
 
 
 def _constant_value(node) -> str | None:
@@ -381,6 +388,81 @@ def test_every_screenshot_entry_has_its_image_and_scripts():
             wrong += [f"{path.name}: no script {shot[k]}" for k in ("pre", "action")
                       if k in shot and not (tools / shot[k]).is_file()]
     assert wrong == []
+
+
+def api_members(source: str) -> list[tuple[str, set[str]]]:
+    """``(Class.name, decorator names)`` of each public method and property."""
+    return [(f"{cls.name}.{node.name}", {ast.unparse(d).split("(")[0] for d in node.decorator_list})
+            for cls in ast.parse(source).body if isinstance(cls, ast.ClassDef)
+            for node in cls.body
+            if isinstance(node, ast.FunctionDef) and not node.name.startswith("_")]
+
+
+API = [m for p in sorted((ADDON / "ops" / "api").glob("*.py"))
+       for m in api_members(p.read_text(encoding="utf-8"))]
+
+
+def unmarked(members) -> list[str]:
+    """The public members the reference generator was not told about."""
+    return sorted(n for n, marks in members if not marks & {"blender_api", "blender_api_hide"})
+
+
+def unshown(members, text: str) -> list[str]:
+    """The ``@blender_api`` members *text* never writes as ``x.name(``, or as
+    ``x.name`` for a property."""
+    return sorted(
+        n for n, marks in members
+        if "blender_api" in marks and not re.search(
+            r"\." + n.split(".")[1] + (r"\b" if "property" in marks else r"\("), text))
+
+
+def tool_names() -> list[str]:
+    addon = ROOT / "blender_addon"
+    return [node.name
+            for path in [*sorted((addon / "mcp" / "handlers").glob("*.py")), addon / "mcp" / "blender_handlers.py"]
+            for node in ast.parse(path.read_text(encoding="utf-8")).body
+            if isinstance(node, ast.FunctionDef)
+            and any(ast.unparse(d).split("(")[0].endswith("_handler") for d in node.decorator_list)]
+
+
+def unnamed_tools(names, text: str) -> list[str]:
+    """The tool names *text* never spells as a whole identifier."""
+    return sorted(n for n in names if not re.search(r"(?<!\w)" + n + r"(?!\w)", text))
+
+
+def test_every_public_api_method_is_marked():
+    assert len(API) > 80
+    assert unmarked(API) == []
+
+
+def test_every_api_method_is_written_as_a_call_in_a_page():
+    assert unshown([m for m in API if m[0] not in UNSHOWN_API], GUIDE) == []
+
+
+def test_every_mcp_tool_is_named_in_a_page():
+    tools = tool_names()
+    assert len(tools) > 200
+    assert unnamed_tools(set(tools) - set(UNDOCUMENTED_TOOLS), GUIDE) == []
+
+
+def test_api_and_tool_exclusions_name_what_exists():
+    assert set(UNDOCUMENTED_TOOLS) - set(tool_names()) == set()
+    assert set(UNSHOWN_API) - {n for n, _ in API} == set()
+
+
+def test_the_api_checks_see_a_defect():
+    members = api_members(
+        "class A:\n"
+        "    @blender_api\n    def shown(self): ...\n"
+        "    @blender_api\n    def named_only(self): ...\n"
+        "    @property\n    @blender_api\n    def size(self): ...\n"
+        "    def forgotten(self): ...\n"
+        "    @blender_api_hide\n    def hidden(self): ...\n"
+        "    def _private(self): ...\n")
+    assert unmarked(members) == ["A.forgotten"]
+    assert unshown(members, "`a.shown()`, the `named_only` tool, `a.sizes`") == ["A.named_only", "A.size"]
+    assert unshown(members, "a.shown() a.named_only(1) a.size") == []
+    assert unnamed_tools({"abort_bake", "merge"}, "`abort_bake`, `merge_by_distance`") == ["merge"]
 
 
 def test_the_checks_see_a_defect(tmp_path):

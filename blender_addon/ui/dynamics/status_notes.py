@@ -84,7 +84,14 @@ def allowance_note(group, spec):
     reached = len(allowed_object_uuids(group, spec))
     total = len(getattr(group, spec.objects_prop))
     if reached == 0:
-        return _note("ERROR", "No objects listed; this allowance covers none")
+        if total == 0:
+            return _note("ERROR", "No objects listed; this allowance covers none")
+        held = {assigned.uuid: assigned.included
+                for assigned in group.assigned_objects if assigned.uuid}
+        listed = [item.uuid for item in getattr(group, spec.objects_prop)]
+        if all(held.get(uid) is False for uid in listed):
+            return _note("ERROR", "Listed objects have Include off; this allowance covers none")
+        return _note("ERROR", "No listed entry reaches the solver; this allowance covers none")
     if reached != total:
         return _note("INFO", "{count} of {total} entries reach the solver",
                      count=reached, total=total)
