@@ -993,15 +993,31 @@ jobs:
           aws-region: ${{ env.AWS_REGION }}
           role-duration-seconds: 21600
 
+      # The rig runs DETACHED on the instance (setsid + nohup, log in
+      # ~/rig.out, exit code in ~/rig.rc) and this step follows it over short
+      # ssh sessions. Run 49450032849: two of four shards lost their one long
+      # ssh session ('Connection to localhost closed by remote host', exit 255)
+      # about 40 s apart, 38 minutes in, with every scenario so far passing and
+      # the instance still alive; the other two held a session for 50 minutes.
+      # A tunnel blip must not end a passing rig, so a failed poll reopens the
+      # tunnel and tries again (20 failures in a row give up, as 255), and the
+      # whole step is bounded.
       - name: Run Blender rig (real backend, under Xvfb)
+        timeout-minutes: 150
         run: |
           INSTANCE_ID=$(cat /tmp/instance_id.txt)
-          aws ec2-instance-connect open-tunnel --instance-id "$INSTANCE_ID" --local-port 2222 &
-          TUNNEL_PID=$!; sleep 5
+          SSHO="-i /tmp/ec2key -p 2222 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=4"
+          TUNNEL_PID=
+          start_tunnel() {
+            [ -n "$TUNNEL_PID" ] && kill $TUNNEL_PID 2>/dev/null
+            aws ec2-instance-connect open-tunnel --instance-id "$INSTANCE_ID" --local-port 2222 &
+            TUNNEL_PID=$!; sleep 5
+          }
+          start_tunnel
           trap 'kill $TUNNEL_PID 2>/dev/null || true' EXIT
           set +e
-          ssh -i /tmp/ec2key -p 2222 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
-            -o ServerAliveInterval=60 -o ServerAliveCountMax=60 ubuntu@localhost << 'ENDSSH'
+          # The rig body, as the instance's script.
+          cat > /tmp/rig-run.sh << 'RIGBODY'
           set -e
           cd "$HOME"
           export PPF_DEBUG_ROOT=/home/ubuntu/ppf-debug
@@ -1045,8 +1061,39 @@ jobs:
             --timeout 420 \
             --report /home/ubuntu/report.json
           fi
-          ENDSSH
-          RIG_RC=$?
+          RIGBODY
+          # Start it once: a retried launch finds ~/rig.started and does nothing.
+          LAUNCHED=0
+          for n in 1 2 3 4 5 6; do
+            if ssh $SSHO ubuntu@localhost 'cat > "$HOME/rig-run.sh"' < /tmp/rig-run.sh \
+               && ssh $SSHO ubuntu@localhost 'bash -s' << 'LAUNCH'
+          if [ ! -e "$HOME/rig.started" ]; then
+            : > "$HOME/rig.started"
+            setsid nohup bash -c 'bash -l "$HOME/rig-run.sh"; echo $? > "$HOME/rig.rc.tmp"; mv "$HOME/rig.rc.tmp" "$HOME/rig.rc"' > "$HOME/rig.out" 2>&1 < /dev/null &
+          fi
+          LAUNCH
+            then LAUNCHED=1; break; fi
+            echo "launch attempt $n of 6 failed"; sleep 10; start_tunnel
+          done
+          RIG_RC=255
+          if [ $LAUNCHED = 1 ]; then
+            OFF=0; FAILS=0
+            while :; do
+              if timeout 90 ssh $SSHO ubuntu@localhost 'R=$(cat "$HOME/rig.rc" 2>/dev/null); S=$(wc -c < "$HOME/rig.out"); echo "META $S $R"; head -c $S "$HOME/rig.out" | tail -c +'"$((OFF+1))" > /tmp/rig-poll.txt \
+                 && head -1 /tmp/rig-poll.txt | grep -q '^META '; then
+                FAILS=0
+                tail -n +2 /tmp/rig-poll.txt
+                set -- $(head -1 /tmp/rig-poll.txt); OFF=$2
+                if [ -n "$3" ]; then RIG_RC=$3; break; fi
+              else
+                FAILS=$((FAILS+1))
+                echo "poll failed ($FAILS of 20): reopening the tunnel"
+                if [ $FAILS -ge 20 ]; then break; fi
+                start_tunnel
+              fi
+              sleep 10
+            done
+          fi
           kill $TUNNEL_PID 2>/dev/null || true
           echo "rig exit code: $RIG_RC"
           echo "RIG_RC=$RIG_RC" >> "$GITHUB_ENV"
