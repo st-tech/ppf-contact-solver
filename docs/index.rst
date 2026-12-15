@@ -1,13 +1,11 @@
 ZOZO's Contact Solver 🫶
 ========================
 
-This site documents the Blender add-on and the JupyterLab Python API of
-ZOZO's Contact Solver.
+Docs for ZOZO's Contact Solver: the Blender add-on and JupyterLab Python API.
 
 New to the add-on? Read the :doc:`Overview <blender_addon/index>`, then
-:doc:`Getting Started <blender_addon/getting_started/index>`. To drive the
-solver from a notebook instead, see the
-:doc:`JupyterLab Python API <jupyterlab_api/index>`.
+:doc:`Getting Started <blender_addon/getting_started/index>`. For notebooks,
+see the :doc:`JupyterLab Python API <jupyterlab_api/index>`.
 
 .. toctree::
    :maxdepth: 2

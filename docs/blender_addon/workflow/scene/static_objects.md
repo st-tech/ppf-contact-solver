@@ -1,28 +1,17 @@
 # 🗿 Static Objects
 
-A **Static** group holds meshes that the solver does not deform: ground
-planes, mannequins, props, and anything else that should push on the
-simulation without being simulated. It uses the same panel, **Transfer** and
-bake flow as a **Solid**, **Shell** or **Rod** group, with a short list of
-material settings and three ways to move an object: Static ops (the **Move
-By**, **Spin** and **Scale** entries listed in the **Transform** box), Blender
-animation, and captured deformation. An object follows one of the three at a
-time.
-
-This page covers everything specific to the Static type:
+A **Static** group holds meshes the solver does not deform: ground planes,
+mannequins, props. They push on the simulation and use the same panel,
+**Transfer** and bake flow as other groups. An object moves by exactly one of:
+Static ops (**Move By**, **Spin**, **Scale**), Blender animation, or captured
+deformation.
 
 - [Creating a Static group](#creating-a-static-group)
-- [Moving a Static object](#moving-a-static-object): the three ways to give
-  an object motion, and which one applies
-- [The Transform sub-box](#the-transform-sub-box): where Static ops are
-  edited
-- [Armature-driven Static objects](#armature-driven-static-objects):
-  **Capture Deformation** records a deforming mesh onto the collider
-- [Re-capturing every deformation at once](#re-capturing-every-deformation-at-once):
-  the **Re-capture All Deformations** and **Clear All Deformations** buttons
-  on the **Solver** panel
-- [Contact parameters](#contact-parameters): the small parameter set a
-  Static group exposes
+- [Moving a Static object](#moving-a-static-object)
+- [The Transform sub-box](#the-transform-sub-box)
+- [Armature-driven Static objects](#armature-driven-static-objects)
+- [Re-capturing every deformation at once](#re-capturing-every-deformation-at-once)
+- [Contact parameters](#contact-parameters)
 - [Baking behavior](#baking-behavior)
 - [Snap and merge](#snap-and-merge)
 - [Python / MCP API](#python--mcp-api)
@@ -33,400 +22,293 @@ This page covers everything specific to the Static type:
 2. Open the type dropdown next to **Name** and choose **Static**.
 3. Select the meshes and click **Add Selected Objects**.
 
-The group card differs from the other types in four ways:
+Differences from other types:
 
-- The object list accepts meshes only. Curves are rejected because they
-  belong in **Rod** groups.
-- The region that holds **Pins** on other types is labeled **Transform**, has
-  a driver icon and starts collapsed. A Static group has no pin vertex groups;
-  the box holds each object's [Static ops](#the-transform-sub-box).
-- **Material Params** shrinks to **Friction**, an **Apply Soft Constraints**
-  box, the contact rows, and the **Allow Intersections** box that every group
-  type carries (see [Contact parameters](#contact-parameters)).
+- Only meshes are accepted; curves belong in **Rod** groups.
+- **Pins** is replaced by a collapsed **Transform** box of per-object
+  [Static ops](#the-transform-sub-box), with a driver icon.
+- **Material Params** holds only [contact parameters](#contact-parameters).
 - The default overlay color is blue.
 
-Duplicating the group, the per-object **Include** checkbox, removing objects
-and deleting the group work as they do for the other types. See
-[Object Groups](object_groups.md).
+Duplicate, **Include**, removal and deletion work as for
+[other groups](object_groups.md).
 
 :::{note}
-**A Static collider mesh must have no stray vertices.** A point that belongs
-to no face, often left behind by an imported model, makes **Transfer** stop
-with an "isolated vert" error. Click **Remove Isolated Vertices** under the
-error, or select the mesh, run **Scan Selected Meshes** in **Mesh Repair >
-Mesh Cleaning**, and click **Remove Loose Vertices** (see
-[Mesh Cleaning](mesh_cleaning.md)). In Edit Mode, **Select > Select All by
-Trait > Loose Geometry** followed by **Mesh > Clean Up > Delete Loose** does
-the same and also removes edges that belong to no face. Then **Transfer**
-again. Over [MCP](../../integrations/mcp.md),
-`detect_isolated_static_vertices` lists the stray vertices of every
-**Static** collider without changing anything, and
-`remove_isolated_static_vertices` is **Remove Isolated Vertices**. The message is also listed under
+**A Static collider mesh must have no stray vertices.** A point in no face makes
+**Transfer** stop with an "isolated vert" error. Fix it in one of these ways,
+then **Transfer** again:
+
+- Click **Remove Isolated Vertices** under the error.
+- Run **Scan Selected Meshes** in **Mesh Repair > Mesh Cleaning**, then click
+  **Remove Loose Vertices** (see [Mesh Cleaning](mesh_cleaning.md)).
+- In Edit Mode, use **Select > Select All by Trait > Loose Geometry**, then
+  **Mesh > Clean Up > Delete Loose**. This also removes faceless edges.
+
+Over [MCP](../../integrations/mcp.md), `detect_isolated_static_vertices` lists
+stray vertices and `remove_isolated_static_vertices` removes them. See also
 [Transfer, run, fetch](../../troubleshooting.md#transfer-run-fetch).
 :::
 
 ## Moving a Static Object
 
-A Static mesh does not deform in the simulation, but it can move, turn, scale
-or follow a posed rig over time. Give each object one of three kinds of
-motion:
+A Static mesh does not deform in the solve, but it can move:
 
-1. **Static ops**: **Move By**, **Spin** and **Scale** entries that you add
-   per object in the group's [Transform sub-box](#the-transform-sub-box).
-   Each op has a time range and a delta, axis or factor. Use them when the
-   motion is easy to describe with a few time ranges: a floor plate that
-   slides from A to B between frames 30 and 60, a turntable, a shrinking
-   platform.
-2. **Blender animation of the object as a whole**: insert keyframes on the
-   object's Location, Rotation or Scale (for example, press <kbd>I</kbd> in
-   the 3D viewport). Motion that a parent, a constraint, a driver or an NLA
-   strip gives the object counts too. The add-on reads the object's world
-   transform at every frame of the solve, so easing, Bezier handles and
-   parent motion reach the simulation as Blender plays them. Use this when
-   the motion is already keyed in Blender: a prop animated by hand in the
-   Graph Editor, a collider parented to an animated object such as a Camera,
-   a collider that follows a constraint.
-3. **Captured deformation**: for a mesh whose shape changes over time, such
-   as an **Armature** modifier driven by a posed rig, a **Lattice** or
-   **Mesh Deform** cage, animated **Shape Keys** or **Geometry Nodes**. Click
-   [**Capture Deformation**](#armature-driven-static-objects) to record the
-   animation onto the collider. A collider that only moves, turns or scales
-   as a whole needs no capture.
+1. **Static ops**: per-object **Move By**, **Spin** and **Scale** entries in the
+   [Transform sub-box](#the-transform-sub-box), each with a time range. Use them
+   for simple motion, such as a sliding floor plate or a turntable.
+2. **Blender animation of the whole object**: Location, Rotation or Scale
+   keyframes, or motion from a parent, constraint, driver or NLA strip. The
+   add-on samples the world transform every frame, so easing and handles are
+   preserved.
+3. **Captured deformation**: for shape changes (**Armature**, **Lattice**,
+   **Mesh Deform**, **Shape Keys**, **Geometry Nodes**). Click
+   [**Capture Deformation**](#armature-driven-static-objects). Whole-object
+   motion needs no capture.
 
 :::{warning}
 **An object follows one source of motion.**
 
-- If an assigned mesh has Location, Rotation or Scale keyframes of its own
-  that move it during the solve, the add-on uses them and ignores the
-  object's Static ops. As soon as the object has such keyframes, the
-  **Transform** box shows a label that begins *"Object has Blender
-  keyframes"* and says the ops will be ignored.
-- If a parent, a constraint, a driver or an NLA strip moves the collider, it
-  cannot also carry Static ops. **Transfer** refuses it and names the object;
-  remove its ops or stop the other motion.
-- A captured deformation takes priority over both. While an object has a
-  recording, its Static ops and transform animation are ignored, because the
-  recording already includes any rigid parent motion. The **Transform** box
-  then says the ops will be ignored.
+- Own Location, Rotation or Scale keyframes that move the object during the
+  solve override its Static ops. The **Transform** box shows *"Object has
+  Blender keyframes"* as soon as such keyframes exist.
+- A collider moved by a parent, constraint, driver or NLA strip cannot carry
+  Static ops. **Transfer** refuses it; remove its ops or stop the other motion.
+- A captured deformation overrides both, and already includes rigid parent
+  motion. The **Transform** box then says the ops will be ignored.
 :::
 
 :::{note}
-**A moving collider cannot be sheared.** A moving collider carries a
-location, a rotation and a scale. A rotated child of a parent with a
-non-uniform scale is sheared, and **Transfer** refuses it when it moves,
-naming the object and the first sheared frame. Give the parent a uniform
-scale, or click **Capture Deformation** on the collider's row to use the
-recorded shape instead.
+**A moving collider cannot be sheared.** **Transfer** refuses a sheared moving
+collider, such as a rotated child of a non-uniformly scaled parent. It names the
+object and first sheared frame. Give the parent a uniform scale, or
+**Capture Deformation** the collider.
 :::
 
 :::{note}
 **Shape Keys and other mesh-level animation work only through Capture
-Deformation.** A Static mesh with Shape Key animation does not move in the
-solver until you click **Capture Deformation**, and **Transfer** refuses to
-upload it with an error until you do.
+Deformation.** **Transfer** refuses such a mesh until you capture it.
 :::
 
 ## The Transform Sub-Box
 
-The **Transform** box edits the Static ops of the object selected in the
-group's object list. The box starts collapsed: select the object in the list,
-then click the disclosure triangle next to **Transform**. It has no object
-picker of its own. With no row selected it shows *"Select an assigned object
-above"*, and when the selected object cannot be found it shows *"Object
+The **Transform** box edits the Static ops of the object selected in the group's
+list. Select the object, then expand **Transform**. With no row selected it shows
+*"Select an assigned object above"*. An object it cannot find shows *"Object
 unresolved"*.
 
-From top to bottom it holds:
+It holds:
 
-1. **A warning row**, drawn only when the selected object has Location,
-   Rotation or Scale keyframes of its own. It begins *"Object has Blender
-   keyframes"* and says the ops will be ignored, which they are once those
-   keyframes move the object during the solve.
-2. **The ops list.** Each row shows the op, its frame range and an eye icon.
-   The eye shows a preview of that op in the 3D viewport and is off by
-   default: an arrow for **Move By**, a circle with a sweep arc for **Spin**,
-   and arrows from each vertex to its scaled position for **Scale**. Beside
-   the list, the plus button (**Add Static Op**) opens a menu with **Move
-   By**, **Spin** and **Scale**, the minus button (**Remove Static Op**)
-   removes the selected op, and the up and down arrows (**Move Static Op**)
-   move it in the list. The minus and arrow buttons stay lit when there is
-   nothing to act on, and then do nothing. Over [MCP](../../integrations/mcp.md),
-   `set_viewport_preview(group_uuid, object_name, static_op_index, show)`
-   sets an op's eye.
-3. **The editor for the selected op**, with these fields:
-   - **Start** / **End**: Blender frames. The op is active across the closed
-     range. A new op spans frames 1 to 60, or 60 frames beginning at the
-     **Starting Frame** when that is later. **Transfer** refuses an op whose
-     **End** is not after its **Start**, or whose **Start** is before the
-     **Starting Frame**, naming the object, the op and both frames. Move the
-     op's frames or the **Starting Frame**.
-   - **Transition**: **Linear** (the default) or **Smooth** (smoothstep). It
-     shapes **Move By** only. A **Scale** op ramps linearly and a **Spin**
-     turns at a constant rate whichever is chosen, even though the dropdown is
-     drawn for all three. (A pin's **Scale** does honor **Transition**; see
-     [Pins and Operations](../constraints/pins.md).)
-   - **Delta (m)**: **Move By** only. The `(x, y, z)` translation.
-   - **Axis** / **Angular Velocity (°/s)**: **Spin** only, with defaults
-     `(0, 0, 1)` and 360. The object turns around its origin, and a negative
-     angular velocity turns it the other way. **Transfer** refuses an
-     **Axis** of `(0, 0, 0)` with a nonzero angular velocity, since it names
-     no axis to turn about.
-   - **Factor**: **Scale** only. A uniform scale about the object's origin,
-     default 1.0, minimum 0.01. A value below 1 shrinks the object and a
-     value above 1 grows it.
+1. **A warning row**, *"Object has Blender keyframes"*, when the object has its
+   own transform keyframes. It says the ops will be ignored.
+2. **The ops list**: each row shows the op, frame range and eye icon.
+   - The eye (off by default) previews the op: an arrow (**Move By**), circle
+     with sweep arc (**Spin**) or per-vertex arrows (**Scale**).
+   - **Add Static Op** (plus) offers **Move By**, **Spin** and **Scale**.
+     **Remove Static Op** (minus) and **Move Static Op** (arrows) edit the list.
+     They stay lit but do nothing without a target.
+   - [MCP](../../integrations/mcp.md)
+     `set_viewport_preview(group_uuid, object_name, static_op_index, show)` sets
+     an eye.
+3. **The editor for the selected op**:
+   - **Start** / **End**: Blender frames, both inclusive. A new op spans frames
+     1 to 60, or 60 frames from the **Starting Frame** if later. **Transfer**
+     refuses **End** not after **Start**, or **Start** before the **Starting
+     Frame**. It names the object, op and frames.
+   - **Transition**: **Linear** (default) or **Smooth** (smoothstep). It affects
+     **Move By** only, though shown for all three. (A pin's **Scale** does honor
+     it; see [Pins and Operations](../constraints/pins.md).)
+   - **Delta (m)** (**Move By**): the `(x, y, z)` translation.
+   - **Axis** / **Angular Velocity (°/s)** (**Spin**): defaults `(0, 0, 1)` and
+     360. It turns about the object origin; negative reverses. **Transfer**
+     refuses a `(0, 0, 0)` axis with nonzero velocity.
+   - **Factor** (**Scale**): uniform scale about the origin, default 1.0,
+     minimum 0.01.
 
-   **Spin** and **Scale** also show the label *"Center: object origin"*.
+   **Spin** and **Scale** show *"Center: object origin"*.
 
-A new op is added at the top of the list and becomes the selected row. The
-ops are applied in list order, from the top row down, so moving a row can
-change the result. If a **Move By** and a **Spin** overlap in time, the
-object moves and turns at the same time inside the overlap. Edit a row in
-place: an op that is removed and added again returns at the top of the list,
-which can change the result.
+Order and timing:
 
-Adding an op to an object that has its own Location, Rotation or Scale
-keyframes works, and the status bar warns that the op will be ignored at
-simulate time. The op is kept, and it takes effect when the keyframes are
-removed or do not move the object.
+- A new op is added at the top and selected. Ops apply top to bottom, so order
+  can change the result.
+- Overlapping ops act at the same time. Edit ops in place; re-adding one moves
+  it to the top.
+- An op has no effect before **Start**. Its result persists after **End**.
+- Ops on a keyframed object are kept, with a status bar warning. They apply once
+  the keyframes are removed or do not move it.
 
-Static ops are uploaded with the object's geometry. After you add, remove,
-reorder or edit any op, or record a deformation again, press **Transfer**.
-**Update Params on Remote** is not enough.
-
-Before an op's **Start** frame it has no effect. After its **End** frame the
-object stays where the op left it (moved, turned or scaled) until a later op
-changes it. Until its first op starts, an object keeps its own pose at the
-**Starting Frame**.
+**Press Transfer after any op change or new capture.** **Update Params on
+Remote** is not enough.
 
 ## Armature-Driven Static Objects
 
-A Static mesh can move because of something inside the mesh: an **Armature**
-modifier on a body model, a **Lattice** or **Mesh Deform** cage, animated
-**Shape Keys**, or a similar setup. Object keyframes cannot describe that
-motion, so you record it onto the collider with the **Capture Deformation**
-button.
+Motion inside the mesh (**Armature**, **Lattice**, **Mesh Deform**, **Shape
+Keys**) must be recorded onto the collider with **Capture Deformation**.
 
-When you assign such an object to a Static group, click its row in the
-group's object list. **Capture Deformation** and **Clear Deformation Cache**
-act on the selected row, so both are grayed out until a row is selected. Once
-the row of a deforming object is selected, **Capture Deformation** is
-enabled, **Clear Deformation Cache** stays grayed out because nothing is
-recorded yet, and a hint appears under the buttons.
+Select the object's row in the group's list; **Capture Deformation** and **Clear
+Deformation Cache** act on it. **Clear Deformation Cache** stays gray until a
+recording exists.
 
 ```{figure} ../../images/static_objects/armature_panel_pre_capture.png
 :alt: Dynamics Groups panel showing a Static group "Mannequin" with the object Post assigned and its row selected. The Capture Deformation button is enabled, the Clear Deformation Cache button is grayed out, and a hint reads "Deforming modifier detected; capture to encode".
 :width: 500px
 
-A **Static** group after a deforming mesh (here a post bent by an armature) is
-assigned and its row is selected. **Capture Deformation** is enabled, **Clear
-Deformation Cache** is grayed out because nothing is recorded yet, and the
-line under the buttons reads *Deforming modifier detected; capture to
-encode*.
+A deforming post selected in a **Static** group: **Capture Deformation** is
+enabled, and a hint asks you to capture.
 ```
 
-The line under the two buttons depends on the selected row. With no row
-selected, the first row below applies. With a row selected and no recording
-yet, the line is the first of the other rows that matches the object:
+With no row selected, the first line below applies. Otherwise, the first
+matching one applies:
 
 | Line under the buttons | The object | What to do |
 | ---------------------- | ---------- | ---------- |
-| *Deformable object(s) detected; select one from the list above to enable capture* | No row is selected in the group's object list, and an assigned mesh has a deforming modifier. | Click the object's row. Both buttons stay grayed out until you do. |
+| *Deformable object(s) detected; select one from the list above to enable capture* | No row is selected, and an assigned mesh has a deforming modifier. | Click the object's row. |
 | *Deforming modifier detected; capture to encode* | Its mesh changes shape. | Click **Capture Deformation**. **Transfer** refuses the object until you do. |
-| *Animated mesh data detected; capture if it moves the mesh* | Drivers or keyframes act on the mesh, its Shape Keys or a modifier setting, which may or may not change its shape. | Click **Capture Deformation**. If the mesh does change shape, the capture records it and **Transfer** refuses the object until you do; if it does not, nothing is recorded. |
-| *Parent or constraint motion transfers automatically; capture is optional* | It moves as a whole through a parent, a constraint, a driver or an NLA strip. | Nothing. The motion is sampled at every frame at **Transfer**. **Capture Deformation** stays available, and a recording, if you take one, is used instead of the samples. |
-| *Keyframe animation transfers automatically; capture is for deformers* | It has Location, Rotation or Scale keyframes of its own. | Nothing. The keyframed motion is sampled at **Transfer**, and **Capture Deformation** stays grayed out. |
+| *Animated mesh data detected; capture if it moves the mesh* | Drivers or keyframes act on the mesh, its Shape Keys or a modifier setting. | Click **Capture Deformation**. If the shape changes, **Transfer** refuses the object until captured; otherwise nothing is recorded. |
+| *Parent or constraint motion transfers automatically; capture is optional* | A parent, constraint, driver or NLA strip moves it as a whole. | Nothing. A recording, if taken, replaces the sampled motion. |
+| *Keyframe animation transfers automatically; capture is for deformers* | It has Location, Rotation or Scale keyframes of its own. | Nothing. **Capture Deformation** stays grayed out. |
 
-Once the selected object has a recording, the line shows the recorded frame
-count instead of any of these rows.
+Once recorded, the line shows the frame count instead.
 
 ### The Capture Deformation Button
 
-Click **Capture Deformation** to record the animation. The add-on steps
-through the animation frame by frame and stores the shape of the mesh at each
-frame. The recording starts at the **Starting Frame** and runs to the last
-keyframe found on the object, its Shape Keys, its parents and the objects its
-modifiers point to (an armature, for instance). When none of those carry
-keyframes, as with a driver, a constraint or Geometry Nodes on scene time, it
-runs for the **Frame Count** instead.
+**Capture Deformation** records the mesh shape frame by frame. It starts at the
+**Starting Frame** and ends at the last keyframe found on:
 
-While it runs, a progress bar with an **Abort** button appears below the
-**Transfer** and **Run** buttons in the **Solver** panel. The timeline
-playhead moves during the capture and returns to where it was.
-**Abort** stops the capture without saving a partial recording.
+- the object and its Shape Keys;
+- its parents;
+- objects its modifiers point to, such as an armature.
+
+With no keyframes (drivers, constraints, scene-time Geometry Nodes), it runs for
+the **Frame Count**.
+
+A progress bar with **Abort** appears below **Transfer** and **Run** in the
+**Solver** panel. The playhead moves, then returns. **Abort** saves nothing.
 
 A capture also stops, writing nothing and saying why, when:
 
-- the object is disabled in viewports at a captured frame, since Blender then
-  evaluates no deformation;
-- the mesh's vertex count changes partway through;
-- the object leaves its **Static** group while the capture runs;
-- the active scene is switched while the capture runs (run it again on the
-  scene it was started on).
+- the object is disabled in viewports at a captured frame;
+- the vertex count changes partway;
+- the object leaves its **Static** group;
+- the active scene is switched (rerun on the original scene).
 
-A capture that would need more than 4 GiB of memory is refused before it
-starts, and the message asks you to shorten the frame range.
+A capture needing over 4 GiB is refused; shorten the frame range.
 
-When the capture finishes, the line under the buttons shows *Deform cache: N
-frame(s)* and **Clear Deformation Cache** becomes available.
+Afterward the line shows *Deform cache: N frame(s)*.
 
 ```{figure} ../../images/static_objects/armature_panel_captured.png
 :alt: The same Static group after a capture. Capture Deformation and Clear Deformation Cache are both enabled and the line below them reads "Deform cache: 60 frame(s)".
 :width: 500px
 
-After a capture. The line below the buttons shows the recorded frame count and
-**Clear Deformation Cache** is available. Press **Capture Deformation** again
-whenever the animation changes.
+After a capture: the recorded frame count and an enabled **Clear Deformation
+Cache**.
 ```
 
 :::{warning}
 **Press Capture Deformation again whenever the animation changes.** The
-recording is a snapshot taken when you clicked the button, and it does not
-update on its own. If you change the armature pose, edit the action's
-keyframes, change the modifier stack, edit the rest mesh, or alter parent or
-constraint chains, the recording is out of date and the solver keeps using
-the old motion. Capture again before the next **Transfer**.
+recording is a snapshot. Capture again before **Transfer** after changing the
+pose, keyframes, modifiers, rest mesh, parents or constraints.
 
-A topology-changing modifier (Subdivision Surface, Remesh, Decimate) in the
-stack does not stop the capture. The recording holds the mesh as deformed by
-everything above the first such modifier, which is the shape the solver
-collides against. That modifier and everything below it apply on top of the
-recording when the result plays back. Put the deformer above the Subdivision
-Surface: a deformer below it changes only what you see, not what the cloth
-hits.
+A topology-changing modifier (Subdivision Surface, Remesh, Decimate) does not
+stop a capture. It records the shape above that modifier, which the solver
+collides against. That modifier and those below apply on top at playback. Put
+deformers above Subdivision Surface, or the cloth will not feel them.
 :::
 
 ### The Clear Deformation Cache Button
 
-**Clear Deformation Cache** discards the recording of the selected object.
-Use it to discard a recording you do not want (for instance, when you turn the
-object back into a rigid collider), or when an edit changed the mesh's vertex
-count and the recording does not match the mesh. The line under the
-buttons then shows the hint for that object again, and **Capture Deformation**
-stays enabled while the object still deforms.
+**Clear Deformation Cache** discards the selected object's recording. Use it to
+return to a rigid collider, or when a vertex-count edit broke the recording.
+The object's hint returns, and **Capture Deformation** stays enabled while it
+still deforms.
 
 ## Re-capturing Every Deformation at Once
 
-Capturing object by object is slow once a scene holds several animated
-colliders, and a missed one stops the next **Transfer**. The **Deformations**
-box on the **Solver** panel has two buttons that work across the whole scene:
+The **Solver** panel's **Deformations** box works across the scene:
 
-- **Re-capture All Deformations** records every deforming Static collider and
-  every animated pin in one pass. It runs the collider captures first and the
-  pin captures after, because the two read the same evaluated scene and
-  cannot run together. A progress bar and an **Abort** button appear below
-  the **Transfer** and **Run** buttons in the **Solver** panel while it runs,
-  the same as for a single **Capture Deformation**.
-- **Clear All Deformations** deletes every recording in the scene: all
-  Static-collider recordings, all animated-pin captures, and any recording
-  left behind by an object that was deleted or taken out of its group. The
-  objects keep their Armatures, Lattices and Shape Keys, so **Re-capture All
-  Deformations** rebuilds what it removed.
+- **Re-capture All Deformations** records every deforming Static collider, then
+  every animated pin. Progress and **Abort** appear as for a single capture.
+- **Clear All Deformations** deletes every recording, including those of
+  removed or deleted objects. Armatures, Lattices and Shape Keys remain, so
+  re-capture rebuilds them.
 
-Use the per-object buttons when one object's animation has changed. Use these
-two after a change that touches many objects, or when you are not sure which
-recordings are current.
+Use these after changes to many objects, or when unsure what is current.
 
-Both buttons are disabled while a capture or a bake is running. **Re-capture
-All Deformations** is also grayed out when nothing in the scene needs a
-capture (no capturable Static collider and no capturable animated pin), and
-**Clear All Deformations** when the scene holds no recording to clear.
+Both are disabled during a capture or bake. **Re-capture All Deformations** also
+grays out when nothing needs capture. **Clear All Deformations** grays out when
+nothing is recorded.
 
 ## Contact Parameters
 
-A Static group shows only the contact-related material settings. Density,
-Young's modulus, Poisson ratio, bend, shrink, strain limit, inflate, stitch,
-plasticity and velocity overwrite are not drawn.
+A Static group shows only contact-related settings, not density, moduli, bend,
+shrink, strain limit and the like.
 
 | UI label                             | Default | Description                                                                  |
 | ------------------------------------ | ------- | ---------------------------------------------------------------------------- |
 | **Friction**                         | 0.5     | Friction coefficient of the collider surface, from 0 to 1.                   |
 | **Apply Soft Constraints**           | off     | Hold the collider with springs instead of locking it to its animation.       |
-| **Stiffness**                        | 10.0    | How firmly those springs hold. Drawn only while **Apply Soft Constraints** is on. The minimum is 0.000001, and the slider covers 0.001 to 1000. |
+| **Stiffness**                        | 10.0    | Spring stiffness, shown while **Apply Soft Constraints** is on. Minimum 0.000001; slider 0.001 to 1000. |
 | **Use Object Bounding Box Diagonal** | on      | On: contact distances are ratios of each object's own bounding-box diagonal. Off: they are absolute distances. |
-| **Contact Gap Ratio**                | 0.001   | Contact gap as a fraction of each object's own bounding-box diagonal. Drawn while the box above is on. |
-| **Contact Offset Ratio**             | 0.0     | Contact offset as a fraction of each object's own bounding-box diagonal. Drawn while the box above is on. |
-| **Contact Gap**                      | 0.001   | Absolute contact gap in Blender units. Drawn while the box above is off.     |
-| **Contact Offset**                   | 0.0     | Absolute contact offset in Blender units. Drawn while the box above is off.  |
+| **Contact Gap Ratio**                | 0.001   | Gap as a fraction of the diagonal. Shown while the box above is on. |
+| **Contact Offset Ratio**             | 0.0     | Offset as a fraction of the diagonal. Shown while the box above is on. |
+| **Contact Gap**                      | 0.001   | Absolute gap in Blender units. Shown while the box above is off.     |
+| **Contact Offset**                   | 0.0     | Absolute offset in Blender units. Shown while the box above is off.  |
 
-See [Material Parameters](../params/material.md#contact-gap-absolute-vs-ratio)
-for absolute versus ratio contact distances, and the
-[`Static`](../params/material.md#material-profiles) profile example there for
-a minimal collider material.
+See [absolute versus ratio distances](../params/material.md#contact-gap-absolute-vs-ratio)
+and the [`Static`](../params/material.md#material-profiles) profile example.
 
-The **Allow Intersections** box below these rows is the same on every group
-type. See [Allow Intersections](../params/material.md#allow-intersections).
-A static object's self-intersections, and its intersections with other static
-objects, are always allowed: no pair of static surfaces is ever checked or
-kept apart, so **Allow Self-Intersections** is drawn ticked and grayed out.
-What is specific to Static about the other boxes is when they take effect: a collider's own
-boxes reach the solver only while it is animated, soft-constrained, or named
-as one end of a cross-stitch. A collider that is none of those is a collision
-surface only and ignores the boxes on its group, though they are still drawn.
-A simulated object still passes through such a collider when its own group
-has **Allow Inter-Object Intersections**, **Allow Inter-Group Intersections**
-or **Allow Existing Intersections** on.
+[**Allow Intersections**](../params/material.md#allow-intersections) appears
+below:
 
-**Apply Soft Constraints** matters most for the armature-driven colliders
-above. A body rig folds against itself as it moves, and where it closes onto
-a garment, a collider that follows its animation exactly pushes the cloth into
-a space it cannot leave, and the simulation stops. With springs, the collider
-yields where the contact force exceeds the spring force and returns
-afterwards. See
-[Apply Soft Constraints](../params/material.md#apply-soft-constraints) for how
-to choose the stiffness.
+- Static surfaces are never checked against each other or themselves, so
+  **Allow Self-Intersections** is ticked and grayed out.
+- A collider's other boxes apply only if it is animated, soft-constrained or a
+  cross-stitch end. Otherwise they are ignored, though shown.
+- A simulated object can still pass through such a collider. Its own group needs
+  **Allow Inter-Object Intersections**, **Allow Inter-Group Intersections** or
+  **Allow Existing Intersections** on.
 
-A Static group draws a **Local Gap Limit** row, `25` by default. The faces
-of a collider never come into contact with each other, so here the limit does
-not prevent locking: it keeps each face's gap at no more than that share of
-the room its neighbors leave. A large collider whose gap comes from **Use
-Object Bounding Box Diagonal** is then not solved at a gap far wider than its
-triangles. See
+Use **Apply Soft Constraints** for folding rigs. An exact collider can trap
+cloth where it closes, stopping the simulation. Springs let it yield and return.
+See [Apply Soft Constraints](../params/material.md#apply-soft-constraints) to
+choose a stiffness.
+
+**Local Gap Limit** (default `25`) caps each face's gap at that share of the room
+its neighbors leave. This stops **Use Object Bounding Box Diagonal** giving
+large colliders oversized gaps. See
 [Local Gap Limit](../params/material.md#local-gap-limit).
 
 :::{note}
-**Static groups have no collision windows.** The
+**Static groups have no collision windows.**
 [Collision Active Duration Windows](object_groups.md#active-collision-windows)
-control, which mutes contact on dynamic objects for chosen frame ranges, is
-not drawn for Static groups, and an object's **Include** checkbox cannot be
-keyframed. Their meshes collide for the entire timeline. To make a Static
-collider stop acting mid-shot, move it away with a **Move By** op, or use an
-[Invisible Collider](../constraints/colliders.md) with **Active Duration**
-instead. The scene's render and viewport visibility settings do not affect
-what collides.
+are not shown, and **Include** cannot be keyframed. To stop a collider
+mid-shot, move it away with **Move By**, or use an
+[Invisible Collider](../constraints/colliders.md) with **Active Duration**.
+Render and viewport visibility do not affect collision.
 :::
 
 ## Baking Behavior
 
-Two buttons carry the label **Bake Animation**. The one on the **Solver**
-panel processes every assigned object in every active group, Static groups
-included. The one inside a group box processes only the object selected in
-that group's object list.
+**Bake Animation** on the **Solver** panel processes all active groups, Static
+included. The one in a group box processes only the selected object.
 
-After **Fetch All Animation**, every Static collider that moves has fetched
-animation, whether its motion comes from its own keyframes, a parent or
-constraint, Static ops or a captured deformation. **Bake Animation** turns it
-into Shape Keys, as for a dynamic object, and takes the object out of its
-group. A collider that never moves has nothing to bake, and the scene-wide
-**Bake Animation** still takes it out of its group. **Bake Animation** leaves
-the object's own keyframes in place.
-
-See [Baking Animation](../sim/baking.md) for the full bake flow.
+After **Fetch All Animation**, every moving Static collider has fetched
+animation. **Bake Animation** turns it into Shape Keys and removes the object
+from its group. A collider that never moves has nothing to bake, but the
+scene-wide bake still removes it. The object's own keyframes stay. See
+[Baking Animation](../sim/baking.md).
 
 ## Snap and Merge
 
-Static objects are valid endpoints for **Snap and Merge**. The common case is
-snapping a **Shell** garment to a **Static** mannequin. The snap moves the
-garment to just outside the contact band of the body and registers the pair
-as a merge pair for cross-group stitching. The gap follows the same rule as
-every other pair; see [Gap Rules](../constraints/snap_merge.md#gap-rules) and
-[Stitching to a Static collider](../constraints/snap_merge.md#stitching-to-a-static-collider).
-The operator and its options are on the
-[Snap and Merge](../constraints/snap_merge.md) page.
+Static objects can be **Snap and Merge** endpoints, such as a **Shell** garment
+on a **Static** mannequin. The snap moves the garment just outside the body's
+contact band and registers a merge pair for stitching. See
+[Gap Rules](../constraints/snap_merge.md#gap-rules),
+[Stitching to a Static collider](../constraints/snap_merge.md#stitching-to-a-static-collider)
+and [Snap and Merge](../constraints/snap_merge.md).
 
 ## Python / MCP API
 
-Create a Static group the same way as any other. The import below assumes
-the add-on is in the **User Default** repository; for an add-on installed
-from a remote repository, see
+This import assumes the **User Default** repository. Otherwise, see
 [Blender Python API: Import](../../integrations/python_api.md#import).
 
 ```python
@@ -437,8 +319,7 @@ floor.add("Ground")
 floor.param.friction = 0.8
 ```
 
-**Property keys.** Each setting in [Contact parameters](#contact-parameters)
-has a key. The table shows where each key can be set.
+**Property keys** for [Contact parameters](#contact-parameters):
 
 | UI label                             | Key                               | Where it works                                           |
 | ------------------------------------ | --------------------------------- | -------------------------------------------------------- |
@@ -448,26 +329,29 @@ has a key. The table shows where each key can be set.
 | **Contact Offset**                   | `contact_offset`                  | `group.param`, a material profile, MCP                   |
 | **Contact Gap Ratio**                | `contact_gap_rat`                 | `group.param`, a material profile, MCP                   |
 | **Contact Offset Ratio**             | `contact_offset_rat`              | `group.param`, a material profile, MCP                   |
-| **Apply Soft Constraints**           | `enable_soft_constraint`          | A material profile, MCP (not a `group.param` attribute)  |
-| **Stiffness**                        | `soft_constraint_stiffness`       | A material profile, MCP (not a `group.param` attribute)  |
+| **Apply Soft Constraints**           | `enable_soft_constraint`          | `group.param`, a material profile, MCP                   |
+| **Stiffness**                        | `soft_constraint_stiffness`       | `group.param`, a material profile, MCP                   |
 | **Allow Self-Intersections**         | `allow_self_intersection`         | Always on; MCP reports it and refuses a write            |
-| **Allow Inter-Object Intersections** | `allow_inter_object_intersection` | MCP only                                                 |
-| **Allow Inter-Group Intersections**  | `allow_inter_group_intersection`  | MCP only                                                 |
-| **Allow Existing Intersections**     | `allow_existing_intersection`     | MCP only                                                 |
+| **Allow Inter-Object Intersections** | `allow_inter_object_intersection` | `group.param`, a material profile, MCP                   |
+| **Allow Inter-Group Intersections**  | `allow_inter_group_intersection`  | `group.param`, a material profile, MCP                   |
+| **Allow Existing Intersections**     | `allow_existing_intersection`     | `group.param`, a material profile, MCP                   |
+| **Allow Rest Proximity**             | `allow_rest_proximity`            | `group.param`, a material profile, MCP                   |
+| **Distance**                         | `rest_proximity_distance`         | `group.param`, a material profile, MCP                   |
 
 The MCP tool for all of them is `set_group_material_properties`.
 
-**Static ops.** The fluent `solver` API has no Static-op methods. Use
-Blender's operators or the MCP handlers.
+**Static ops.** The `solver` API has no fluent Static-op methods. Use Blender
+operators or MCP tools, also callable by
+[Raw Operator Dispatch](../../integrations/python_api.md#fallback-raw-operator-dispatch).
 
-*Blender operators* press the same buttons as the **Transform** box, one op
-per call. `group_index` is the group's slot, from 0 to 31, which is not its
-position in the panel; the group proxy returned by `solver.create_group`
-reports it as `.slot`. The operators act on the object row selected in the
-group's object list, and a script selects the row by setting
-`assigned_objects_index` on the group (0 is the first row, in the order the
-objects were added). With no row selected, `add_static_op` fails with the
-error *"No assigned object selected"*.
+*Blender operators* act like the **Transform** box buttons:
+
+- `group_index` is the slot (0 to 31), not the panel position; the group proxy
+  reports it as `.slot`.
+- They act on the selected object row; set `assigned_objects_index` (0 is
+  first, in the order added).
+- With no row selected, `add_static_op` fails with *"No assigned object
+  selected"*.
 
 ```python
 import bpy
@@ -483,18 +367,13 @@ bpy.ops.object.move_static_op(group_index=slot, direction=1)  # selected op down
 bpy.ops.object.remove_static_op(group_index=slot)  # remove the selected op
 ```
 
-A new op is added at the top of the list and becomes the selected op.
-`remove_static_op` and `move_static_op` act on the selected op, and
-`direction` is `-1` to move it up and `1` to move it down. The operators add,
-remove and reorder ops with their default fields; to set an op's fields from
-a script, use the MCP handlers below.
+`direction` is `-1` for up, `1` for down. Operators use default fields; set
+fields through MCP.
 
-*MCP handlers* identify the object by name and an op by its zero-based
-position in the list, in the order `list_static_ops` reports. In the
-signatures below, `...` stands for a value you supply and `|` separates the
-arguments that belong to each op type. In `add_static_op` and
-`set_static_op`, every argument after `op_type` (or `index`) is optional: an
-omitted one keeps the value the op already has, or its default for a new op.
+*MCP handlers* take the object name and a zero-based op index in
+`list_static_ops` order. `...` is your value; `|` separates per-type arguments.
+Arguments after `op_type` or `index` are optional; omitted ones keep current or
+default values.
 
 ```
 add_static_op(group_uuid, object_name, op_type,
@@ -510,12 +389,9 @@ list_static_ops(group_uuid, object_name)
 clear_static_ops(group_uuid, object_name)
 ```
 
-`add_static_op` puts the new op at the top of the list, as the **+** menu
-does. `set_static_op` changes fields in place and keeps the list order, so
-use it instead of removing and re-adding an op. `move_static_op` changes the
-order, and therefore the motion. See the
-[MCP Tool Reference](../../integrations/mcp_reference.rst) for the full
-signatures.
+`add_static_op` adds at the top. `set_static_op` keeps list order, so prefer it
+to re-adding. `move_static_op` changes order, and thus motion. See the
+[MCP Tool Reference](../../integrations/mcp_reference.rst).
 
 *Ops reference:*
 
@@ -526,16 +402,13 @@ signatures.
 | `SCALE`   | `scale_factor`                                 | Uniform scale about the object origin; below 1 shrinks, above 1 grows. |
 
 Every op also has `frame_start`, `frame_end`, `transition` (`LINEAR` or
-`SMOOTH`) and `show_overlay` (the eye icon). `transition` shapes `MOVE_BY`
-only; `SCALE` ramps linearly and `SPIN` turns at a constant rate.
+`SMOOTH`) and `show_overlay` (eye icon). `transition` affects `MOVE_BY` only.
 
-**Blender animation and captures.** For the Blender-animation route there is no add-on API. Animate the object as
-you normally would (<kbd>I</kbd> in the viewport, the Graph Editor, a parent,
-a constraint, a driver, or `obj.keyframe_insert(data_path="location",
-frame=...)` from Python) and the add-on reads it at **Transfer**.
+**Blender animation and captures.** Animation has no add-on API. Animate as usual
+(<kbd>I</kbd>, Graph Editor, parent, constraint, driver,
+`obj.keyframe_insert(data_path="location", frame=...)`); **Transfer** reads it.
 
-A script that records deformations must finish the captures before
-**Transfer**:
+Scripts must finish captures before **Transfer**:
 
 - MCP: `capture_static_deformation(group_uuid, object_name)`,
   `clear_static_deformation(group_uuid, object_name)`,
@@ -544,75 +417,54 @@ A script that records deformations must finish the captures before
 - Python: `solver.recapture_all_deformations()`,
   `solver.clear_all_deformations()` and `solver.is_capture_running()`.
 
-Captures advance on Blender's event loop. A call returns once the first
-capture has started, so wait for it before you transfer: over MCP, poll
-`get_modal_job_status` until the capture's job reports `running` false and
-read how it ended in `last_outcomes` (a capture over an earlier one leaves
-that one's `frame_count` in `get_static_deformation_status` until it ends,
-and one that fails keeps it); from Python, poll `solver.is_capture_running()`
-from a timer. Blender started with `--background` runs no capture.
+A call returns once the first capture starts, so wait before transferring:
+
+- MCP: poll `get_modal_job_status` until the job's `running` is false, then read
+  `last_outcomes`. During a re-capture,
+  `get_static_deformation_status` shows the old `frame_count`; a failed capture
+  keeps it.
+- Python: poll `solver.is_capture_running()` from a timer.
+
+`--background` Blender runs no capture.
 
 :::{admonition} Under the hood
 :class: toggle
 
 **Mutual exclusion**
 
-The encoder checks each Static object in this order, and the first match applies:
+For each Static object, the first match applies:
 
-1. The object has a populated deformation cache (the recording written by
-   **Capture Deformation**). It is sent as `static_deform_animation`, and the
-   per-frame transform is replaced by identity. The cache already includes any
-   rigid parent motion, so sending `transform_animation` or `static_ops` as
-   well would count that motion twice.
-2. Its mesh changes shape (a deforming modifier stack, Shape Key animation, or
-   a change in its local vertex positions across the frame range) and there is
-   no cache. The upload is refused with an explicit error, since sending it as
-   a rest-pose collider would hide the missing deformation.
-3. Something can move the object as a whole (its own transform keyframes, or a
-   parent, constraint, driver or NLA strip up its parent chain) and its world
-   transform changes over the solve. The add-on samples `(translation,
-   quaternion, scale)` at every frame of the solve, with a linear segment
-   between consecutive samples, and sends them as `transform_animation`. All
-   moving colliders are sampled in one pass over the frames. A sheared world
-   matrix is refused, and so are `static_ops` on an object moved by anything
-   other than its own keyframes.
-4. The object's entry in the group has Static ops. They are sent as
-   `static_ops`, with frames as offsets from the starting frame and axes
-   converted to the solver's orientation.
-5. Otherwise the object is sent with no animation: a rigid, unmoving collider.
+1. A deformation cache: sent as `static_deform_animation`, with identity
+   transform (parent motion is already included).
+2. A mesh that changes shape without a cache: refused.
+3. Whole-object motion (own keyframes, or a parent, constraint, driver or NLA
+   strip) that changes the world transform. It is sampled every frame as
+   `(translation, quaternion, scale)`, linear between samples, and sent as
+   `transform_animation`. A sheared matrix is refused, as are `static_ops` on an
+   object moved by anything but its own keyframes.
+4. Static ops: sent as `static_ops`, with frames as offsets from the starting
+   frame and axes in solver orientation.
+5. Otherwise: an unmoving rigid collider.
 
-This is why the **Transform** box warns that ops will be ignored as soon as
-an object has keyframes (the ops are dropped once the keyed motion changes the
-object's world transform during the solve), and why **Capture Deformation** is
-required, not just helpful, for an armature-driven collider. Sampling every frame, instead of the
-keys, makes the solver's motion match Blender's at every frame the solve
-reaches, whatever the animation is built from. The one motion a per-frame
-sample cannot tell from its opposite is a turn of more than 180 degrees within
-a single frame, which reads as the shorter turn the other way.
+A turn over 180 degrees within one frame reads as the shorter turn the other
+way.
 
 **Time conversion**
 
-Frame values in the UI and in MCP are Blender frames. Simulated time zero is
-the resolved **Starting Frame**: the **Starting Frame** field, or the Blender
-scene's start frame while **Take Starting Frame from Scene** is on. A frame
-maps to solver seconds as `(frame - starting frame) / fps`, where `fps` is the
-effective FPS (the scene's frame rate, or the **FPS** field while **Take FPS
-from Scene** is off) multiplied by **Time Scale**; see
-[Scene Parameters](../params/scene.md). Static ops travel as frame offsets
-from the starting frame, so an op that starts before the **Starting Frame** is
-refused at **Transfer** instead of being clipped. The solver derives seconds
-from the parameter payload's FPS, so changing **Time Scale** or the effective
-FPS needs only **Update Params on Remote** and no geometry transfer.
-Every op field (**Start**, **End**, **Transition**, **Delta**, **Axis**,
-**Angular Velocity** and **Factor**), the list of ops itself, and the
-**Starting Frame** are stored with the geometry, so changing any of them needs
-a full **Transfer**.
+UI and MCP frames are Blender frames. Solver seconds are
+`(frame - starting frame) / fps`:
+
+- The starting frame is the **Starting Frame** field, or the scene start while
+  **Take Starting Frame from Scene** is on.
+- `fps` is the scene's rate, or the **FPS** field while **Take FPS from Scene**
+  is off. It is multiplied by **Time Scale** (see
+  [Scene Parameters](../params/scene.md)).
+
+Changing **Time Scale** or FPS needs only **Update Params on Remote**. Changing
+any op field, the op list or the **Starting Frame** needs a full **Transfer**.
 
 **Where ops are stored**
 
-Static ops belong to the object's entry in its group, not to the group or the
-mesh. That is why the **Transform** box shows one ops list per selected
-object. Removing an object from the group, or clearing its **Include** box,
-drops its ops from the next transfer and leaves every other object in the
-group alone.
+Ops belong to the object's entry in its group. Removing the object, or clearing
+**Include**, drops its ops from the next transfer.
 :::

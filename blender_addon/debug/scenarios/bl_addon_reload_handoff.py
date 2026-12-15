@@ -49,9 +49,8 @@
 
 from __future__ import annotations
 
-import socket
-
 from . import _driver_lib as dl
+from . import _ports_lib
 from . import _runner as r
 from . import REPO_ROOT_POSIX
 
@@ -65,11 +64,9 @@ BACKENDS = ("real",)
 
 
 def _alloc_local_port() -> int:
-    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    s.bind(("127.0.0.1", 0))
-    port = s.getsockname()[1]
-    s.close()
-    return port
+    # Below the ephemeral range, where no outgoing connection is given a port
+    # (_ports_lib).
+    return _ports_lib.alloc_rig_port(29500, 31200)
 
 
 _DRIVER_BODY = r"""

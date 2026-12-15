@@ -4,10 +4,8 @@
 # License: GPL-3.0-or-later
 """The viewport preview toggles of the Dynamics and Scene panels.
 
-The eye icons and Show checkboxes beside a group's velocity and lock boxes,
-its pins, their operations, the static operations and the invisible
-colliders. They change what the viewport draws, and so what
-capture_viewport_image shows; none of them reaches the solver.
+The eye icons and Show checkboxes for velocity, locks, pins, operations and invisible colliders.
+They change only what the viewport draws, and so what capture_viewport_image shows.
 """
 
 from typing import Optional
@@ -102,16 +100,19 @@ def _pin_identifier(item) -> str:
 
 @mcp_handler
 def get_viewport_previews():
-    """Report the viewport preview toggles of every active group and invisible
-    collider.
+    """Report the viewport preview toggles of active groups and invisible colliders.
 
-    Each group lists the toggles its panel draws: `velocity` (the Velocity
-    Overwrite eye), `lock_translation` (the lock box eye), `pdrd_hinge`
-    (Visualize, PDRD), `pin_size`, each pin's eye with those of its
-    operations (`show_center` is the Show Vertex or Show Max Towards checkbox
-    beside a spin or scale), and a Static group's `static_ops` eyes.
-    `colliders` lists each invisible collider's eye. set_viewport_preview
-    writes them; get_visualization_settings has the master switches.
+    Each group lists the toggles its panel draws:
+
+    - `velocity`: the Velocity Overwrite eye.
+    - `lock_translation`: the lock box eye.
+    - `pdrd_hinge`: Visualize (PDRD).
+    - `pin_size`, and each pin's eye with those of its operations.
+    - `show_center`: Show Vertex or Show Max Towards of a spin or scale.
+    - `static_ops`: a Static group's eyes.
+
+    `colliders` lists each invisible collider's eye.
+    set_viewport_preview writes these; get_visualization_settings has the master switches.
     """
     scene = bpy.context.scene
     state = get_addon_data(scene).state
@@ -148,30 +149,33 @@ def set_viewport_preview(
     show: Optional[bool] = None,
     show_center: Optional[bool] = None,
 ):
-    """Set viewport preview toggles, as the panel's eye icons and Show
-    checkboxes do. None of them reaches the solver.
+    """Set viewport preview toggles (eye icons and Show checkboxes).
 
-    Address one thing per call: a group (`group_uuid` alone, with `velocity`,
-    `lock_translation`, `pdrd_hinge`, `pin_size`), one of its pins
-    (`vertex_group_identifier`, with `show`), one operation of that pin
-    (`operation_index`, with `show` and `show_center`), a Static group's
-    operation (`object_name` and `static_op_index`, with `show`), or an
-    invisible collider (`collider_index`, with `show`). Only the toggles
-    passed are written. get_viewport_previews reports what there is.
+    None reaches the solver.
+    Address one thing per call:
+
+    - A group: `group_uuid`, with `velocity`, `lock_translation`, `pdrd_hinge`, `pin_size`.
+    - A pin: add `vertex_group_identifier`, with `show`.
+    - A pin operation: add `operation_index`, with `show` and `show_center`.
+    - A Static group's operation: `group_uuid`, `object_name` and `static_op_index`, with `show`.
+    - An invisible collider: `collider_index`, with `show`.
+
+    Only passed toggles are written.
+    get_viewport_previews reports what there is.
 
     Args:
-        group_uuid: UUID of the group
-        velocity: Show the Velocity Overwrite arrows at their keyframe
-        lock_translation: Show the translation and rotation lock glyphs
-        pdrd_hinge: Show the hinge axle of a PDRD group
-        pin_size: Size of the group's pin overlay circles
-        vertex_group_identifier: Pin id in 'object::vertex_group' form, as list_pins reports it ('[object][vertex_group]' when a name holds '::')
-        operation_index: Operation of that pin, as list_pin_operations numbers
-        object_name: Object of a Static group
-        static_op_index: Operation of that object, as list_static_ops numbers
-        collider_index: Invisible collider, as list_invisible_colliders numbers
-        show: Eye of the pin, operation, static operation or collider
-        show_center: Show Vertex or Show Max Towards of a spin or scale
+        group_uuid: UUID of the group.
+        velocity: Show the Velocity Overwrite arrows at their keyframe.
+        lock_translation: Show the translation and rotation lock glyphs.
+        pdrd_hinge: Show the hinge axle of a PDRD group.
+        pin_size: Size of the group's pin overlay circles.
+        vertex_group_identifier: Pin id 'object::vertex_group', as list_pins reports it ('[object][vertex_group]' when a name holds '::').
+        operation_index: Operation of that pin, as list_pin_operations numbers.
+        object_name: Object of a Static group.
+        static_op_index: Operation of that object, as list_static_ops numbers.
+        collider_index: Invisible collider, as list_invisible_colliders numbers.
+        show: Eye of the pin, operation, static operation or collider.
+        show_center: Show Vertex or Show Max Towards of a spin or scale.
     """
     group_wide = {
         "velocity": velocity,

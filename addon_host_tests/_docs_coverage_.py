@@ -273,6 +273,64 @@ def broken_links(page: Path) -> list[str]:
     return broken
 
 
+MAX_SENTENCE_WORDS = 25
+
+
+def long_sentences(text: str) -> list[str]:
+    """Prose sentences over the limit. Code, directives, tables, HTML and
+    block quotes are not prose; a link, a code span or a message counts as
+    one word."""
+    text = re.sub(r"^([ \t]*)(`{3,}|~{3,}).*?^\1\2[ \t]*$", "\n", text, flags=re.S | re.M)
+    text = re.sub(r"<!--.*?-->|<(table|div)\b.*?</\1>", "\n", text, flags=re.S)
+    blocks = re.split(r"\n\s*\n|\n(?=\s*(?:[-*]|\d+\.) )|\n(?=[ \t]*[|#<:])", text)
+    long = []
+    for block in blocks:
+        block = " ".join(block.split())
+        if not block or block[0] in "#|<:(>":
+            continue
+        flat = re.sub(r"`[^`]*`|(?<![*\w])\*(?![* ])[^*]*\*(?![*\w])",
+                      lambda m: "x." if m[0].endswith((".*", "?*")) else "x", block)
+        flat = re.sub(r"\]\([^)]*\)|\{\w+\}", "", flat)
+        long += [
+            sentence for sentence in re.split(r"(?<=[.!?])[*\"')\]]*\s+", flat)
+            if len(sentence.split()) > MAX_SENTENCE_WORDS
+        ]
+    return long
+
+
+def test_sentences_are_short():
+    pages = [p for p in PAGES if p.suffix == ".md"]
+    assert [f"{p.relative_to(ROOT)}: {s}" for p in pages for s in long_sentences(p.read_text(encoding="utf-8"))] == []
+
+
+def published_docstrings() -> list[tuple[str, str]]:
+    """The docstrings the generated references publish: every MCP tool and
+    every ``@blender_api`` class and method."""
+    addon = ROOT / "blender_addon"
+    found = []
+    for path in sorted([*(addon / "mcp" / "handlers").glob("*.py"), addon / "mcp" / "blender_handlers.py",
+                        *(addon / "ops" / "api").glob("*.py")]):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if not isinstance(node, (ast.ClassDef, ast.FunctionDef)):
+                continue
+            marks = [ast.unparse(d).split("(")[0] for d in node.decorator_list]
+            if any(m.endswith("_handler") or m == "blender_api" for m in marks):
+                found.append((f"{path.relative_to(ROOT)}:{node.name}", ast.get_docstring(node) or ""))
+    return found
+
+
+def test_published_docstrings_have_short_sentences():
+    docstrings = published_docstrings()
+    assert len(docstrings) > 200
+    literal = r"::\n\n(?:(?:[ \t]+.*)?\n)*(?:[ \t]+.*)?"
+    assert [f"{where}: {s}" for where, doc in docstrings
+            for s in long_sentences(re.sub(literal, ".\n\n", doc))] == []
+
+
+def test_a_long_sentence_is_seen():
+    assert long_sentences("word " * 26 + "end.\n") and not long_sentences("Short. *A message.* " + "word " * 20 + "end.\n")
+
+
 def test_every_panel_and_button_is_named_in_a_page():
     labels = {**{i: l for i, l in OPERATORS.items() if i not in UNDOCUMENTED_OPERATORS}, **PANELS}
     assert unnamed(set(labels.values()), GUIDE) == []

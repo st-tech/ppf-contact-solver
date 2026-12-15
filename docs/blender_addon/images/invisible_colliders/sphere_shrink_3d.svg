@@ -52,7 +52,7 @@
   <text x="20" y="50" class="sub">Same three keyframes (1 Initial · 60 Hold · 120 Radius=0.5), drawn as the sphere would appear in the viewport at five moments.</text>
 
   <!-- Hold-plateau highlight band behind frames 1-60 -->
-  <rect x="40" y="75" width="430" height="200" rx="10" class="hold-band" />
+  <rect x="40" y="75" width="430" height="222" rx="10" class="hold-band" />
   <text x="255" y="90" text-anchor="middle" class="hold-lbl">Hold plateau: frames 1 → 60 at radius 1.0</text>
 
   <!-- Ground line -->

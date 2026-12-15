@@ -49,7 +49,8 @@
 
   <!-- ============ Windows Native ============ -->
   <text x="20" y="30" class="mode-title">Windows Native</text>
-  <text x="20" y="50" class="mode-sub">Add-on launches ppf-cts-server.exe as a hidden subprocess on the same Windows machine.</text>
+  <text x="20" y="50" class="mode-sub">Add-on launches ppf-cts-server.exe as a hidden subprocess</text>
+  <text x="20" y="66" class="mode-sub">on the same Windows machine.</text>
 
   <rect x="20" y="70" width="820" height="170" rx="8" class="machine-box" />
   <text x="36" y="90" class="machine-lbl">Blender workstation (Windows)</text>

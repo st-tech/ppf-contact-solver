@@ -199,6 +199,9 @@ try:
         # the range of a keyframed value is its setting's, which only the call
         # knows; the schema states the storable range every number has.
         ("set_scene_keyframe", "value"),
+        # an easing is read only by an interpolation that eases, which the
+        # placeholder call does not name; bl_mcp_key_easing probes it with one.
+        ("set_scene_keyframe", "easing"), ("set_group_material_keyframe", "easing"),
     }
     for name, tool in sorted(tools.items()):
         if name in NEVER_CALLED:

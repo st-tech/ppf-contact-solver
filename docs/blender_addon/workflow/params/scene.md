@@ -1,19 +1,13 @@
 # 🌐 Scene Parameters
 
-The **Scene Configuration** panel holds the settings that apply to the
-whole simulation: gravity, time step, wind, air density, frame count,
-force fields, invisible colliders and the PCG linear-solver settings. Save
-them as a scene profile to reuse them in another scene.
+The **Scene Configuration** panel holds whole-simulation settings. Save them as a
+[scene profile](#scene-profiles) to reuse them.
 
 ## Scene Configuration Panel
 
-1. Press `N` in the 3D viewport to open the sidebar.
-2. Click the **ZOZO's Contact Solver** tab.
-3. Find **Scene Configuration**, the third panel, below **Backend
-   Communicator** and **Solver**.
-
-Everything in this panel applies to the whole scene, not to one object
-group.
+Press `N` in the 3D viewport and open the **ZOZO's Contact Solver** tab. **Scene
+Configuration** is the third panel, below **Backend Communicator** and
+**Solver**.
 
 ```{figure} ../../images/scene_params/panel_overview.png
 :alt: Scene Configuration panel in its default state, top to bottom. An Open Profile row with a Save icon; a Take FPS from Scene box holding FPS and Time Scale; a Take Starting Frame from Scene box holding Starting Frame; Frame Count, Step Size, Min Newton Steps, Air Density and Air Friction; a Take Unit Scale from Scene box holding World Scaling; a Take Gravity from Scene box holding Gravity; Preview Direction and Inactive Momentum Frames; then the collapsed box headers Save and Checkpoints, Wind, Force Fields, Invisible Colliders, Linear System Solver and Advanced Params
@@ -25,127 +19,94 @@ that does not apply to the scene's contents, such as **Inactive Momentum
 Frames** in a scene without a **Shell** group, is grayed out.
 ```
 
-From top to bottom the panel holds:
+From top to bottom:
 
-- The **profile row**, for saving and loading the settings. See
-  [Scene Profiles](#scene-profiles).
-- A **Take FPS from Scene** box with **FPS** and **Time Scale**, and a
-  **Take Starting Frame from Scene** box with **Starting Frame**.
-- The basic settings, one per row: **Frame Count**, **Step Size**, **Min
-  Newton Steps**, **Air Density (kg/m³)** and **Air Friction**; then a
-  **Take Unit Scale from Scene** box with **World Scaling**, a **Take
-  Gravity from Scene** box with **Gravity (m/s²)**, and **Preview
-  Direction** and **Inactive Momentum Frames**. See [Basic](#basic).
-- Six collapsible boxes, in this order. Each has a disclosure triangle on
-  its header row, opens and closes on its own, and starts closed.
-  - **Save and Checkpoints**: resumable states. See
-    [Save and Checkpoints](#save-and-checkpoints).
-  - **Wind**: direction and strength. See [Wind](#wind).
-  - **Force Fields**: field objects, sampling, script and **Visualize**.
-    See [Force Fields](force_fields.md).
-  - **Invisible Colliders**: walls and spheres with their own keyframes.
-    See [Invisible Colliders](../constraints/colliders.md).
-  - **Linear System Solver**: **PCG Max Iterations**, **PCG Tolerance**,
-    **Preconditioner** and, only while **Schwarz** is selected, **Schwarz
-    Levels**. See [Linear System Solver](#linear-system-solver).
-  - **Advanced Params**: **Vertex Air Damping**, **Line
-    Search Max T**, **Constraint Gap**, **Include Face Mass**, **Friction
-    Mode** and **Disable Contact**. See [Advanced Params](#advanced-params).
+- The [profile row](#scene-profiles).
+- **Take FPS from Scene** (**FPS**, **Time Scale**) and **Take Starting Frame
+  from Scene** (**Starting Frame**) boxes.
+- The [Basic](#basic) settings.
+- Six collapsible boxes, closed by default:
 
-**Step Size**, **Air Density**, **Air Friction**, **Gravity**, the wind
-and **Vertex Air Damping** can be keyframed on their own sliders. See
-[Dynamic Parameters](dynamic.md).
+| Box | Contents |
+|---|---|
+| **Save and Checkpoints** | [Resumable states](#save-and-checkpoints). |
+| **Wind** | [Direction and strength](#wind). |
+| **Force Fields** | Field objects, sampling, script, **Visualize** (see [Force Fields](force_fields.md)). |
+| **Invisible Colliders** | Walls and spheres ([Invisible Colliders](../constraints/colliders.md)). |
+| **Linear System Solver** | [PCG solve settings](#linear-system-solver). |
+| **Advanced Params** | [Damping, contact, and friction options](#advanced-params). |
+
+**Step Size**, **Air Density**, **Air Friction**, **Gravity**, wind, and **Vertex
+Air Damping** can be [keyframed](dynamic.md) on their sliders.
 
 ## Scene Profiles
 
-A **scene profile** saves the scene settings under a name in a `.toml`
-file, so you can load them in another scene or share them with a team.
-One file holds any number of entries. The row at the top of the panel
-manages them. It works like the profile row of the **Backend
-Communicator** panel (see [Connection Profiles](../../connections/profiles.md)).
+A **scene profile** saves scene settings under a name in a `.toml` file, which
+holds any number of entries. The top row works like
+[Connection Profiles](../../connections/profiles.md).
 
 | State        | What the row shows                                          |
 | ------------ | ----------------------------------------------------------- |
 | No file open | An **Open Profile** button and the **Save Scene Profile** icon. |
 | File open    | A **Profile** dropdown, followed by four icon buttons.      |
 
-The add-on remembers the file's location in the `.blend`. If the file is
-moved or deleted, the row shows **Open Profile** again the next time
-Blender is started.
+The `.blend` remembers the file location. If the file is moved or deleted,
+**Open Profile** returns.
 
-The four buttons show icons only. Hover over one to read its name.
+Hover over an icon to read its name.
 
 | Icon            | Button                    | Effect                                                                                                         |
 | --------------- | ------------------------- | -------------------------------------------------------------------------------------------------------------- |
-| Folder          | **Open Scene Profile**    | Pick a `.toml` file. The dropdown lists its entries sorted by name, and the first one is selected and applied. |
-| X               | **Clear Scene Profile**   | Stop using the file. The settings keep their values.                                                           |
+| Folder          | **Open Scene Profile**    | Pick a `.toml` file. Entries are sorted by name; the first is applied.                                         |
+| X               | **Clear Scene Profile**   | Stop using the file. Settings keep their values.                                                               |
 | Circular arrows | **Reload Scene Profile**  | Re-read the file and apply the selected entry again.                                                           |
-| Floppy disk     | **Save Scene Profile**    | Overwrite the selected entry. With no file open, ask for a file and an **Entry Name**.                         |
+| Floppy disk     | **Save Scene Profile**    | Overwrite the selected entry. With no file open, ask for a file and **Entry Name**.                            |
 
-Picking another entry in the dropdown applies it at once. An entry that cannot
-be applied, for example one holding a value of the wrong kind, changes
-nothing: the dropdown stays on the entry applied last, and the reason is drawn
-in red under the row and reported in the status bar, as for
-[connection profiles](../../connections/profiles.md).
+Choosing an entry applies it at once. An entry that cannot be applied (such as a
+wrong value type) changes nothing. The dropdown keeps the last one, and the
+reason shows in red and in the status bar.
 
 ### Saving a Profile
 
-Create profiles with the **Save Scene Profile** icon, the floppy disk at
-the right end of the profile row. You do not write the `.toml` file
-yourself.
-
-1. Set the scene up in the panel.
-2. If the row shows a **Profile** dropdown, click **Clear Scene Profile**
-   so that the row shows **Open Profile**.
+1. Set up the scene.
+2. If a **Profile** dropdown shows, click **Clear Scene Profile**.
 3. Click the **Save Scene Profile** icon.
-4. In the file browser, choose or type the `.toml` file name (the
-   suggested name is `scene_profile.toml`). To add an entry to an existing
-   file, choose that file. Set **Entry Name** in the file browser's
-   options (the default is `Default`; a name the file already holds
-   replaces that entry), then confirm.
-5. The status bar reports `Saved to '<Entry Name>'`. The dropdown shows the
-   new entry.
+4. Choose or type the `.toml` file (suggested `scene_profile.toml`). Choose an
+   existing file to add an entry. Set **Entry Name** in the file browser's
+   options (default `Default`; an existing name is replaced). Confirm.
+5. The status bar reports `Saved to '<Entry Name>'`.
 
-With a file open and an entry selected, the **Save Scene Profile** icon
-overwrites that entry at once, with no file browser. The other entries of
-the file stay in it. Saving rewrites the whole file, so it removes
-comments and formatting, so keep a backup of a file you edit by hand. A
-file that cannot be parsed is refused and left as it is.
+With a file open, the icon overwrites the selected entry at once, keeping other
+entries. Saving rewrites the whole file, removing comments and formatting, so
+back up hand-edited files. Unparseable files are refused and left unchanged.
 
 ### What a Profile Holds
 
-A profile stores the settings in the [Basic](#basic), [Wind](#wind),
-[Linear System Solver](#linear-system-solver) and
-[Advanced Params](#advanced-params) tables, under the property name shown
-there (**Gravity** is stored as `gravity`), except those listed below. It also
-stores **Auto Save**, **Auto Save Interval**, **Keep Saved States**, **Save
-State on Finish**, [Post Snap Exactly](../constraints/snap_merge.md#post-snap-exactly)
-and the scene's invisible colliders. It does not store:
+A profile stores, under property names (**Gravity** as `gravity`):
 
-- **World Scaling**, **Take Unit Scale from Scene** and `fix_xz`, which are a
-  size or a height in the scene's own units, and the **Save Checkpoints**
-  list.
-- The **Preview Direction** toggles and whether a box is open.
-- The **Force Fields** settings.
-- Keyframes drawn on a slider. They stay in the `.blend`.
+- the [Basic](#basic), [Wind](#wind),
+  [Linear System Solver](#linear-system-solver), and
+  [Advanced Params](#advanced-params) settings;
+- **Auto Save**, **Auto Save Interval**, **Keep Saved States**, **Save State on
+  Finish**, [Post Snap Exactly](../constraints/snap_merge.md#post-snap-exactly);
+- invisible colliders.
 
-Opening or selecting an entry sets every setting the entry names. A
-setting the entry does not name keeps its current value. If the entry
-holds invisible colliders, they replace the scene's colliders; an entry
-saved from a scene with no colliders leaves the current ones in place.
-[Invisible Colliders](../constraints/colliders.md#saving-with-a-scene-profile)
-lists which collider properties are stored.
+It does not store:
 
-A scene profile does not hold object groups, pins or merge pairs. Group
-settings have [material profiles](material.md#material-profiles), pin
-operations have their own profiles, and merge pairs are stored in the
-`.blend` only.
+- **World Scaling**, **Take Unit Scale from Scene**, and `fix_xz` (scene-unit
+  sizes), or the **Save Checkpoints** list;
+- **Preview Direction** toggles and box open states;
+- **Force Fields** settings;
+- slider keyframes (they stay in the `.blend`);
+- object groups, pins, or merge pairs. Groups use
+  [material profiles](material.md#material-profiles), pin operations their own
+  profiles, merge pairs the `.blend` only.
 
-An entry looks like this. The file is for reading and comparing; change
-the scene in the panel and click **Save Scene Profile** instead of editing
-it. Decimal values are written at the float32 precision Blender stores, so
-a real file shows longer numbers than this excerpt, for example
-`-9.800000190734863` for `-9.8`:
+Applying an entry changes only the settings it names. Its colliders replace the
+scene's; an entry with none keeps the current ones. See
+[stored collider properties](../constraints/colliders.md#saving-with-a-scene-profile).
+
+An entry looks like this. Edit settings in the panel rather than the file:
 
 ```toml
 [Default]
@@ -194,294 +155,199 @@ invert = true
 frame = 1
 ```
 
-A file might hold entries such as these (an illustration, not a file the
-add-on ships):
-
-| Entry         | Highlights                                                                   |
-| ------------- | ---------------------------------------------------------------------------- |
-| `Default`     | The add-on defaults: step 0.01 s, 180 frames at 60 FPS, gravity (0, 0, -9.8). |
-| `Windy`       | Same as `Default`, plus `wind_direction = [0, 1, 0]`, `wind_strength = 5.0`. |
-| `HighRes`     | step 0.001 s (the minimum), 360 frames, `cg_max_iter = 20000`.               |
-| `SlowMotion`  | 600 frames at 120 FPS.                                                       |
-| `ZeroGravity` | `gravity = [0, 0, 0]`, 300 frames.                                           |
-
 ## Basic
 
 | UI label                           | Python property             | Default       | Description                                                                                                                     |
 | ---------------------------------- | --------------------------- | ------------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| **Take FPS from Scene**            | `use_scene_fps`             | `False`       | Run at Blender's own frame rate instead of the **FPS** field. An **FPS (from Scene)** readout replaces the field while it is on. |
-| **FPS**                            | `frame_rate`                | 60            | Frame rate the simulation runs at: how much simulated time one frame covers. Minimum 1, soft max 240.                           |
-| **Time Scale**                     | `time_scale`                | 1.0           | Playback speed of the Blender animation in simulated time. `0.5` plays it at half speed. Range 0.01 – 10. Solve cost grows as 1 / **Time Scale**. |
-| **Take Starting Frame from Scene** | `use_scene_frame_start`     | `False`       | Start at the scene's start frame instead of the **Starting Frame** field. A **Starting Frame (from Scene)** readout replaces the field while it is on. |
-| **Starting Frame**                 | `frame_start`               | 1             | Blender frame that holds the first output frame; simulated time zero. Minimum 0.                                                |
+| **Take FPS from Scene**            | `use_scene_fps`             | `False`       | Use Blender's frame rate instead of **FPS**. Shows **FPS (from Scene)**.                                                        |
+| **FPS**                            | `frame_rate`                | 60            | Simulation frame rate (time per frame). Minimum 1, soft max 240.                                                                |
+| **Time Scale**                     | `time_scale`                | 1.0           | Animation speed in simulated time; `0.5` is half speed. Range 0.01 – 10. Cost grows as 1 / **Time Scale**.                      |
+| **Take Starting Frame from Scene** | `use_scene_frame_start`     | `False`       | Use the scene's start frame. Shows **Starting Frame (from Scene)**.                                                             |
+| **Starting Frame**                 | `frame_start`               | 1             | Blender frame of the first output; simulated time zero. Minimum 0.                                                              |
 | **Frame Count**                    | `frame_count`               | 180           | Simulation length in frames. Minimum 10.                                                                                        |
-| **Step Size**                      | `step_size`                 | 0.01          | Solver sub-step Δt, in seconds. Range 0.001 – 0.02. The solver takes no larger step, and **Transfer** refuses a keyframed Step Size that exceeds 0.02 at any frame. |
+| **Step Size**                      | `step_size`                 | 0.01          | Sub-step Δt in seconds, range 0.001 – 0.02. **Transfer** refuses a keyframed value above 0.02.                                  |
 | **Min Newton Steps**               | `min_newton_steps`          | 1             | Minimum Newton iterations per step. Range 1 – 64.                                                                               |
-| **Air Density (kg/m³)**            | `air_density`               | 0.001         | Air density. Range 0 – 0.01.                                                                                                    |
-| **Air Friction**                   | `air_friction`              | 0.2           | Ratio of sideways to head-on air drag. Range 0 – 1. See [Air Friction](#air-friction).                                          |
-| **Take Unit Scale from Scene**     | `use_scene_unit_scale`      | `False`       | Use the scene's **Unit Scale** (Scene properties, Units) as **World Scaling** instead of the field. A **World Scaling (from Scene)** readout replaces the field while it is on. |
-| **World Scaling**                  | `world_scaling`             | 1.0           | Physical size the scene is simulated at, as a uniform scale; the result is scaled back, so the scene keeps its authored size. Range 0.001 – 1000. See [World Scaling](#world-scaling). |
-| **Take Gravity from Scene**        | `use_scene_gravity`         | `False`       | Use the scene's own **Gravity** (Scene properties) instead of the field: its X, Y and Z, and none while its checkbox is off. The vector in use replaces the field, grayed out, while it is on. |
-| **Gravity (m/s²)**                 | `gravity_3d` (or `gravity`) | (0, 0, -9.8)  | Gravity vector in Blender's Z-up frame.                                                                                         |
-| **Preview Direction** (gravity)    | `preview_gravity_direction` | `False`       | Draw the gravity arrow in the viewport. Viewport only. See [Previewing Direction](#previewing-direction).                       |
-| **Inactive Momentum Frames**       | `inactive_momentum_frames`  | 0             | Number of frames at the start of the solve without velocity, gravity, wind or force fields. Range 0 – 600.                      |
+| **Air Density (kg/m³)**            | `air_density`               | 0.001         | Range 0 – 0.01.                                                                                                                 |
+| **Air Friction**                   | `air_friction`              | 0.2           | Sideways to head-on drag ratio, 0 – 1. See [Air Friction](#air-friction).                                                       |
+| **Take Unit Scale from Scene**     | `use_scene_unit_scale`      | `False`       | Use Blender's **Unit Scale** as **World Scaling**. Shows **World Scaling (from Scene)**.                                        |
+| **World Scaling**                  | `world_scaling`             | 1.0           | Uniform simulated size; results scale back. Range 0.001 – 1000. See [World Scaling](#world-scaling).                            |
+| **Take Gravity from Scene**        | `use_scene_gravity`         | `False`       | Use Blender's scene **Gravity**; the field shows it, grayed out.                                                                |
+| **Gravity (m/s²)**                 | `gravity_3d` (or `gravity`) | (0, 0, -9.8)  | Vector in Blender's Z-up frame.                                                                                                 |
+| **Preview Direction** (gravity)    | `preview_gravity_direction` | `False`       | Viewport arrow only. See [Previewing Direction](#previewing-direction).                                                         |
+| **Inactive Momentum Frames**       | `inactive_momentum_frames`  | 0             | Initial frames without velocity, gravity, wind, or force fields. Range 0 – 600.                                                 |
 
-**Take FPS from Scene** reads the whole-number **FPS** of the scene's
-**Frame Rate** (Output properties, Format) and ignores its **Base** factor.
-A 23.98 fps scene, which is 24 with a **Base** of 1.001, runs at 24.
+- **Take FPS from Scene** reads the integer **FPS** of **Frame Rate** (Output
+  properties, Format), ignoring **Base**. 24 with **Base** 1.001 (23.98 fps) runs
+  at 24.
+- **Time Scale** other than `1.0` shows **Animation at N% speed**.
+- **Take Unit Scale from Scene** reads **Unit Scale** (meters per unit). `1000`
+  reads *1000 (1 unit = 1 km)*. The **Length** display unit is ignored.
+- **Take Gravity from Scene**: add-on **Gravity** keyframes are unused. With the
+  scene's **Gravity** off, `(0, 0, 0)` is used. The panel says *Gravity is
+  turned off in the Scene Settings*.
+- While a "from Scene" toggle is on, the replaced field keeps its value.
 
-When **Time Scale** is not `1.0`, the panel adds an **Animation at N%
-speed** label under it.
+Editing **Frame Count**, **Starting Frame**, or **Take Starting Frame from
+Scene** can raise the scene's **End**. It rises to the last solve frame (start +
+**Frame Count** - 1). **End** is never lowered and **Start** never moves, so
+shorten the timeline yourself.
+Python and [MCP](../../integrations/mcp.md) edits of `frame_count`,
+`frame_start`, or `use_scene_frame_start` do the same.
 
-**Take Unit Scale from Scene** reads the scene's **Unit Scale**, which says
-how many meters one Blender unit is, and uses it as **World Scaling**. The
-readout names that length: a **Unit Scale** of `1000` reads *1000 (1 unit
-= 1 km)*. The scene's **Length** unit is not part of it: it only chooses how
-Blender displays lengths, so setting **Length** to kilometers with a **Unit
-Scale** of `1` still simulates one unit as 1 m, as Blender's own physics do.
-The **World Scaling** field keeps its value while the toggle is on.
-
-**Take Gravity from Scene** uses the **Gravity** settings in Blender's
-Scene properties, the same ones Blender's own physics use. While the scene's
-**Gravity** checkbox is off, the vector reads `(0, 0, 0)`, no gravity is
-sent, and the panel says *Gravity is turned off in the Scene Settings*.
-Keyframes on the add-on's **Gravity** are not used while the toggle is on,
-and the **Gravity** field keeps its value for when it is turned off.
-
-Changing **Frame Count**, **Starting Frame** or **Take Starting Frame from
-Scene** raises the scene's **End** frame to the last frame of the solve (the
-starting frame plus **Frame Count** minus 1) when the **End** frame is
-earlier, so the timeline covers every simulated frame. It never lowers the
-**End** frame and never moves the scene's **Start** frame, so shorten the
-timeline yourself when you shorten the run. Setting `frame_count`,
-`frame_start` or `use_scene_frame_start` from Python or over
-[MCP](../../integrations/mcp.md) does the same.
-
-**Inactive Momentum Frames** is available only while the scene contains at
-least one **Shell** group; otherwise the row is grayed out and the value
-is not sent. During those frames velocity, gravity, wind and force fields
-do not move the simulated objects, which hold their positions, and pins
-act as usual. The count starts at the solve's first frame, so the setting
-takes no keyframe. A keyframe already on this setting stops **Transfer**
-with a message naming it; delete that keyframe.
+**Inactive Momentum Frames** needs at least one **Shell** group; otherwise it is
+gray and not sent. Objects hold position during those frames, while pins act as
+usual. It takes no keyframe; an existing one stops **Transfer**, naming it, so
+delete it.
 
 ### Air Friction
 
-**Air Friction** sets how much air resists a surface sliding sideways
-compared with a surface pushing straight into the air.
+**Air Friction** sets sideways air resistance relative to head-on:
 
-- At `0`, air resists only motion into or out of the surface, so a
-  surface slides edgewise through still air unopposed.
-- At `1`, sideways resistance equals the resistance to pushing into the
-  air.
-- The default is `0.2`.
+- `0`: only motion into the air is resisted, so surfaces slide edgewise freely.
+- `1`: sideways equals head-on.
+- Default `0.2`.
 
-The drag is scaled by each vertex's area and by **Air Density**. At
-**Air Density** `0` there is no air drag at all, whatever **Air Friction**
-is. The scene **Wind** also acts through this drag, so wind has no effect
-at **Air Density** `0`.
+Drag scales with vertex area and **Air Density**. At density `0` there is no
+drag, so scene **Wind** has no effect.
 
-**Vertex Air Damping** (in **Advanced Params**) is a separate damper on
-every vertex, with no area or **Air Density** weighting and no sideways
-split. **Air Friction** does not act on a vertex that belongs to no face,
-such as a rod's; **Vertex Air Damping** does.
+**Vertex Air Damping** (**Advanced Params**) damps every vertex, without area,
+density, or sideways weighting. **Air Friction** skips vertices in no face (such
+as rod vertices); damping does not.
 
 ### World Scaling
 
-**World Scaling** changes the physical size the scene is simulated at.
-The solver multiplies the scene by this factor before the solve and
-divides the simulated result by it after the solve, so the scene keeps the
-size you authored it at. Use it when a scene is modeled at a size it
-does not represent: at `0.1` a 15 m mesh is simulated as a 1.5 m one
-under the same gravity, and the result comes back at 15 m.
+The solver multiplies the scene by **World Scaling** and divides the result back,
+so authored size is kept. At `0.1`, a 15 m mesh simulates as 1.5 m under the same
+gravity.
 
-Every length you author in scene units scales with the geometry:
-positions (the meshes, the invisible walls and spheres with their radii
-and thicknesses, and pin operations' moves and centers), velocities
-(initial ones and velocity keyframes), each group's **Contact Gap** and
-**Contact Offset** whether absolute or a ratio of the bounding box, the
-**Contact Gap** of every invisible wall and sphere, and the scene-level
-**Constraint Gap**. Keyframed contact distances scale the same way as
-their static values. So a contact that just touches at `1.0` just touches
-at any other setting.
+| Scales with World Scaling | Does not change |
+|---|---|
+| Meshes, walls, spheres (radii, thicknesses) | **Gravity**, **Wind** |
+| Pin moves and centers | Material parameters, **Air Density** |
+| Velocities (initial and keyframed) | A pin's **Torque** |
+| **Contact Gap**, **Contact Offset** (absolute or ratio, keyframed too) | Angular velocity, **Friction**, time |
+| Wall and sphere **Contact Gap**, **Constraint Gap** | |
 
-Physical constants are left alone, because they describe the world the
-resized scene is simulated in: **Gravity**, **Wind**, the material
-parameters (**Air Density** included), and a pin's **Torque**. Settings
-with no length in them, such as an angular velocity, **Friction**, or a
-time, do not change either. Holding gravity fixed while the geometry
-changes size is what makes the scene behave as the size it represents.
+A contact that just touches at `1.0` does so at any setting.
 
-A **Rod** group's **Bend Stiffness** is measured against a 1 cm reference
-segment in solver units, that is, after **World Scaling** has been
-applied. At the default `1.0`, solver units equal scene units, so the
-reference is a 1 cm segment as drawn in Blender. See
+**Rod** **Bend Stiffness** is relative to a 1 cm segment in solver units (after
+scaling). At `1.0` that is 1 cm in Blender. See
 [Material Parameters](material.md).
 
 ## Save and Checkpoints
 
-A long simulation can save its state along the way, so you can resume it
-instead of starting over. These settings control when those saves happen
-and how many are kept.
+Save states to resume long simulations.
 
-1. Click the triangle on the **Save and Checkpoints** header.
-2. Tick **Save State on Finish** to save the state on the final frame.
-3. For saves at a regular interval, tick **Auto Save** in the **Auto
-   Save** row. Click that row's own triangle to set **Auto Save Interval**
-   and **Keep Saved States**. Both fields are grayed out until **Auto
-   Save** is on.
-4. For saves at chosen frames, click the triangle of the **Save
-   Checkpoints** row. Move the timeline's playhead to a frame and click
-   **Add Frame N**, where `N` is the playhead's frame. To delete a frame,
-   select its row and click **Remove**.
+1. Expand **Save and Checkpoints**.
+2. Tick **Save State on Finish** for the final frame.
+3. Tick **Auto Save** for periodic saves. Its row's triangle shows **Auto Save
+   Interval** and **Keep Saved States** (gray until **Auto Save** is on).
+4. For chosen frames, expand **Save Checkpoints**. Set the playhead and click
+   **Add Frame N**. To delete, select a row and click **Remove**.
 
 | UI label                 | Python property          | Default | Description                                                                                                            |
 | ------------------------ | ------------------------ | ------- | ---------------------------------------------------------------------------------------------------------------------- |
-| **Save State on Finish** | `save_state_on_finish`   | `False` | Save the state on the final frame before the solver exits, so the finished result stays resumable even when **Auto Save** is off. |
-| **Auto Save**            | `auto_save`              | `False` | Save the state periodically while the simulation runs.                                                                 |
-| **Auto Save Interval**   | `auto_save_interval`     | 10      | How often to auto-save, in frames. Minimum 1.                                                                          |
-| **Keep Saved States**    | `keep_states`            | 0       | How many auto-saved states to keep. `0` keeps all of them.                                                             |
-| **Save Checkpoints**     | `save_checkpoint_frames` | (empty) | A list of frames at which to save a resumable state.                                                                   |
+| **Save State on Finish** | `save_state_on_finish`   | `False` | Save the final frame, so the result is resumable without **Auto Save**.                                                |
+| **Auto Save**            | `auto_save`              | `False` | Save periodically during the run.                                                                                      |
+| **Auto Save Interval**   | `auto_save_interval`     | 10      | Frames between saves. Minimum 1.                                                                                       |
+| **Keep Saved States**    | `keep_states`            | 0       | Newest saved states to keep, listed checkpoints included; older ones are discarded. `0` keeps all.                     |
+| **Save Checkpoints**     | `save_checkpoint_frames` | (empty) | Frames at which to save.                                                                                               |
 
-**Auto Save** writes a state every **Auto Save Interval** frames. At the
-default **Keep Saved States** of `0` every state is kept, so you can resume
-from any of them. A positive number keeps only that many of the most
-recent states and discards the oldest as new ones are written.
+Checkpoints work with or without **Auto Save**, using Blender frames. **Add
+Frame** refuses duplicates and stores frames below 1 as 1. **Transfer** refuses
+one at or before the **Starting Frame**, naming it.
 
-**Save Checkpoints** saves specific frames, in addition to or instead of
-the **Auto Save** schedule. Its frames are Blender frames. **Add Frame**
-refuses a frame that is already in the list, and stores a frame below 1 as
-1. Each frame has to come after the **Starting Frame**, where nothing has
-been simulated yet: **Transfer** refuses a checkpoint at or before it,
-naming the frame.
-
-**Resume** lists the saved states the server holds, so auto-saved frames,
-the on-finish save and your checkpoints all appear there. See
-[Resuming a Run](../sim/simulating.md#resuming-a-run).
+All saved states appear under [Resume](../sim/simulating.md#resuming-a-run).
 
 ## Wind
 
-1. Click the triangle on the **Wind** header.
-2. Set **Direction** (an XYZ vector) and **Strength (m/s)**.
-3. Optional: tick **Preview Direction** to draw the wind arrow in the
-   viewport. See [Previewing Direction](#previewing-direction).
+1. Expand **Wind**.
+2. Set **Direction** (XYZ) and **Strength (m/s)**.
+3. Optionally tick [**Preview Direction**](#previewing-direction).
 
 | UI label              | Python property          | Default   | Description                                                          |
 | --------------------- | ------------------------ | --------- | -------------------------------------------------------------------- |
-| **Direction**         | `wind_direction`         | (0, 0, 0) | Wind direction. Only its direction matters; the add-on normalizes it. |
-| **Preview Direction** | `preview_wind_direction` | `False`   | Draw the wind arrow in the viewport. Viewport only.                  |
-| **Strength (m/s)**    | `wind_strength`          | 0.0       | Wind speed in m/s. Range 0 – 1000.                                   |
+| **Direction**         | `wind_direction`         | (0, 0, 0) | Only its direction matters.                                          |
+| **Preview Direction** | `preview_wind_direction` | `False`   | Viewport arrow only.                                                 |
+| **Strength (m/s)**    | `wind_strength`          | 0.0       | Wind speed. Range 0 – 1000.                                          |
 
-The wind is **Direction** normalized and multiplied by **Strength**. A
-**Strength** of `0` means no wind whatever the direction. A **Direction**
-of `(0, 0, 0)` with a nonzero **Strength** names no direction to blow in,
-and **Transfer** refuses it; the same holds for every keyframe of the
-wind.
-
-The solver varies the scene wind between 75% and 100% of **Strength**, in
-gusts with a period of about 0.21 s, so **Strength** is the peak speed.
-The wind does not blow during the **Inactive Momentum Frames**. It acts
-through air drag on faces (see [Air Friction](#air-friction)), so it needs
-**Air Density** above zero. Below an **Air Friction** of `1`, a surface
-facing the flow receives more of it than a surface edge-on. A Wind force
-field adds its own air flow to the
-scene wind without the gust variation; see [Force Fields](force_fields.md).
+- **Strength** `0` means no wind. A zero **Direction** with nonzero **Strength**
+  is refused by **Transfer**, for every keyframe too.
+- Speed varies between 75% and 100% of **Strength** in gusts (period about
+  0.21 s).
+- No wind during **Inactive Momentum Frames**.
+- It acts through [air drag](#air-friction), so needs **Air Density** above zero.
+  Below **Air Friction** `1`, faces toward the flow get more.
+- A [Wind force field](force_fields.md) adds airflow without gusts.
 
 ## Previewing Direction
 
-Gravity and wind each have a **Preview Direction** checkbox next to their
-fields. Tick it to draw an arrow, and a translucent sphere for scale, in
-the 3D viewport. Use it to check a direction before you run a simulation.
+Gravity and wind each have a **Preview Direction** checkbox. It draws an arrow
+and translucent sphere in the viewport: gravity blue, wind green. A label reads,
+for example, `Gravity: 9.8 m/s² (0.0, 0.0, -1.0)` or
+`Wind: 5.0 m/s (0.0, 1.0, 0.0)`. With both on, the spheres sit side by side.
 
-The gravity arrow is blue and the wind arrow is green. A label above the
-sphere reads the strength and the normalized direction, for example
-`Gravity: 9.8 m/s² (0.0, 0.0, -1.0)` or `Wind: 5.0 m/s (0.0, 1.0, 0.0)`.
-When both toggles are on, each arrow gets its own sphere, placed side by
-side.
+- Arrow length follows strength, up to 20.
+- Sphere size is a fixed fraction of view distance.
+- Previews follow the current frame.
+- Zero gravity, or zero wind **Direction** or **Strength**, draws nothing.
+- **Hide all directional arrows** in
+  [Visualization](../../getting_started/tour.md#visualization) hides these,
+  force-field, and velocity arrows.
 
-- An arrow's length follows the strength, up to a strength of 20.
-- The sphere is sized to a fixed fraction of the current view distance.
-- The previews follow the timeline's current frame, so a keyframed gravity
-  or wind shows its value at the playhead.
-- Nothing is drawn for a zero gravity vector, or for a wind with a zero
-  **Direction** or a zero **Strength**.
-- **Hide all directional arrows** in the **Visualization** panel hides
-  these arrows, along with the force-field and velocity arrows. See
-  [Visualization](../../getting_started/tour.md#visualization).
-
-The toggles are viewport overlays only. They do not affect the
-simulation. They are also available from Python as
+They do not affect the simulation. Python:
 `solver.param.preview_gravity_direction` and
 `solver.param.preview_wind_direction` (see
-[Blender Python API](#blender-python-api)), and over
-[MCP](../../integrations/mcp.md) with `set_visualization_settings`.
+[Blender Python API](#blender-python-api)).
+[MCP](../../integrations/mcp.md): `set_visualization_settings`.
 
 ## Linear System Solver
 
-The **Linear System Solver** box holds the settings of the PCG linear
-solve.
+Settings of the PCG linear solve.
 
 | UI label               | Python property  | Default        | Description                                                                                                    |
 | ---------------------- | ---------------- | -------------- | -------------------------------------------------------------------------------------------------------------- |
-| **PCG Max Iterations** | `cg_max_iter`    | 10 000         | Maximum number of PCG iterations per solve. Range 100 – 100 000.                                               |
-| **PCG Tolerance**      | `cg_tol`         | 0.001          | Relative tolerance at which PCG stops. Range 0.00001 – 0.1.                                                    |
-| **Preconditioner**     | `precond`        | `BLOCK_JACOBI` | Preconditioner of the PCG solve. Choices: **Block Jacobi** (`BLOCK_JACOBI`, default), **Schwarz** (`SCHWARZ`), **Multigrid** (`MULTIGRID`). See [Preconditioner](#preconditioner). |
-| **Schwarz Levels**     | `schwarz_levels` | `LEVEL_2`      | Levels of the Schwarz preconditioner. Drawn only while **Preconditioner** is **Schwarz**. Choices: **Level 1** (`LEVEL_1`), **Level 2** (`LEVEL_2`, default). See [Schwarz Levels](#schwarz-levels). |
+| **PCG Max Iterations** | `cg_max_iter`    | 10 000         | Iterations per solve, 100 – 100 000.                                                                           |
+| **PCG Tolerance**      | `cg_tol`         | 0.001          | Relative stopping tolerance, 0.00001 – 0.1.                                                                    |
+| **Preconditioner**     | `precond`        | `BLOCK_JACOBI` | **Block Jacobi** (`BLOCK_JACOBI`), **Schwarz** (`SCHWARZ`), **Multigrid** (`MULTIGRID`). See [Preconditioner](#preconditioner). |
+| **Schwarz Levels**     | `schwarz_levels` | `LEVEL_2`      | Shown only for **Schwarz**: **Level 1** (`LEVEL_1`), **Level 2** (`LEVEL_2`).                                  |
 
 ### Preconditioner
 
-The **Preconditioner** selects how the PCG solve is accelerated. All
-three choices reach the same **PCG Tolerance**. They differ in the number
-of iterations per solve, the time per iteration and the memory used.
+All three reach the same **PCG Tolerance**; iterations, time, and memory differ.
 
-- **Block Jacobi** (the default) treats each vertex on its own. Each
-  iteration is cheap, so it is fast in practice. It stores one 3 x 3
-  block per vertex, so scenes with very heavy contact are less likely to
-  run out of memory with it.
-- **Schwarz** groups nearby vertices and solves each group together. On
-  scenes that mix stiff and soft materials it can converge in fewer
-  iterations, but each iteration costs more and it uses more memory, which
-  on scenes with very heavy contact can be enough to run out of memory.
-- **Multigrid** first solves a coarse version of each connected piece of
-  mesh and refines the answer from there. It needs far fewer iterations
-  than the other two, and each iteration costs several times more. It is
-  faster on large cloth and soft-body scenes, and slower on small scenes
-  and on stacks or piles of solid objects.
+| Choice | Behavior |
+|---|---|
+| **Block Jacobi** (default) | Treats each vertex on its own. Cheap iterations; one 3 x 3 block per vertex, so least likely to run out of memory with heavy contact. |
+| **Schwarz** | Solves groups of nearby vertices. May need fewer iterations on mixed stiff and soft scenes. Costlier and more memory; heavy contact can run out. |
+| **Multigrid** | Solves a coarse version of each mesh piece, then refines. Far fewer iterations, each several times costlier. Faster on large cloth and soft bodies; slower on small scenes and solid stacks or piles. |
 
-If you are unsure, leave it on **Block Jacobi**. Try **Multigrid** when a
-large cloth or soft-body scene is slow to simulate: in our measurements it
-paid off on cloth scenes from about 65,000 vertices on an NVIDIA GPU, and
-from about 10,000 on Apple silicon. Switch to **Schwarz** only if a scene
-that mixes stiff and soft materials is slow to converge and you have
-memory to spare.
+Keep **Block Jacobi** if unsure. Try **Multigrid** for slow large cloth or soft
+bodies. In our measurements it paid off on cloth from about 65,000 vertices
+(NVIDIA GPU) and about 10,000 (Apple silicon). Use **Schwarz** only for slow
+mixed stiff-soft convergence with spare memory.
 
-**Multigrid** cannot be used in a scene that has a **PDRD** group. While
-**Multigrid** is selected and a **PDRD** group holds an object whose
-**Include** box is checked, the box shows *Multigrid does not solve PDRD
-groups; Transfer will refuse*, and **Transfer** stops with a message that
-names the group. Choose **Block Jacobi** or **Schwarz**, delete the
-**PDRD** group, or uncheck **Include** on its objects.
+**Multigrid** does not solve **PDRD** groups. With a **PDRD** group holding an
+**Include**d object, the box shows *Multigrid does not solve PDRD groups;
+Transfer will refuse*. **Transfer** stops, naming the group. Choose **Block
+Jacobi** or **Schwarz**, delete the group, or uncheck **Include**.
 
 ### Schwarz Levels
 
-**Schwarz Levels** picks how many additive levels the **Schwarz**
-preconditioner uses. It has no effect on **Block Jacobi**, and the row is
-drawn only while **Schwarz** is selected.
-
-- **Level 1** uses a single level.
-- **Level 2** (the default) adds a second, coarser level, which reduces
-  the worst-case PCG iteration count on stiff multibody contact.
+- **Level 1**: one level.
+- **Level 2** (default): adds a coarser level, lowering worst-case iterations on
+  stiff multibody contact.
 
 ## Advanced Params
 
 | UI label               | Python property     | Default     | Description                                                                                             |
 | ---------------------- | ------------------- | ----------- | ------------------------------------------------------------------------------------------------------- |
-| **Vertex Air Damping** | `vertex_air_damp`   | 0.0         | Per-vertex isotropic air damping. Range 0 – 1.                                                          |
-| **Line Search Max T**  | `line_search_max_t` | 1.25        | Factor that extends the time of impact found by continuous collision detection, to avoid possible solver divergence. Range 0.1 – 10. |
-| **Constraint Gap**     | `constraint_ghat`   | 0.001       | Gap distance at which boundary-condition barriers activate, in scene units; scales with **World Scaling**. Range 0.0001 – 0.1. |
-| **Include Face Mass**  | `include_face_mass` | `False`     | Include the mass of the surface (shell) elements of **Solid** groups.                                   |
-| **Friction Mode**      | `friction_mode`     | `MIN`       | How to combine the friction coefficients of two contacting objects. Choices: **Minimum** (`MIN`, default), **Maximum** (`MAX`), **Mean** (`MEAN`). See [Friction at a Contact](material.md#friction-at-a-contact). |
-| **Disable Contact**    | `disable_contact`   | `False`     | Turn off all contact detection in the simulation.                                                       |
+| **Vertex Air Damping** | `vertex_air_damp`   | 0.0         | Per-vertex isotropic damping, 0 – 1.                                                                    |
+| **Line Search Max T**  | `line_search_max_t` | 1.25        | Extends the collision time of impact, to avoid possible divergence. 0.1 – 10.                           |
+| **Constraint Gap**     | `constraint_ghat`   | 0.001       | Gap where boundary-condition barriers activate; scene units, scaled by **World Scaling**. 0.0001 – 0.1. |
+| **Include Face Mass**  | `include_face_mass` | `False`     | Include shell surface mass of **Solid** groups.                                                         |
+| **Friction Mode**      | `friction_mode`     | `MIN`       | Combine friction: **Minimum** (`MIN`), **Maximum** (`MAX`), **Mean** (`MEAN`). See [Friction at a Contact](material.md#friction-at-a-contact). |
+| **Disable Contact**    | `disable_contact`   | `False`     | Turn off all contact detection.                                                                         |
 
 ```{figure} ../../images/scene_params/advanced_expanded.png
 :alt: Scene Configuration panel with the Advanced Params box expanded, showing Vertex Air Damping, Line Search Max T, Constraint Gap, Include Face Mass, Friction Mode and Disable Contact
@@ -493,42 +359,34 @@ Checkpoints** are separate boxes.
 
 ## Fix XZ Above Height
 
-**Fix XZ Above Height** (`fix_xz`) has no row in the panel, and it is not
-in the **Advanced Params** box. Set it from Python with
-`solver.param.fix_xz` or over MCP with `set_scene_parameters`. It is a
-height along Blender's Z axis, in scene units. Above that height the solver
-holds a vertex still horizontally (in X and Y), and the hold ramps in over
-the first meter above the height, measured after **World Scaling**.
-Vertices held by a fixed pin follow the pin and are not affected. Use it
-for cloth or rods that hang from above without a pin.
+**Fix XZ Above Height** (`fix_xz`) has no panel row. Set it with
+`solver.param.fix_xz` or MCP `set_scene_parameters`.
 
-The default `0` turns it off. A negative value is refused over MCP and
-clamps to `0` from Python. The height scales with **World Scaling**, the
-setting offers no keyframe, and `get_scene_parameters` reports it.
+It is a height on Blender's Z axis, in scene units (scaled by **World Scaling**).
+Above it, vertices are held in X and Y. The hold ramps in over the first meter,
+measured after scaling. Fixed-pinned vertices are unaffected. Use it for cloth
+or rods hanging without a pin.
+
+Default `0` is off. MCP refuses negatives; Python clamps them to `0`. It has no
+keyframes; `get_scene_parameters` reports it.
 
 ## Update Params on Remote
 
-**Update Params on Remote** on the **Solver** panel re-sends the parameters
-without the geometry, then rebuilds. The mesh stays on the solver host, so
-it is faster than a full **Transfer**. Use it after you change scene
-settings, material parameters, keyframed settings, force fields or
-invisible colliders. A topology change needs a full **Transfer**. See
-[Update Params vs Transfer](../sim/simulating.md#update-params-vs-transfer)
-for every other kind of edit and the button it needs.
+**Update Params on Remote** (**Solver** panel) re-sends parameters without
+geometry and rebuilds, faster than **Transfer**. Use it after changing scene or
+material settings, keyframes, force fields, or colliders. Topology changes need
+**Transfer**. See
+[Update Params vs Transfer](../sim/simulating.md#update-params-vs-transfer).
 
-The button is available while the add-on is connected to a running server
-and no simulation is running. It needs scene data already on the server,
-so run **Transfer** once first.
+It needs a connected, running server, no running simulation, and one prior
+**Transfer**.
 
 ## Blender Python API
 
-The settings are reachable through `solver.param`. An assignment takes
-effect at once in the panel, but the solver uses the new values only after
-`update_params()` (or a new **Transfer**).
-
-The import below works for an add-on in the **User Default** repository. If
-you installed the add-on from a remote repository, import `solver` as shown
-in [Blender Python API: Import](../../integrations/python_api.md#import).
+Use `solver.param`. The panel updates at once; the solver only after
+`update_params()` or a new **Transfer**. The import suits the **User Default**
+repository; otherwise see
+[Blender Python API: Import](../../integrations/python_api.md#import).
 
 ```python
 from bl_ext.user_default.ppf_contact_solver.ops.api import solver
@@ -541,54 +399,45 @@ solver.param.step_size = 0.001
 solver.update_params()
 ```
 
-Over [MCP](../../integrations/mcp.md), `set_scene_parameters` and
-`get_scene_parameters` read and write the settings above and `fix_xz` (see
-[Fix XZ Above Height](#fix-xz-above-height)), except the **Preview
-Direction** toggles and the **Save Checkpoints** list. They also carry
-**Post Snap Exactly** (see
-[Post Snap Exactly](../constraints/snap_merge.md#post-snap-exactly)) and the
-**Project Name** of the **Backend Communicator**. `set_scene_parameters`
-refuses a field the panel greys out or replaces: a value the scene supplies
-(**Take Gravity from Scene** and its siblings), the **Auto Save** interval and
-retention while **Auto Save** is off, **Inactive Momentum Frames** with no
-**Shell** group, and a new **Project Name** while work is in progress. One call
-may set a switch and its field together. The **Save Checkpoints**
-list has its own tools, `set_save_checkpoint_frames`,
-`list_save_checkpoint_frames` and `clear_save_checkpoint_frames`;
-`solver.param` cannot set it. See [Dynamic Parameters](dynamic.md) for
-keyframing the other settings from Python.
+[MCP](../../integrations/mcp.md):
 
-Over MCP, `precond` is `BLOCK_JACOBI`, `SCHWARZ` or `MULTIGRID` in either
-case, and any other name is refused. `schwarz_levels` is the number `1`
-or `2`, where `solver.param.schwarz_levels` and a scene profile use
-`LEVEL_1` and `LEVEL_2`. `get_scene_parameters` also reports `effective_fps`, the frame
-rate before **Time Scale** is applied, and `effective_start_frame`, the
-starting frame, each after **Take FPS from Scene** and **Take Starting Frame
-from Scene** have been applied. See **Under the hood** below, **FPS and
-Starting Frame from the Blender scene**.
+- `set_scene_parameters` and `get_scene_parameters` cover the settings above and
+  [`fix_xz`](#fix-xz-above-height), but not **Preview Direction** or **Save
+  Checkpoints**.
+- They also carry [Post Snap Exactly](../constraints/snap_merge.md#post-snap-exactly)
+  and the **Backend Communicator**'s **Project Name**.
+- `set_scene_parameters` refuses grayed or replaced fields:
+  - scene-supplied values (**Take Gravity from Scene** and siblings);
+  - **Auto Save** interval and retention while **Auto Save** is off;
+  - **Inactive Momentum Frames** without a **Shell** group;
+  - a new **Project Name** while work is in progress.
+- One call may set a switch and its field together.
+- Checkpoints use `set_save_checkpoint_frames`, `list_save_checkpoint_frames`,
+  and `clear_save_checkpoint_frames`; `solver.param` cannot set them.
+- `precond` is `BLOCK_JACOBI`, `SCHWARZ`, or `MULTIGRID` (either case); others
+  are refused.
+- `schwarz_levels` is `1` or `2`; Python and profiles use `LEVEL_1`, `LEVEL_2`.
+- `get_scene_parameters` reports `effective_fps` (before **Time Scale**) and
+  `effective_start_frame`, after the "from Scene" toggles.
+
+See [Dynamic Parameters](dynamic.md) for Python keyframing.
 
 :::{admonition} Under the hood
 :class: toggle
 
 **FPS and Starting Frame from the Blender scene**
 
-The **Take FPS from Scene** checkbox (`use_scene_fps`) runs the simulation
-at Blender's own frame rate instead of the **FPS** field. While it is on,
-the panel replaces the field with an **FPS (from Scene)** readout, because
-`frame_rate` retains the value it last held: the frame rate in use is the
-one on that readout, not the one in the field, and **Time Scale** is
-applied on top of it. Over MCP the same number comes back as
-`effective_fps`. **Take Starting Frame from Scene**
-(`use_scene_frame_start`) behaves the same way for **Starting Frame**, which
-comes back over MCP as `effective_start_frame`.
+With **Take FPS from Scene** (`use_scene_fps`) on, `frame_rate` keeps its old
+value. The rate in use is the **FPS (from Scene)** readout (MCP:
+`effective_fps`), with **Time Scale** on top. **Take Starting Frame from Scene**
+(`use_scene_frame_start`) likewise gives `effective_start_frame`.
 
 **Air drag energy**
 
-Let x⁰ be a vertex's position at the start of the step, x¹ its position
-being solved for, Δt the step size and w the air velocity (the scene wind
-plus any Wind force fields). The vertex velocity relative to the air is
-v = (x¹ − x⁰) / Δt − w. Split v along the vertex normal into a normal part
-v_n and a sideways part v_t. The drag energy of the vertex is
+For one vertex, x⁰ is the position at step start and x¹ the one being solved. Δt
+is the step size; w is the air velocity (scene wind plus Wind fields). The
+relative velocity is v = (x¹ − x⁰) / Δt − w. Split v into a normal part v_n and sideways
+part v_t. The vertex drag energy is
 
 $$
 E_\text{air} = \tfrac{1}{2}\,\bigl(v_n^{\,2} + \texttt{air\_friction}\,\lVert v_t \rVert^{2}\bigr)
@@ -598,18 +447,16 @@ scaled by the vertex's area and by **Air Density**.
 
 **Scene profile shape**
 
-A scene profile entry has a flat block of the scene-setting keys at the
-top, followed by one `[[<Entry>.colliders]]` table per invisible collider.
-An entry can also carry `[[<Entry>.dyn_params]]` tables describing
-keyframed parameters. Saving writes them only for a scene that holds
-entries in the add-on's keyframe-list format (see
-[Dynamic Parameters](dynamic.md)), and applying an entry that contains
-them replaces the scene's entries. Keyframes drawn on a slider are never
-written to a profile.
+- An entry is a flat block of setting keys, then one `[[<Entry>.colliders]]`
+  table per collider.
+- It can hold `[[<Entry>.dyn_params]]` keyframe tables. They are saved only for
+  scenes with entries in the add-on's [keyframe-list format](dynamic.md).
+  Applying them replaces the scene's entries.
+- Slider keyframes are never written.
 
 **Solver payload keys**
 
-At transfer time the scene settings are sent under solver-side names:
+Settings are sent under solver-side names:
 
 ```
 dt, min-newton-steps, air-density, air-friction, gravity[3], wind[3],
@@ -618,7 +465,6 @@ include-face-mass, disable-contact, inactive-momentum,
 line-search-max-t, auto-save, ...
 ```
 
-`frames` is **Frame Count** minus one, and `fps` is the **FPS** the solver
-runs at multiplied by **Time Scale**. **Update Params on Remote** re-sends
-this payload without re-encoding the geometry.
+`frames` is **Frame Count** minus one. `fps` is the solver **FPS** × **Time
+Scale**. **Update Params on Remote** re-sends this payload.
 :::

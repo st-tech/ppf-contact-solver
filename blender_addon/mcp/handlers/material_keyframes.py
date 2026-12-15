@@ -59,7 +59,7 @@ def _data_path(group, name: str) -> str:
 
 
 def _keys_of(group) -> dict:
-    """``{property: [{frame, value, interpolation}]}`` for every keyed slider
+    """``{property: [{frame, value, interpolation, easing}]}`` for every keyed slider
     of *group*."""
     prefix = _data_path(group, "")
     out = {}
@@ -69,7 +69,7 @@ def _keys_of(group) -> dict:
         name = fcurve.data_path[len(prefix):]
         out[name] = [
             {"frame": float(point.co[0]), "value": float(point.co[1]),
-             "interpolation": point.interpolation}
+             "interpolation": point.interpolation, "easing": point.easing}
             for point in fcurve.keyframe_points
         ]
     return out
@@ -79,17 +79,18 @@ def _keys_of(group) -> dict:
 def list_group_material_keyframes(group_uuid: str):
     """List a group's keyframed material sliders and the ones it can keyframe.
 
-    `keyframable` names the sliders whose keyframes the solver reads for this
-    group's type, which is what set_group_material_keyframe accepts: on a
-    SHELL most of its material, on a SOLID its friction, its contact gap and
-    offset and its shrink, on a PDRD group its friction and restitution and
-    on a STATIC group its contact distances. A ROD's material is not
-    animated. The contact gap and offset are the absolute or the relative
-    pair, whichever the group authors them in. `keyframes` maps each keyed
-    slider to its keys, frame and value, in the slider's own units.
+    `keyframable` lists what set_group_material_keyframe accepts for this group's type:
+
+    - SHELL: most of its material.
+    - SOLID: friction, contact gap, contact offset and shrink.
+    - PDRD: friction, restitution and contact distances.
+    - STATIC: contact distances.
+    - ROD: nothing.
+
+    Contact gap and offset are the absolute or relative pair, as the group authors them. `keyframes` maps each keyed slider to its keys: frame, value (slider units), interpolation and easing.
 
     Args:
-        group_uuid: UUID of the group to report
+        group_uuid: UUID of the group.
     """
     group = get_active_group_by_uuid_helper(group_uuid)
     return {
@@ -164,10 +165,39 @@ _INTERPOLATIONS = tuple(
 )
 
 
-def _set_key_interpolation(owner, path: str, frame: int, interpolation: str) -> None:
-    """Set *interpolation* on the key of *owner*'s *path* at *frame*, on every
-    curve of the property, as Interpolation Mode does to selected keys. It
-    shapes the segment from that key to the next."""
+# Graph Editor: Key > Easing (Ctrl+E). It shapes the segment of the easing
+# interpolation modes only: CONSTANT, LINEAR and BEZIER ignore it.
+_EASINGS = tuple(
+    item.identifier
+    for item in bpy.types.Keyframe.bl_rna.properties["easing"].enum_items
+)
+_NO_EASING = ("CONSTANT", "LINEAR", "BEZIER")
+
+
+def _refuse_idle_easing(interpolation, easing) -> None:
+    """Refuse an easing no interpolation of the key reads, before anything is
+    written: a key keeps its easing but the curve ignores it."""
+    if easing is None:
+        return
+    if interpolation is None:
+        raise MCPError(
+            "easing needs an interpolation to ease: name one of "
+            f"{', '.join(i for i in _INTERPOLATIONS if i not in _NO_EASING)}"
+        )
+    if interpolation in _NO_EASING:
+        raise MCPError(
+            f"{interpolation} ignores easing, so it would change nothing; "
+            "leave easing out or name an easing interpolation such as SINE"
+        )
+
+
+def _set_key_interpolation(
+    owner, path: str, frame: int, interpolation: Optional[str],
+    easing: Optional[str] = None,
+) -> None:
+    """Set *interpolation* and *easing* on the key of *owner*'s *path* at
+    *frame*, on every curve of the property, as Interpolation Mode and Easing
+    do to selected keys. They shape the segment from that key to the next."""
     full = owner.path_from_id(path)
     done = 0
     for fcurve in get_id_fcurves(owner.id_data):
@@ -175,7 +205,10 @@ def _set_key_interpolation(owner, path: str, frame: int, interpolation: str) -> 
             continue
         for point in fcurve.keyframe_points:
             if int(round(point.co[0])) == int(frame):
-                point.interpolation = interpolation
+                if interpolation is not None:
+                    point.interpolation = interpolation
+                if easing is not None:
+                    point.easing = easing
                 done += 1
         fcurve.update()
     if not done:
@@ -235,44 +268,33 @@ def _check_frame(frame: int) -> None:
 def set_group_material_keyframe(
     group_uuid: str, property_name: str, frame: int, value: float,
     interpolation: Optional[Literal[_INTERPOLATIONS]] = None,
+    easing: Optional[Literal[_EASINGS]] = None,
 ):
     """Keyframe one of a group's material sliders at a frame.
 
-    The slider takes `value` and a keyframe is inserted at `frame`, as the
-    keyframe button beside it does, replacing a key already at that frame.
-    Between keys the solver follows the curve Blender draws, sampled at every
-    solve frame. list_group_material_keyframes names the sliders this
-    group's type animates; any other is refused, as is a value outside the
-    slider's own range, and so is a new value for a slider whose padlock is
-    closed, as its disabled field is (set_group_material_locks opens it); a
-    locked slider is keyed at the value it holds, as the keyframe button
-    beside its disabled field does. A keyframed shrink
-    rebuilds the rest shape every step, so it is refused beside a Strain
-    Limit on its group, and beside
-    Plasticity or a pin tracking its rest shape on any group, with the reason
-    Transfer would give.
+    Sets `value` and inserts a key at `frame`, replacing any key there. Between keys the solver follows Blender's curve, sampled every solve frame.
 
-    A slider the panel hides, such as one behind a switch that is off, is
-    refused.
+    Refused:
 
-    `interpolation` is what the Graph Editor's Interpolation Mode sets on the
-    key: CONSTANT holds the value until the next key (a step), the others
-    ease toward it. Left out, the key keeps what Blender gives it.
-    list_group_material_keyframes reports each key's interpolation.
+    - a slider not listed by list_group_material_keyframes, or hidden in the panel;
+    - a value outside the slider's range;
+    - a new value for a padlocked slider (set_group_material_locks opens it). Keying its current value works;
+    - a shrink, beside Strain Limit on its group, or beside Plasticity or a rest-shape-tracking pin on any group;
+    - easing without an interpolation that eases (not CONSTANT, LINEAR or BEZIER).
 
     Args:
-        group_uuid: UUID of the group
-        property_name: The slider to keyframe, as
-            list_group_material_keyframes names it (for example shrink_x,
-            friction or pdrd_restitution)
-        frame: Blender frame the key sits on, at most 1048574
-        value: The slider's value at that frame, in its own units
-        interpolation: How the curve leaves this key toward the next one
+        group_uuid: UUID of the group.
+        property_name: Slider name from list_group_material_keyframes (e.g. shrink_x, friction, pdrd_restitution).
+        frame: Blender frame of the key, at most 1048574.
+        value: Value at that frame, in the slider's units.
+        interpolation: Curve from this key to the next. CONSTANT steps, others ease. Omit for Blender's default.
+        easing: AUTO, EASE_IN, EASE_OUT or EASE_IN_OUT, as the Graph Editor's Easing sets. Needs an interpolation that eases, such as SINE.
     """
     from ...core.encoder.param_anim import refuse_shrink_conflicts
     from ...models.groups import iterate_active_object_groups
 
     _check_frame(frame)
+    _refuse_idle_easing(interpolation, easing)
     group = get_active_group_by_uuid_helper(group_uuid)
     name = _check_property(group, property_name)
     # The padlock disables the field and leaves the keyframe button beside it
@@ -297,7 +319,7 @@ def set_group_material_keyframe(
         raise MCPError(str(exc)) from None
     _insert_key(group, name, value, frame)
     if interpolation is not None:
-        _set_key_interpolation(group, name, frame, interpolation)
+        _set_key_interpolation(group, name, frame, interpolation, easing)
     return {
         "message": f"Keyframed {name} = {getattr(group, name)} at frame {frame}",
         "group_uuid": group_uuid,
@@ -310,14 +332,12 @@ def set_group_material_keyframe(
 def remove_group_material_keyframe(group_uuid: str, property_name: str, frame: int):
     """Remove one keyframe from a group's material slider.
 
-    With its last key gone the slider holds its value again for the whole
-    solve. Refused when the slider has no key at that frame.
+    With no keys left, the slider holds its value for the whole solve. Refused when there is no key at that frame.
 
     Args:
-        group_uuid: UUID of the group
-        property_name: The keyed slider, as list_group_material_keyframes
-            names it
-        frame: Blender frame of the key to remove
+        group_uuid: UUID of the group.
+        property_name: Keyed slider, as named by list_group_material_keyframes.
+        frame: Blender frame of the key to remove.
     """
     group = get_active_group_by_uuid_helper(group_uuid)
     keys = _keys_of(group).get(property_name, [])
@@ -345,7 +365,7 @@ def remove_group_material_keyframe(group_uuid: str, property_name: str, frame: i
 
 
 def _scene_keys(scene) -> dict:
-    """``{setting: [{frame, value, interpolation}]}`` for every keyed scene
+    """``{setting: [{frame, value, interpolation, easing}]}`` for every keyed scene
     setting."""
     keyed = keyed_scene_settings(scene)
     state = get_addon_data(scene).state
@@ -372,12 +392,17 @@ def _scene_keys(scene) -> dict:
                 p.interpolation for c in curves for p in c.keyframe_points
                 if p.co[0] == frame
             }
+            eases = {
+                p.easing for c in curves for p in c.keyframe_points
+                if p.co[0] == frame
+            }
             rows.append({
                 "frame": frame, "value": value,
-                # The key's interpolation, which shapes the segment to the
-                # next key; MIXED when a Graph Editor edit gave the
+                # The key's interpolation and easing, which shape the segment
+                # to the next key; MIXED when a Graph Editor edit gave the
                 # components of one vector key different ones.
                 "interpolation": kinds.pop() if len(kinds) == 1 else "MIXED",
+                "easing": eases.pop() if len(eases) == 1 else "MIXED",
             })
         out[name] = rows
     return out
@@ -416,6 +441,7 @@ def _restore_points(fcurve, saved: list) -> None:
 
 def _refuse_wind_key_change(
     scene, state, prop_name: str, frame, new=None, interpolation=None,
+    easing=None,
 ) -> None:
     """Refuse a wind key write or removal that leaves a zero-length wind
     direction carrying a strength at a frame Transfer samples.
@@ -424,7 +450,8 @@ def _refuse_wind_key_change(
     key goes into the F-curves already there and is taken out again, and a
     component with no curve yet holds the new value alone. *new* is the value
     keyed at *frame*, or None to remove the keys there. *interpolation* is
-    the one the new key is given, None for the one Blender gives it. Nothing
+    the one the new key is given, None for the one Blender gives it, and the
+    same for *easing*. Nothing
     stays written.
     """
     if prop_name not in _WIND_PROPS:
@@ -452,7 +479,9 @@ def _refuse_wind_key_change(
                 point = fc.keyframe_points.insert(frame, value)
                 if interpolation is not None:
                     point.interpolation = interpolation
-                    fc.update()
+                if easing is not None:
+                    point.easing = easing
+                fc.update()
         # A keyed field is driven by its curve, which the probe carries, so
         # the value written beside the key is not what Transfer reads.
         refusal = wind_sample_refusal(
@@ -476,10 +505,7 @@ def _scene_property(name: str) -> str:
 def list_scene_keyframes():
     """List the keyframed scene settings and the ones that can be keyframed.
 
-    These are the Scene Configuration fields the solve follows over time:
-    gravity, wind_direction, wind_strength, air_density, air_friction,
-    vertex_air_damp and step_size. `keyframes` maps each keyed one to its
-    keys, frame and value (three numbers for gravity and wind_direction).
+    These are gravity, wind_direction, wind_strength, air_density, air_friction, vertex_air_damp and step_size. `keyframes` maps each keyed one to frame, value and interpolation. Vector values have three numbers. Interpolation reads MIXED when a vector's components differ.
     """
     return {
         "keyframable": sorted(KEYABLE_SCENE_SETTINGS),
@@ -494,35 +520,30 @@ def set_scene_keyframe(
     value: float | None = None,
     vector: list[float] | None = None,
     interpolation: Optional[Literal[_INTERPOLATIONS]] = None,
+    easing: Optional[Literal[_EASINGS]] = None,
 ):
     """Keyframe a scene setting at a frame.
 
-    The setting takes the value and a keyframe is inserted at `frame`, as
-    Insert Keyframe on its Scene Configuration field does, replacing a key
-    already at that frame. Between keys the solver follows the curve Blender
-    draws, sampled at every solve frame. A value outside the field's own range
-    is refused. So is gravity under Take Gravity from Scene, where the field
-    is not shown, and a setting the older keyframe list of add_dynamic_param
-    still schedules; remove_dynamic_param drops that entry.
-    A wind key that would leave a zero-length wind_direction with a nonzero
-    wind_strength at a frame Transfer samples, or at a key, is refused and
-    nothing is written: the curves are judged as the key would leave them,
-    Blender's interpolation between keys included.
+    Sets the value and inserts a key at `frame`, replacing any key there. Between keys the solver follows Blender's curve, sampled every solve frame.
 
-    `interpolation` is what the Graph Editor's Interpolation Mode sets on the
-    key: CONSTANT holds the value until the next key (a step), the others
-    ease toward it. Left out, the key keeps what Blender gives it.
-    list_scene_keyframes reports each key's interpolation.
+    Refused:
+
+    - a value outside the field's range;
+    - gravity under Take Gravity from Scene;
+    - a setting still scheduled by add_dynamic_param (remove_dynamic_param drops it);
+    - a wind key leaving zero-length wind_direction with nonzero wind_strength, at a key or Transfer sample, interpolation and easing included;
+    - easing without an interpolation that eases (not CONSTANT, LINEAR or BEZIER).
 
     Args:
-        setting: gravity, wind_direction, wind_strength, air_density,
-            air_friction, vertex_air_damp or step_size
-        frame: Blender frame the key sits on, at most 1048574
-        value: The value, for every setting but gravity and wind_direction
-        vector: [x, y, z], for gravity and wind_direction
-        interpolation: How the curve leaves this key toward the next one
+        setting: gravity, wind_direction, wind_strength, air_density, air_friction, vertex_air_damp or step_size.
+        frame: Blender frame of the key, at most 1048574.
+        value: For every setting but gravity and wind_direction.
+        vector: [x, y, z], for gravity and wind_direction.
+        interpolation: Curve from this key to the next. CONSTANT steps, others ease. Omit for Blender's default.
+        easing: AUTO, EASE_IN, EASE_OUT or EASE_IN_OUT, as the Graph Editor's Easing sets. Needs an interpolation that eases, such as SINE.
     """
     _check_frame(frame)
+    _refuse_idle_easing(interpolation, easing)
     prop_name = _scene_property(setting)
     scene = bpy.context.scene
     state = get_addon_data(scene).state
@@ -559,10 +580,11 @@ def set_scene_keyframe(
                 "with remove_dynamic_param first"
             )
     _refuse_unkeyable(state, prop_name, "inserts")
-    _refuse_wind_key_change(scene, state, prop_name, frame, new, interpolation)
+    _refuse_wind_key_change(
+        scene, state, prop_name, frame, new, interpolation, easing)
     _insert_key(state, prop_name, new, frame)
     if interpolation is not None:
-        _set_key_interpolation(state, prop_name, frame, interpolation)
+        _set_key_interpolation(state, prop_name, frame, interpolation, easing)
     return {
         "message": f"Keyframed {setting} at frame {frame}",
         "setting": setting,
@@ -574,14 +596,11 @@ def set_scene_keyframe(
 def remove_scene_keyframe(setting: str, frame: int):
     """Remove one keyframe from a scene setting.
 
-    With its last key gone the setting holds its value again for the whole
-    solve. Refused when the setting has no key at that frame, and when
-    removing a wind key would leave a zero-length wind_direction with a
-    nonzero wind_strength at a frame Transfer samples.
+    With no keys left, the setting holds its value for the whole solve. Refused when there is no key at that frame. Also refused if removing a wind key leaves zero-length wind_direction with nonzero wind_strength at a Transfer sample.
 
     Args:
-        setting: A keyed setting, as list_scene_keyframes names it
-        frame: Blender frame of the key to remove
+        setting: Keyed setting, as named by list_scene_keyframes.
+        frame: Blender frame of the key to remove.
     """
     prop_name = _scene_property(setting)
     scene = bpy.context.scene

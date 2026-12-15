@@ -1,8 +1,8 @@
 # ZOZO's Contact Solver - Blender Addon
 
-A Blender 5.0+ add-on for physics-based contact simulation. It runs the `ppf-cts-server` Rust binary on the machine Blender runs on or on a remote host, transfers scene geometry and parameters to it as CBOR envelopes (schema in `crates/ppf-cts-formats`), drives the simulation, and fetches the animation back into Blender.
+A Blender 5.0+ add-on for physics-based contact simulation. It drives the `ppf-cts-server` Rust binary, local or remote. It sends the scene as CBOR envelopes (`crates/ppf-cts-formats`) and fetches the animation back.
 
-The user guide is in [`docs/blender_addon`](../docs/blender_addon/index.md). This file is a map of the source tree.
+User guide: [`docs/blender_addon`](../docs/blender_addon/index.md). This file maps the source tree.
 
 **Package ID:** `ppf_contact_solver`
 **License:** GPL-3.0-or-later
@@ -36,7 +36,7 @@ blender_addon/
 
 `i18n` -> `state` -> `main_panel` -> `solver` -> `dynamics` -> `examples` -> `mesh_ops` -> `console` -> `zozo_contact_solver`
 
-Registering also installs the file load and save handlers and schedules one-shot timers, among them the group-name cleanup. It opens no port: the debug reload server (port 8765) and the MCP server (port 9633) are each started by the user. After a hot reload, the servers that were running are started again on their old ports.
+Registering also installs file load/save handlers and one-shot timers. It opens no port. You start the reload server (8765) and MCP server (9633); hot reload restarts running ones on their old ports.
 
 ### Addon Namespace
 
@@ -59,7 +59,7 @@ All add-on data lives under `scene.zozo_contact_solver`, read with `get_addon_da
 
 ### Dynamics Groups
 
-Up to 32 groups (`N_MAX_GROUPS`). Each group has an object type and material model, material and contact parameters, assigned objects, pin vertex groups with their operations, and an overlay color. Defaults: SOLID red, SHELL green, ROD yellow, STATIC blue, PDRD magenta, SAND tan.
+Up to 32 groups (`N_MAX_GROUPS`). Each has a type, model, material and contact parameters, objects, pins with operations and an overlay color. Default colors: SOLID red, SHELL green, ROD yellow, STATIC blue, PDRD magenta, SAND tan.
 
 Some group defaults and limits:
 
@@ -74,7 +74,7 @@ Some group defaults and limits:
 | `strain_limit_percent` | 5 | 0 to 100, percent of stretch |
 | `bend` | 10 | 0 and up |
 
-The full list, with what each one does, is in [Material Parameters](../docs/blender_addon/workflow/params/material.md).
+Full list: [Material Parameters](../docs/blender_addon/workflow/params/material.md).
 
 ### Scene Parameters
 
@@ -102,11 +102,18 @@ See [Scene Parameters](../docs/blender_addon/workflow/params/scene.md).
 | **SCALE** | factor, center mode, frame_start, frame_end, transition | Scale about a center |
 | **TORQUE** | magnitude (N*m), axis_component (PC1/PC2/PC3), flip, frame_start, frame_end | Rotational force about a principal axis |
 
-SPIN and SCALE take a center mode: CENTROID, ABSOLUTE (a coordinate), MAX_TOWARDS (the centroid of the vertices furthest in a direction) or VERTEX (one picked vertex). TORQUE cannot be combined with MOVE_BY, SPIN or SCALE.
+SPIN and SCALE center modes:
+
+- CENTROID
+- ABSOLUTE: a coordinate
+- MAX_TOWARDS: centroid of the vertices furthest in a direction
+- VERTEX: one picked vertex
+
+TORQUE cannot be combined with MOVE_BY, SPIN or SCALE.
 
 ### Invisible Colliders
 
-A **WALL** (infinite plane: position, normal) or a **SPHERE** (position, radius, with `invert` and `hemisphere`). Both take a contact gap, friction and keyframes, and are saved in scene profiles.
+A **WALL** is an infinite plane (position, normal). A **SPHERE** has position, radius, `invert` and `hemisphere`. Both take contact gap, friction and keyframes, and are saved in scene profiles.
 
 ### Simulation Workflow
 
@@ -119,7 +126,13 @@ A **WALL** (infinite plane: position, normal) or a **SPHERE** (position, radius,
 
 ### Coordinate System
 
-Blender is Z-up and the solver is Y-up: `(x, y, z)` -> `(x, z, -y)`. The conversions are in `core/transform.py`: `_swap_axes` for directions, `_to_solver` for positions, and `zup_to_yup()`, `world_matrix(obj)` and `inv_world_matrix(obj)` for matrices. The solver stores vertices with the object's rotation and scale applied and its translation kept separately, so absolute positions are encoded in that space.
+Blender is Z-up, the solver Y-up: `(x, y, z)` -> `(x, z, -y)`. In `core/transform.py`:
+
+- `_swap_axes`: directions
+- `_to_solver`: positions
+- `zup_to_yup()`, `world_matrix(obj)`, `inv_world_matrix(obj)`: matrices
+
+Vertices are stored with rotation and scale applied and translation kept separately. Absolute positions are encoded in that space.
 
 ### Communication Protocol
 
@@ -141,11 +154,11 @@ Blender is Z-up and the solver is Y-up: `(x, y, z)` -> `(x, z, -y)`. The convers
 | macOS Native | `MAC_NATIVE` | subprocess (Metal build) | None |
 | Linux Native | `LINUX_NATIVE` | subprocess (CUDA, ROCm or CPU build) | None |
 
-The three native types start a server on the machine Blender runs on. Each takes a **Solver Path**: a repository checkout or an unpacked distribution, which carries one build directory per backend (`target/cuda/release/`, `target/rocm/release/`, `target/cpu/release/`).
+Native types run the server on Blender's machine. **Solver Path** is a checkout or unpacked distribution, with one build per backend (`target/cuda/release/`, `target/rocm/release/`, `target/cpu/release/`).
 
-**Compute Device** (GPU / CPU) and **GPU Backend** (Automatic / CUDA / ROCm) name which build the server is started from. A remote host is asked once per connection which builds it holds. A choice the host cannot serve is refused at Start Server.
+**Compute Device** (GPU / CPU) and **GPU Backend** (Automatic / CUDA / ROCm) pick the build. A remote host is asked once per connection which builds it has. An unservable choice is refused at Start Server.
 
-A scene or profile saved with the retired `Local` connection type is moved to this platform's native type.
+The retired `Local` connection type in old scenes and profiles becomes this platform's native type.
 
 ---
 
@@ -153,7 +166,11 @@ A scene or profile saved with the retired `Local` connection type is moved to th
 
 ### `core/` - Communication, State and Encoding
 
-The connection is driven by an event-driven state machine: the UI, MCP and the Python API call `communicator` (`facade.py`), which dispatches events; `transitions.py` is a pure function from state and event to new state and effects; `effect_runner.py` performs the effects on a worker thread and reports back as events.
+An event-driven state machine drives the connection:
+
+- UI, MCP and Python API call `communicator` (`facade.py`), which dispatches events.
+- `transitions.py`: pure function from state and event to new state and effects.
+- `effect_runner.py`: performs effects on a worker thread and reports events.
 
 | Files | Role |
 |-------|------|
@@ -189,7 +206,10 @@ The sidebar panels, in order:
 | Visualization | `VISUALIZATION_PT_Visualization` | `ui/dynamics/panels.py` |
 | Object Statistics | `STATISTICS_PT_Statistics` | `ui/dynamics/statistics.py` |
 
-Property groups are in `ui/state.py` (`SSHState`, `State`, `SceneRoot`), `ui/state_types.py` (collection items) and `ui/object_group.py` (`ObjectGroup`). Operators live beside the panel that shows them: `ui/connection_ops.py`, `ui/solver.py`, `ui/solver_control_ops.py`, `ui/jupyter_ops.py`, `ui/mcp_ops.py`, `ui/addon_ops.py` (reload server), `ui/debug_ops.py` (the Debug Options section), `ui/install_ops.py` (cbor2, Paramiko and Docker) and the `*_ops.py` files in `ui/dynamics/`. `ui/dynamics/overlay.py`, `overlay_geometry/` and `overlay_labels.py` draw the viewport overlays.
+- Property groups: `ui/state.py` (`SSHState`, `State`, `SceneRoot`), `ui/state_types.py` (collection items), `ui/object_group.py` (`ObjectGroup`).
+- Operators sit beside their panel: `ui/connection_ops.py`, `ui/solver.py`, `ui/solver_control_ops.py`, `ui/jupyter_ops.py`, `ui/mcp_ops.py`.
+- Also `ui/addon_ops.py` (reload server), `ui/debug_ops.py` (Debug Options), `ui/install_ops.py` (cbor2, Paramiko, Docker) and `ui/dynamics/*_ops.py`.
+- Viewport overlays: `ui/dynamics/overlay.py`, `overlay_geometry/`, `overlay_labels.py`.
 
 ### `ops/` - Python API and Operators
 
@@ -201,9 +221,18 @@ See the [Python API](../docs/blender_addon/integrations/python_api.md).
 
 ### `models/` and `mesh_ops/`
 
-`models/` holds data access (`groups.py`), port defaults (`defaults.py`), the console queue (`console.py`) and the rules shared by the panel and MCP (material locks and maps, intersection allowances, force field targets).
+`models/`:
 
-`mesh_ops/` holds Snap and Merge (`snap_ops.py`, `merge_ops.py`), the Mesh Repair operators (`cleaning_ops.py`, `utility_ops.py`, `geometry_ref_ops.py`) and intersection correction (`intersection_ops.py`, `shell_intersection_ops.py`).
+- `groups.py`: data access
+- `defaults.py`: port defaults
+- `console.py`: console queue
+- rules shared by panel and MCP: material locks and maps, intersection allowances, force field targets
+
+`mesh_ops/`:
+
+- Snap and Merge: `snap_ops.py`, `merge_ops.py`
+- Mesh Repair: `cleaning_ops.py`, `utility_ops.py`, `geometry_ref_ops.py`
+- Intersection correction: `intersection_ops.py`, `shell_intersection_ops.py`
 
 ---
 
@@ -223,21 +252,35 @@ Each decorator:
 
 **Registry access:** `get_handler_registry()`.
 
-**Custom exceptions:** `MCPError`, `ValidationError(MCPError)`, `ConnectionError(MCPError)`.
+**Custom exceptions:** `MCPError` and `ValidationError(MCPError)`.
 
 #### `mcp/http_handler.py`
 
-`MCPRequestHandler(BaseHTTPRequestHandler)` implements the MCP Streamable HTTP transport; every request flows through a single `/mcp` endpoint (other paths return 404). It serves two protocol eras, and a request selects its era by its own shape (`protocol.era_of_request`):
-- `2026-07-28`, stateless: each `POST /mcp` carries its version and client capabilities in `params._meta`, mirrored into the `MCP-Protocol-Version`, `Mcp-Method` and `Mcp-Name` headers. `GET` and `DELETE` answer 405, and a body not declared `application/json` answers 415. `subscriptions/listen` opens a long-lived SSE stream (acknowledgment, then keep-alives).
-- `2025-11-25` / `2025-06-18`, session-bound: `initialize` negotiates one of the two and mints an `Mcp-Session-Id`; an ended session is answered 404. `GET /mcp` opens a keep-alive SSE stream for the session and `DELETE /mcp` ends it. `ping` answers `{}`; `notifications/cancelled` cancels an in-flight call.
-- `server/discover` answers in both eras without a session.
-- `tools/call`: posts the task via `post_mcp_task()` and polls `try_get_mcp_result()`; a call slower than about a second is answered on an SSE stream, with `notifications/progress` when the request carried a `progressToken`.
-- Origin and Host are restricted to localhost / 127.0.0.1 / `::1` (403 otherwise). Wire vocabulary (versions, error codes, header and `_meta` validation) lives in the bpy-free `mcp/protocol.py`.
+`MCPRequestHandler(BaseHTTPRequestHandler)` implements MCP Streamable HTTP on one `/mcp` endpoint (else 404). The request's shape selects its era (`protocol.era_of_request`):
+
+- `2026-07-28`, stateless: each `POST /mcp` carries version and capabilities in `params._meta`, mirrored in `MCP-Protocol-Version`, `Mcp-Method`, `Mcp-Name` headers.
+  - `GET` and `DELETE` answer 405; a non-`application/json` body answers 415.
+  - `subscriptions/listen` opens a long-lived SSE stream (acknowledgment, keep-alives).
+- `2025-11-25` / `2025-06-18`, session-bound: `initialize` negotiates one and mints an `Mcp-Session-Id`.
+  - An ended session is answered 404.
+  - `GET /mcp` opens a keep-alive SSE stream; `DELETE /mcp` ends the session.
+  - `ping` answers `{}`; `notifications/cancelled` cancels a call.
+- `server/discover` needs no session.
+- `tools/call` posts via `post_mcp_task()` and polls `try_get_mcp_result()`. Calls over about a second stream SSE, with `notifications/progress` given a `progressToken`.
+- Origin and Host must be localhost / 127.0.0.1 / `::1` (else 403). The bpy-free `mcp/protocol.py` holds versions, error codes and validation.
 - CORS headers on all responses.
 
 #### `mcp/task_system.py`
 
-Thread-safe bridge: HTTP thread posts tasks via `post_mcp_task(task_type, args) -> task_id`, Blender timer calls `process_mcp_tasks()` which executes via integrated handlers, HTTP thread polls `try_get_mcp_result(task_id)`. `cancel_mcp_task` removes a call that has not started and discards a running one's result; `orphan_mcp_task` lets a call whose reader left run and keeps nothing for it. `mcp/listener.py` is one run of the server: Stop (and disabling the add-on) closes it, so its threads open nothing more, and every call still queued is refused instead of run, with the same JSON-RPC error (-32603, HTTP 503) a call arriving after Stop gets, never a tool result with `isError`.
+A thread-safe bridge:
+
+1. The HTTP thread calls `post_mcp_task(task_type, args) -> task_id`.
+2. A Blender timer calls `process_mcp_tasks()` to run the handlers.
+3. The HTTP thread polls `try_get_mcp_result(task_id)`.
+
+`cancel_mcp_task` removes an unstarted call or discards a running result. `orphan_mcp_task` lets an abandoned call run and keeps nothing.
+
+`mcp/listener.py` is one server run. Stop or disabling the add-on closes it. Queued calls are refused with the same error as calls after Stop (-32603, HTTP 503), never `isError`.
 
 #### `mcp/blender_handlers.py`
 
@@ -256,13 +299,13 @@ Thread-safe bridge: HTTP thread posts tasks via `post_mcp_task(task_type, args) 
 
 #### `mcp/handlers/` - Categorized Handlers
 
-Every file holds the tools of one area of the panel. Parameters, units and refusals are in each tool's description (`tools/list`, or the [MCP Tool Reference](../docs/blender_addon/integrations/mcp_reference.rst)); `addon_host_tests/_mcp_docs_agree_.py` holds this list to the handler sources.
+One file per panel area. Parameters, units and refusals are in `tools/list` or the [MCP Tool Reference](../docs/blender_addon/integrations/mcp_reference.rst). `addon_host_tests/_mcp_docs_agree_.py` checks this list.
 
-**connection.py** (20 handlers): `connect_ssh`, `connect_docker`, `connect_linux_native`, `connect_win_native`, `connect_mac_native`, `disconnect`, `connect`, `start_remote_server`, `stop_remote_server`, `is_remote_server_running`, `get_remote_status`, `update_remote_status`, `get_connection_info`, `list_solver_gpus`, `refresh_solver_gpus`, `set_solver_gpu`, `get_connection_settings`, `set_connection_settings`, `list_solver_builds`, `force_terminate_server`.
+**connection.py** (20 handlers): Connect: `connect`, `connect_ssh`, `connect_docker`, `connect_linux_native`, `connect_win_native`, `connect_mac_native`, `disconnect`. Server: `start_remote_server`, `stop_remote_server`, `is_remote_server_running`, `get_remote_status`, `update_remote_status`, `get_connection_info`, `force_terminate_server`. GPU, settings, builds: `list_solver_gpus`, `refresh_solver_gpus`, `set_solver_gpu`, `get_connection_settings`, `set_connection_settings`, `list_solver_builds`.
 
 **console.py** (5 handlers): `get_console_lines`, `get_latest_error`, `show_console`, `set_console_log_path`, `set_console_max_lines`.
 
-**debug.py** (16 handlers): `debug_data_send`, `debug_data_receive`, `execute_server_command`, `execute_shell_command`, `git_pull_remote`, `compile_project`, `delete_log_file`, `git_pull_local`, `debug_transfer_without_build`, `build_remote_scene`, `run_uuid_migration`, `render_animation`, `stop_render_animation`, `get_render_animation_status`, `get_debug_operation_results`, `get_shell_command_result`.
+**debug.py** (16 handlers): Data, shell, git: `debug_data_send`, `debug_data_receive`, `execute_server_command`, `execute_shell_command`, `get_shell_command_result`, `git_pull_remote`, `git_pull_local`, `compile_project`. Builds, render, logs, results: `debug_transfer_without_build`, `build_remote_scene`, `run_uuid_migration`, `render_animation`, `stop_render_animation`, `get_render_animation_status`, `get_debug_operation_results`, `delete_log_file`.
 
 **dyn_params.py** (9 handlers): `add_dynamic_param`, `remove_dynamic_param`, `list_dynamic_params`, `add_dynamic_param_keyframe`, `remove_dynamic_param_keyframe`, `set_collider_properties`, `add_collider_keyframe`, `remove_collider_keyframe`, `list_collider_keyframes`.
 
@@ -270,7 +313,7 @@ Every file holds the tools of one area of the panel. Parameters, units and refus
 
 **force_field.py** (4 handlers): `get_force_field_settings`, `set_force_field_settings`, `check_force_field_script`, `set_force_field_targets`.
 
-**group.py** (30 handlers): `create_group`, `delete_group`, `delete_all_groups`, `duplicate_group`, `rename_group_object`, `rename_group`, `bake_group_animation`, `bake_group_single_frame`, `set_object_included`, `get_group`, `get_active_groups`, `add_objects_to_group`, `remove_object_from_group`, `remove_all_objects_from_group`, `get_group_objects`, `set_intersection_allowance_objects`, `set_group_type`, `list_vertex_groups`, `get_object_vertices`, `select_pin_vertices`, `create_vertex_group`, `add_pin_vertex_group`, `remove_pin_vertex_group`, `list_pins`, `rename_pin_vertex_group`, `move_pin_vertex_group`, `set_group_overlay_color`, `get_group_material_properties`, `set_group_material_properties`, `set_group_material_locks`.
+**group.py** (30 handlers): Groups: `create_group`, `delete_group`, `delete_all_groups`, `duplicate_group`, `rename_group`, `get_group`, `get_active_groups`, `set_group_type`, `set_group_overlay_color`. Objects and bake: `add_objects_to_group`, `remove_object_from_group`, `remove_all_objects_from_group`, `get_group_objects`, `set_object_included`, `rename_group_object`, `bake_group_animation`, `bake_group_single_frame`, `set_intersection_allowance_objects`. Pins and vertices: `list_vertex_groups`, `get_object_vertices`, `select_pin_vertices`, `create_vertex_group`, `add_pin_vertex_group`, `remove_pin_vertex_group`, `list_pins`, `rename_pin_vertex_group`, `move_pin_vertex_group`. Material: `get_group_material_properties`, `set_group_material_properties`, `set_group_material_locks`.
 
 **jupyter.py** (2 handlers): `export_jupyter_notebook`, `delete_jupyter_notebook`.
 
@@ -278,19 +321,19 @@ Every file holds the tools of one area of the panel. Parameters, units and refus
 
 **material_maps.py** (6 handlers): `add_material_map`, `set_material_map`, `remove_material_map`, `list_material_maps`, `add_material_map_sample`, `remove_material_map_sample`.
 
-**mesh_cleaning.py** (13 handlers): `scan_meshes`, `get_mesh_scan_reports`, `merge_by_distance`, `remove_loose_vertices`, `dissolve_degenerate_faces`, `delete_duplicate_faces`, `triangulate_for_solver`, `recalculate_normals_outside`, `symmetric_triangulate`, `resolve_intersections`, `resolve_all_intersections`, `triangulate_degenerate_faces`, `get_resolve_intersections_report`.
+**mesh_cleaning.py** (13 handlers): Scan and repair: `scan_meshes`, `get_mesh_scan_reports`, `merge_by_distance`, `remove_loose_vertices`, `dissolve_degenerate_faces`, `delete_duplicate_faces`. Triangles and normals: `triangulate_for_solver`, `recalculate_normals_outside`, `symmetric_triangulate`, `triangulate_degenerate_faces`. Intersections: `resolve_intersections`, `resolve_all_intersections`, `get_resolve_intersections_report`.
 
-**object_ops.py** (46 handlers): `set_pin_settings`, `refresh_full_pin_state`, `add_pin_operation`, `remove_pin_operation`, `set_pin_operation`, `move_pin_operation`, `list_pin_operations`, `clear_pin_operations`, `add_pin_keyframe`, `delete_pin_keyframes`, `add_static_op`, `remove_static_op`, `set_static_op`, `move_static_op`, `list_static_ops`, `clear_static_ops`, `set_pdrd_hinge`, `set_object_locks`, `set_bend_reference`, `set_bend_reference_shape_key`, `set_bend_reference_shape_key_mix`, `set_rest_shape_source`, `add_velocity_keyframe`, `remove_velocity_keyframe`, `set_velocity_keyframe`, `list_velocity_keyframes`, `clear_velocity_keyframes`, `set_use_collision_windows`, `add_collision_window`, `remove_collision_window`, `set_collision_window`, `list_collision_windows`, `clear_collision_windows`, `capture_static_deformation`, `clear_static_deformation`, `get_static_deformation_status`, `capture_pin_deformation`, `clear_pin_deformation`, `get_pin_deformation_status`, `set_object_tet_settings`, `detect_isolated_static_vertices`, `remove_isolated_static_vertices`, `convert_to_particle_mesh`, `recapture_all_deformations`, `clear_all_deformations`, `set_pin_animation`.
+**object_ops.py** (46 handlers): Pins: `set_pin_settings`, `refresh_full_pin_state`, `add_pin_operation`, `remove_pin_operation`, `set_pin_operation`, `move_pin_operation`, `list_pin_operations`, `clear_pin_operations`, `add_pin_keyframe`, `delete_pin_keyframes`. Static: `add_static_op`, `remove_static_op`, `set_static_op`, `move_static_op`, `list_static_ops`, `clear_static_ops`. Object settings: `set_pdrd_hinge`, `set_object_locks`, `set_bend_reference`, `set_bend_reference_shape_key`, `set_bend_reference_shape_key_mix`, `set_rest_shape_source`. Velocity: `add_velocity_keyframe`, `remove_velocity_keyframe`, `set_velocity_keyframe`, `list_velocity_keyframes`, `clear_velocity_keyframes`. Collision windows: `set_use_collision_windows`, `add_collision_window`, `remove_collision_window`, `set_collision_window`, `list_collision_windows`, `clear_collision_windows`. Capture: `capture_static_deformation`, `clear_static_deformation`, `get_static_deformation_status`, `capture_pin_deformation`, `clear_pin_deformation`, `get_pin_deformation_status`. Other: `set_object_tet_settings`, `detect_isolated_static_vertices`, `remove_isolated_static_vertices`, `convert_to_particle_mesh`, `recapture_all_deformations`, `clear_all_deformations`, `set_pin_animation`.
 
-**presets.py** (12 handlers): `list_material_presets`, `apply_material_preset`, `list_profiles`, `save_profile`, `load_profile`, `clear_profile_path`, `copy_material_parameters`, `paste_material_parameters`, `copy_pin_operations`, `paste_pin_operations`, `copy_velocity_keyframes`, `paste_velocity_keyframes`.
+**presets.py** (12 handlers): Presets and profiles: `list_material_presets`, `apply_material_preset`, `list_profiles`, `save_profile`, `load_profile`, `clear_profile_path`. Copy and paste: `copy_material_parameters`, `paste_material_parameters`, `copy_pin_operations`, `paste_pin_operations`, `copy_velocity_keyframes`, `paste_velocity_keyframes`.
 
 **previews.py** (2 handlers): `get_viewport_previews`, `set_viewport_preview`.
 
 **remote.py** (10 handlers): `abort_operation`, `install_paramiko`, `install_docker`, `set_scene_parameters`, `get_scene_parameters`, `set_save_checkpoint_frames`, `clear_save_checkpoint_frames`, `list_save_checkpoint_frames`, `install_cbor2`, `get_install_status`.
 
-**scene.py** (18 handlers): `clear_solver`, `add_invisible_wall`, `add_invisible_sphere`, `list_invisible_colliders`, `remove_invisible_collider`, `clear_invisible_colliders`, `add_merge_pair`, `remove_merge_pair`, `list_merge_pairs`, `clear_merge_pairs`, `snap_to_vertices`, `bake_all_animation`, `bake_all_single_frame`, `get_scene_info`, `set_merge_pair_properties`, `resnap_merge_pair`, `get_visualization_settings`, `set_visualization_settings`.
+**scene.py** (18 handlers): Scene and colliders: `clear_solver`, `get_scene_info`, `add_invisible_wall`, `add_invisible_sphere`, `list_invisible_colliders`, `remove_invisible_collider`, `clear_invisible_colliders`. Merges: `add_merge_pair`, `remove_merge_pair`, `list_merge_pairs`, `clear_merge_pairs`, `snap_to_vertices`, `set_merge_pair_properties`, `resnap_merge_pair`. Bake and view: `bake_all_animation`, `bake_all_single_frame`, `get_visualization_settings`, `set_visualization_settings`.
 
-**simulation.py** (23 handlers): `transfer_data`, `run_simulation`, `resume_simulation`, `terminate_simulation`, `kill_other_solvers`, `save_and_quit_simulation`, `update_params`, `delete_remote_data`, `fetch_animation`, `clear_local_animation`, `list_checkpoint_frames`, `resume_simulation_from`, `export_usd`, `export_alembic`, `get_fetch_status`, `abort_bake`, `abort_static_deformation_capture`, `abort_pin_deformation_capture`, `abort_resolve_intersections`, `get_modal_job_status`, `get_cache_status`, `remove_stale_caches`, `migrate_pc2_cache`.
+**simulation.py** (23 handlers): Run: `transfer_data`, `run_simulation`, `resume_simulation`, `resume_simulation_from`, `terminate_simulation`, `kill_other_solvers`, `save_and_quit_simulation`, `update_params`, `delete_remote_data`. Results: `fetch_animation`, `clear_local_animation`, `get_fetch_status`, `list_checkpoint_frames`, `export_usd`, `export_alembic`. Abort, jobs, cache: `abort_bake`, `abort_static_deformation_capture`, `abort_pin_deformation_capture`, `abort_resolve_intersections`, `get_modal_job_status`, `get_cache_status`, `remove_stale_caches`, `migrate_pc2_cache`.
 
 **statistics.py** (4 handlers): `list_statistics_objects`, `get_object_statistics`, `get_object_statistics_series`, `export_statistics_csv`.
 
@@ -298,7 +341,8 @@ Every file holds the tools of one area of the panel. Parameters, units and refus
 
 ### Python Dependencies
 
-cbor2 is bundled: `wheels/fetch.py` downloads the wheels `blender_manifest.toml` names, and Blender installs them with the extension. Paramiko and Docker-Py are installed from the Backend Communicator panel when an SSH or Docker connection type needs them, into Blender's user `scripts/addons/modules` directory.
+- cbor2 is bundled: `wheels/fetch.py` downloads the manifest's wheels, and Blender installs them.
+- Paramiko and Docker-Py install from the Backend Communicator panel, when needed, into Blender's user `scripts/addons/modules`.
 
 ---
 
@@ -374,7 +418,7 @@ solver.clear()
 
 ### Hot Reload
 
-The reload server (port 8765) is off until you start it under **Debug Options** in the Backend Communicator panel, or start Blender with `blender_addon/launch.sh`. Then drive it with `blender_addon/debug/main.py`:
+Start the reload server (8765) under **Debug Options**, or use `blender_addon/launch.sh`. Then:
 
 ```bash
 python blender_addon/debug/main.py status                    # Check the reload and MCP ports
@@ -392,4 +436,4 @@ python blender_addon/debug/main.py resources
 
 ### TOML Profiles
 
-The add-on loads and saves connection, scene, material and pin profiles as TOML files of named entries. See [Connection Profiles](../docs/blender_addon/connections/profiles.md), [Scene Profiles](../docs/blender_addon/workflow/params/scene.md#scene-profiles) and [Material Profiles](../docs/blender_addon/workflow/params/material.md#material-profiles).
+Connection, scene, material and pin profiles are TOML files of named entries. See [Connection](../docs/blender_addon/connections/profiles.md), [Scene](../docs/blender_addon/workflow/params/scene.md#scene-profiles) and [Material Profiles](../docs/blender_addon/workflow/params/material.md#material-profiles).

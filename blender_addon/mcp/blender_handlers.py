@@ -145,20 +145,19 @@ class _CappedOutput(io.TextIOBase):
     }
 )
 def run_python_script(code: str):
-    """Execute arbitrary Python code in Blender with access to bpy, bmesh, and mathutils modules.
+    """Run Python code in Blender, with bpy, bmesh, mathutils and Vector bound.
 
     Args:
-        code: Python code to execute in Blender context
+        code: Python code to execute in Blender context.
 
-    The names bpy, bmesh, mathutils and Vector are already bound. Returns
-    `output` (everything the code wrote to standard output with print, an
-    empty string when it wrote nothing; standard error is not captured, so
-    text sent there is lost) and `has_output` (false for a script that wrote
-    nothing, so a script printing the words "No output" is told apart from a
-    silent one). Output past 1,000,000 characters is dropped, and the output
-    ends with a line saying how many characters were dropped
-    (`output_truncated` is then true). A script that raises, or calls sys.exit, is an error reply
-    naming the exception, whose `output` still holds what it printed before.
+    Returns `output` and `has_output`.
+
+    - `output`: what the code printed, or an empty string; standard error is not captured.
+    - `has_output`: false for a script that wrote nothing.
+    - Output past 1,000,000 characters is dropped. A last line says how many, and `output_truncated` is true.
+
+    A script that raises, or calls sys.exit, is an error reply naming the exception.
+    Its `output` still holds what it printed before.
     """
     # Compiled before anything runs: code that does not parse is refused, and
     # a refused call leaves no undo step.
@@ -236,17 +235,15 @@ def _find_viewport_area():
 
 @mcp_handler
 def capture_viewport_image(filepath: str, max_size: int = 800):
-    """Capture a screenshot of the current 3D viewport and save it to specified file path.
+    """Save a screenshot of the 3D viewport to a file.
 
-    Needs a window with an OpenGL context: Blender run with --background
-    refuses it.
+    Needs a window with an OpenGL context, so Blender run with --background refuses it.
 
     Args:
-        filepath: File path where to save the screenshot, ending in .png,
-            .jpg or .jpeg, which picks the format. Its folder must exist.
-            Absolute, '~' for the home folder, or '//' relative to a saved
-            .blend; any other relative path is refused.
-        max_size: Maximum size in pixels for the largest dimension, at least 4
+        filepath: Target file ending in .png, .jpg or .jpeg, which picks the format.
+            Its folder must exist. Absolute, '~' for home, or '//' beside a saved
+            .blend. Other relative paths are refused.
+        max_size: Largest dimension in pixels, at least 4.
     """
     viewport_area = _find_viewport_area()
     if viewport_area is None:
@@ -373,15 +370,14 @@ def create_curve(
     """Create a pending curve builder for ROD-scene authoring.
 
     Args:
-        name: Object name for the curve to be finalized later
-        bevel_depth: Tube radius for viewport visualization, from 0 to 100
-        bevel_resolution: Tube cross-section subdivisions
-        resolution_u: Spline interpolation resolution
-        dimensions: Curve dimensions ("3D" or "2D")
-        clear_existing: Remove an existing same-name curve now, before the
-            new curve is built. A same-name object that is not a curve, or a
-            curve a simulation group holds, is refused and left as it is:
-            rename or delete it first
+        name: Object name for the curve to be finalized later.
+        bevel_depth: Tube radius for viewport display, 0 to 100.
+        bevel_resolution: Tube cross-section subdivisions.
+        resolution_u: Spline interpolation resolution.
+        dimensions: Curve dimensions, "3D" or "2D".
+        clear_existing: Remove a same-name curve now. A same-name object that is
+            not a curve, or a curve in a simulation group, is refused and kept.
+            Rename or delete it first.
     """
     from ..ops.api.curve import _CurveBuilder
 
@@ -440,15 +436,13 @@ def create_curve(
 def add_curve_spline(name: str, points: list[list[float]], closed: bool = False):
     """Append a Bezier spline to a pending curve builder.
 
-    The spline takes at least two control points, each exactly [x, y, z]
-    (a shorter list is refused, naming how many it held). Returns
-    `spline_index` (the new spline's zero-based place on the curve, which
-    set_curve_material takes), `point_count` and `closed`.
+    A spline needs at least two control points, each exactly [x, y, z]. Returns
+    `spline_index` (zero-based, used by set_curve_material), `point_count` and `closed`.
 
     Args:
-        name: Curve builder name passed to create_curve
-        points: List of [x, y, z] control-point coordinates, at least two
-        closed: Whether to make the spline cyclic
+        name: Curve builder name passed to create_curve.
+        points: List of at least two [x, y, z] control points.
+        closed: Make the spline cyclic.
     """
     builder = _require_curve_builder(name)
     coerced_points = _coerce_curve_points(points)
@@ -480,10 +474,10 @@ def set_curve_material(
     """Bind a Blender material to a spline on a pending curve builder.
 
     Args:
-        name: Curve builder name passed to create_curve
-        spline_index: Spline index returned by add_curve_spline
-        material_name: Existing Blender material name
-        create_if_missing: Create the material when it does not exist
+        name: Curve builder name passed to create_curve.
+        spline_index: Spline index returned by add_curve_spline.
+        material_name: Existing Blender material name.
+        create_if_missing: Create the material when it does not exist.
     """
     builder = _require_curve_builder(name)
     if not material_name:
@@ -517,7 +511,7 @@ def finalize_curve(name: str):
     """Finalize a pending curve builder, link it to the scene, and return the object.
 
     Args:
-        name: Curve builder name passed to create_curve
+        name: Curve builder name passed to create_curve.
     """
     builder = _require_curve_builder(name)
     try:
@@ -550,24 +544,21 @@ def get_ui_element_status(
     element_name: Optional[str] = None,
     category: Optional[Literal["solver", "dynamics", "client", "debug"]] = None,
 ):
-    """Get status of Blender addon UI elements - poll results for operators, values for properties.
+    """Get add-on UI elements: whether operators are clickable, and property values.
 
-    An operator's `clickable` is its poll, asked with no viewport button
-    under the cursor. When it is false and the operator says why, the reason
-    the panel gives as the greyed button's tooltip is `unavailable_reason`;
-    a button greyed without a tooltip carries none. A property carries its value and `type`: bool, int,
-    float, string, file_path, enum, enum_flag (the list of flags set),
-    color, float_vector, int_vector or bool_vector, pointer (the name of the
-    datablock, or null) or
-    collection (one entry per item). Group properties are named
-    group_<group uuid>_<property>.
+    - Operator: `clickable` is its poll, asked with no viewport button under the
+      cursor. When false, `unavailable_reason` holds the greyed button's tooltip,
+      if it has one.
+    - Property: its value and `type`. Types are bool, int, float, string,
+      file_path, enum, enum_flag (flags set), color, float_vector, int_vector,
+      bool_vector, pointer (datablock name or null) and collection.
+    - Group properties are named group_<group uuid>_<property>.
 
     Args:
-        element_type: Type of elements to check ("operator", "property", "all")
-        element_name: One element: an operator's class name or bl_idname, or
-            a property's name as this tool reports it (optional; an unknown
-            name is an error)
-        category: Filter by category ("solver", "dynamics", "client", "debug")
+        element_type: "operator", "property" or "all".
+        element_name: One operator (class name or bl_idname) or property, as this
+            tool reports it. Optional; an unknown name is an error.
+        category: "solver", "dynamics", "client" or "debug".
     """
     result = {"operators": [], "properties": []}
 
@@ -995,21 +986,20 @@ _MEASURED_TYPES = ("MESH", "CURVE", "CURVES")
 
 @mcp_handler
 def get_object_bounding_box_diagonal(object_name: str):
-    """Compute the bounding box of an object and return the largest diagonal distance.
+    """Compute an object's bounding box diagonals.
 
-    Two diagonals are returned, and they differ for a rotated object.
-    ``largest_diagonal_distance`` is the diagonal of the world-space box around
-    the eight corners of the object's local bounding box, which grows when the
-    object is rotated. ``contact_length_diagonal`` is the diagonal of the
-    world-space box around the object's own vertices, and it is the length a
-    group in relative mode multiplies by its Contact Gap Ratio and Contact
-    Offset Ratio to size this object's contact gap and offset. To predict
-    either distance, use ``contact_length_diagonal``.
+    The two values differ for a rotated mesh:
+
+    - ``largest_diagonal_distance``: world-space box around the local bounding
+      box corners. Rotation enlarges it.
+    - ``contact_length_diagonal``: world-space box around the object's vertices
+      or points. A curve uses its bounding box corners.
+
+    A relative-mode group multiplies ``contact_length_diagonal`` by Contact Gap
+    Ratio and Contact Offset Ratio. Use it to predict the gap and offset.
 
     Args:
-        object_name: Name of the mesh, curve or hair curves object to measure;
-            any other kind of object (a camera, light or empty) has no extent
-            and is refused
+        object_name: A mesh, curve or hair curves object. Others are refused.
     """
     # Get the object from the scene
     obj = bpy.data.objects.get(object_name)
@@ -1078,11 +1068,7 @@ def get_object_bounding_box_diagonal(object_name: str):
 
 @mcp_handler
 def refresh_ui():
-    """Refresh all UI areas in Blender to reflect recent changes.
-
-    This is useful when programmatic changes need to be reflected in the UI,
-    such as after starting/stopping servers or updating addon state.
-    """
+    """Redraw Blender's UI after programmatic changes."""
     import bpy  # pyright: ignore
 
     # Every area of every window: the current screen is None with no window.

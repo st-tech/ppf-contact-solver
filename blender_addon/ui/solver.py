@@ -1412,16 +1412,7 @@ def _open_checkpoint_picker(window):
 
 @refuse_when_unavailable
 class SOLVER_OT_ResumeFrom(AsyncOperator):
-    """Resume the simulation from a chosen saved checkpoint.
-
-    Opens a dialog listing the server's saved checkpoint frames. On
-    confirm it guards against geometry/topology drift (a fresh run is
-    required when geometry changed), warns when only materials changed
-    (those will not apply on resume), re-encodes the parameters with a
-    preserve-output build that keeps the already-simulated frames, and
-    once the build completes resumes the solver from the chosen frame.
-    Frames before the chosen point are kept; the rest are overwritten.
-    """
+    """Continue the simulation from a saved state picked in a dialog. Nothing is re-uploaded or rebuilt, so it is refused when the geometry or parameters have changed since the last upload."""
 
     bl_idname = "solver.resume_from"
     bl_label = "Resume"

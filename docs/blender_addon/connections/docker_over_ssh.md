@@ -1,206 +1,148 @@
 # 🐳 Docker over SSH
 
-Use this type when the solver runs inside a Docker container on a **remote**
-Linux host. The add-on opens an SSH session to that host and runs `docker`
-commands there. Two **Type** entries cover the two ways to provide SSH
-credentials: **Docker over SSH** (Custom mode, explicit fields) and
-**Docker over SSH Command** (Command mode, parsed from a raw `ssh ...`
-string).
+For a solver in a Docker container on a **remote** Linux host. The add-on runs
+`docker` commands there over SSH. Two types:
+
+- **Docker over SSH** (Custom mode): explicit SSH fields.
+- **Docker over SSH Command** (Command mode): parsed from an `ssh ...` string.
 
 ```{figure} ../images/connections/docker_ssh_topology.svg
 :alt: Block diagram split into two boxes. The left box (Blender workstation) holds only the add-on. The right box (remote Linux host) holds the Docker daemon and the container running ppf-cts-server. Lifecycle commands travel add-on -> SSH -> remote -> docker exec -> container; server traffic rides an SSH tunnel from the add-on to the container's published port on the remote's localhost. A pill states that -p PORT:PORT must be published on the container.
 :width: 760px
 
-Where each piece runs, and how the add-on reaches it. Blue solid
-arrows carry lifecycle commands (container start/stop, `exec`, port
-check). Purple dashed arrows carry the TCP connection to `ppf-cts-server`,
-which rides an SSH tunnel into the container's published port on the
-remote's localhost. For the local variant, where the daemon and
-container run on the Blender machine, see [Docker (Local)](docker.md).
+Blue solid arrows carry lifecycle commands (start/stop, `exec`, port check).
+Purple dashed arrows carry TCP to `ppf-cts-server` through an SSH tunnel.
 ```
 
 ## When to Use It
 
-- A GPU host runs Docker for you and you reach it over SSH.
-- Your administrator gives you SSH access to a Docker host (your account
-  can run `docker`) and a container to use.
-- Multiple solvers share one remote GPU host and you want each project
-  isolated.
+- You reach a Docker GPU host over SSH.
+- Several solvers share one remote GPU host and you want projects isolated.
 
 ## Before You Start
 
-- The SSH account on the remote host can run `docker`, for example because
-  it is in the `docker` group. The add-on runs `docker ps`, `docker inspect`,
-  `docker start`, `docker port`, and `docker exec` over the SSH session.
-- A container for the solver exists on the remote Docker daemon. The add-on
-  starts a stopped container but never creates one. Create it on the remote
-  host the way [Docker (Local)](docker.md#setup) describes: `--name
+- Your SSH account can run `docker`, for example via the `docker` group. The
+  add-on runs `docker ps`, `inspect`, `start`, `port`, and `exec`.
+- A solver container exists on the remote host; the add-on never creates one.
+  Create it as in [Docker (Local)](docker.md#setup): `--name
   ppf-contact-solver`, `--gpus all`, and `-p 9090:9090`.
-- The container publishes the server port; see
-  {ref}`Publishing the port for Docker <docker-port-publishing>`, which also
-  covers the network exposure the mapping causes.
-- The `paramiko` Python package is installed in Blender; see
-  [Installing paramiko](#installing-paramiko).
+- The container {ref}`publishes the server port <docker-port-publishing>`,
+  which also exposes it on the network.
+- `paramiko` is installed in Blender (see
+  [Installing paramiko](#installing-paramiko)).
 
 ## Setup - Custom Mode
 
-The SSH fields from the [SSH (Direct)](ssh.md) page are combined with the
-Docker fields: the add-on opens an SSH session to the remote host and runs
-every Docker command there.
-
 1. Set **Type** to **Docker over SSH**.
-2. Fill **Host**, **Port**, **User**, and **SSH Key** as in
-   [SSH Custom mode](ssh.md#setup---custom-mode). They locate the remote
-   host that runs the Docker daemon. Fill **Proxy Jump** as well if that
-   host is only reachable through a bastion (see
-   {ref}`Jump Hosts <jump-hosts>`).
-3. Set **Container** to the container name on the *remote* daemon (default
-   `ppf-contact-solver`). The add-on runs `docker exec` against this name
-   over the SSH session.
-4. Set **Container Path** to the solver root **inside** the container: the
-   directory that has `target/release/ppf-cts-server` (or one of the other
-   layouts) beneath it, for example `/root/ppf-contact-solver`. It is not a
-   path on the Blender machine or on the remote host's filesystem, and not
-   the `target/release` folder itself.
-5. Set **Project Name** to a short name made of letters, digits, `.`, `-`
-   and `_`.
-6. Set **Docker Port** to the TCP port `ppf-cts-server` listens on inside
-   the container (default `9090`).
-7. Click **Connect**. The add-on checks that the container exists on the
-   remote host and starts it if it is stopped. If **Connect** is grayed
-   out, see {ref}`When Connect is unavailable <connect-unavailable>`.
-8. Click **Start Server on Remote**. The button reads **Server Starting...**
-   while the server starts, and once the server answers (within 16 seconds)
-   the status line changes to *Status: Waiting for Data*, for a server that
-   holds no scene yet.
+2. Fill **Host**, **Port**, **User**, and **SSH Key** for the Docker host, as in
+   [SSH Custom mode](ssh.md#setup---custom-mode). Behind a bastion, also fill
+   **Proxy Jump** (see {ref}`Jump Hosts <jump-hosts>`).
+3. Set **Container** to its name on the *remote* daemon (default
+   `ppf-contact-solver`).
+4. Set **Container Path** to the solver root **inside** the container, for
+   example `/root/ppf-contact-solver`. It holds
+   `target/release/ppf-cts-server` or another layout. It is not the
+   `target/release` folder itself.
+5. Set **Project Name**: letters, digits, `.`, `-` and `_`.
+6. Set **Docker Port** to the server port in the container (default `9090`).
+7. Click **Connect**. It checks the container exists and starts it if
+   stopped. See
+   {ref}`When Connect is unavailable <connect-unavailable>`.
+8. Click **Start Server on Remote**. The button reads **Server Starting...**.
+   Within 16 seconds, the status reads
+   *Status: Waiting for Data* (for a server with no scene yet).
 
-**Container**, **Container Path**, **Docker Port**, and **Project Name**
-are the same fields as in [Docker (Local)](docker.md#fields), except that
-**Container** is looked up on the remote daemon and **Container Path** is
-the path seen from inside the remote container.
+**Container**, **Container Path**, **Docker Port** and **Project Name** match
+[Docker (Local)](docker.md#fields), but refer to the remote daemon and
+container.
 
-Up to three more controls appear in the Connection box **once you are
-connected**:
+**Once connected**, up to three more controls appear:
 
-- The **GPU** / **CPU** toggle (the **Compute Device** setting).
-- The **GPU Backend** dropdown (**Automatic**, **CUDA**, or **ROCm**), drawn
-  only with the toggle on **GPU** and where the container holds more than one
-  GPU build.
-- The **GPU** dropdown, drawn only with the toggle on **GPU**. It lists the
-  NVIDIA devices that `nvidia-smi` reports inside the container. The refresh
-  button beside it lists the container's GPUs and solver builds again.
+- **GPU** / **CPU** toggle (**Compute Device**).
+- **GPU Backend** (**Automatic**, **CUDA**, or **ROCm**): on **GPU**, with more
+  than one GPU build.
+- **GPU** dropdown: on **GPU**. Lists the container's `nvidia-smi` devices. Its
+  refresh button relists GPUs and builds.
 
-The add-on reads the builds and GPUs in the container at **Connect**; the
-choices are applied at **Start Server on Remote**. See
-{ref}`Choosing the build <choosing-the-build>` and
+Both lists are read at **Connect**; choices apply at **Start Server on
+Remote**. See {ref}`Choosing the build <choosing-the-build>` and
 {ref}`Picking a GPU <gpu-picker>`.
 
 ## Setup - Command Mode
 
-Command mode is Custom mode with the SSH parameters taken from a pasted
-command instead of separate fields.
-
 1. Set **Type** to **Docker over SSH Command**.
-2. Paste the SSH command into **SSH Command**, for example
-   `ssh -p 2222 -i ~/.ssh/gpu_key alice@gpu01.example.com`. To go through
-   a bastion, add `-J` to the command (see {ref}`Jump Hosts <jump-hosts>`).
-   The [SSH Command section](ssh.md#setup---command-mode) describes the
-   parser rules.
-3. Set **Container** to the container name on the remote daemon. It is a
-   separate field and is never read from the command string.
-4. Set **Container Path** to the solver root **inside** that container: the
-   directory that has `target/release/ppf-cts-server` (or one of the other
-   layouts) beneath it, for example `/root/ppf-contact-solver`, not the
-   `target/release` folder itself. It is also a separate field and is never
-   derived from the SSH command.
-5. Set **Project Name** (letters, digits, `.`, `-`, `_`) and **Docker
-   Port**.
-6. Click **Connect**, then **Start Server on Remote**.
+2. Paste into **SSH Command**, for example
+   `ssh -p 2222 -i ~/.ssh/gpu_key alice@gpu01.example.com`. For a bastion, add
+   `-J` (see {ref}`Jump Hosts <jump-hosts>`). Parser rules are in
+   [SSH Command](ssh.md#setup---command-mode).
+3. Set **Container** and **Container Path**, as in Custom mode. Neither is read
+   from the command.
+4. Set **Project Name** and **Docker Port**.
+5. Click **Connect**, then **Start Server on Remote**.
 
-Only the host, port, user, key path, and jump hosts come from the pasted
-command. The panel shows **SSH Command**, **Container**,
-**Container Path**, **Project Name**, and **Docker Port**.
+Only the host, port, user, key path, and jump hosts come from the command.
 
 ```{figure} ../images/connections/docker_over_ssh.png
 :alt: Backend Communicator panel with Type set to Docker over SSH Command, showing the SSH Command, Container, Container Path, Project Name and Docker Port fields above the Connect button
 :width: 500px
 
-Backend Communicator with **Type** set to **Docker over SSH Command**. The
-**SSH Command** field replaces the separate SSH inputs, and **Container** and
-**Container Path** locate the solver inside the container.
+**Type** set to **Docker over SSH Command**.
 ```
 
 ## Installing paramiko
 
-Docker over SSH needs only the `paramiko` Python package: the remote daemon
-is driven by `docker` commands run over the SSH session, not by docker-py.
-While `paramiko` is missing, the panel shows an **Install Paramiko to Add-on
-Directory** button, and **Connect** stays grayed out. The button installs
-into Blender's user `scripts/addons/modules` directory. The installer
-downloads the package with pip, so Blender needs internet access. The panel
-shows *Installing...* while it runs, and any error afterwards.
+Only `paramiko` is needed, not docker-py. While it is missing, **Connect** is
+grayed out. Click **Install Paramiko to Add-on Directory**.
+
+It installs with pip into Blender's user `scripts/addons/modules`, so Blender
+needs internet access. The panel shows *Installing...*, then any error.
 
 ## Troubleshooting
 
-- **`Error: ...`** after **Connect** - `docker ps` or `docker inspect`
-  failed on the remote host, and the host's own message follows. Docker may
-  not be installed, its daemon may be stopped, or your SSH account may lack
-  permission to run `docker`.
-- **`Container 'X' does not exist.`** - the name is wrong or the container
-  was removed on the remote. Run `docker ps -a` on the remote to see what is
-  actually there.
-- **`Error starting container 'X': ...`** - the container exists, but
-  `docker start` failed. The text after the colon is the daemon's reason.
-- **`Docker port N is not exposed on container 'X' ...`** - the container
-  does not publish the server port. Recreate it with `-p N:N`; see
-  {ref}`Publishing the port for Docker <docker-port-publishing>`.
-- **`Server port N is already in use on the remote host ...`** - the server
-  could not bind the port. A stale `ppf-cts-server` in the container is a
-  likely cause: press **Force Terminate Process** (the message calls it "Kill
-  Process"). To use another port, press **Disconnect**, set a different
-  **Docker Port** (the container must publish it), and press **Connect**
-  again.
-- **`Server reached SERVER_READY but the client cannot reach it ...`** - the
-  server started, but the SSH tunnel cannot reach it on the remote host.
-  Check that the container publishes the port; see
-  {ref}`Publishing the port for Docker <docker-port-publishing>`.
-- **`Server startup timed out.`** - the container started but
-  `ppf-cts-server` did not become ready within 16 seconds. Check
-  `server.log` inside the directory set in **Container Path**; the panel
-  prints the last 20 lines automatically.
+- **`Error: ...`** after **Connect**: remote `docker ps` or `docker inspect`
+  failed. Docker may be missing or stopped, or your account may lack
+  permission.
+- **`Container 'X' does not exist.`**: wrong name, or removed. Run
+  `docker ps -a` on the remote.
+- **`Error starting container 'X': ...`**: the daemon's reason follows the
+  colon.
+- **`Docker port N is not exposed on container 'X' ...`**: recreate it with
+  `-p N:N` (see {ref}`publishing <docker-port-publishing>`).
+- **`Server port N is already in use on the remote host ...`**: a stale
+  `ppf-cts-server` is likely: press **Force Terminate Process**. Or
+  **Disconnect**, set another published **Docker Port**, and **Connect**.
+- **`Server reached SERVER_READY but the client cannot reach it ...`**: the SSH
+  tunnel cannot reach the server. Check that the container
+  {ref}`publishes the port <docker-port-publishing>`.
+- **`Server startup timed out.`**: the server was not ready within 16 seconds.
+  Check `server.log` in **Container Path**; the panel prints its last 20 lines.
 
-For SSH-level errors (authentication, jump hosts, key files), see
-[Troubleshooting](../troubleshooting.md) and the [SSH (Direct)](ssh.md)
-page.
+For SSH errors, see [Troubleshooting](../troubleshooting.md) and
+[SSH (Direct)](ssh.md).
 
 :::{admonition} Under the hood
 :class: toggle
 
 **Transport**
 
-The add-on opens one SSH session to the remote host and runs every Docker
-command there. Commands for the solver are wrapped as
-`docker exec -w <Container Path> <container> ...`. During connect, the
-add-on checks that the container exists and starts it if it is stopped; a
-missing container aborts the connect. The solver TCP connection rides an
-SSH tunnel to `localhost:<Docker Port>` on the remote host.
+One SSH session carries every Docker command. Solver commands are wrapped as
+`docker exec -w <Container Path> <container> ...`. The solver TCP connection
+uses an SSH tunnel to `localhost:<Docker Port>` on the remote host.
 
 **Port publication check**
 
-Before **Start Server on Remote** the add-on runs
+Before **Start Server on Remote** the add-on runs this on the remote host:
 
 ```sh
 docker port <container> <port>
 ```
 
-on the remote SSH host. A non-zero exit code aborts with the *Docker port N
-is not exposed on container 'X'* message.
+A non-zero exit aborts with the *Docker port N is not exposed on container 'X'*
+message.
 
 **Server startup path**
 
-Docker over SSH uses the same Unix server-launch path as the SSH backends
-(see {ref}`Connections - Under the hood <connections-under-the-hood>`): a
-small script inside the container starts the `ppf-cts-server` that
-**Compute Device** and **GPU Backend** resolve to, with `--host 0.0.0.0` on
-the configured port, and the UI waits up to 16 seconds for readiness.
+The launch matches the SSH backends (see
+{ref}`Connections - Under the hood <connections-under-the-hood>`), with
+`--host 0.0.0.0` on the configured port.
 :::

@@ -115,20 +115,16 @@ def _resolve_object(object_name: str, manifest: dict) -> tuple[str, dict]:
 def list_statistics_objects():
     """List the objects the solver recorded statistics for, with their channels.
 
-    The statistics are whatever is on disk from the last simulation whose
-    frames were fetched, so this reports a past run, not what the scene would
-    produce if it were run now.
+    Reports the last fetched simulation, not the current scene.
 
-    ``object_name`` is the object's name in the scene at this moment and is
-    null when its UUID resolves to nothing, which happens once the object is
-    deleted; pass ``object_uuid`` to the other statistics tools in that case.
-    ``recorded_name`` and ``dynamics_type`` are what the solver stored at run
-    time. ``channels`` holds the channel ids measured for that object, which is
-    the set get_object_statistics_series accepts for it, and
-    ``channel_catalog`` gives every channel's label and unit.
-
-    ``start_frame`` is the Blender frame the solve starts on, which every frame
-    number in these tools is expressed against.
+    - ``object_name``: current scene name, or null if deleted; then pass
+      ``object_uuid`` to the other statistics tools.
+    - ``recorded_name``, ``dynamics_type``: as stored at run time.
+    - ``channels``: channel ids get_object_statistics_series accepts for the
+      object.
+    - ``channel_catalog``: every channel's label and unit.
+    - ``start_frame``: Blender frame the solve starts on; all frame numbers
+      here use it.
     """
     manifest = _manifest()
     start_frame = resolve_start_frame(_scene_state())
@@ -161,18 +157,10 @@ def list_statistics_objects():
 def get_object_statistics(object_name: str, frame: int):
     """Read every channel the solver measured for one object at one frame.
 
-    ``frame`` is a Blender timeline frame, the same number the statistics panel
-    shows, and it is converted to the solver frame by subtracting the start
-    frame reported as ``effective_start_frame`` by get_scene_parameters.
-
-    Only the channels the object supports are returned, since which quantities
-    exist depends on what the object is: a rod has a length, a solid has a
-    volume. The remaining ids are listed under ``unsupported_channels``. A
-    supported channel whose value the solver did not record for this frame
-    comes back with a null ``value``.
-
-    A frame the run never wrote is refused rather than reported as zero; call
-    get_object_statistics_series for the frames that are present.
+    Only channels the object type supports are returned (rods have length,
+    solids volume); others are in ``unsupported_channels``. An unrecorded value
+    is null. A frame the run never wrote is refused;
+    get_object_statistics_series shows which exist.
 
     Args:
         object_name: Blender object name, or the object_uuid from
@@ -233,22 +221,15 @@ def get_object_statistics_series(
 ):
     """Read one channel of one object across frames, as the CSV export does.
 
-    Returns one sample per recorded frame, each carrying the Blender frame, the
-    simulated time in seconds, and the value. The channel is a single id from
-    list_statistics_objects, so a vector is read one component at a time
-    (LOCATION_X, LOCATION_Y, LOCATION_Z), and a channel the object does not
-    support is refused instead of answered with nulls. A sample whose value the
-    solver did not record for that frame carries a null ``value``.
+    Each sample has the Blender frame, simulated seconds and value (null if
+    unrecorded). Vectors are read per component (LOCATION_X, LOCATION_Y,
+    LOCATION_Z). An unsupported channel is refused. Window ends are inclusive;
+    an omitted end extends to the recorded frames. Empty ``samples`` means
+    nothing recorded in the window.
 
-    The window bounds are Blender frames and both ends are inclusive. Leaving
-    one out extends the window to the recorded frames on that side, so leaving
-    both out returns every frame in the cache. An empty ``samples`` list means
-    no frame in the window has been recorded yet.
-
-    One call lists at most 10000 samples (``limit``). ``matching_count`` is how
-    many recorded frames the window holds, ``offset`` the first one listed and
-    ``next_offset`` the offset of the next page, null when this page reaches the
-    end; read a longer series by calling again with ``offset`` advanced.
+    At most 10000 samples per call. ``matching_count`` counts the window's
+    recorded frames, ``offset`` is the first listed, and ``next_offset`` starts
+    the next page (null at the end).
 
     Args:
         object_name: Blender object name, or the object_uuid from
@@ -338,20 +319,20 @@ def export_statistics_csv(object_name: str, value: str, filepath: str):
     """Save one statistics value of one object, frame by frame, to a CSV file,
     as the Object Statistics panel's Export CSV does.
 
-    The columns are frame, time_s and value, over every recorded frame. A
-    vector value (LOCATION, VELOCITY, ACCELERATION, ANGULAR_VELOCITY,
-    ANGULAR_AXIS) is written as "[x,y,z]". An existing file is overwritten.
+    Columns are frame, time_s and value, over every recorded frame. Vectors
+    (LOCATION, VELOCITY, ACCELERATION, ANGULAR_VELOCITY, ANGULAR_AXIS) are
+    written "[x,y,z]". Existing files are overwritten.
 
     Args:
         object_name: Blender object name, or the object_uuid from
             list_statistics_objects when the object is gone from the scene.
-        value: Which value: LOCATION, VOLUME, SURFACE_AREA, ROD_LENGTH,
-            VELOCITY, SPEED, ACCELERATION, ACCELERATION_MAGNITUDE,
-            ANGULAR_VELOCITY, ANGULAR_SPEED, ANGULAR_AXIS or CONTACT_COUNT,
-            of those the object measures.
-        filepath: Destination ending in .csv, its folder already there; a
-            leading "//" is relative to the .blend and "~" is the home
-            folder; any other relative path is refused.
+        value: LOCATION, VOLUME, SURFACE_AREA, ROD_LENGTH, VELOCITY, SPEED,
+            ACCELERATION, ACCELERATION_MAGNITUDE, ANGULAR_VELOCITY,
+            ANGULAR_SPEED, ANGULAR_AXIS or CONTACT_COUNT, if the object measures
+            it.
+        filepath: Destination ending in .csv, in an existing folder. A leading
+            "//" is relative to the .blend and "~" is home; other relative paths
+            are refused.
     """
     import os
 

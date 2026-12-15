@@ -1325,7 +1325,7 @@ class State(PropertyGroup):
         default=DEFAULT_RELOAD_PORT,
         min=1024,
         max=65535,
-        description="UDP port for addon reload server",
+        description="TCP port for addon reload server",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
     jupyter_port: IntProperty(

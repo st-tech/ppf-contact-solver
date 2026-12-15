@@ -154,20 +154,16 @@ def _run_simulation(args: dict[str, str]) -> list[dict[str, Any]]:
             "pairs (snap_to_vertices).\n"
             f"4. {frame_step}then the per-group material parameters with "
             "set_group_material_properties.\n"
-            "5. Call transfer_data, which encodes and uploads the scene; the "
-            "upload and the build go on after it returns, so poll "
-            "get_remote_status until the build has ended, then call "
+            "5. Call transfer_data, which encodes and uploads the scene. "
+            "Poll get_remote_status until the build ends. Then call "
             "run_simulation and poll get_remote_status until the run ends.\n"
-            "6. Call fetch_animation to bring the results back into "
-            "Blender, and read get_fetch_status for how the fetch ended.\n\n"
-            "Read each tool's description and input schema before calling "
-            "it: they state its preconditions, units and refusals. Before "
+            "6. Call fetch_animation, then read get_fetch_status.\n\n"
+            "Read each tool's description and input schema first. Before "
             "transferring, check the mesh resolution with "
-            "get_average_edge_length and get_object_bounding_box_diagonal, "
-            "scan the meshes for geometry the solver rejects with "
-            "scan_meshes and repair it, and push apart SOLID and PDRD objects "
-            "that start out overlapping with resolve_intersections: the "
-            "build refuses both.",
+            "get_average_edge_length and get_object_bounding_box_diagonal. "
+            "Scan with scan_meshes and repair what it finds. Push apart "
+            "overlapping SOLID and PDRD objects with resolve_intersections. "
+            "The build refuses both problems.",
         )
     ]
 
@@ -183,28 +179,24 @@ _INTENT_STEPS = {
         "use_pull on, which makes it a spring of pull_strength."
     ),
     "drive": (
-        "Intent drive: move the pinned vertices over time. Give the pin "
-        "operations with add_pin_operation (list_pin_operations reads them "
-        "back in the order they compose), or keys of its pose with "
-        "add_pin_keyframe, or a recorded motion with capture_pin_deformation "
-        "or set_pin_animation. Each tool's description states which of these "
-        "a pin refuses beside another."
+        "Intent drive: move the pinned vertices over time. Use "
+        "add_pin_operation (list_pin_operations shows the composing order), "
+        "add_pin_keyframe, capture_pin_deformation or set_pin_animation. "
+        "Their descriptions state which combine on one pin."
     ),
     "stitch": (
         "Intent stitch: sew the object to another. snap_to_vertices moves "
-        "object_a next to object_b, records the stitch points and registers "
-        "the pair; add_merge_pair registers one without moving anything, and "
-        "resnap_merge_pair then builds its stitch. list_merge_pairs reports "
-        "whether each pair's stitch can reach the solver, and "
-        "set_merge_pair_properties sets its stitch_stiffness."
+        "object_a to object_b and registers the stitched pair. add_merge_pair "
+        "registers without moving; resnap_merge_pair then builds the stitch. "
+        "list_merge_pairs shows whether each stitch can reach the solver. "
+        "set_merge_pair_properties sets stitch_stiffness."
     ),
     "collide": (
-        "Intent collide: stop the object passing through something. An "
-        "invisible wall or sphere is a collider of its own "
-        "(add_invisible_wall, add_invisible_sphere, and add_collider_keyframe "
-        "to move one); a mesh that moves as a collider is an object of a "
-        "STATIC group, driven with add_static_op; and add_collision_window "
-        "limits the frames in which a dynamic object's contact acts."
+        "Intent collide: stop the object passing through something. Use "
+        "add_invisible_wall or add_invisible_sphere, moved with "
+        "add_collider_keyframe. A moving mesh collider belongs to a STATIC "
+        "group, driven with add_static_op. add_collision_window limits the "
+        "frames of a dynamic object's contact."
     ),
 }
 
@@ -217,14 +209,12 @@ def _pin_and_constrain(args: dict[str, str]) -> list[dict[str, Any]]:
             f"Constrain the object '{args['object_name']}' with intent: "
             f"{intent}.\n\n"
             "The add-on has exactly two pin kinds. A pull pin is a soft "
-            "spring and is the only compliant hold; a fix pin is an exact "
-            "boundary condition whose degree of freedom is eliminated. No "
-            "stiffness scalar turns one into the other: set_pin_settings "
-            "switches a pin to a pull pin (use_pull) and sets how hard it "
-            "pulls (pull_strength).\n\n"
-            "A pin is driven by its operations (move, spin, scale, torque), "
-            "by keyframes, or by a captured or written deformation, and not "
-            "every pair of these combines on one pin.\n\n"
+            "spring, the only compliant hold. A fix pin is an exact boundary "
+            "condition, and no stiffness value softens it. set_pin_settings "
+            "makes a pull pin (use_pull, pull_strength).\n\n"
+            "Pins are driven by operations (move, spin, scale, torque), "
+            "keyframes, or deformations. Not every pair combines on one "
+            "pin.\n\n"
             "Read the descriptions of the pin, invisible-collider and "
             "merge-pair tools before choosing one: they state which intent "
             "each serves. A pin belongs to a dynamics group, so read "
@@ -246,11 +236,9 @@ def _tune_parameters(args: dict[str, str]) -> list[dict[str, Any]]:
             f"Adjust this scene's solver parameters for the goal: "
             f"{args['goal']}.\n\n"
             "Read the parameter tools' input schemas for units and ranges "
-            "before choosing any value. Change one "
-            "group of parameters at a time, then read the parameters back "
-            "and report what the solver actually received, since a scene "
-            "parameter and a per-group material parameter are set through "
-            "different tools and are reported separately.",
+            "before choosing any value. Change one group of parameters at a "
+            "time. Then read back what the solver received. Scene and "
+            "per-group material parameters use different tools.",
         )
     ]
 
@@ -261,10 +249,9 @@ def _diagnose_failure(args: dict[str, str]) -> list[dict[str, Any]]:
             "user",
             f"Diagnose this solver failure. Reported symptom: "
             f"{args['symptom']}.\n\n"
-            "Establish the facts before proposing a cause: how many frames "
-            "were written, what the solver's own output says, and whether "
-            "the run reported a crash kind or simply stopped making "
-            "progress.\n\n"
+            "Establish the facts first: frames written, solver output, and "
+            "whether it reported a crash kind or just stopped "
+            "progressing.\n\n"
             "Read the solver status and console tools' output for what the "
             "run wrote and why it stopped. Several "
             "failures are authoring problems rather than solver problems, so "

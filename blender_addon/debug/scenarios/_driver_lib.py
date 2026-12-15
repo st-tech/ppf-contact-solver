@@ -832,12 +832,24 @@ class DriverHelpers:
             f"server_error={(s.server_error or '')[:200]!r}\n"
             f"events since the dispatch, poll ticks left out:\n{trail}")
 
+    def taken_up(self, accepted, what):
+        # run() and resume() answer False for a request the add-on refuses
+        # (one is in flight, say) and write nothing else: a scenario that
+        # ignored the answer then waited out its whole bound for a run that
+        # had never been asked for. Name the refusal at once.
+        if not accepted:
+            s = self.facade.engine.state
+            raise RuntimeError(
+                f"{what} was refused: solver={s.solver.name} "
+                f"activity={s.activity.name} server={s.server.name} "
+                f"error={s.error!r} start_refusal={s.start_refusal!r}")
+
     def run_and_wait(self, *, timeout=90.0):
-        self.com.run()
+        self.taken_up(self.com.run(), "Run")
         return self._await_running_then_ready(timeout=timeout)
 
     def resume_and_wait(self, *, timeout=90.0):
-        self.com.resume()
+        self.taken_up(self.com.resume(), "Resume")
         return self._await_running_then_ready(timeout=timeout)
 
     def _await_running_then_ready(self, *, timeout):
@@ -920,6 +932,24 @@ class DriverHelpers:
             if time.time() >= deadline:
                 return False
             time.sleep(0.05)
+
+    def wait_run_admitted(self, *, timeout=30.0):
+        # Poll until the solver is in a state a Run is taken up from (the
+        # reducer's Run guard: READY, RESUMABLE or FAILED, and idle). Raises
+        # with the state it ended in when that never comes.
+        deadline = time.time() + timeout
+        while True:
+            self.facade.engine.dispatch(self.events.PollTick())
+            self.facade.tick()
+            state = self.facade.engine.state
+            if not state.busy and state.solver.name in ("READY", "RESUMABLE", "FAILED"):
+                return
+            if time.time() >= deadline:
+                raise RuntimeError(
+                    f"no Run is taken up after {timeout:.0f} s: solver={state.solver.name} "
+                    f"activity={state.activity.name} server={state.server.name} "
+                    f"error={state.error!r}")
+            time.sleep(0.1)
 
     def settle_idle(self, *, timeout=15.0, stable_for=0.3):
         # Wait for activity=IDLE for ``stable_for`` consecutive seconds.

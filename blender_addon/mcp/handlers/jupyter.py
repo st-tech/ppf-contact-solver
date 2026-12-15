@@ -17,18 +17,16 @@ from ..decorators import MCPError, connection_handler
 def export_jupyter_notebook(filepath: str = ""):
     """Write a JupyterLab notebook for this project on the solver host.
 
-    The notebook attaches to what the add-on has produced for the project
-    (BlenderApp.open with the project name), previews the scene, and runs or
-    resumes the solve with live playback. It is written through the solver
-    server, under the examples folder of the solver's source tree that
-    JupyterLab serves, so it needs a connection. The result's `url` is where
-    JupyterLab on the solver host shows it, which is reachable from this
-    machine only when JupyterLab runs here or its port is forwarded.
+    The notebook opens the project (BlenderApp.open), previews the scene, and
+    starts the solve or attaches to a running one, with live playback. It is written under the
+    solver's examples folder, so it needs a connection. The result's `url` is
+    its JupyterLab address on the solver host; reaching it from here needs
+    local JupyterLab or port forwarding.
 
     Args:
-        filepath: Notebook path relative to the JupyterLab root (not an
-            absolute path), a file name ending in .ipynb; empty takes the last exported path, or
-            blender-export/<project name>.ipynb
+        filepath: Path relative to the JupyterLab root (not absolute), ending in
+            .ipynb; empty takes the last exported path, or
+            blender-export/<project name>.ipynb.
     """
     from ...ui.jupyter_ops import (
         NotebookError,
@@ -53,10 +51,9 @@ def export_jupyter_notebook(filepath: str = ""):
 def delete_jupyter_notebook():
     """Delete the notebook export_jupyter_notebook last wrote.
 
-    Deleted through the solver server, so it needs a connection. Refused when
-    no notebook has been exported from this scene, and when the connection is
-    to another server than the one that wrote it (the notebook is still on
-    that one: connect to it and delete again).
+    Needs a connection to the server that wrote it. Refused when this scene has
+    exported no notebook, or the connection is to another server; connect to
+    that one and retry.
     """
     from ...ui.jupyter_ops import NotebookError, delete_notebook
 

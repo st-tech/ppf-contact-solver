@@ -125,21 +125,21 @@ def connect_ssh(
 ):
     """Establish SSH connection to remote server for contact solver.
 
-    Returns once the attempt has started: poll get_connection_info for
-    `connection_status.connected`, or for `connection_status.error` naming
-    why it failed.
+    Returns once the attempt starts. Poll get_connection_info for
+    `connection_status.connected`, or `connection_status.error` naming the
+    failure.
 
     Args:
-        host: SSH hostname or IP address
-        username: SSH username
-        key_path: Path to SSH private key
-        remote_path: Solver directory on the host, or inside the container when
-            `container` is given (the panel's Remote Path and Container Path)
-        port: SSH port
-        container: Docker container name (optional)
-        proxy_jump: Jump host(s) to tunnel through, as ssh -J takes them,
-            "[user@]host[:port]" comma separated (optional). Left unset, the
-            ProxyJump entry in ~/.ssh/config for the host applies.
+        host: SSH hostname or IP address.
+        username: SSH username.
+        key_path: Path to SSH private key.
+        remote_path: Solver directory on the host, or inside `container` if given
+            (the panel's Remote Path and Container Path).
+        port: SSH port.
+        container: Docker container name (optional).
+        proxy_jump: Jump host(s) as for ssh -J, "[user@]host[:port]", comma
+            separated (optional). Unset, the host's ProxyJump in ~/.ssh/config
+            applies.
     """
     _require_offline()
 
@@ -179,15 +179,15 @@ def connect_ssh(
 def connect_docker(container: str, path: str, port: int = DEFAULT_SERVER_PORT):
     """Establish Docker connection for contact solver.
 
-    Returns once the attempt has started: poll get_connection_info for
-    `connection_status.connected`, or for `connection_status.error` naming
-    why it failed.
+    Returns once the attempt starts. Poll get_connection_info for
+    `connection_status.connected`, or `connection_status.error` naming the
+    failure.
 
     Args:
-        container: Docker container name
-        path: Working directory path in container
-        port: Port the solver server listens on inside the container.
-            Must be within the range the port field itself accepts.
+        container: Docker container name.
+        path: Working directory path in container.
+        port: Solver server port inside the container, within the port field's
+            range.
     """
     _require_offline()
 
@@ -221,22 +221,19 @@ def connect_linux_native(
 ):
     """Establish Linux native connection for contact solver.
 
-    Returns once the attempt has started: poll get_connection_info for
-    `connection_status.connected`, or for `connection_status.error` naming
-    why it failed.
+    Returns once the attempt starts. Poll get_connection_info for
+    `connection_status.connected`, or `connection_status.error` naming the
+    failure.
 
-    The Compute Device picks which build the server comes from, and a
-    directory holding only the other device's build is refused by name;
-    list_solver_builds reports what the directory holds.
+    The Compute Device picks the build. A directory holding only the other
+    device's build is refused by name (see list_solver_builds).
 
     Args:
-        path: Path to the Linux native build or distribution directory
-        port: Port for the solver server
-        gpu_backend: Which accelerator to run where the directory holds more
-            than one GPU build: "AUTO", "CUDA" or "ROCM". Empty keeps whatever
-            the scene already holds.
-        device: Compute Device, "GPU" or "CPU". Empty keeps whatever the
-            scene already holds.
+        path: Path to the Linux native build or distribution directory.
+        port: Port for the solver server.
+        gpu_backend: GPU build when the directory holds several: "AUTO", "CUDA"
+            or "ROCM". Empty keeps the scene's value.
+        device: Compute Device, "GPU" or "CPU". Empty keeps the scene's value.
     """
     _require_offline()
 
@@ -271,23 +268,19 @@ def connect_win_native(
 ):
     """Establish Windows native connection for contact solver.
 
-    Returns once the attempt has started: poll get_connection_info for
-    `connection_status.connected`, or for `connection_status.error` naming
-    why it failed.
+    Returns once the attempt starts. Poll get_connection_info for
+    `connection_status.connected`, or `connection_status.error` naming the
+    failure.
 
-    The Compute Device picks which build the server comes from, and a
-    directory holding only the other device's build is refused by name;
-    list_solver_builds reports what the directory holds.
+    The Compute Device picks the build. A directory holding only the other
+    device's build is refused by name (see list_solver_builds).
 
     Args:
-        path: Path to the Windows native build or distribution directory
-        port: Port for the solver server
-        gpu_backend: Which accelerator to run where the directory holds more
-            than one GPU build: "AUTO", "CUDA" or "ROCM". Empty keeps whatever
-            the scene already holds, which is what every caller before this
-            argument existed did.
-        device: Compute Device, "GPU" or "CPU". Empty keeps whatever the
-            scene already holds.
+        path: Path to the Windows native build or distribution directory.
+        port: Port for the solver server.
+        gpu_backend: GPU build when the directory holds several: "AUTO", "CUDA"
+            or "ROCM". Empty keeps the scene's value.
+        device: Compute Device, "GPU" or "CPU". Empty keeps the scene's value.
     """
     _require_offline()
 
@@ -318,19 +311,17 @@ def connect_win_native(
 def connect_mac_native(path: str, port: int = DEFAULT_SERVER_PORT, device: ComputeDevice = ""):
     """Establish macOS native connection for contact solver.
 
-    Returns once the attempt has started: poll get_connection_info for
-    `connection_status.connected`, or for `connection_status.error` naming
-    why it failed.
+    Returns once the attempt starts. Poll get_connection_info for
+    `connection_status.connected`, or `connection_status.error` naming the
+    failure.
 
-    The Compute Device picks which build the server comes from (GPU runs on
-    Metal), and a directory holding only the other device's build is refused
-    by name; list_solver_builds reports what the directory holds.
+    The Compute Device picks the build (GPU runs on Metal). A directory holding
+    only the other device's build is refused by name (see list_solver_builds).
 
     Args:
-        path: Path to the macOS native build or distribution directory
-        port: Port for the solver server
-        device: Compute Device, "GPU" or "CPU". Empty keeps whatever the
-            scene already holds.
+        path: Path to the macOS native build or distribution directory.
+        port: Port for the solver server.
+        device: Compute Device, "GPU" or "CPU". Empty keeps the scene's value.
     """
     # REFUSED BEFORE THE SETTINGS ARE WRITTEN, like every sibling here, so a
     # refused call leaves the panel holding the settings of the connection that
@@ -369,11 +360,11 @@ def disconnect():
 
 @mcp_handler
 def connect():
-    """Connect using current connection settings, mimicking the connect button press.
+    """Connect using current connection settings, like the connect button.
 
-    Returns once the attempt has started: poll get_connection_info for
-    `connection_status.connected`, or for `connection_status.error` naming
-    why it failed.
+    Returns once the attempt starts. Poll get_connection_info for
+    `connection_status.connected`, or `connection_status.error` naming the
+    failure.
     """
     _require_offline()
 
@@ -395,26 +386,20 @@ def connect():
 def start_remote_server(device: ComputeDevice = "", gpu_backend: GpuBackend = ""):
     """Start the remote server process.
 
-    The Compute Device and GPU Backend of an SSH or Docker connection are
-    applied here, at Start Server, not at connect: they pick which build on
-    the solver host the server comes from, and list_solver_builds reports the
-    builds the host holds. A selection the host cannot serve is refused by
-    name when the server starts. To move a running server to another build,
-    stop it first. A native connection settled both when it was made, so a
-    value other than the one it holds is refused: disconnect, then connect
-    with the other.
+    For SSH and Docker, Compute Device and GPU Backend apply here, not at
+    connect, picking the host's build (see list_solver_builds). An unservable
+    selection is refused by name. Stop a running server before switching
+    builds. A native connection fixes both at connect: a different value is
+    refused, so disconnect and reconnect.
 
-    Returns once the start has begun: poll get_connection_info until
-    `connection_status.server_running` is true, or `connection_status.error`
-    names why it did not start (get_console_lines carries the server's own
-    lines).
+    Returns once the start begins. Poll get_connection_info until
+    `connection_status.server_running` is true or `connection_status.error`
+    says why not. get_console_lines carries the server's lines.
 
     Args:
-        device: Compute Device, "GPU" or "CPU". Empty keeps whatever the
-            scene already holds.
-        gpu_backend: Which accelerator to run where the host holds more than
-            one GPU build: "AUTO", "CUDA" or "ROCM". Empty keeps whatever the
-            scene already holds.
+        device: Compute Device, "GPU" or "CPU". Empty keeps the scene's value.
+        gpu_backend: GPU build when the host holds several: "AUTO", "CUDA" or
+            "ROCM". Empty keeps the scene's value.
     """
     from ...ui.connection_ops import start_server_refusal
 
@@ -450,14 +435,12 @@ def start_remote_server(device: ComputeDevice = "", gpu_backend: GpuBackend = ""
 def stop_remote_server():
     """Stop the remote server process, or cancel a start still in progress.
 
-    A start still launching is canceled as the Cancel button beside Start
-    Server cancels it. force_terminate_server ends a server this add-on did
-    not start, or one the engine no longer believes is running.
+    force_terminate_server ends a server this add-on did not start, or one it
+    no longer believes is running.
 
-    Stopping the server does not end a running simulation on a Linux or macOS
-    solver host: the solver is a process of its own and goes on. To end the
-    run, call terminate_simulation first; after the fact, start_remote_server
-    reports the run again (kill_other_solvers ends it for another project).
+    On a Linux or macOS solver host, a running simulation continues. To end it,
+    call terminate_simulation first. Afterwards, start_remote_server reports
+    the run again (kill_other_solvers ends it from another project).
     """
     if com.is_server_launching():
         bpy.ops.ssh.cancel_start_server()
@@ -476,10 +459,9 @@ def stop_remote_server():
 def is_remote_server_running():
     """Report whether the solver server on the open connection is running.
 
-    Refused while there is no connection, like get_remote_status. `server_running`
-    is the add-on's own record of it, the same value get_remote_status carries:
-    false while the server is launching or stopping, and when it was never
-    started. Nothing is sent to the server; update_remote_status asks it.
+    Refused while disconnected. `server_running` is the add-on's record, as in
+    get_remote_status: false while launching, stopping or never started.
+    Nothing is sent; update_remote_status asks the server.
     """
     running = com.is_server_running()
     return {
@@ -512,56 +494,43 @@ def _error_as_panel_shows() -> tuple[str, str | None]:
 def get_remote_status():
     """Get detailed remote server status.
 
-    Refused while there is no connection (get_connection_info reports a
-    disconnected add-on).
+    Refused while disconnected (see get_connection_info).
 
-    `violations` is what a refused Transfer found, as the viewport overlay
-    draws it: each entry names a kind (a self-intersection, a contact closer
-    than its offsets) with its count and the element pairs. An edit that
-    moves the geometry they point at, such as resolve_intersections or
-    resolve_all_intersections, takes them down until the next upload.
-    `exemptions` is what the latest successful build exempted (allowed
-    existing intersections). `crash_kind` names the cause behind
-    `server_error` when the solver crashed, and is empty otherwise.
-    `exiting_refusal` is true when `server_error` is the server's refusal of
-    a build because the solver of a run that has ended still holds the
-    session (terminate_simulation ends it if it does not exit by itself),
-    false when it is not, and null from a server that predates the field.
-    `session_folder` is where the run's solver logs and status record are,
-    on the machine the server runs on (the folder the panel's Open Session
-    Folder button opens after a failure), or null. `kill_report` is what
-    the latest stop_remote_server or force_terminate_server on the open
-    connection found and did (disconnect drops it).
-    `other_solvers` is how many solvers run on the server that are not this
-    project's (a run left behind by an earlier session, or one started
-    outside the server) and `other_solver_projects` the projects they belong
-    to, where their command lines say; kill_other_solvers ends them.
-    `busy_project` is the other project the server is building or running
-    (`busy_with` says which), or null: it takes nothing for this project
-    until that is done. `start_refusal` is why the server took up no run
-    for the latest run_simulation, resume_simulation or
-    resume_simulation_from, or null; it stays after `server_error` has
-    moved on, until another start, a build, a new run or upload, or the
-    end of the connection.
-
-    `error` is the line the panel draws, empty when there is none. A
-    port-in-use failure that a solver server of ours has since answered on
-    is not drawn: `error` is empty then and the message is
-    `superseded_error` (null otherwise).
-
-    `server_response` counts frames as the solver does. `statistics` is the
-    panel's Realtime or Average Statistics box (title and rows) and
-    `scene_info` its Scene Info box, their frames as Blender frames, or null
-    and empty when the panel draws none. `encode_progress` is the bar shown
-    while Transfer or Run prepares the scene in Blender, or null. `traffic` is
-    the transfer rate the panel's status line carries in parentheses while
-    data moves to or from the server (such as "1.2 MB/s"), or null when it
-    shows none. `frames_arriving` is true while frames from the server are on
-    their way onto the objects: a Fetch All downloading or applying them, a
-    run's frames downloading or waiting to be written, which goes on for a
-    while after `current_status` has left Simulation Running (its last frames
-    are fetched as it ends). A bake, a capture, Render Animation, Fetch All
-    and a Resolve run are refused until it is false.
+    - `violations`: what a refused Transfer found, per kind (self-intersection,
+      contact closer than offsets), with count and element pairs. Moving
+      geometry with resolve_intersections or resolve_all_intersections clears
+      them until the next upload.
+    - `exemptions`: existing intersections the latest successful build allowed.
+    - `crash_kind`: cause behind `server_error` after a solver crash, else
+      empty.
+    - `exiting_refusal`: true when `server_error` refuses a build because an
+      ended run's solver holds the session. terminate_simulation ends it if it
+      does not exit. Null from older servers.
+    - `session_folder`: solver logs and status record, on the server's machine,
+      or null.
+    - `kill_report`: result of the latest stop_remote_server or
+      force_terminate_server on this connection; disconnect drops it.
+    - `other_solvers`, `other_solver_projects`: solvers not of this project,
+      and their projects where known. kill_other_solvers ends them.
+    - `busy_project`: another project the server is building or running
+      (`busy_with` says which), or null. It accepts nothing from this project
+      meanwhile.
+    - `start_refusal`: why the latest run_simulation, resume_simulation or
+      resume_simulation_from started no run, or null. It outlasts
+      `server_error`, until another start, build, run, upload or connection
+      end.
+    - `error`: the panel's error line, or empty.
+    - `superseded_error`: a port-in-use failure that our server has since
+      answered, else null; `error` is then empty.
+    - `server_response`: counts solver frames.
+    - `statistics`: the Realtime or Average Statistics box (title, rows), and
+      `scene_info` the Scene Info box, in Blender frames. Null or empty when
+      not drawn.
+    - `encode_progress`: scene preparation bar during Transfer or Run, or null.
+    - `traffic`: data transfer rate such as "1.2 MB/s", or null.
+    - `frames_arriving`: true while frames are being downloaded or applied,
+      even after `current_status` leaves Simulation Running. Bake, capture,
+      Render Animation, Fetch All and Resolve are refused meanwhile.
     """
     from ...core import encode_progress
     from ...ui.main_panel import displayed_scene_info, displayed_statistics
@@ -611,10 +580,9 @@ def get_remote_status():
 def update_remote_status():
     """Update remote server status.
 
-    Refused while no server runs, and while another operation is in flight,
-    as the panel's Update Status button is. During a build the status is
-    refreshed several times a second by itself, so nothing is sent then (the
-    button only redraws) and get_remote_status already has the latest.
+    Refused while no server runs or another operation is in flight. During a
+    build status refreshes by itself, so nothing is sent; use
+    get_remote_status.
     """
     if not com.is_server_running():
         raise MCPError(
@@ -631,63 +599,43 @@ def update_remote_status():
 def get_connection_info():
     """Get detailed connection information.
 
-    `project_info` holds `project_name` (the panel's) and
-    `connected_project_name` (the project the open connection works on, null
-    while disconnected).
+    `project_info` holds `project_name` (panel) and `connected_project_name`
+    (connection, null while disconnected).
 
-    `jupyter` is the JupyterLab section: its Port, the notebook last exported
-    from this scene (`last_export`) and where the Open URL button would open
-    it (`url`), both null before an export. `last_export_server` names the
-    server that wrote that notebook (null when none is recorded); the notebook
-    lives there, so delete_jupyter_notebook is refused over another
-    connection. Reading it writes no notebook.
+    `jupyter` is the JupyterLab section: Port, `last_export` notebook and Open
+    URL target `url` (both null before export). `last_export_server` names the
+    server holding that notebook, or null. delete_jupyter_notebook is refused
+    over other connections. Reading this writes no notebook.
 
-    `connection_status.type` names the connection in play: "ssh",
-    "docker_over_ssh", "docker_local", "linux_native", "win_native" or
-    "mac_native", and "unknown" while there is none. While connected,
-    `ssh_config` and `docker_config` describe that connection only, so both
-    are empty for a native one (get_connection_settings reports every stored
-    field). While disconnected they show what the scene holds.
+    `connection_status.type` is "ssh", "docker_over_ssh", "docker_local",
+    "linux_native", "win_native", "mac_native", or "unknown" when none.
+    Connected, `ssh_config` and `docker_config` describe that connection only
+    (empty for native; get_connection_settings reports all fields).
+    Disconnected, they show the scene's values.
 
-    For the two SSH Command types the connection is described by the command:
-    `ssh_config.host`, `port`, `username`, `key_path` and `proxy_jump` are
-    what it names, and one it does not name is left out. A command that does
-    not parse is reported as `ssh_config.ssh_command_error`.
+    For SSH Command types, `ssh_config.host`, `port`, `username`, `key_path`
+    and `proxy_jump` come from the command; unnamed ones are omitted. An
+    unparsable command is reported as `ssh_config.ssh_command_error`.
 
-    The connect tools and start_remote_server return once the attempt has
-    started. Poll this until `connection_status.connected` is true (and
-    `server_running` after a start), or until `connection_status.error` names
-    why the attempt failed or the connection was lost: that is the line the
-    panel draws under the connection status, empty when there is none, and it
-    is kept after a failed attempt or a lost connection (get_remote_status,
-    which refuses while nothing is connected, cannot report it) until the
-    next connection attempt.
+    The connect tools and start_remote_server return once started. Poll until
+    `connection_status.connected` (and `server_running` after a start) is true,
+    or `connection_status.error` is set. That error is the panel's line for a
+    failed or lost connection, kept until the next attempt. get_remote_status
+    cannot report it while disconnected.
 
-    `connection_status.error` is empty while the panel draws none. A
-    port-in-use failure that a solver server of ours has since answered on
-    (the connect attached to it, or it was started meanwhile) is not drawn,
-    so `error` is empty then and the message is `superseded_error` (null
-    otherwise, and in get_remote_status too): the earlier attempt did fail,
-    and what the port holds now is ours, so connect again to attach to it. A
-    client waiting for a failed connect reads `error`; one that finds
-    `connected` false with `superseded_error` set is not looking at a
-    failure that stands.
+    A port-in-use failure that our server has since answered moves to
+    `superseded_error` (else null), leaving `error` empty. That failure no
+    longer stands: connect again to attach. Wait on `error`.
 
-    `force_terminate` is the Force Terminate Process row the Connection box
-    draws under a failure whose way out is force_terminate_server:
-    `offered` says whether the panel draws it now, and while it does,
-    `port_status` is its status line (a solver server, another program or
-    nothing on the port, or why the port cannot be checked from here) and
-    `listener` the loopback verdict behind it for a local server type
-    ("ours", "foreign" or "free"; null for a remote type). Both are null
-    while the row is not drawn.
+    `force_terminate` is the Force Terminate Process row shown for failures
+    force_terminate_server fixes. `offered` says whether it is drawn. Then
+    `port_status` says what holds the port (solver server, another program,
+    nothing, or uncheckable). `listener` is "ours", "foreign" or "free" for
+    local types, null for remote. Both are null when not drawn.
 
-    `mcp_server` describes the server answering this call: `port` and
-    `listening`, the addresses it answers on (127.0.0.1 and, where the host
-    has IPv6, [::1] on the same port, so `localhost` works whichever family a
-    client resolves it to). `ipv6_note` is null when IPv6 is served and
-    otherwise says why only IPv4 is (a client resolving localhost to ::1
-    cannot connect then).
+    `mcp_server` gives this server's `port` and `listening` addresses
+    (127.0.0.1, plus [::1] with IPv6). `ipv6_note` is null when IPv6 is served,
+    else why not; clients resolving localhost to ::1 then fail.
     """
     from ..mcp_server import get_mcp_server
 
@@ -825,25 +773,18 @@ def get_connection_info():
 def list_solver_gpus():
     """List the GPUs on the solver host, and which one is selected.
 
-    The list is a cache filled by `refresh_solver_gpus`, which reads it from
-    the solver host over the active connection. Before the first refresh the
-    list is empty, which reports as `probed: false` rather than as a host with
-    no GPUs.
+    The list is a cache filled by `refresh_solver_gpus`. Before the first
+    refresh it is empty, with `probed: false`; that does not mean no GPUs.
 
-    A selection is stored as both an index and a stable UUID, and the UUID
-    wins: a .blend saved against one host and opened against another must not
-    silently resolve to a different physical device. `selected_index` is -1
-    and `selected_uuid` and `selected_name` are null for Automatic;
-    `selected_name` is also null while the selected device is not in the
-    list. `probe_error` is the error the last refresh reported, or null.
+    The selection has an index and a stable UUID; the UUID wins across hosts.
+    Automatic gives `selected_index` -1 and null `selected_uuid` and
+    `selected_name`. `selected_name` is also null when the device is not
+    listed. `probe_error` is the last refresh's error, or null.
 
-    `confirmation` is the line the panel draws under the GPU picker about
-    the server it reached, each entry a `level` ("error" or "info") and its
-    `text`: that the solver is on another GPU than the one selected, that the
-    server resolved no CUDA device, or that it does not report its GPU. It is
-    empty when the server is on the selected GPU (or Automatic), for a server
-    not on CUDA, and while the panel draws no GPU picker (no connection, a
-    CPU device, or macOS native).
+    `confirmation` is the panel's note about the server reached, as `level`
+    ("error" or "info") and `text`. It covers a different GPU than selected, no
+    CUDA device resolved, or no GPU report. It is empty when the server uses
+    the selected GPU (or Automatic), is not on CUDA, or no GPU picker is drawn.
     """
     from ...core import gpu_devices
     from ...ui.dynamics.status_notes import note_dict
@@ -875,9 +816,7 @@ def list_solver_gpus():
 def refresh_solver_gpus():
     """Re-read the GPU list from the solver host.
 
-    Requires an active connection: the list is produced by a command run on
-    the host, so there is nowhere to read it from otherwise. The refreshed
-    list is available from `list_solver_gpus`.
+    Requires an active connection. Read the result with `list_solver_gpus`.
     """
     com.refresh_solver_host_gpus()
     return "Solver GPU list refresh requested"
@@ -887,27 +826,20 @@ def refresh_solver_gpus():
 def set_solver_gpu(uuid: Optional[str] = None, index: Optional[int] = None):
     """Choose which GPU on the solver host runs the simulation.
 
-    Pass `uuid` to name a device stably, which is what the add-on stores and
-    prefers. `index` alone selects by CUDA index and is only reliable while
-    the host's device set does not change. Passing neither, or index -1
-    alone, clears the selection back to automatic, which sets no
-    CUDA_VISIBLE_DEVICES and reports a selected_index of -1. A uuid beside
-    index -1 is refused, since the two name opposite things, and spaces around
-    a uuid are not part of it.
+    Prefer `uuid`; `index` alone is reliable only while the host's devices do
+    not change. Passing neither, or only index -1, selects automatic: no
+    CUDA_VISIBLE_DEVICES is set, and selected_index is -1. A uuid with index -1
+    is refused. Spaces around a uuid are ignored.
 
     The choice is read at Start Server, so it is refused while a server is
-    running or starting, as the panel disables the picker then. Picking a
-    device is also refused where the panel shows no picker because no run
-    would use it: Compute Device CPU, and the macOS Native type, which runs on
-    the system's Metal device. Clearing to automatic stays open there.
-
-    The selection is validated against the cached device list when one has
-    been probed; with no list there is no evidence to contradict the request,
-    so it is honored as given.
+    running or starting. Picking a device is refused with Compute Device CPU or
+    the macOS Native type (system Metal device); clearing to automatic is
+    allowed. The selection is validated against the probed list, or accepted as
+    given without one.
 
     Args:
-        uuid: Stable device UUID, from list_solver_gpus
-        index: CUDA device index, used when no uuid is given; -1 is automatic
+        uuid: Stable device UUID, from list_solver_gpus.
+        index: CUDA device index, used when no uuid is given; -1 is automatic.
     """
     from ...core import gpu_devices
     from ...core.connection import DEVICE_CPU
@@ -1095,26 +1027,27 @@ def _setting_warnings(props) -> list[str]:
 def get_connection_settings():
     """Report every connection setting the panel holds, with its value.
 
-    These are the settings of the Backend Communicator panel: the server
-    type, the host, user, key, ports, paths and container of each type, the
-    jump host, the Compute Device and GPU Backend, the idle stop and the ping
-    interval. Each entry carries the current value, the add-on default, its
-    description and its limits (min and max for a number, the accepted
-    identifiers for an enum), the limits set_connection_settings holds a
-    write to, and "editable", false with "locked_because" when the panel
-    would not let it change now (most settings while connected, Compute
-    Device and GPU Backend while a server runs or a native connection is
-    up).
+    Covers the Backend Communicator panel: server type, each type's host, user,
+    key, ports, paths and container, and the jump host. Also Compute Device,
+    GPU Backend, idle stop and ping interval.
 
-    `warnings` are the warning lines the panel draws about the settings as
-    they stand: a path field of the server type in play holding a character a
-    path cannot (which Connect refuses), a Project Name with a space or a
-    special character, a Ping Interval not shorter than the idle stop, and on
-    Windows a Windows Native solver path too long for the cache files of this
-    project.
+    Each entry has the value, default, description, limits (number min and max,
+    enum identifiers) and "editable". set_connection_settings enforces those
+    limits. Uneditable ones carry "locked_because" (most settings while
+    connected; Compute Device and GPU Backend while a server runs or a native
+    connection is up).
 
-    The solver GPU is set with set_solver_gpu, and a connection profile with
-    the profile tools; neither is listed here.
+    `warnings` are the panel's warning lines:
+
+    - A path of the active server type with a character a path cannot hold
+      (Connect refuses it).
+    - A Project Name with a space or special character.
+    - A Ping Interval not shorter than the idle stop.
+    - On Windows, a Windows Native solver path too long for this project's
+      cache files.
+
+    Use set_solver_gpu for the GPU and the profile tools for profiles; neither
+    is listed here.
     """
     _, props = _get_connection_state()
     from ..rna_bindings import property_report
@@ -1140,25 +1073,24 @@ def get_connection_settings():
 def set_connection_settings(settings: dict):
     """Set connection settings, as the Backend Communicator panel does.
 
-    Takes any of the settings get_connection_settings reports, by name, and
-    writes them without connecting; connect then uses them. Compute Device
-    (native_device, "GPU" or "CPU") and GPU Backend are set here as well as
-    by the `device` and `gpu_backend` arguments of the native connect tools
-    and start_remote_server. This is the one tool that sets the command of
-    the SSH Command types, the idle stop (server_idle_timeout, in seconds, 0
-    for never, applied at Start Server) and the ping interval.
+    Writes any settings get_connection_settings reports, by name, without
+    connecting. This includes native_device ("GPU" or "CPU") and GPU Backend,
+    also set by `device` and `gpu_backend` on native connect tools and
+    start_remote_server. This tool and load_profile set the SSH Command types'
+    command. Only this tool sets the ping interval and server_idle_timeout.
+    The latter is in seconds, 0 for never, applied at Start Server.
 
-    A call is refused, writing nothing, when it names a setting that does not
-    exist, gives a value of the wrong type, a number outside its limits or an
-    identifier the enum does not offer, or changes a setting the panel would
-    not let change now: the connection fields while connected or connecting,
-    Compute Device and GPU Backend while a server runs or a native
-    connection is up. A value the panel warns about (get_connection_settings
-    `warnings`) is written and reported under "warnings": a ping interval not
-    shorter than the idle stop is one, which Start Server refuses.
+    The call writes nothing if it names an unknown setting, a wrong type, an
+    out-of-limit number or unknown enum identifier. Changing a locked setting
+    also writes nothing. Connection fields lock while connected or connecting.
+    Compute Device and GPU Backend lock while a server runs or native
+    connection is up.
 
-    An enum value is read as in every enum argument: the identifier, or its
-    letters in another case or with spaces around them.
+    A value the panel warns about is written and returned under "warnings". A
+    ping interval not shorter than the idle stop is one; Start Server refuses
+    it.
+
+    Enum values ignore case and surrounding spaces.
 
     Args:
         settings: Dict of setting name -> value.
@@ -1261,23 +1193,20 @@ def _kill_report(report) -> dict | None:
 def list_solver_builds():
     """List the solver builds the connection can run, per Compute Device.
 
-    The Compute Device (GPU or CPU) and, where a root holds more than one GPU
-    build, the GPU Backend choose which build directory the server comes
-    from. This answers what the Compute Device and GPU Backend rows of the
-    connection panel answer, from the same resolvers, for the server type the
-    scene is set to.
+    Compute Device and, with several GPU builds, GPU Backend pick the build
+    directory. Answers as the connection panel does, for the scene's server
+    type.
 
-    A native type (LINUX_NATIVE, WIN_NATIVE, MAC_NATIVE) is answered from this
-    machine's disk under the type's Solver Path, which is resolved to its
-    root as Connect resolves it. A remote type (SSH or Docker) is answered
-    from the listing the solver host gave when the connection was made, so
-    it needs a connection; refresh_solver_gpus asks the host again.
+    Native types (LINUX_NATIVE, WIN_NATIVE, MAC_NATIVE) read this machine's
+    Solver Path, resolved to its root as Connect does. SSH and Docker use the
+    listing from connect time, so they need a connection; refresh_solver_gpus
+    re-asks the host.
 
-    `builds` maps GPU and CPU to the server that device would run, or null
-    when the root holds none; `gpu_backends` maps each GPU build's backend
-    (cuda, rocm, metal; "" for an unmarked one) to its server. `device` and
-    `gpu_backend` are the scene's selection, and `selection_refused` is the
-    refusal Connect or Start Server would give it, or null.
+    - `builds`: GPU and CPU to the server each would run, or null when none.
+    - `gpu_backends`: GPU build backend (cuda, rocm, metal; "" if unmarked) to
+      server.
+    - `device`, `gpu_backend`: the scene's selection.
+    - `selection_refused`: the Connect or Start Server refusal for it, or null.
     """
     from ...core import remote_builds
     from ...core.connection import (
@@ -1363,24 +1292,21 @@ def force_terminate_server():
     """End the ppf-cts-server process on the configured port, whether or not
     this add-on started it.
 
-    This is the Force Terminate Process button. Not connected, with a native
-    server type, the process listening on the loopback port is killed at
-    once and the connection state is reset as disconnect resets it, which
-    clears a native Connect refused because a server from an earlier session
-    still holds the port; the result carries `kill_report`. Connected, with
-    any server type, the kill goes through the connection as Stop Server's
-    does and the connection stays up; it returns once the kill has started,
-    and get_remote_status reports `server_running`, the `kill_report` and,
-    when the kill could not tell or left the server running, `error`. Not
-    connected, such a kill fails this call.
+    The Force Terminate Process button.
 
-    Only the server is ended: as with stop_remote_server, a simulation running
-    on a Linux or macOS solver host goes on, and the next server started
-    there reports it again.
+    - Disconnected, native type: kills the loopback listener at once, resets
+      the connection state and returns `kill_report`. This clears a Connect
+      refused because an earlier session's server holds the port. A kill that
+      cannot tell or leaves the server running fails the call.
+    - Connected, any type: kills through the connection, which stays up, and
+      returns once started. Read `server_running`, `kill_report` and any
+      `error` from get_remote_status.
 
-    Refused while a transfer, a connection attempt, a server start or stop,
-    or another abortable operation is in progress, and for a remote server
-    type with no connection to act through.
+    Only the server ends: a simulation on a Linux or macOS host continues, and
+    the next server reports it.
+
+    Refused during a transfer, connection attempt, server start or stop, or
+    other abortable operation. Refused for a remote type with no connection.
     """
     from ...ui.connection_ops import force_terminate_refusal, terminate_local_server
 

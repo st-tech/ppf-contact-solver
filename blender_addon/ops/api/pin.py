@@ -20,13 +20,9 @@ class _Pin:
     """A pinned vertex group bound to a dynamics group.
 
     Created via ``Group.create_pin(object_name, vertex_group_name)``.
-    Every mutating method returns ``self`` so operations chain, and raises
-    ``ValueError`` when the pin or its group no longer exists (for example
-    after ``solver.clear()``) rather than returning as though it wrote.
+    Mutating methods return ``self``, or raise ``ValueError`` if the pin or group is gone.
 
-    A pin of a ``PDRD`` group takes :meth:`unpin`, :meth:`move_by` and a
-    :meth:`spin` about the centroid or a vertex; the other motions raise
-    ``ValueError``, as the group's panel offers none of them.
+    A ``PDRD`` pin takes only :meth:`unpin`, :meth:`delete`, :meth:`move_by` and :meth:`spin` (centroid or vertex).
 
     Example::
 
@@ -53,15 +49,14 @@ class _Pin:
     @property
     @blender_api
     def object_name(self) -> str:
-        """Name of the mesh object this pin belongs to.
+        """Name of the object this pin belongs to.
+
+        It follows renames; after deletion it is the original name.
 
         Example::
 
             pin = group.create_pin("Cloth", "hem")
             print(pin.object_name)  # "Cloth"
-
-        Follows a rename of the object; once the object is deleted it is
-        the name the pin was created with.
         """
         from ...core.uuid_registry import get_object_by_uuid
         uid = object.__getattribute__(self, "_object_uuid")
@@ -161,10 +156,9 @@ class _Pin:
 
     @blender_api
     def pull(self, strength: float = 1.0) -> "_Pin":
-        """Use pull force instead of hard pin constraint.
+        """Use a pull force instead of a hard pin.
 
-        Pull allows the vertices to move but applies a restoring
-        force toward their target position.
+        Vertices may move but are pulled toward their target.
 
         Args:
             strength: Pull force strength (default 1.0).
@@ -201,11 +195,9 @@ class _Pin:
             axis: Rotation axis vector.
             angular_velocity: Degrees per second.
             flip: Reverse spin direction.
-            center: Center of rotation as a world position (for ABSOLUTE
-                mode).
-            center_mode: ``"CENTROID"``, ``"ABSOLUTE"``, ``"MAX_TOWARDS"``, or
-                ``"VERTEX"``.  If ``None``, inferred from other args
-                (``None`` center → ``"CENTROID"``).
+            center: World position of the center (``ABSOLUTE`` mode).
+            center_mode: ``"CENTROID"``, ``"ABSOLUTE"``, ``"MAX_TOWARDS"`` or
+                ``"VERTEX"``.  ``None`` infers it (no center: ``"CENTROID"``).
             center_direction: Direction for ``MAX_TOWARDS`` mode.
             center_vertex: Vertex index for ``VERTEX`` mode.
             frame_start: Start frame.
@@ -216,13 +208,10 @@ class _Pin:
             ``self`` for chaining.
 
         Raises:
-            ValueError: As the MCP tool add_pin_operation refuses it, and
-                nothing is written: the pin carries a keyframed animation,
-                a torque is mixed with the other kinds (either way), the
-                group is rigid and offers no such operation or center, a
-                center is given that the center mode does not read, or a
-                center vertex is past the object's last.  A frame below 1
-                and a scale factor below 0.01 are stored as those limits.
+            ValueError: Writing nothing, if the pin has a keyframed animation,
+                torque would mix with other kinds, or a rigid group disallows it.
+                Also if the center mode does not read a given center, or a center vertex
+                is out of range.  Frames below 1 are stored as 1.
 
         Example::
 
@@ -257,11 +246,9 @@ class _Pin:
 
         Args:
             factor: Scale factor.
-            center: Center point as a world position (for ``ABSOLUTE``
-                mode).
-            center_mode: ``"CENTROID"``, ``"ABSOLUTE"``, ``"MAX_TOWARDS"``, or
-                ``"VERTEX"``.  If ``None``, inferred from other args
-                (``None`` center → ``"CENTROID"``).
+            center: World position of the center (``ABSOLUTE`` mode).
+            center_mode: ``"CENTROID"``, ``"ABSOLUTE"``, ``"MAX_TOWARDS"`` or
+                ``"VERTEX"``.  ``None`` infers it (no center: ``"CENTROID"``).
             center_direction: Direction for ``MAX_TOWARDS`` mode.
             center_vertex: Vertex index for ``VERTEX`` mode.
             frame_start: Start frame.
@@ -272,13 +259,11 @@ class _Pin:
             ``self`` for chaining.
 
         Raises:
-            ValueError: As the MCP tool add_pin_operation refuses it, and
-                nothing is written: the pin carries a keyframed animation,
-                a torque is mixed with the other kinds (either way), the
-                group is rigid and offers no such operation or center, a
-                center is given that the center mode does not read, or a
-                center vertex is past the object's last.  A frame below 1
-                and a scale factor below 0.01 are stored as those limits.
+            ValueError: Writing nothing, if the pin has a keyframed animation,
+                torque would mix with other kinds, or a rigid group disallows it.
+                Also if the center mode does not read a given center, or a center vertex
+                is out of range.  Frames below 1 are stored as 1, factors below 0.01
+                as 0.01.
 
         Example::
 
@@ -303,14 +288,12 @@ class _Pin:
                axis_component: str = "PC3",
                flip: bool = False,
                frame_start: int = 1, frame_end: int = 60) -> "_Pin":
-        """Add a torque operation to this pin.
-
-        Applies a rotational force around a PCA-computed axis.
+        """Add a torque about a PCA-computed axis.
 
         Args:
             magnitude: Torque in N·m.
-            axis_component: ``"PC1"`` (major), ``"PC2"`` (middle), or
-                ``"PC3"`` (minor).
+            axis_component: ``"PC1"`` (major), ``"PC2"`` (middle) or ``"PC3"``
+                (minor).
             flip: Reverse torque direction.
             frame_start: Start frame.
             frame_end: End frame.
@@ -319,13 +302,9 @@ class _Pin:
             ``self`` for chaining.
 
         Raises:
-            ValueError: As the MCP tool add_pin_operation refuses it, and
-                nothing is written: the pin carries a keyframed animation,
-                a torque is mixed with the other kinds (either way), the
-                group is rigid and offers no such operation or center, a
-                center is given that the center mode does not read, or a
-                center vertex is past the object's last.  A frame below 1
-                and a scale factor below 0.01 are stored as those limits.
+            ValueError: Writing nothing, if the pin has a keyframed animation or
+                other operation kinds, or the group is rigid.  Frames below 1 are
+                stored as 1.
 
         Example::
 
@@ -355,13 +334,8 @@ class _Pin:
             ``self`` for chaining.
 
         Raises:
-            ValueError: As the MCP tool add_pin_operation refuses it, and
-                nothing is written: the pin carries a keyframed animation,
-                a torque is mixed with the other kinds (either way), the
-                group is rigid and offers no such operation or center, a
-                center is given that the center mode does not read, or a
-                center vertex is past the object's last.  A frame below 1
-                and a scale factor below 0.01 are stored as those limits.
+            ValueError: Writing nothing, if the pin has a keyframed animation or a
+                torque.  Frames below 1 are stored as 1.
 
         Example::
 
@@ -378,36 +352,28 @@ class _Pin:
 
     @blender_api
     def set_animation(self, positions) -> "_Pin":
-        """Drive this pin through a per-frame sequence of mesh vertex positions.
+        """Drive this pin with per-frame mesh vertex positions.
 
-        The same cache Capture Deformation writes for a mesh that a deformer
-        moves through ``positions``, written directly: no deformer is needed,
-        and nothing waits on the event loop a capture advances on, so it works
-        in a script and in a ``--background`` Blender. The pinned vertices
-        follow the sequence and the rest of the mesh is simulated. Row ``k``
-        is the pose ``k`` frames after the solve's starting frame, so row 0
-        is the mesh as it is now. The animation keeps the starting frame in
-        force and the object's transform now, and a Transfer refuses it once
-        either has changed, until it is set again.
+        It writes the cache Capture Deformation would, without a deformer or event loop.
+        So it works in scripts and ``--background``.
+        Pinned vertices follow; the rest is simulated.
+        Row ``k`` is ``k`` frames after the starting frame; row 0 is the current mesh.
+        Changing the starting frame or object transform makes Transfer refuse it until reset.
 
         Args:
-            positions: ``(n_frames, n_verts, 3)`` positions of EVERY vertex
-                of the pin's mesh on each frame, in the mesh's own
-                coordinates (where ``mesh.vertices[i].co`` lives); the
-                object's transform is applied as a capture applies it. At
-                least two frames.
+            positions: ``(n_frames, n_verts, 3)``, EVERY mesh vertex per frame, in
+                mesh coordinates; the object transform is applied.  At least two
+                frames.
 
         Returns:
             ``self`` for chaining.
 
         Raises:
-            ValueError: If the pin or its group is gone, the pin's object is
-                not a mesh, its group is STATIC, the pin carries a torque or
-                manual vertex keyframes (either of which a captured animation
-                cannot be combined with), ``positions`` has the wrong
-                shape, too few frames, or a non-finite value, or a bake, a
-                capture, an encode, Render Animation or a Resolve
-                Intersections run is going.
+            ValueError: If the pin or group is gone, the object is not a mesh, the
+                group is STATIC.  Also if the pin has a torque or manual vertex keyframes.
+                Also if ``positions`` has a bad shape, too few frames or non-finite
+                values.  Also while a bake, capture, encode, Render Animation or Resolve
+                Intersections runs.
 
         Example::
 
@@ -439,13 +405,8 @@ class _Pin:
     def unpin(self, frame: int) -> "_Pin":
         """Release this pin after the given number of frames.
 
-        Sets the duration on the underlying pin item so the encoder
-        knows when to stop enforcing the pin constraint.
-
         Args:
-            frame: Number of frames the pin stays active, counted from
-                the solve's Starting Frame (a count, not a frame number,
-                despite the keyword's name).
+            frame: A frame COUNT from the Starting Frame, not a frame number.
 
         Returns:
             ``self`` for chaining.
@@ -465,13 +426,12 @@ class _Pin:
         """Remove this pin from its group.
 
         Raises:
-            ValueError: If the owning group or pin item can no longer be
-                found (for example, after ``solver.clear()``).
+            ValueError: If the group or pin no longer exists.
 
         Example::
 
             pin = group.create_pin("Cloth", "hem")
-            pin.delete()  # remove the pin entry from the group
+            pin.delete()
         """
         group_uuid = object.__getattribute__(self, "_group_uuid")
         object_uuid = object.__getattribute__(self, "_object_uuid")

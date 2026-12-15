@@ -100,77 +100,62 @@ def _refuse_unwritable(group, group_uuid: str, key: str, value) -> None:
 class _ParamProxy:
     """Proxy for material and simulation parameters on a group.
 
-    Accessed via :attr:`Group.param`.  Attribute access is whitelisted:
-    reading or writing a name outside the whitelist raises
-    :class:`AttributeError`.
+    Accessed via :attr:`Group.param`.
+    Unlisted names raise :class:`AttributeError`.
 
-    A write is refused with :class:`ValueError`, and changes nothing, when
-    the parameter's padlock is closed, when the parameter carries keyframes
-    (the solve follows those), or when it names an identifier the property
-    keeps only so old files load (``shell_model = "STABLE_NEOHOOKEAN"``).
-    A number past the parameter's limits is not refused: Blender stores the
-    nearest limit.
+    A write raises :class:`ValueError`, changing nothing, when the padlock is closed or keyframes exist.
+    So does a legacy-only identifier (``shell_model = "STABLE_NEOHOOKEAN"``).
+    Out-of-range numbers are stored as the nearest limit.
 
     Whitelisted attributes:
 
     - **Solver model**: ``solid_model``, ``shell_model``, ``rod_model``
-      (``rod_model`` currently accepts only ``"ARAP"``: the enum has a
-      single item and ROD groups force-pin it to ARAP)
+      (``"ARAP"`` only)
     - **Density**: ``solid_density``, ``shell_density``, ``rod_density``
     - **Young's modulus**: ``solid_young_modulus``, ``shell_young_modulus``,
       ``rod_young_modulus``
     - **Poisson ratio**: ``solid_poisson_ratio``, ``shell_poisson_ratio``
     - **Contact**: ``friction``, ``use_group_bounding_box_diagonal``,
       ``contact_gap``, ``contact_gap_rat``, ``contact_offset``,
-      ``contact_offset_rat``.  When
-      ``use_group_bounding_box_diagonal`` is ``True`` (the default),
-      each assigned object is solved at ``contact_gap_rat`` and
-      ``contact_offset_rat`` times ITS OWN bounding-box diagonal, so the
-      objects of one group get distances in proportion to their own
-      sizes; the box around the group is never measured. Set it to
-      ``False`` to give every object the absolute ``contact_gap`` /
-      ``contact_offset`` values directly. ``contact_gap_limit_percent``
-      (every type but Sand; 1 to 50, default 25) caps the gap of either
-      mode at that share of the room between mesh neighbors, which is the
-      smallest triangle altitude or rod segment length nearby less twice
-      the contact offset, so a mesh finer than its gap does not press its
-      own neighbors apart.
+      ``contact_offset_rat``.  With ``use_group_bounding_box_diagonal``
+      ``True`` (default), each object uses the ``_rat`` values times its own
+      bounding-box diagonal.  ``False`` applies ``contact_gap`` and
+      ``contact_offset`` as absolute values.  ``contact_gap_limit_percent``
+      (not Sand; 1 to 50, default 25) caps the gap at that share of the room
+      between mesh neighbors.  The room is the smallest nearby triangle
+      altitude or rod segment, less twice the contact offset.
     - **Strain limit**: ``enable_strain_limit``, ``strain_limit_percent``
     - **Inflation**: ``enable_inflate``, ``inflate_pressure``
     - **Skin** (Solid): ``enable_skin``, ``skin_young_modulus`` (Pa, not
-      density-normalized), ``skin_poisson_ratio``: the surface's own stretch
-      stiffness, separate from the interior
-    - **Force fields**: ``force_field_weight`` (every type but Static): the
-      scene's force fields and force field script scale by this on the
-      group's objects, 1.0 as authored, 0.0 not at all
+      density-normalized), ``skin_poisson_ratio``: surface stretch stiffness
+    - **Force fields**: ``force_field_weight`` (not Static): scales force
+      fields and script; 1.0 as authored, 0.0 off
     - **Plasticity**: ``enable_plasticity``, ``plasticity``,
       ``plasticity_threshold``
     - **Bend plasticity**: ``enable_bend_plasticity``, ``bend_plasticity``,
       ``bend_plasticity_threshold``, ``bend_rest_angle_source``
-    - **Bend stiffness**: ``bend``, drawn on Shell and Rod groups
-    - **Rest-shape scale**: ``shrink_x`` / ``shrink_y`` (Shell, per axis),
-      ``shrink`` (Solid, uniform), ``length_factor`` (Rod, labeled
-      **Shrink** in the panel; it scales the rod's rest edge length)
+    - **Bend stiffness**: ``bend`` (Shell, Rod)
+    - **Rest-shape scale**: ``shrink_x`` / ``shrink_y`` (Shell), ``shrink``
+      (Solid), ``length_factor`` (Rod rest length, the panel's **Shrink**)
     - **Stitch**: ``stitch_stiffness`` (Solid and Shell)
     - **Damping**: ``deformation_damping`` (Solid, Shell, Rod),
       ``bending_damping`` (Shell, Rod) and ``young_mod_density_normalized``
-      (read Young's modulus as true pascals when ``False``)
-    - **Bend split**: ``bend_warp`` and ``bend_weft`` (Shell), beside ``bend``
+      (``False`` reads Young's modulus as pascals)
+    - **Bend split**: ``bend_warp`` and ``bend_weft`` (Shell)
     - **Intersection allowances**: ``allow_self_intersection``,
       ``allow_inter_object_intersection``, ``allow_inter_group_intersection``,
-      ``allow_existing_intersection``, each with its ``..._all_objects``
-      switch (``solver.set_intersection_allowance_objects(...)`` narrows one
-      to named objects)
-    - **Static soft constraint**: ``enable_soft_constraint`` and
+      ``allow_existing_intersection``, each with an ``..._all_objects`` switch
+      (``solver.set_intersection_allowance_objects(...)`` narrows it)
+    - **Rest proximity** (not Sand): ``allow_rest_proximity``,
+      ``rest_proximity_distance``
+    - **Static soft constraint**: ``enable_soft_constraint``,
       ``soft_constraint_stiffness`` (Static)
-    - **PDRD-specific**: ``pdrd_density`` (kg/m^3, volumetric) and
-      ``pdrd_restitution`` (0 to 1, an approximate bounce). The PDRD hinge
-      joint is per-object, set via :meth:`set_hinge` (not a group material).
+    - **PDRD-specific**: ``pdrd_density`` (kg/m^3) and ``pdrd_restitution``
+      (0 to 1, approximate bounce).  Hinges are per object, via
+      :meth:`set_hinge`.
     - **Sand-specific**: ``sand_grain_radius`` (meters), ``sand_particle_mass``
-      (grams; the encoder sends kilograms), ``sand_friction``.  Once
-      :meth:`Solver.convert_to_particle_mesh` has run, the radius it seeded
-      is stamped on the object and the encoder reads that in preference to
-      ``sand_grain_radius``.
+      (grams), ``sand_friction``.  A radius set by
+      :meth:`Solver.convert_to_particle_mesh` overrides ``sand_grain_radius``.
 
     Example::
 
@@ -196,15 +181,13 @@ class _ParamProxy:
         group.param.contact_gap = 0.001
         group.param.contact_offset = 0.002
 
-        # Contact (ratio mode -- defaults)
+        # Contact (ratio mode, the default)
         group.param.use_group_bounding_box_diagonal = True
         group.param.contact_gap_rat = 0.1
         group.param.contact_offset_rat = 0.2
-
-        # Never more than 10% of the room between mesh neighbors
         group.param.contact_gap_limit_percent = 10.0
 
-        # Strain limit (percentage; 5.0 == 5% allowed stretch)
+        # Strain limit (5.0 is 5% stretch)
         group.param.enable_strain_limit = True
         group.param.strain_limit_percent = 5.0
 
@@ -221,19 +204,17 @@ class _ParamProxy:
         group.param.bend_plasticity_threshold = 0.1
         group.param.bend_rest_angle_source = "FROM_GEOMETRY"
 
-        # Bending (Shell and Rod), and the Shell per-axis rest-shape scale
+        # Bending, and rest-shape scales (Shell, Solid, Rod)
         group.param.bend = 1.0e-4
         group.param.shrink_x = 0.99
         group.param.shrink_y = 0.97
-
-        # Solid uniform rest-shape scale, and the Rod rest-length scale
         group.param.shrink = 0.98
         group.param.length_factor = 0.97
 
-        # Stitch (Solid, Shell and Rod)
+        # Stitch
         group.param.stitch_stiffness = 5.0e4
 
-        # Sand-specific (particle mass in grams)
+        # Sand (particle mass in grams)
         group.param.sand_particle_mass = 10.0
         group.param.sand_friction = 0.4
     """
@@ -265,9 +246,9 @@ class _ParamProxy:
 class _Group:
     """A dynamics group proxy.
 
-    Created via :meth:`Solver.create_group`.  Material parameters are
-    accessed via :attr:`param`.  Every mutating method returns ``self``
-    so operations chain.
+    Created via :meth:`Solver.create_group`.
+    Material parameters are on :attr:`param`.
+    Mutating methods return ``self``.
 
     Example::
 
@@ -311,12 +292,8 @@ class _Group:
     def slot(self) -> int:
         """The ``object_group_N`` slot index this group occupies.
 
-        This is the index every group operator addresses, resolved
-        through ``object_group_{index}``.  It is not
-        ``ObjectGroup.index``, which numbers the active groups
-        consecutively for display: the two agree only while every slot
-        below this one is active, so a scene that has ever deleted a
-        group can have them disagree.
+        Group operators use it.
+        It can differ from the display index after groups are deleted.
 
         Raises:
             ValueError: If no slot holds this group's UUID.
@@ -341,11 +318,9 @@ class _Group:
     @property
     @blender_api
     def type(self) -> str:
-        """Dynamics type of this group.
+        """Dynamics type of this group, set at creation.
 
-        One of ``"SOLID"``, ``"SHELL"``, ``"ROD"``, ``"STATIC"``,
-        ``"PDRD"``, ``"SAND"``.  Set at creation through
-        :meth:`Solver.create_group`.
+        One of ``"SOLID"``, ``"SHELL"``, ``"ROD"``, ``"STATIC"``, ``"PDRD"``, ``"SAND"``.
 
         Example::
 
@@ -409,13 +384,12 @@ class _Group:
     def add(self, *object_names: str) -> "_Group":
         """Add objects to this group by name.
 
-        Every group type takes meshes. A ROD group also takes curves and
-        Hair Curves objects, both of which are simulated as rods. A Hair
-        Curves point is a rod vertex, so the hair is simulated as it is
-        groomed, and when it is the first object of the group the group
-        takes the settings hair implies: the rest angle from the groom and a
-        zero contact offset. Hair attached to a surface gets its ``Roots``
-        pin, which holds the first segment of every curve.
+        Every group type takes meshes.
+        A ROD group also takes curves and Hair Curves objects, simulated as rods.
+        Each Hair Curves point is a rod vertex.
+        Hair added first sets the rest angle from the groom and a zero contact offset.
+        A padlocked offset keeps its value.
+        Surface-attached hair gets a ``Roots`` pin holding each curve's first segment.
 
         Args:
             *object_names: One or more Blender object names.
@@ -424,12 +398,10 @@ class _Group:
             ``self`` for chaining.
 
         Raises:
-            RuntimeError: As the MCP tool add_objects_to_group refuses it,
-                and nothing is added: a name that matches no object, an
-                object the panel refuses to assign or cannot select, one
-                linked from another .blend, or a call that would add
-                nothing.  An object of a type the group does not take, or one
-                already in another group, is left out with a warning.
+            RuntimeError: For a missing, unassignable, unselectable or linked
+                object, or a call that would add nothing.  Nothing is added then.
+                A call naming only objects already in this group is accepted.
+                Wrong-type or already-grouped objects are skipped with a warning.
 
         Example::
 
@@ -446,6 +418,9 @@ class _Group:
     def remove(self, object_name: str) -> "_Group":
         """Remove an object from this group.
 
+        Its pins, merge pairs, allowance entries and playback cache go too.
+        The cache file is deleted for good, even if the removal is undone.
+
         Args:
             object_name: Name of the object to remove.
 
@@ -453,9 +428,8 @@ class _Group:
             ``self`` for chaining.
 
         Raises:
-            RuntimeError: As the MCP tool remove_object_from_group refuses
-                it: an object not in this group, and any object while Render
-                Animation runs, which plays the cache the removal deletes.
+            RuntimeError: For an object not in this group, or while Render
+                Animation runs.
 
         Example::
 
@@ -477,48 +451,35 @@ class _Group:
                      angular_axis_custom: tuple[float, float, float] = (0.0, 0.0, 1.0),
                      enable_translational: bool = True,
                      enable_angular: bool | None = None) -> "_Group":
-        """Keyframe a velocity on an object assigned to this group.
+        """Keyframe a velocity on an object in this group.
 
-        Appends an entry to the assigned object's
-        ``velocity_keyframes`` collection.  Call once with
-        ``frame=1`` for an initial-velocity launch; call again with
-        higher ``frame`` values to build a velocity schedule.
+        Use ``frame=1`` for the initial velocity, later frames for a schedule.
 
         Args:
-            object_name: Name of an object already added to this group
-                via :meth:`add`.
-            direction: ``(dx, dy, dz)`` velocity direction; normalized
-                by the solver before use.
+            object_name: An object added with :meth:`add`.
+            direction: ``(dx, dy, dz)`` velocity direction; normalized.
             speed: Velocity magnitude in m/s.
-            frame: Frame at which the keyframe takes effect.  ``1`` (the
-                default) is the initial-velocity slot.
-            angular_axis: Axis to spin about (SOLID, SHELL, PDRD only).
-                One of ``"PC1"``/``"PC2"``/``"PC3"`` (principal axes,
-                resolved dynamically from the simulated geometry),
-                ``"X"``/``"Y"``/``"Z"`` (fixed world axes), or ``"CUSTOM"``
-                (the ``angular_axis_custom`` vector). Ints ``0``/``1``/``2``
-                are accepted as ``PC1``/``PC2``/``PC3`` for convenience.
-                Ignored when ``angular_speed == 0``.
-            angular_speed: Signed spin speed in degrees per second
-                (0 = no spin).
-            angular_axis_custom: World-space ``(x, y, z)`` axis used when
-                ``angular_axis == "CUSTOM"`` (normalized before use).
-            enable_translational: Overwrite the translational velocity at
-                this frame. When ``False`` the keyframe leaves translation
-                alone (e.g. a pure-spin keyframe).
-            enable_angular: Overwrite the angular velocity at this frame.
-                Defaults to ``True`` when ``angular_speed`` is non-zero,
-                else ``False``. Pass explicitly to override.
+            frame: Frame the keyframe takes effect; ``1`` (default) is initial.
+            angular_axis: Spin axis (SOLID, SHELL, PDRD only):
+                ``"PC1"``/``"PC2"``/``"PC3"`` (principal axes of the simulated
+                geometry), ``"X"``/``"Y"``/``"Z"`` (world), or ``"CUSTOM"``.
+                ``0``/``1``/``2`` mean ``PC1``/``PC2``/``PC3``.  Ignored when
+                ``angular_speed == 0``.
+            angular_speed: Signed spin speed in degrees per second.
+            angular_axis_custom: World ``(x, y, z)`` axis for ``"CUSTOM"``;
+                normalized.
+            enable_translational: Overwrite translational velocity at this frame.
+            enable_angular: Overwrite angular velocity.  Defaults to ``True``
+                only when ``angular_speed`` is non-zero.
 
         Returns:
             ``self`` for chaining.
 
         Raises:
-            ValueError: If the object is not assigned to this group, a
-                keyframe already exists at the requested frame, ``frame`` is
-                below 1, ``speed`` is negative (``direction`` carries the
-                sign), ``angular_axis`` names no axis, or a non-zero
-                ``angular_speed`` comes with ``enable_angular=False``.
+            ValueError: If the object is not in this group, the frame already has
+                a keyframe or is below 1.  Also if ``speed`` is
+                negative, ``angular_axis`` is invalid, or a non-zero ``angular_speed`` has
+                ``enable_angular=False``.
 
         Example::
 
@@ -554,30 +515,24 @@ class _Group:
     @blender_api
     def set_hinge(self, object_name: str, pca_axis: int | None = None,
                   enable: bool = True) -> "_Group":
-        """Pin a PDRD body assigned to this group as a hinge (per object).
+        """Hinge a PDRD body in this group.
 
-        Locks the body's position and restricts its rotation to one principal
-        (PCA) axis of its rest shape, the building block for gears. The group
-        must be of type ``PDRD``. This is a per-object setting, so different
-        bodies in the same group can be hinged on different axles.
+        The body's position is locked; it rotates only about one principal axis of its rest shape.
+        The setting is per object.
 
         Args:
-            object_name: Name of an object already added to this group via
-                :meth:`add`.
-            pca_axis: Which principal axis is the free axle: ``0`` (largest
-                extent), ``1`` (middle), or ``2`` (thinnest, the usual axle
-                for a flat gear or disk). Omit to keep the axle the body has,
-                which is ``2`` until one is chosen. Refused with
-                ``enable=False``.
-            enable: Set ``False`` to clear the hinge and let the body move
-                freely. Defaults to ``True``.
+            object_name: An object added with :meth:`add`.
+            pca_axis: Free axle: ``0`` (largest extent), ``1`` (middle) or ``2``
+                (thinnest, usual for gears).  Omit to keep the current one
+                (initially ``2``).  A different axle is refused with ``enable=False``.
+            enable: ``False`` clears the hinge.
 
         Returns:
             ``self`` for chaining.
 
         Raises:
-            ValueError: If the group is not PDRD, the object is not assigned to
-                it, or ``pca_axis`` is not in ``{0, 1, 2}``.
+            ValueError: If the group is not PDRD, the object is not in it, or
+                ``pca_axis`` is not 0, 1 or 2.
 
         Example::
 
@@ -604,47 +559,30 @@ class _Group:
     def create_pin(self, object_name: str, vertex_group_name: str,
                    indices: list[int] | None = None,
                    weights: list[float] | None = None) -> _Pin:
-        """Pin a vertex group (mesh), a set of control points (curve) or a
-        set of points (Hair Curves).
+        """Pin a mesh vertex group, curve control points or Hair Curves points.
 
         Args:
             object_name: Name of the mesh, curve or Hair Curves object.
-            vertex_group_name: For meshes, the name of an existing vertex
-                group on the object.  For curves, the logical name used
-                for the curve's ``_pin_<vertex_group_name>`` custom
-                property holding the pinned control-point indices.  For
-                Hair Curves, the name of a point attribute, or ``"Roots"``,
-                which holds the first segment of every curve and needs no
-                attribute.  A boolean attribute holds the points it marks; a
-                float one holds every point with a weight above zero.
-            indices: Control-point indices of a curve, or point indices of
-                a Hair Curves object.  When given, the curve's
-                ``_pin_<vertex_group_name>`` property, or the Hair Curves
-                object's point attribute of that name, is written before the
-                pin is registered, so the same call both defines and binds
-                the pin.  Must be ``None`` for meshes (meshes use existing
-                vertex groups).
-            weights: One weight per entry of ``indices``, each above 0 and
-                at most 1, for a Hair Curves object only.  The pin is then
-                stored as a float point attribute, and once the pin pulls
-                (:meth:`Pin.pull`) each point is pulled with the strength
-                times its own weight.  A pin that holds exactly holds every
-                listed point alike.
+            vertex_group_name: Mesh: an existing vertex group.  Curve: a name,
+                stored as the ``_pin_<name>`` property.  Hair Curves: a point
+                attribute, or ``"Roots"`` (each curve's first segment).  Boolean
+                attributes hold marked points; float ones hold weights above zero.
+            indices: Curve or Hair Curves point indices.  Writes the property or
+                attribute before registering the pin.  Must be ``None`` for
+                meshes.
+            weights: Hair Curves only, one per index, above 0 and at most 1.  A
+                pulling pin (:meth:`Pin.pull`) scales each point's strength by its
+                weight.  An exact pin ignores weights.
 
         Returns:
-            A :class:`Pin` proxy for the newly created pin.
+            A :class:`Pin` proxy.
 
         Raises:
-            ValueError: If the object is missing, not a mesh, curve or
-                Hair Curves object, the vertex group does not exist on a
-                mesh, the ``_pin_<name>`` property is missing on a curve
-                and no ``indices`` were supplied, a Hair Curves object has
-                no attribute of that name and the name is not ``"Roots"``,
-                ``indices`` is passed for a mesh, or ``weights`` is passed
-                for anything but a Hair Curves object with ``indices``. An entry
-                of ``indices`` past the last point is refused too, and so is
-                a pin the group already holds, unless ``indices`` rewrite its
-                points.
+            ValueError: If the object is missing or of the wrong type, the vertex
+                group, property or attribute is missing.  Also if ``indices`` is
+                given for a mesh, or ``weights`` comes without Hair Curves
+                ``indices``.  Also if an index is out of range, or the pin exists
+                and ``indices`` do not rewrite it.
 
         Example::
 
@@ -652,8 +590,7 @@ class _Group:
             pin = group.create_pin("Cloth", "collar")
             pin.move_by(delta=(0, 0, 0.2), frame_start=1, frame_end=60)
 
-            # Curve: pass control-point indices to define and bind in
-            # one call.
+            # Curve: define and bind in one call.
             rod_pin = rod_group.create_pin(
                 "WovenCylinder", "left", indices=[0, 7, 14, 21],
             )
@@ -661,8 +598,7 @@ class _Group:
             # Hair Curves: the roots need no indices.
             hair_pin = rod_group.create_pin("Hair", "Roots")
 
-            # Hair Curves: a pull that fades from the second point of a
-            # strand to its tip.
+            # Hair Curves: a pull fading toward the tip.
             goal = rod_group.create_pin(
                 "Hair", "Goal", indices=[1, 2, 3, 4],
                 weights=[1.0, 0.6, 0.3, 0.1],

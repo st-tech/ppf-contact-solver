@@ -371,7 +371,7 @@ All add-on tools are exposed through an MCP server, so any LLM (Claude, Codex, e
 
 #### 🐍 From a Python Script to Simulation
 
-A script in Blender's scripting editor can drive the whole pipeline, handy for procedural setup and batch variants. This drapes a sheet over a sphere:
+A script in Blender's scripting editor can drive the whole pipeline, handy for procedural setup and batch variants. This sets up a sheet to drape over a sphere:
 
 ```python
 import addon_utils

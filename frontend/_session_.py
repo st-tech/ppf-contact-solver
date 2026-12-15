@@ -105,6 +105,29 @@ def _stop_solver_process(process: subprocess.Popen) -> None:
         with contextlib.suppress(ProcessLookupError):
             os.killpg(process.pid, signal.SIGKILL)
         process.wait()
+    # The shell is gone, which says nothing of what it ran: the signal reaches
+    # each member of the group when that member next runs, and a solver under
+    # a loaded host (or one that takes its time to wind down) was still alive
+    # when this returned, so the next run reported "Solver is already
+    # running". Wait for the group to be empty, and kill what outlasts the
+    # grace.
+    if not _wait_group_gone(process.pid, SOLVER_STOP_GRACE_SEC):
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(process.pid, signal.SIGKILL)
+        _wait_group_gone(process.pid, SOLVER_STOP_GRACE_SEC)
+
+
+def _wait_group_gone(pgid: int, seconds: float) -> bool:
+    """Whether process group `pgid` has no member left within `seconds`."""
+    deadline = time.monotonic() + seconds
+    while True:
+        try:
+            os.killpg(pgid, 0)
+        except ProcessLookupError:
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.01)
 
 
 @contextlib.contextmanager

@@ -76,6 +76,8 @@ MESH = "StaleSolverMesh"
 FRAMES = 100000
 
 _DRIVER_TEMPLATE = r"""
+import json
+
 result.setdefault("phases", [])
 result.setdefault("errors", [])
 result.setdefault("checks", {})
@@ -151,12 +153,19 @@ try:
     record("A_no_option_without_another_solver",
            a["count"] == 0 and not a["offered"], a)
 
-    # B. This project's own run is not one of the others.
-    dh.com.run()
+    # B. This project's own run is not one of the others. A Run is refused
+    # while a request is in flight, and the status query the pump above sent
+    # last can still be: under load it is still unanswered when the pump ends,
+    # and the refusal returns False and says nothing else. Wait for it, and
+    # fail the scenario at once on a Run that is not taken up, instead of
+    # waiting out the minutes a run that never started would be waited for.
+    pump(lambda s: not dh.com.busy(), 30.0)
+    dh.taken_up(dh.com.run(), "Run")
     # Sample the launch closely: what the status says against what the
     # server reports of the solver.
     ORDER = ["Loading Solver...", "Initializing...", "Simulation Running..."]
     stages, early, backwards = [], [], []
+    reached = False
     t0 = time.time()
     while time.time() - t0 < 240.0:
         engine.dispatch(dh.events.PollTick())
@@ -177,6 +186,7 @@ try:
                 and "Simulation Running" in str(resp.get("info", ""))):
             early.append(["response", resp.get("info")])
         if s.solver.name == "RUNNING" and s.frame >= 1:
+            reached = True
             break
         time.sleep(0.01)
     record("B2_launch_stages_in_order",
@@ -184,7 +194,10 @@ try:
            and stages[-1] == "Simulation Running..."
            and not early and not backwards,
            {"stages": stages, "early": early[:5], "backwards": backwards})
-    running = pump(lambda s: s.solver.name == "RUNNING" and s.frame >= 1, 240.0)
+    if not reached:
+        raise RuntimeError("the run never reached RUNNING with a frame: "
+                           + json.dumps(snapshot()))
+    running = True
     pump(lambda s: False, 2.0)
     b = snapshot()
     b["running"] = running

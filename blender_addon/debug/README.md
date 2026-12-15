@@ -1,28 +1,16 @@
 # Debug tooling
 
-Two unrelated tool families share this directory:
+Two independent tool families:
 
 1. **Live-Blender debug client** (`main.py`, `perf.py`, `client.py`,
-   `output.py`). Talks over TCP to a Blender instance that has the
-   addon loaded with the debug-reload server enabled. Useful while
-   developing: inspect state, exec arbitrary Python, reload the
-   addon, drive MCP tools, profile draw time.
-
-2. **Headless test rig** (`orchestrator.py`, `blender_harness.py`,
-   `probe.py`, `scenarios/`). Spawns its own Blender + server
-   processes per worker, runs end-to-end integration scenarios
-   against the real production pipeline (real `frontend` module,
-   real Rust solver built with `cargo build --release`), and writes
-   pass/fail reports. See [`TEST_RIG.md`](TEST_RIG.md) for details.
-
-The two families share nothing at runtime: the rig does not connect to
-your live Blender, and the live-debug client does not invoke the rig.
+   `output.py`): talks over TCP to Blender with the debug-reload server on.
+2. **Headless test rig** (`orchestrator.py`, `blender_harness.py`, `probe.py`,
+   `scenarios/`): see [`TEST_RIG.md`](TEST_RIG.md).
 
 ## Live-Blender debug client
 
-Prerequisite: launch Blender with the addon enabled and the
-debug-reload server listening on TCP `8765` (the standard launch
-script does this automatically).
+Launch Blender with the add-on and the reload server on TCP `8765` (the
+standard launch script does this).
 
 ```sh
 # Status of debug + MCP ports.
@@ -51,11 +39,9 @@ python blender_addon/debug/main.py resources
 python blender_addon/debug/main.py read <uri>
 ```
 
-The MCP port defaults to `9633`; override with `--mcp-port`. The
-debug/reload port (`8765`) is fixed.
+`--mcp-port` overrides the MCP port (default `9633`). The reload port is fixed.
 
-`perf.py` is a focused front-end for `blender_addon/ui/perf.py`,
-the in-addon draw-time profiler:
+`perf.py` drives the draw-time profiler, `blender_addon/ui/perf.py`:
 
 ```sh
 python blender_addon/debug/perf.py enable    # start collecting timings
@@ -69,20 +55,14 @@ See [Profiling](../../docs/blender_addon/debug/profiling.md).
 
 ## Headless test rig
 
-The rig runs without a live Blender. It spawns its own Blender and
-server processes in per-worker temp dirs, drives them through the
-addon's public API, and validates end-to-end behavior.
+The rig spawns its own Blender and server per worker, in temp dirs. It runs
+end-to-end scenarios against the real `frontend` and Rust solver
+(`cargo build --release`).
 
-**It requires a backend that computes real physics**, which is CUDA on a CUDA
-host, Metal on macOS, or the Rust CPU backend
-(`cargo build --release --features cpu`, about 30x the wall clock). Every
-scenario declares `BACKENDS = ("real",)` and runs against whichever one the
-tree was built for.
-
-The rig is invoked through the `runtests` subcommand of `main.py`.
-`--backend` is REQUIRED and has no default, because a default would label
-every invocation that omitted it as having targeted something it did not, and
-a scenario that declares no `BACKENDS` is refused rather than defaulted.
+**It needs a backend that computes real physics:** CUDA, Metal (macOS) or the
+CPU backend (`cargo build --release --features cpu`, about 30x slower). Every
+scenario declares `BACKENDS = ("real",)`; one that declares none is refused.
+`--backend` is REQUIRED, with no default.
 
 ```sh
 # Every scenario this backend can run, sequential. Also prints, by name,
@@ -104,17 +84,13 @@ a scenario that declares no `BACKENDS` is refused rather than defaulted.
     --parallel 4 --repeat 3
 ```
 
-Useful environment knobs:
-
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `PPF_DEBUG_ROOT` | `$TMPDIR/ppf-debug` | Where worker dirs are created. |
 | `PPF_BLENDER_BIN` | (auto) | Override Blender binary path. |
 
-Each run drops a `report.json` plus per-worker artifacts (server logs,
-Blender stdout/stderr, `scenario_result.json`) under
-`$PPF_DEBUG_ROOT/<run-id>/`. On failure the worker dir is preserved so
-you can inspect it; on success it is removed.
+Results go to `$PPF_DEBUG_ROOT/<run-id>/`: `report.json`, server logs, Blender
+stdout/stderr and `scenario_result.json`. Failed worker dirs are kept;
+successful ones are removed.
 
-For the full reference (scenario catalog, knobs, troubleshooting), see
-[`TEST_RIG.md`](TEST_RIG.md).
+See [`TEST_RIG.md`](TEST_RIG.md) for scenarios, knobs and troubleshooting.

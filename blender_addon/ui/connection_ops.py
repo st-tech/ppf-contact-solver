@@ -229,20 +229,17 @@ def _refresh_ssh_panel_bridge():
 
 @refuse_when_unavailable
 class REMOTE_OT_Connect(Operator):
-    """Establish an SSH connection and execute a command asynchronously.
+    """Connect to the solver with the connection settings in this panel."""
 
-    Note: This operator intentionally does NOT use AsyncOperator because
-    its modal covers only the handshake: it polls until the connection is
-    up, fails, or times out, then finishes.
-
-    It must NOT stay alive for the connection's lifetime. Blender skips
-    its auto-save for as long as any modal operator handler is attached to
-    a window, re-arming the auto-save timer every 10 ms instead of
-    writing, so a modal held open across a working session leaves the
-    user with no recovery file at all. Watching for the disconnect and
-    refreshing the SSH panel need no modal context, since both only tag a
-    redraw, and run from the persistent tick in ``core.facade`` instead.
-    """
+    # This operator intentionally does NOT use AsyncOperator because its modal
+    # covers only the handshake: it polls until the connection is up, fails, or
+    # times out, then finishes. It must NOT stay alive for the connection's
+    # lifetime. Blender skips its auto-save for as long as any modal operator
+    # handler is attached to a window, re-arming the auto-save timer every 10 ms
+    # instead of writing, so a modal held open across a working session leaves
+    # the user with no recovery file at all. Watching for the disconnect and
+    # refreshing the SSH panel need no modal context, since both only tag a
+    # redraw, and run from the persistent tick in ``core.facade`` instead.
 
     bl_idname = "ssh.run_command"
     bl_label = "Connect"
@@ -442,7 +439,7 @@ class REMOTE_OT_CancelConnect(Operator):
 
 @refuse_when_unavailable
 class REMOTE_OT_Disconnect(Operator):
-    """Disconnect the SSH connection."""
+    """Disconnect from the solver."""
 
     bl_idname = "ssh.disconnect"
     bl_label = "Disconnect"

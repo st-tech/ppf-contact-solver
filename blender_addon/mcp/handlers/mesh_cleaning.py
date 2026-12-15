@@ -1,29 +1,14 @@
 # License: GPL-3.0-or-later
 """Mesh cleaning and mesh utility handlers (scan, repair, triangulate).
 
-These wrap the Mesh Cleaning operators of the Mesh Repair panel. Two shapes are
-deliberate here.
+These wrap the Mesh Cleaning operators of the Mesh Repair panel.
 
-Every tool driving a selection-based operator takes explicit ``object_names``
-rather than reading the current selection. The operators underneath work on
-the selection, which is the right affordance for an artist with the meshes
-highlighted in the viewport, but an MCP caller has no view of what happens to
-be selected and these edits are destructive. Naming the targets makes the call
-self-describing and repeatable. Every named object has to be reachable and
-selectable in the active view layer, and a call naming one that is not fails
-whole rather than repairing the rest, so a result always describes every
-object the caller asked about. ``triangulate_degenerate_faces`` is the one
-tool with no object list at all: the operator it wraps reads the included
-meshes of every active object group except SAND, and offers no property to
-narrow that scope. That set is not the one Transfer refuses over, and it
-differs in both directions, so the tool's own description states where.
+Selection-based tools take explicit ``object_names``, since an MCP caller cannot see the selection.
+Every named object must be selectable in the active view layer, or the whole call fails.
+``triangulate_degenerate_faces`` takes no list, because its operator has no scope property.
 
-The three repairs that change the vertex count require ``acknowledge=True``,
-mirroring the confirmation dialog the panel raises. A vertex-count change
-invalidates a captured deformation and the display cache, both of which have
-to be re-taken, and can shift which vertices a pin group holds;
-``scan_meshes`` reports exactly what each object would invalidate under
-``dependents``, so the caller can look before it commits.
+The three repairs that change the vertex count require ``acknowledge=True``, like the panel's dialog.
+``scan_meshes`` reports what each object would invalidate under ``dependents``.
 """
 
 import contextlib
@@ -365,33 +350,24 @@ def scan_meshes(
 ):
     """Scan meshes for geometry the solver rejects, without modifying the scene.
 
-    No object, mesh, group or custom property changes (an object is not given
-    an identifier either). The one thing replaced is the panel's Mesh Repair
-    scan report for each named object, the report the Scan button shows, which
-    lives in memory and is not saved in the .blend.
+    Only the panel's in-memory scan report for each named object is replaced.
 
-    Reports per object, split into errors (near-coincident vertices, isolated
-    and hanging vertices, duplicate and degenerate faces, linked duplicates,
-    inconsistent winding) and notes (boundary edges, non-manifold edges,
-    re-splittable quads). Notes are normal for cloth: an open quad panel is not
-    a defect. Each report also carries ``dependents``, what a vertex-count
-    change on that object would invalidate.
+    Each report splits findings into errors and notes.
+    Errors are near-coincident, isolated and hanging vertices, duplicate and degenerate faces, linked duplicates, and inconsistent winding.
+    Notes are boundary edges, non-manifold edges and re-splittable quads; they are normal for cloth.
+    ``dependents`` lists what a vertex-count change would invalidate.
 
-    Refused while a bake, a capture, an encode, Render Animation or a
-    Resolve Intersections run is going, and while a Run waits for the server
-    to take it up (it then puts every shape back), as the panel's buttons
-    are greyed then. The call runs in line and holds Blender until it
-    finishes: about ten seconds for a mesh of a million vertices.
+    Refused during a bake, capture, encode, Render Animation or Resolve Intersections run.
+    Also refused while a Run awaits the server, since its start puts every shape back.
+    Holds Blender until done: about ten seconds for a million-vertex mesh.
 
     Args:
-        object_names: Mesh objects to scan; a name given twice is scanned
-            and reported once
+        object_names: Mesh objects to scan; a repeated name is scanned once
         merge_threshold: Vertices closer than this (local units) count as
             near-coincident. Matches Blender's Merge by Distance default.
-            Refused when it is wider than a mesh's vertex spacing (more than
-            64 neighbors per vertex within it on average, or on a mesh of
-            fewer than 129 vertices more than half of the other vertices),
-            which finds the mesh's grid rather than near-duplicates
+            Refused when wider than a mesh's vertex spacing. That means over
+            64 neighbors per vertex on average. Under 129 vertices, it means
+            over half of the other vertices.
         area_eps: Faces at or below this area (local units squared) count as
             degenerate. Zero reports only exactly zero-area faces
     """
@@ -461,26 +437,21 @@ def merge_by_distance(
 ):
     """Weld near-coincident vertices. Changes the vertex count.
 
-    A pair of vertices separated by a tiny gap drives the contact barrier's
-    mass/gap^2 stiffness through the conditioning of the solver's fp32 Newton
-    matrix, so welding them is what makes such a mesh simulable.
+    A tiny gap between vertices ruins the conditioning of the solver's fp32 Newton matrix.
 
-    Refused while a bake, a capture, an encode, Render Animation or a
-    Resolve Intersections run is going, and while a Run waits for the server
-    to take it up (it then puts every shape back), as the panel's buttons
-    are greyed then. The call runs in line and holds Blender until it
-    finishes: about ten seconds for a mesh of a million vertices.
+    Refused during a bake, capture, encode, Render Animation or Resolve Intersections run.
+    Also refused while a Run awaits the server, since its start puts every shape back.
+    Holds Blender until done: about ten seconds for a million-vertex mesh.
 
     Args:
         object_names: Mesh objects to repair
         merge_threshold: Weld vertices closer together than this, local units
         acknowledge: Must be true. Confirms the vertex-count change and the
-            caches it invalidates, which scan_meshes reports as dependents
-        clear_stale_caches: Delete the capture and display caches the change
-            invalidates, which the result reports as cleared_caches. True by
-            default, the same value the panel's dialog opens with. Pass false
-            to keep them, and expect the viewport overlay to read data sized
-            for the old vertex count until Transfer rewrites it
+            invalidated caches, listed by scan_meshes as dependents
+        clear_stale_caches: Delete the invalidated capture and display caches,
+            reported as cleared_caches. True by default, like the panel's
+            dialog. If false, the viewport overlay reads old-sized data until
+            Transfer
     """
     objects = _resolve_meshes(object_names)
     _require_acknowledgement(objects, acknowledge)
@@ -502,25 +473,22 @@ def remove_loose_vertices(
 ):
     """Delete vertices that belong to no face. Changes the vertex count.
 
-    A faceless vertex carries no elastic energy, so the solver has nothing to
-    hold it with. Pinned vertices of a Shell are exempt and are never removed;
-    a Solid is rebuilt from its faces, so a pin does not keep a faceless vertex.
+    Pinned vertices of a Shell are never removed.
+    A Solid is rebuilt from its faces, so a pin does not keep a faceless vertex.
+    A Rod mesh has no faces, so this deletes its unpinned vertices.
 
-    Refused while a bake, a capture, an encode, Render Animation or a
-    Resolve Intersections run is going, and while a Run waits for the server
-    to take it up (it then puts every shape back), as the panel's buttons
-    are greyed then. The call runs in line and holds Blender until it
-    finishes: about ten seconds for a mesh of a million vertices.
+    Refused during a bake, capture, encode, Render Animation or Resolve Intersections run.
+    Also refused while a Run awaits the server, since its start puts every shape back.
+    Holds Blender until done: about ten seconds for a million-vertex mesh.
 
     Args:
         object_names: Mesh objects to repair
         acknowledge: Must be true. Confirms the vertex-count change and the
-            caches it invalidates, which scan_meshes reports as dependents
-        clear_stale_caches: Delete the capture and display caches the change
-            invalidates, which the result reports as cleared_caches. True by
-            default, the same value the panel's dialog opens with. Pass false
-            to keep them, and expect the viewport overlay to read data sized
-            for the old vertex count until Transfer rewrites it
+            invalidated caches, listed by scan_meshes as dependents
+        clear_stale_caches: Delete the invalidated capture and display caches,
+            reported as cleared_caches. True by default, like the panel's
+            dialog. If false, the viewport overlay reads old-sized data until
+            Transfer
     """
     objects = _resolve_meshes(object_names)
     _require_acknowledgement(objects, acknowledge)
@@ -542,25 +510,21 @@ def dissolve_degenerate_faces(
 ):
     """Collapse zero-area and slivered faces. Changes the vertex count.
 
-    A face with no area has no well-defined normal, which is what the contact
-    and bending terms are built on.
+    A face with no area has no normal, which contact and bending need.
 
-    Refused while a bake, a capture, an encode, Render Animation or a
-    Resolve Intersections run is going, and while a Run waits for the server
-    to take it up (it then puts every shape back), as the panel's buttons
-    are greyed then. The call runs in line and holds Blender until it
-    finishes: about ten seconds for a mesh of a million vertices.
+    Refused during a bake, capture, encode, Render Animation or Resolve Intersections run.
+    Also refused while a Run awaits the server, since its start puts every shape back.
+    Holds Blender until done: about ten seconds for a million-vertex mesh.
 
     Args:
         object_names: Mesh objects to repair
         merge_threshold: Edges shorter than this (local units) are collapsed
         acknowledge: Must be true. Confirms the vertex-count change and the
-            caches it invalidates, which scan_meshes reports as dependents
-        clear_stale_caches: Delete the capture and display caches the change
-            invalidates, which the result reports as cleared_caches. True by
-            default, the same value the panel's dialog opens with. Pass false
-            to keep them, and expect the viewport overlay to read data sized
-            for the old vertex count until Transfer rewrites it
+            invalidated caches, listed by scan_meshes as dependents
+        clear_stale_caches: Delete the invalidated capture and display caches,
+            reported as cleared_caches. True by default, like the panel's
+            dialog. If false, the viewport overlay reads old-sized data until
+            Transfer
     """
     objects = _resolve_meshes(object_names)
     _require_acknowledgement(objects, acknowledge)
@@ -578,14 +542,12 @@ def dissolve_degenerate_faces(
 def delete_duplicate_faces(object_names: list[str]):
     """Delete faces that repeat an existing face's vertex set.
 
-    Two faces on the same vertices contribute their contact and elastic terms
-    twice. The vertex count is unchanged, so no cache is invalidated.
+    Duplicates count contact and elasticity twice.
+    The vertex count is unchanged, so no cache is invalidated.
 
-    Refused while a bake, a capture, an encode, Render Animation or a
-    Resolve Intersections run is going, and while a Run waits for the server
-    to take it up (it then puts every shape back), as the panel's buttons
-    are greyed then. The call runs in line and holds Blender until it
-    finishes: about ten seconds for a mesh of a million vertices.
+    Refused during a bake, capture, encode, Render Animation or Resolve Intersections run.
+    Also refused while a Run awaits the server, since its start puts every shape back.
+    Holds Blender until done: about ten seconds for a million-vertex mesh.
 
     Args:
         object_names: Mesh objects to repair
@@ -602,16 +564,13 @@ def delete_duplicate_faces(object_names: list[str]):
 def triangulate_for_solver(object_names: list[str]):
     """Triangulate n-gons and quads with a single diagonal per face.
 
-    The vertex count is unchanged, so no cache is invalidated. Transfer
-    triangulates on its own at encode time; use this when the triangulation
-    has to be visible and stable in the viewport. For a mesh whose symmetry
-    matters under bending, prefer symmetric_triangulate.
+    The vertex count is unchanged, so no cache is invalidated.
+    Transfer triangulates on its own; use this to fix the diagonals visibly.
+    Where symmetry matters under bending, prefer symmetric_triangulate.
 
-    Refused while a bake, a capture, an encode, Render Animation or a
-    Resolve Intersections run is going, and while a Run waits for the server
-    to take it up (it then puts every shape back), as the panel's buttons
-    are greyed then. The call runs in line and holds Blender until it
-    finishes: about ten seconds for a mesh of a million vertices.
+    Refused during a bake, capture, encode, Render Animation or Resolve Intersections run.
+    Also refused while a Run awaits the server, since its start puts every shape back.
+    Holds Blender until done: about ten seconds for a million-vertex mesh.
 
     Args:
         object_names: Mesh objects to triangulate
@@ -628,16 +587,13 @@ def triangulate_for_solver(object_names: list[str]):
 def recalculate_normals_outside(object_names: list[str]):
     """Make face winding consistent and outward.
 
-    Inconsistent winding flips the normal a face contributes, which the
-    contact and inflate terms read. The vertex count is unchanged, so no cache
-    is invalidated, and the repair is reported as the ``bad_winding_before`` /
-    ``bad_winding_after`` edge counts rather than as an element delta.
+    The contact and inflate terms read face normals.
+    The vertex count is unchanged, so no cache is invalidated.
+    The result reports ``bad_winding_before`` and ``bad_winding_after`` edge counts.
 
-    Refused while a bake, a capture, an encode, Render Animation or a
-    Resolve Intersections run is going, and while a Run waits for the server
-    to take it up (it then puts every shape back), as the panel's buttons
-    are greyed then. The call runs in line and holds Blender until it
-    finishes: about ten seconds for a mesh of a million vertices.
+    Refused during a bake, capture, encode, Render Animation or Resolve Intersections run.
+    Also refused while a Run awaits the server, since its start puts every shape back.
+    Holds Blender until done: about ten seconds for a million-vertex mesh.
 
     Args:
         object_names: Mesh objects to repair
@@ -655,20 +611,14 @@ def recalculate_normals_outside(object_names: list[str]):
 def symmetric_triangulate(object_names: list[str]):
     """Triangulate by poking each face, keeping the mesh mirror-symmetric.
 
-    A single-diagonal triangulation breaks a symmetric mesh's symmetry, which
-    shows up as a lopsided drape under bending. Poking inserts a center vertex
-    and fans the face into triangles instead, so it ADDS one vertex per face
-    and therefore invalidates a captured deformation and the display cache,
-    exactly as the count-changing repairs do. It sits in the Mesh Repair panel
-    but is not a repair, so it takes no acknowledgement and deletes nothing
-    it invalidates: the vertex deltas come back in the result, and Transfer
-    and Capture Deformation are what re-take the stale caches.
+    It ADDS one center vertex per face, avoiding the lopsided drape of single diagonals.
+    That invalidates a captured deformation and the display cache.
+    It takes no acknowledgement and deletes nothing.
+    The result reports vertex deltas; Transfer and Capture Deformation re-take stale caches.
 
-    Refused while a bake, a capture, an encode, Render Animation or a
-    Resolve Intersections run is going, and while a Run waits for the server
-    to take it up (it then puts every shape back), as the panel's buttons
-    are greyed then. The call runs in line and holds Blender until it
-    finishes: about ten seconds for a mesh of a million vertices.
+    Refused during a bake, capture, encode, Render Animation or Resolve Intersections run.
+    Also refused while a Run awaits the server, since its start puts every shape back.
+    Holds Blender until done: about ten seconds for a million-vertex mesh.
 
     Args:
         object_names: Mesh objects to triangulate
@@ -755,47 +705,38 @@ def resolve_intersections(
 ):
     """Push apart SOLID and PDRD objects that start out overlapping.
 
-    Transfer refuses a scene whose surfaces start through each other. This
-    opens the overlaps without the solver: each object moves as a rigid body,
-    by the smallest motions of all of them that separate every overlapping
-    pair. Only object transforms are written, so meshes, pins and caches stay
-    valid. Run Transfer again afterwards.
+    Transfer refuses surfaces that start through each other.
+    Objects move as rigid bodies, by the smallest motions that separate every overlapping pair.
+    Only transforms are written, so meshes, pins and caches stay valid.
+    Run Transfer again afterwards.
 
-    Only the included mesh objects of active SOLID and PDRD groups take part,
-    since those are the types whose surface encloses a volume. Three kinds of
-    object are held in place and listed under ``held`` with the reason; they
-    still push the others, which then move around them: ``pinned`` (one of
-    its group's pins holds it), ``driven`` (its transform is animated, driven,
-    constrained, or parented to something that is) and ``linked`` (an object
-    linked from another file). With ``object_names`` given, every other object is
-    held as ``unselected``. An object whose surface is open, non-manifold or
-    inconsistently wound has no inside to push out of and is listed under
-    ``skipped``: ``scan_meshes`` reports those defects and
-    ``recalculate_normals_outside`` repairs the winding.
+    Only included mesh objects of active SOLID and PDRD groups take part.
+    Some are held in place and listed under ``held`` with the reason; they still push others.
+    The reasons are:
 
-    Two overlaps are beyond it. An object lying wholly inside another crosses
-    no surface and is not found. An object that passes clean through another
-    has no single way out, and is only pushed correctly when the overlap is
-    shallow. ``remaining_pairs`` names every pair still overlapping at the
-    end, which includes two held objects that overlap each other.
+    - ``pinned``: a pin of its group holds it.
+    - ``driven``: its transform is animated, driven, constrained, or parented to such an object.
+    - ``linked``: it is linked from another file.
+    - ``unselected``: ``object_names`` was given without it.
 
-    The clearance is fitted to the objects. Links threaded through each
-    other may have less room than the clearance asks on every side; then the
-    run is repeated from the start at half the clearance, down to what
-    single precision resolves where the objects are, and
-    ``clearance_scale`` is the fraction of the setting the result used (1.0
-    when it fit as given).
+    Open, non-manifold or inconsistently wound surfaces are listed under ``skipped``.
+    ``scan_meshes`` reports those defects, and ``recalculate_normals_outside`` repairs winding.
 
-    Refused while a bake, a capture, an encode, Render Animation or a
-    Resolve Intersections run is going, and while frames are fetched or
-    applied or a simulation runs or starts (they move the frame the poses
-    were read at, and a Run's start puts every shape back), as the panel's
-    buttons are greyed then.
+    An object wholly inside another is not found.
+    An object passing clean through another is only pushed correctly if the overlap is shallow.
+    ``remaining_pairs`` names every pair still overlapping, including two held objects.
+
+    Threaded links may lack room for the clearance.
+    The run then restarts at half the clearance, down to single-precision limits.
+    ``clearance_scale`` is the fraction of the setting used (1.0 when it fit).
+
+    Refused during a bake, capture, encode, Render Animation or Resolve Intersections run.
+    Also refused while frames are fetched or applied, or a simulation runs or starts.
 
     Args:
-        object_names: The objects allowed to move; omit to let every free one move
-        max_iterations: Passes each run may spend (1 to 1000), each of which finds the overlaps left and moves the objects once
-        clearance: How far apart to leave surfaces that overlap, beyond their contact offsets, in multiples of each object's contact gap (0.1 to 10); surfaces closer than half of it count as overlapping. The bound keeps a call's work bounded: each halving of the fitted clearance repeats the run, and a wider margin swells every surface toward every other
+        object_names: The objects allowed to move; omit to let every free one move.
+        max_iterations: Passes each run may spend (1 to 1000); each pass moves the objects once.
+        clearance: Gap to leave between overlapping surfaces, beyond their contact offsets (0.1 to 10). It is in multiples of each object's contact gap. Surfaces closer than half of it count as overlapping.
     """
     from ...mesh_ops.intersection_ops import get_last_report
 
@@ -911,18 +852,13 @@ def _all_report_result(report: dict) -> dict:
 @mcp_handler
 def get_resolve_intersections_report():
     """Read what the last Resolve Intersections and Resolve All Intersections
-    runs did, which the Mesh Repair panel's Last run boxes show.
+    runs did, as the Mesh Repair panel's Last run boxes show.
 
-    A run the panel's button started goes on in the background and ends with
-    nothing but a status bar line, so this is how a client reads its result
-    after get_modal_job_status shows it is no longer running. Each entry has
-    the fields its tool returns (``resolve_intersections`` or
-    ``resolve_all_intersections``), without ``operator_status``, and is null
-    when no run has been made on this file or the last press was refused.
-    A Resolve All Intersections run drops the Resolve Intersections report,
-    as the panel does, and opening a file drops both. ``running`` is true
-    while the panel's background run goes (its reports are then those of the
-    run before).
+    Use it for a panel run, once get_modal_job_status shows it ended.
+    Each entry has its tool's fields (``resolve_intersections`` or ``resolve_all_intersections``), without ``operator_status``.
+    It is null when no run was made on this file, or the last press was refused.
+    A Resolve All Intersections run drops the Resolve Intersections report, and opening a file drops both.
+    ``running`` is true during the panel's background run; reports are then from the run before.
     """
     from ...mesh_ops.intersection_ops import get_busy, get_last_report
     from ...mesh_ops.shell_intersection_ops import (
@@ -946,21 +882,16 @@ def get_resolve_intersections_report():
 def get_mesh_scan_reports(object_names: list[str]):
     """Read the Mesh Repair panel's stored scan reports without scanning.
 
-    The panel draws, for each selected mesh, the report its last Scan left, or
-    "not scanned yet". scan_meshes always scans again and replaces the report;
-    this reads what is held, as the panel draws it, and changes nothing. A
-    report is held in memory (never saved in the .blend) and is dropped when
-    the object is deleted or replaced under its name, or when its vertex or
-    face count no longer matches the scanned one, which every repair changes.
-    A move of vertices that keeps both counts does not drop it, so a report
-    can describe a mesh edited since: scan_meshes again after such an edit.
+    Nothing changes.
+    Reports live in memory only.
+    One is dropped when the object is deleted or replaced, or its vertex or face count changes.
+    Moving vertices keeps it, so run scan_meshes again after such an edit.
 
-    Each entry of `reports` is the object's report as scan_meshes returns it,
-    for an object whose report is held. `unscanned` names the objects with no
-    held report, which the panel counts as "not scanned yet".
+    `reports` holds each held report, as scan_meshes returns it.
+    `unscanned` names objects with none.
 
     Args:
-        object_names: Mesh objects to read; a name given twice is read once
+        object_names: Mesh objects to read; a repeated name is read once
     """
     objects = _resolve_meshes(object_names)
     reports, unscanned = [], []
@@ -989,53 +920,46 @@ def resolve_all_intersections(
 ):
     """Open every overlap in the scene, SHELL cloth included.
 
-    Transfer refuses a scene whose surfaces start through each other or closer
-    than their contact offsets. ``resolve_intersections`` handles the SOLID and
-    PDRD objects alone, by moving them as rigid bodies. This does that first,
-    then deforms the SHELL meshes until no triangle of one is within the
-    contact offsets of a triangle of another or of itself, with the SOLID,
-    PDRD and STATIC objects held where they are. Run Transfer again afterwards.
+    Transfer refuses surfaces that cross or are closer than their contact offsets.
+    This first runs ``resolve_intersections`` on SOLID and PDRD objects.
+    It then deforms SHELL meshes until no triangle is within another's contact offsets, same mesh included.
+    SOLID, PDRD and STATIC objects are held meanwhile.
+    Run Transfer again afterwards.
 
-    It EDITS THE VERTEX COORDINATES of the SHELL meshes that moved (and the
-    transforms of the rigid objects, as ``resolve_intersections`` does); one
-    undo takes all of it back. Nothing else of a mesh changes, so vertex
-    indices, vertex groups, pins and UVs stay valid. The call runs in line and
-    holds Blender until it finishes: seconds for a few thousand vertices,
-    minutes for ten thousand. The Resolve All Intersections button runs the
-    same work in the background and can be canceled; while that run goes,
-    this and resolve_intersections refuse.
+    It EDITS THE VERTEX COORDINATES of moved SHELL meshes, and the rigid objects' transforms.
+    One undo reverts all of it.
+    Vertex indices, vertex groups, pins and UVs stay valid.
 
-    Held in place, and listed with the reason; each still pushes the cloth:
-    every vertex a pin of its group holds (``pinned_vertices`` counts them per
-    object); a whole SHELL object that is ``linked`` from another file,
-    ``shared mesh`` (its mesh datablock has another user), has ``shape keys``,
-    is ``deformed`` at the starting frame by a modifier stack (the pose Transfer
-    ships is then not the stored mesh), or has a singular ``transform``; and,
-    with ``object_names`` given, every other object (``unselected``). A SHELL
-    object with no triangles is listed under ``skipped``.
+    It holds Blender until done: seconds for a few thousand vertices, minutes for ten thousand.
+    The Resolve All Intersections button runs in the background and can be canceled.
+    While that run goes, this and resolve_intersections refuse.
 
-    A single tangle that no attempt can clear is left as it was, and the
-    reason is in ``shell.detail``. A scene of separate tangles, or a very large
-    one, keeps what it did clear: ``shell.resolved`` is then false and
-    ``shell.remaining_pair_count`` says how many pairs are left. Two pairs of
-    held triangles that overlap (a collider through a collider) cannot be moved
-    and are counted in ``shell.held_pair_count``. Existing intersection
-    allowances are ignored: every overlap is opened.
+    Held items are listed with the reason, and still push the cloth:
 
-    The rigid step fits its clearance to the objects as
-    ``resolve_intersections`` does, and ``rigid.clearance_scale`` is the
-    fraction of the setting it used.
+    - Vertices a pin of their group holds, counted per object in ``pinned_vertices``.
+    - A SHELL object that is ``linked``, has ``shape keys`` or is ``shared mesh``
+      (its mesh datablock has another user).
+    - A SHELL object that is ``deformed`` at the starting frame by a modifier stack.
+    - A SHELL object with a singular ``transform``.
+    - With ``object_names`` given, every other object (``unselected``).
 
-    Refused while a bake, a capture, an encode, Render Animation or a
-    Resolve Intersections run is going, and while frames are fetched or
-    applied or a simulation runs or starts (they move the frame the poses
-    were read at, and a Run's start puts every shape back), as the panel's
-    buttons are greyed then.
+    A SHELL object with no triangles is listed under ``skipped``.
+
+    A single tangle that cannot be cleared is left as it was, explained in ``shell.detail``.
+    Separate or very large tangles keep what was cleared.
+    Then ``shell.resolved`` is false and ``shell.remaining_pair_count`` counts the pairs left.
+    Overlapping pairs of held triangles are counted in ``shell.held_pair_count``.
+    Existing intersection allowances are ignored.
+
+    ``rigid.clearance_scale`` is the fraction of the clearance the rigid step used.
+
+    Refused during a bake, capture, encode, Render Animation or Resolve Intersections run.
+    Also refused while frames are fetched or applied, or a simulation runs or starts.
 
     Args:
-        object_names: The objects allowed to move; omit to let every free one move
-        max_iterations: Passes each run of the rigid step may spend (1 to 1000), each of which finds the overlaps left and moves the objects once
-        clearance: How far apart to leave surfaces that overlap, beyond their contact offsets, in multiples of each object's contact gap (0.1 to 10); surfaces closer than half of it count as overlapping. The bound keeps a call's work bounded: each halving of the fitted clearance repeats the run, and a wider margin swells every surface toward every other
+        object_names: The objects allowed to move; omit to let every free one move.
+        max_iterations: Passes each run of the rigid step may spend (1 to 1000); each pass moves the objects once.
+        clearance: Gap to leave between overlapping surfaces, beyond their contact offsets (0.1 to 10). It is in multiples of each object's contact gap. Surfaces closer than half of it count as overlapping.
     """
     from ...mesh_ops.shell_intersection_ops import (
         get_last_report,
@@ -1125,65 +1049,34 @@ def _assigned_group_types() -> dict:
 def triangulate_degenerate_faces():
     """Re-split only the faces whose tessellation leaves the solver no rest shape.
 
-    This is the targeted repair the Transfer refusal names. Blender splits a
-    quad along one of its two diagonals, and on a quad whose corner sits on,
-    or very near, the straight edge between its neighbors that diagonal
-    produces a triangle of three nearly collinear vertices. The solver inverts
-    each rest triangle once at scene build and the elastic Hessian is
-    quadratic in that inverse. An exactly zero-area triangle aborts the build
-    on a degenerate-face assertion; a merely near-collinear one clears that
-    assertion, inverts to a finite but enormous rest matrix, and reaches the
-    linear solve as a non-finite Hessian that names no geometry. The test is
-    the conditioning of the rest matrix against sqrt(float32 eps), not an area
-    threshold, so a thin triangle above that ratio is legitimate geometry and
-    is left alone.
+    This is the repair the Transfer refusal names.
+    A quad or n-gon can split into a near-collinear triangle, which breaks the elastic Hessian.
+    The test is rest-matrix conditioning against sqrt(float32 eps), not area.
 
-    Only flagged faces are split, and only those whose replacement fill is
-    measured sound before the split. Every other face keeps its shape, which is
-    what separates this from triangulate_for_solver and symmetric_triangulate:
-    each of those rewrites every quad and n-gon of the mesh. The vertex count
-    does not change, so no cache is invalidated; the face count grows by one
-    face per split quad and by more for a wider n-gon.
+    Only flagged faces with a measured sound replacement are split.
+    The vertex count is unchanged, so no cache is invalidated.
+    The face count grows by one per split quad, more for n-gons.
 
-    There is no object argument, because the operator underneath offers no
-    property to narrow its scope: it repairs every included mesh assigned to
-    an active object group other than SAND, STATIC collider groups included,
-    and judges each one on its BASE cage. Each mesh datablock is repaired
-    once, so two objects sharing a mesh are reported under a single name, and
-    each entry of the result names the group object types that datablock is
-    assigned under.
+    There is no object argument.
+    It covers included meshes of all active groups except SAND, STATIC included.
+    Each mesh is judged on its BASE cage, once, under one object name.
 
-    That set is not the one Transfer refuses over, and it differs in both
-    directions. It is WIDER: the encoder applies this conditioning test only
-    to a SHELL and to a SOLID meshed by TetGen, and gives every other
-    tessellation a positive-area test instead, so a STATIC, ROD, PDRD or
-    fTetWild-SOLID mesh can be rewritten here although Transfer accepts it as
-    authored. Read ``group_object_types`` in the result to see which meshes
-    that covers. A STATIC group promoted into the solved namespace, by soft
-    constraints, a captured deformation, static ops, an unpin time or a stitch
-    endpoint, does invert its rest shape in the solver, so a repair on a
-    collider mesh is not always unnecessary and nothing here separates the two
-    cases before the run. It is also NARROWER: the encoder judges the starting
-    frame's deform-evaluated pose, and this repair judges the base cage,
-    because a re-split of the base mesh is all it can change. A corner that a
-    shape key, an armature or another deforming modifier moves onto the line
-    between its neighbors is therefore invisible here, and a refusal from this
-    tool does not mean the Transfer complaint was spurious.
+    This differs from Transfer's set in both directions.
+    Wider: Transfer applies this test only to SHELL and TetGen SOLID meshes.
+    So STATIC, ROD, PDRD or fTetWild meshes that Transfer accepts may be rewritten; see ``group_object_types``.
+    A solved STATIC group (soft constraints, deformation, static ops, unpin time, stitch) does need it.
+    Narrower: Transfer judges the deformed starting pose.
+    Corners collapsed by shape keys, armatures or other deformers are invisible here.
 
-    The result carries, per object, how many flagged faces the repair cleared
-    and how many faces the mesh gained. A face no split can rescue is left
-    exactly as it is and comes back under ``still_degenerate``: a face that is
-    already a triangle is its own only triangulation, and one with no area or
-    a zero-length boundary edge forces a degenerate triangle into every
-    triangulation. Those need the offending vertex moved, merge_by_distance to
-    weld coincident vertices, or dissolve_degenerate_faces. A call that finds
-    nothing flagged, or nothing triangulating can repair, is refused rather
-    than reported as a success. Run Transfer again afterward.
+    The result gives, per object, faces cleared and faces gained.
+    Unfixable faces stay as they are, under ``still_degenerate``.
+    These are triangles, or faces with no area or a zero-length edge.
+    Move the vertex, or use merge_by_distance or dissolve_degenerate_faces.
+    The call is refused if nothing is flagged or repairable.
+    Run Transfer again afterward.
 
-    Refused while a bake, a capture, an encode, Render Animation or a
-    Resolve Intersections run is going, and while a Run waits for the server
-    to take it up (it then puts every shape back), as the panel's buttons
-    are greyed then.
+    Refused during a bake, capture, encode, Render Animation or Resolve Intersections run.
+    Also refused while a Run awaits the server, since its start puts every shape back.
     """
     if bpy.context.scene is None:
         raise MCPError("No active Blender scene")

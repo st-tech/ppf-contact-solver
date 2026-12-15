@@ -29,11 +29,10 @@ def get_console_lines():
 def get_latest_error():
     """Get latest error from both local and remote.
 
-    `local_error` is the add-on's own error text, such as a failed connection
-    attempt, and `remote_error` the server's error text, such as a refused
-    Transfer or a solver crash; each is null when there is none, and
-    `has_errors` is true when either is set. get_remote_status carries the
-    server's side with its `violations` and crash kind.
+    `local_error` is the add-on's error (such as a failed connection).
+    `remote_error` is the server's (such as a refused Transfer or solver
+    crash). Each is null when none; `has_errors` is true if either is set.
+    get_remote_status adds `violations` and crash kind.
     """
     local_error = com.error
     remote_error = com.server_error
@@ -50,12 +49,9 @@ def show_console():
     """Show the add-on console in a Blender window, as the panel's Show Console
     does.
 
-    The console is a Text Editor window showing the console's text block,
-    scrolled to its last lines; a window already showing it is only scrolled.
-    The text block is created if the console never wrote anything, and a new
-    window opens where none shows it. Refused when Blender runs with
-    --background, which has no window. Read the lines themselves with
-    get_console_lines.
+    Shows the console in a Text Editor, scrolled to its end. Creates the text
+    block if missing, and opens a window if none shows it. Refused under
+    --background. get_console_lines reads the lines.
     """
     services.show_console()
     return "Console window shown"
@@ -66,13 +62,11 @@ def set_console_log_path(log_file_path: str):
     """Set the file the add-on console is also written to, as Console Log
     Export does in the Debug panel.
 
-    Every later console line is appended to the file, whose folder is created
-    if it is missing. An empty string stops the file logging, as the panel's
-    clear button does. Refused when no line could be appended there, for the
-    reason the panel shows under the field: the path is a folder, lies under a
-    file, cannot be written, is not absolute (a leading "~" is not expanded),
-    or starts with Blender's "//", which this setting does not expand. A write
-    that fails later is reported in the console.
+    Later console lines are appended, creating the folder if missing. An empty
+    string stops file logging. Refused if the path is a folder, lies under a
+    file, is unwritable or relative. A leading "~" or "//" is not expanded,
+    so such a path is refused. Later write failures are reported in the
+    console.
 
     Args:
         log_file_path: Path of the log file, or "" to stop logging to a file.
@@ -101,9 +95,8 @@ def set_console_log_path(log_file_path: str):
 def set_console_max_lines(max_console_lines: int):
     """Set how many lines the add-on console keeps, as Max Console Lines does.
 
-    The console drops its oldest lines past this count, so it bounds what
-    get_console_lines returns. A count outside the setting's own limits is
-    refused rather than clamped.
+    Older lines are dropped, which bounds get_console_lines. Out-of-limit
+    counts are refused, not clamped.
 
     Args:
         max_console_lines: Lines to keep, 8 to 10000.

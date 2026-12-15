@@ -33,14 +33,13 @@ _DYN_PARAM_KEY_MAP = {
 class _DynParamBuilder:
     """Fluent builder for dynamic scene parameter keyframes.
 
-    Mirrors the frontend ``session.param.dyn()`` API but uses **frames**
-    instead of seconds.  Obtained from :meth:`SceneParam.dyn`.
+    Like the frontend's ``session.param.dyn()``, but in **frames**.
+    Obtained from :meth:`SceneParam.dyn`.
 
-    Valid parameter keys: ``"gravity"``, ``"wind"``, ``"air_density"``,
-    ``"air_friction"``, ``"vertex_air_damp"``.
+    Keys: ``"gravity"``, ``"wind"``, ``"air_density"``, ``"air_friction"``, ``"vertex_air_damp"``.
 
-    Frames must be strictly increasing within a chain.  Every mutating
-    method returns ``self`` so operations chain.
+    Frames must strictly increase within a chain.
+    Mutating methods return ``self``.
 
     Example::
 
@@ -133,13 +132,10 @@ class _DynParamBuilder:
         """Set a new value at the current cursor frame.
 
         Args:
-            value: For ``"gravity"``, an ``(x, y, z)`` tuple.
-                For ``"wind"``, an ``(x, y, z)`` direction tuple.
-                For scalar keys (``"air_density"``, ``"air_friction"``,
-                ``"vertex_air_damp"``), a ``float``.
-            strength: Wind strength (only for ``"wind"``); left out, the
-                keyframe takes the scene's current wind strength, as Add
-                Keyframe does.
+            value: An ``(x, y, z)`` tuple for ``"gravity"`` or ``"wind"``
+                (direction), else a ``float``.
+            strength: Wind strength (``"wind"`` only); defaults to the scene's
+                current one.
 
         Raises:
             ValueError: If *strength* is given for another key.
@@ -159,8 +155,7 @@ class _DynParamBuilder:
         """Remove this dynamic parameter entirely.
 
         Returns:
-            ``self`` for chaining (though no further method on this
-            builder will do anything meaningful after ``clear()``).
+            ``self``; the builder is unusable afterwards.
 
         Example::
 
@@ -241,26 +236,16 @@ def _refuse_retired(key: str) -> None:
 class _SceneProxy:
     """Attribute proxy for scene and SSH/connection parameters.
 
-    Accessed as :attr:`Solver.param`.  Supports both get and set via
-    attribute access.  Writes go through the ``zozo_contact_solver.set``
-    operator (with auto type coercion), reads fall through to the
-    scene's addon state or SSH state.
-
+    Accessed as :attr:`Solver.param`.
+    Writes go through ``zozo_contact_solver.set``, with type coercion.
     ``gravity`` is an alias for ``gravity_3d``.
 
-    A setting that carries keyframes on the timeline (see
-    ``get_scene_parameters`` and ``list_scene_keyframes`` over MCP) cannot
-    be written here: the keyframes drive it, so the assignment raises
-    ``ValueError`` and writes nothing.  A number past a setting's own limits
-    is still stored as the nearest limit.
+    Writing a timeline-keyframed setting raises ``ValueError`` and writes nothing.
+    Out-of-range numbers are stored as the nearest limit.
 
-    A datablock setting, the force field's ``force_field_collection`` and
-    ``force_field_script``, takes the Collection or Text itself or its
-    name, and None clears it.  ``force_field_padding``,
-    ``force_field_spacing``, ``force_field_time_samples`` and
-    ``force_field_max_mb`` are not settings: a force field is evaluated
-    exactly at every vertex, so naming one raises ``AttributeError``
-    saying so.
+    ``force_field_collection`` and ``force_field_script`` take the datablock or its name; None clears.
+    ``force_field_padding``, ``force_field_spacing``, ``force_field_time_samples`` and ``force_field_max_mb`` raise ``AttributeError``.
+    They are not settings, since force fields are evaluated exactly at every vertex.
 
     Example::
 
@@ -269,7 +254,7 @@ class _SceneProxy:
         solver.param.force_field_collection = bpy.data.collections["Fields"]
         solver.param.force_field_preview_resolution = (8, 8, 8)
 
-    Dynamic (keyframed) parameters are accessed via :meth:`dyn`::
+    Keyframed parameters use :meth:`dyn`::
 
         solver.param.dyn("gravity").time(60).hold().time(61).change((0, 0, 9.8))
     """
@@ -286,10 +271,9 @@ class _SceneProxy:
             A chainable :class:`DynParam` builder.
 
         Raises:
-            ValueError: If *key* is not one of the valid dynamic keys. Adding
-                a keyframe raises it too when the solve would not read the
-                schedule: the setting is keyframed on the timeline, or
-                gravity is taken from the scene.
+            ValueError: If *key* is invalid.  Adding a keyframe also raises it if
+                the solve ignores the schedule: the setting is timeline-keyframed,
+                or gravity comes from the scene.
 
         Example::
 

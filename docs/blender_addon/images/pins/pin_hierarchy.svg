@@ -97,8 +97,8 @@
   <rect x="120" y="236" width="180" height="28" rx="6" class="op-box" />
   <text x="132" y="254" class="lbl-mono">Spin  (ω = 360°/s)</text>
 
-  <rect x="120" y="266" width="180" height="28" rx="6" class="op-box" />
-  <text x="132" y="284" class="lbl-mono">Scale</text>
+  <rect x="120" y="265" width="180" height="25" rx="6" class="op-box" />
+  <text x="132" y="282" class="lbl-mono">Scale</text>
 
   <!-- Pin 2: CollarPins -->
   <rect x="70" y="292" width="180" height="36" rx="6" class="pin-box" />
@@ -109,7 +109,7 @@
   <path d="M 90 328 L 90 360" class="tree-line" />
   <path d="M 90 360 L 120 360" class="tree-line" />
 
-  <rect x="120" y="346" width="180" height="28" rx="6" class="op-box" />
+  <rect x="120" y="346" width="210" height="28" rx="6" class="op-box" />
   <text x="132" y="364" class="lbl-mono">Move By  (Δ = 0, 0, -0.3 m)</text>
 
   <!-- Pin 3: WaistPins (Torque) -->
@@ -128,7 +128,7 @@
   <!-- Exclusivity note -->
   <rect x="20" y="478" width="440" height="40" rx="6" class="legend-box" />
   <text x="32" y="493" class="legend-ttl">Operation types  ·  Torque is exclusive with Move By / Spin / Scale</text>
-  <text x="32" y="510" class="note">Move By  ·  Spin  ·  Scale  ·  Torque  ·  Embedded Move (auto-added on first Make Pin Keyframe)</text>
+  <text x="32" y="510" class="note">Move By  ·  Spin  ·  Scale  ·  Torque  ·  Embedded Move (auto-added on first Make Keyframe)</text>
 
   <!-- ==================== RIGHT: Center modes ==================== -->
   <text x="510" y="88" class="col-title">Center modes for Spin and Scale</text>
@@ -155,12 +155,13 @@
   <text x="650" y="225" class="pivot-lbl">pivot</text>
 
   <text x="520" y="288" class="schem-cap">Pivot = mean of pin vertex positions.</text>
-  <text x="520" y="302" class="schem-cap">Moves with the cluster.</text>
+  <text x="520" y="302" class="schem-cap">Read at Transfer, then held there.</text>
 
   <!-- Panel B: Fixed -->
   <rect x="755" y="120" width="230" height="190" rx="8" class="schem-box" />
   <text x="765" y="141" class="schem-ttl">Fixed</text>
-  <text x="765" y="156" class="schem-cap">XYZ coordinate field + Pick from Selected</text>
+  <text x="765" y="156" class="schem-cap">XYZ coordinate field</text>
+  <text x="765" y="170" class="schem-cap">+ Pick from Selected</text>
 
   <!-- Cluster -->
   <circle cx="825" cy="210" r="3" class="vert" />
@@ -223,5 +224,5 @@
   <text x="885" y="462" class="pivot-lbl">pivot vertex</text>
 
   <text x="765" y="488" class="schem-cap">Pivot = one specific mesh vertex.</text>
-  <text x="765" y="502" class="schem-cap">Deforms along with the mesh.</text>
+  <text x="765" y="502" class="schem-cap">Read at Transfer, then held there.</text>
 </svg>

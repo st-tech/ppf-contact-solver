@@ -20,12 +20,12 @@ from ..decorators import (
 def debug_data_send(data_size_mb: int = 1):
     """Send test data to remote server for debugging data transfer.
 
-    Returns once the upload has started: poll get_remote_status until its
-    `current_status` is no longer sending, and read `error` there for why a
-    send failed. debug_data_receive then checks the round trip.
+    Returns once the upload starts. Poll get_remote_status until
+    `current_status` stops sending; `error` there reports failure. Then check
+    with debug_data_receive.
 
     Args:
-        data_size_mb: Size of test data in megabytes (default: 1MB)
+        data_size_mb: Size of test data in megabytes (default: 1MB).
     """
     from ...ui.debug_ops import DEBUG_OT_DataSend
 
@@ -44,10 +44,9 @@ def debug_data_send(data_size_mb: int = 1):
 def debug_data_receive():
     """Receive test data from remote server and verify integrity.
 
-    Call after debug_data_send on the same connection, to test the round
-    trip; refused until one was made. Returns once the
-    download has started; get_debug_operation_results reports whether the
-    data received matches what was sent.
+    Refused until debug_data_send ran on this connection. Returns once the
+    download starts; get_debug_operation_results reports whether the data
+    matches.
     """
     from ...ui.debug_ops import DEBUG_OT_DataReceive, sent_test_data
 
@@ -66,14 +65,13 @@ def debug_data_receive():
 def execute_server_command(server_script: str):
     """Execute a server command/script.
 
-    Returns once the query has been sent; the server's answer is written to
-    the console (get_console_lines) between two "------" lines.
+    Returns once the query is sent. The answer is written to the console
+    (get_console_lines) between two "------" lines.
 
     Args:
         server_script: The query as "--key value" pairs, for example
-            "--request list". A word that is no key's value, and a key with no
-            value, are refused: the server would never see them. Empty sends a
-            query with no keys
+            "--request list". A word that is no key's value, or a key with no
+            value, is refused. Empty sends a query with no keys.
     """
     from ...ui.debug_ops import DEBUG_OT_ExecuteServer, parse_server_script
 
@@ -108,18 +106,18 @@ def execute_server_command(server_script: str):
 def execute_shell_command(shell_command: str, use_shell: bool = True):
     """Execute a shell command on remote server.
 
-    Returns once the command has been sent; get_shell_command_result reports
-    its exit code and output once it has run, which also go to the console.
-    No other request runs until the command ends, and abort_operation does not
-    end it; disconnect stops waiting for it and leaves it running on the host.
+    Returns once sent. get_shell_command_result reports exit code and output,
+    which also go to the console. No other request runs until it ends.
+    abort_operation does not end it; disconnect stops waiting and leaves it
+    running.
 
     Args:
-        shell_command: Shell command to execute
-        use_shell: Run the command through a shell, so pipes, redirects and
-            variables work. Off, its words are run as one program and its
-            arguments. An SSH connection's login shell reads the line either
-            way, and over Docker over SSH a command that starts with "docker"
-            then runs on the SSH host rather than in the container
+        shell_command: Shell command to execute.
+        use_shell: Run through a shell, so pipes, redirects and variables work.
+            Off, the words run as one program and its arguments. An SSH login
+            shell reads the line either way. Over Docker over SSH with this
+            off, a command starting with "docker" runs on the SSH host, not
+            in the container.
     """
     # What the panel's button refuses: an empty command, no connection, or a
     # command or transfer already running. A refused call writes nothing.
@@ -141,8 +139,7 @@ def execute_shell_command(shell_command: str, use_shell: bool = True):
 def git_pull_remote():
     """Pull the latest changes from the Git repository on remote server.
 
-    Returns once the command has been sent; get_shell_command_result reports
-    its exit code and output once it has run.
+    Returns once sent; get_shell_command_result reports exit code and output.
     """
     services.git_pull()
     return {
@@ -154,8 +151,7 @@ def git_pull_remote():
 def compile_project():
     """Compile the project on remote server.
 
-    Returns once the command has been sent; get_shell_command_result reports
-    its exit code and output once it has run.
+    Returns once sent; get_shell_command_result reports exit code and output.
     """
     services.compile_project()
     return {
@@ -167,14 +163,13 @@ def compile_project():
 def delete_log_file(log_file_path: str):
     """Delete the console log file, as the Debug panel's Delete Log does.
 
-    The button deletes the file the Console Log Export field holds, which
-    set_console_log_path sets, and only that one. So this refuses a path that
-    is not the field's, and an empty field, rather than delete a file the
-    panel would not. The field is left as it is. A log still being written to is created again by the next message.
+    Refuses any path other than the Console Log Export field's
+    (set_console_log_path), and an empty field. The field is left as is, and
+    the next message recreates an active log.
 
     Args:
         log_file_path: The path the Console Log Export field holds, as
-            set_console_log_path set it
+            set_console_log_path set it.
     """
     held = get_addon_data(bpy.context.scene).state.log_file_path
     if not held:
@@ -198,8 +193,8 @@ def delete_log_file(log_file_path: str):
 def git_pull_local():
     """Pull the latest changes from the local Git repository.
 
-    Returns once the pull has started; get_debug_operation_results reports
-    how it ended. Refused while an earlier pull is still running.
+    Returns once started; get_debug_operation_results reports the result.
+    Refused while an earlier pull runs.
     """
     from ...ui.debug_ops import DEBUG_OT_GitPullLocal
 
@@ -235,15 +230,14 @@ def _require_poll(op_cls, action: str, statuses=(), needs=()) -> None:
 def debug_transfer_without_build():
     """Upload the scene's data and parameters without starting a build.
 
-    The debug panel's Transfer without Build: what transfer_data uploads,
-    with no scene build on the server afterwards, so build_remote_scene can
-    build it later. Data already on a built project, its simulated frames
-    included, is deleted first, once the scene has encoded: what transfer_data
-    refuses (a scene that does not encode, a project name the server cannot
-    hold) is refused here with nothing deleted. Needs a running server, idle,
-    and a scene with something to simulate, with no bake or deformation
-    capture running. Returns once the upload, or the delete before it, has
-    started; poll get_remote_status.
+    Uploads what transfer_data does; build_remote_scene can build later. Data
+    of an already built project, simulated frames included, is deleted first,
+    after the scene encodes. What transfer_data refuses is refused here with
+    nothing deleted.
+
+    Needs an idle running server, a scene with something to simulate, and no
+    bake or deformation capture. Returns once the delete or upload starts; poll
+    get_remote_status.
     """
     from ...ui.debug_ops import DEBUG_OT_TransferWithoutBuild
     from ...ui.dynamics.static_deform_ops import scene_job_refusal
@@ -264,10 +258,9 @@ def debug_transfer_without_build():
 def build_remote_scene():
     """Build the scene the server already holds, without uploading it again.
 
-    The debug panel's Build. Needs a running server holding uploaded data
-    and waiting for a build, or one already built (which builds again).
-    Returns once the build has started; poll get_remote_status until it is no
-    longer building, and read `error` and `violations` there for a refusal.
+    Needs a running server with uploaded data awaiting a build, or already
+    built (rebuilds). Returns once started. Poll get_remote_status until
+    building ends; `error` and `violations` there report a refusal.
     """
     from ...ui.debug_ops import DEBUG_OT_Build
 
@@ -285,11 +278,9 @@ def build_remote_scene():
 def run_uuid_migration():
     """Move legacy name-based add-on data to UUID-based identification.
 
-    The debug panel's Run UUID Migration: data saved by an add-on old enough
-    to identify objects by name (groups, pins, merge pairs) is rewritten to
-    name them by the UUID each object carries, so a rename no longer breaks
-    them. Loading such a file runs this on its own; this runs it again on
-    demand. Returns the migration's own summary.
+    Rewrites old name-based groups, pins and merge pairs to object UUIDs, so
+    renames no longer break them. Loading such a file already does this.
+    Returns the migration's summary.
     """
     status = bpy.ops.debug.run_uuid_migration()
     state = get_addon_data(bpy.context.scene).state
@@ -302,30 +293,24 @@ def run_uuid_migration():
 def render_animation(overwrite: bool = False):
     """Render the scene's frame range one frame at a time, as Debug Render does.
 
-    Each frame is set first and rendered after, so a rod's curve playback is
-    applied before the render reads the scene, which Blender's own Render
-    Animation does not guarantee. Frames go where Render Animation would
-    write them (the scene's output path, per frame). The render continues on
-    a timer after this returns; poll get_render_animation_status, and stop it
-    with stop_render_animation.
+    Each frame is set before rendering, so rod curve playback applies, unlike
+    Blender's Render Animation. Frames go to the scene's output path. It runs
+    on a timer after return: poll get_render_animation_status, stop with
+    stop_render_animation.
 
-    Frame files already at those paths are deleted once the first frame has
-    rendered (a render that writes no frame keeps them all), which the panel
-    asks before doing; this is refused while any exist unless `overwrite` is
-    true, and the refusal says how many. `existing_frame_files` in the result
-    is how many there are, and get_render_animation_status reports what was
-    deleted. It is refused while a bake, a deformation capture or a scene
-    encode is running, which step the frame as well, while a Resolve
-    Intersections run moves the objects, and while a fetch brings frames or
-    a simulation runs, which rewrite the caches it plays. Meanwhile objects
-    cannot be taken out of their groups, and Run, Resume and Fetch All are
-    refused, since each would change what it plays. A video output format is
-    refused: each frame is written as an image of its own. The render fails if
-    another scene is made active while it runs.
+    Existing frame files are deleted once the first frame renders (none if no
+    frame is written). Refused while any exist unless `overwrite` is true; the
+    refusal says how many. `existing_frame_files` reports the count, and
+    get_render_animation_status what was deleted.
+
+    Refused for a video output format, and during a bake, deformation capture,
+    scene encode, Resolve Intersections run, fetch or simulation. While
+    rendering, objects cannot leave groups, and Run, Resume and Fetch All are
+    refused. The render fails if another scene becomes active.
 
     Args:
         overwrite: Render over existing frame files at the output paths and
-            delete the rest of them
+            delete the rest of them.
     """
     from ...ui.debug_ops import (
         _expected_frame_paths,
@@ -370,9 +355,8 @@ def render_animation(overwrite: bool = False):
 def stop_render_animation():
     """Stop a running Debug Render after the frame in flight.
 
-    The frame being rendered finishes, then the render halts and the scene
-    returns to the frame and output path it had. Refused when no Debug Render
-    is running.
+    The scene returns to its previous frame and output path. Refused when no
+    Debug Render runs.
     """
     from ...ui.debug_ops import DEBUG_OT_StopRender
 
@@ -386,14 +370,15 @@ def stop_render_animation():
 def get_render_animation_status():
     """Report whether a Debug Render is running and how far it has got.
 
-    `frames_done` and `frames_total` count frames; `current_frame` is the
-    scene frame being rendered. All three are zero when no render runs.
-    `last_run` is how the last render of this Blender session ended, null
-    before one has: `outcome` ("finished", "stopped" or "failed"), its
-    `frames_done` of `frames_total`, for a failed one `error`, what
-    Blender refused (a scene with no camera, for one),
-    `deleted_frame_files`, how many earlier frame files it deleted, and
-    `undeleted_frame_files`, those it could not.
+    `frames_done`, `frames_total` and `current_frame` (scene frame) are zero
+    when idle. `last_run` is null until a render ends, and again after a file load.
+    Otherwise:
+
+    - `outcome`: "finished", "stopped" or "failed".
+    - `frames_done`, `frames_total`.
+    - `error`: what Blender refused, on failure (such as no camera).
+    - `deleted_frame_files`: count of earlier files deleted.
+    - `undeleted_frame_files`: those it could not delete.
     """
     from ...ui.debug_ops import (
         get_render_anim_progress,
@@ -415,12 +400,13 @@ def get_render_animation_status():
 def get_debug_operation_results():
     """Report the outcomes the Debug panel shows only in Blender's status bar.
 
-    `data_receive` is the last debug_data_receive or Data Receive on the open
-    connection: null until one finished (disconnect drops it), else `matches` (the data equals what was sent) and `error`
-    (why nothing arrived, or "").
-    `local_git_pull` is the last git_pull_local or local Git Pull button:
-    null until one started, else `running`, `exit_code` (null while running,
-    and when it was killed at the timeout) and `error`.
+    `data_receive` is the last debug_data_receive or Data Receive on this
+    connection, null until one finishes (disconnect drops it). It has `matches`
+    (data equals what was sent) and `error` (why nothing arrived, or "").
+
+    `local_git_pull` is the last git_pull_local or local Git Pull, null until
+    started. It has `running`, `exit_code` (null while running or after timeout
+    kill) and `error`.
     """
     from ...ui.debug_ops import data_receive_result, local_git_pull_result
 
@@ -434,11 +420,10 @@ def get_debug_operation_results():
 def get_shell_command_result():
     """Report the last shell command's exit code and output.
 
-    The command execute_shell_command, git_pull_remote or compile_project
-    last ran on the solver host, as the backend returned it: `exit_code`,
-    and `stdout` and `stderr` as lists of lines. Null fields until a command
-    has finished on the open connection (disconnect drops the last one);
-    `busy` is true while one may still be running.
+    For execute_shell_command, git_pull_remote and compile_project:
+    `exit_code`, and `stdout` and `stderr` as line lists. Fields are null until
+    a command finishes on this connection (disconnect drops it). `busy` is true
+    while one may still run.
     """
     output = com.exec_output
     return {

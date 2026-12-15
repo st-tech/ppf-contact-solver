@@ -191,6 +191,19 @@ def test_modern_results_identify_the_server(server):
     assert info["name"] and info["version"]
 
 
+def test_server_version_is_the_addon_release(server):
+    """serverInfo.version is the add-on's release, not a number kept apart."""
+    import tomllib
+    from pathlib import Path
+
+    manifest = Path(__file__).resolve().parent.parent / "blender_addon" / "blender_manifest.toml"
+    with manifest.open("rb") as handle:
+        release = tomllib.load(handle)["version"]
+    reply = post_modern(server, {"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+    info = reply.result["_meta"]["io.modelcontextprotocol/serverInfo"]
+    assert info["version"] == release
+
+
 @pytest.mark.parametrize(
     ("method", "params", "scope"),
     [

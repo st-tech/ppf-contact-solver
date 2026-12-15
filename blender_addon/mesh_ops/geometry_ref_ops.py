@@ -120,7 +120,7 @@ class OBJECT_OT_PickBendReference(Operator):
 
 
 class OBJECT_OT_ClearBendReference(Operator):
-    """Clear the bending reference object for the focused shell object."""
+    """Clear the bending reference object for the focused object."""
 
     bl_idname = "object.clear_bend_reference"
     bl_label = "Clear Reference Object"

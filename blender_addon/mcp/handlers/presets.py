@@ -295,20 +295,12 @@ def _preset_parameters(preset: dict) -> tuple[dict, list[str]]:
 def list_material_presets(object_type: str | None = None):
     """List the bundled material presets and the parameters each one writes.
 
-    A preset carries an object_type that decides which groups may take it: a
-    SHELL group is offered the fabrics and a SOLID group the soft solids, and
-    apply_material_preset refuses a mismatch. A Type the library ships no
-    preset for gives an empty list rather than an error, so an empty result is
-    an answer and not a failure.
+    Each preset has an object_type, which the group's Type must match. A Type with no presets gives an empty list, not an error.
 
-    'parameters' is what applying the preset writes, keyed by group property
-    name. 'unknown_keys' names any key in the preset table that matches no
-    group property; those are written by nothing, and a non-empty list is a
-    defect in the bundled file rather than something a caller can act on.
+    'parameters' is what applying writes, keyed by group property. 'unknown_keys' names preset keys matching no group property. Nothing writes them, and they indicate a defective bundled file.
 
     Args:
-        object_type: Group Type to filter by, one of SOLID, SHELL, ROD,
-            STATIC, PDRD, SAND. Omit to list every preset.
+        object_type: Group Type filter: SOLID, SHELL, ROD, STATIC, PDRD, SAND. Omit for all presets.
     """
     if object_type is not None:
         valid = _object_type_identifiers()
@@ -345,25 +337,15 @@ def list_material_presets(object_type: str | None = None):
 def apply_material_preset(group_uuid: str, preset_name: str):
     """Write a bundled material preset's parameters onto a dynamics group.
 
-    The preset's object_type has to match the group's Type. Applying one never
-    changes the Type, so a fabric preset on a SOLID group would write shell
-    parameters that group's elements never read, and it is refused instead.
-    Use set_group_type first, or pick a preset for the Type the group has.
+    The preset's object_type must match the group's Type, which never changes. Otherwise it is refused: use set_group_type first or pick another preset.
 
-    A parameter the group has locked keeps its value, which is what the
-    padlock beside it promises against the tools that overwrite a whole group
-    at once. Locked parameters are reported under 'kept_locked'. A written
-    parameter that carries keyframes is also listed under 'keyframed': the
-    solve follows its keyframes, not the preset's value.
+    Locked parameters keep their values and are listed in 'kept_locked'. Written parameters with keyframes are also listed in 'keyframed': the solve follows the keyframes.
 
-    'written' reports every parameter that now carries the preset's value,
-    including any that already did. A parameter whose property did not take
-    the preset's value leaves the group holding part of the preset and raises,
-    naming the value asked for and the value the group now holds.
+    'written' lists every parameter now carrying the preset's value, including unchanged ones. If a property does not take its value, the call raises, naming both values. The group then holds part of the preset.
 
     Args:
-        group_uuid: UUID of the group to write the preset onto.
-        preset_name: Preset name as reported by list_material_presets.
+        group_uuid: UUID of the group.
+        preset_name: Preset name from list_material_presets.
     """
     group = get_active_group_by_uuid_helper(group_uuid)
     library = _preset_library()
@@ -727,28 +709,22 @@ def list_profiles(
 ):
     """List the entries of a profile file, for one of the four profile kinds.
 
-    A profile file holds several entries, one TOML table per name, and the
-    scene binds one file and one selected entry per kind. With no 'path' the
-    bound file is read, and a kind with no file bound is refused rather than
-    reported as empty.
+    A profile file holds one TOML table per named entry. The scene binds one file and selected entry per kind. Without 'path', the bound file is read; refused if none is bound.
 
-    MATERIAL and PIN bind their file to a dynamics group, so both need
-    group_uuid; SCENE and CONNECTION refuse one.
+    MATERIAL and PIN bind files to a dynamics group, so they need group_uuid. SCENE and CONNECTION refuse it.
 
-    'unrecognized_keys' names keys of an entry that this kind's apply drops,
-    which is what an entry saved under a different kind looks like from here.
-    'path' is the file as given or stored, 'absolute_path' where it resolves
-    and 'bound_path' the file the scene binds for the kind; 'selected_entry'
-    is the entry the panel has selected (null for none) and
-    'non_entry_keys' the top-level keys of the file that are not entries.
+    Reply fields:
+
+    - 'unrecognized_keys': entry keys this kind's apply drops, as when saved under another kind.
+    - 'path': the file as given or stored; 'absolute_path': where it resolves.
+    - 'bound_path': the file bound for this kind.
+    - 'selected_entry': the panel's selection (null for none).
+    - 'non_entry_keys': top-level keys that are not entries.
 
     Args:
         kind: SCENE, MATERIAL, PIN or CONNECTION.
-        group_uuid: UUID of the group the file is bound to, for MATERIAL and
-            PIN.
-        path: Profile file to read instead of the bound one. Absolute, or
-            '//' relative to a saved .blend; a leading '~' is
-            expanded before the path is bound.
+        group_uuid: UUID of the bound group, for MATERIAL and PIN.
+        path: File to read instead of the bound one. Absolute, or '//' relative to a saved .blend. A leading '~' is expanded.
     """
     kind = _check_kind(kind)
     spec = _PROFILE_KINDS[kind]
@@ -790,48 +766,27 @@ def save_profile(
 ):
     """Save current settings as a named entry in a profile file.
 
-    Each kind reads a different part of the scene: SCENE the solver
-    parameters, the dynamic parameter schedules and the invisible colliders;
-    MATERIAL one group's material parameters, and no pins; PIN the operations
-    of one pin; CONNECTION the solver host settings. MATERIAL and PIN need
-    group_uuid, and PIN also needs vertex_group_identifier.
+    Saved per kind:
 
-    An entry that already carries this name is replaced, and the result says
-    so under 'replaced_existing_entry'. Every other entry in the file is kept.
-    A file whose top level carries a key outside an [entry] table is refused
-    before anything is written, because the writer emits entry tables only;
-    edit such a file by hand first.
+    - SCENE: solver parameters, dynamic parameter schedules, invisible colliders.
+    - MATERIAL: one group's material parameters, no pins.
+    - PIN: one pin's operations.
+    - CONNECTION: solver host settings.
 
-    An entry does not hold every setting. A SCENE entry leaves out World
-    Scaling, Take Unit Scale from Scene and fix_xz, which are sizes in the
-    scene's own units, the Save Checkpoints list and the force fields. A
-    MATERIAL entry leaves out a SAND group's grain radius, the material maps
-    and the padlocks. 'entry_keys' lists what was stored.
+    A same-named entry is replaced, reported as 'replaced_existing_entry'. Other entries are kept. A file with a top-level key outside an [entry] table is refused; edit it by hand first.
 
-    With no 'path' the file already bound is written, which for MATERIAL and
-    PIN is the file bound to the group and for SCENE and CONNECTION the file
-    bound to the scene; passing one writes that file and binds it, which is
-    what the panel's Save button does with a file it was just given. The file
-    and the entry become the selection the panel shows.
+    SCENE omits World Scaling, Take Unit Scale from Scene, fix_xz, the Save Checkpoints list and force fields. MATERIAL omits SAND grain radius, material maps and padlocks. 'entry_keys' lists what was stored.
 
-    A CONNECTION save is refused while a connection is up or being made, as
-    the panel greys its profile row then.
+    Without 'path', the bound file is written (the group's for MATERIAL and PIN). Passing 'path' writes and binds that file. The panel then selects the file and entry.
+
+    CONNECTION is refused while a connection is up or being made.
 
     Args:
         kind: SCENE, MATERIAL, PIN or CONNECTION.
-        name: Entry name to write, without its surrounding spaces. An entry
-            named NONE is refused, since that identifier means "no profile"
-            in the dropdowns, as is one holding a line break, a control
-            character or a bidirectional control, as the panel's Save does.
+        name: Entry name, surrounding spaces stripped. Refused: NONE, or names with a line break, control character or bidirectional control.
         group_uuid: UUID of the group to read, for MATERIAL and PIN.
-        vertex_group_identifier: Pin to read, for PIN, as list_pins
-            reports it ('object::vertex_group', or '[object][vertex_group]'
-            when a name holds '::'). The pin also
-            becomes the one selected in the panel, which is how the pin
-            profile picker addresses a pin.
-        path: Profile file to write instead of the bound one. Absolute, or
-            '//' relative to a saved .blend; a leading '~' is
-            expanded before the path is bound.
+        vertex_group_identifier: Pin for PIN, as list_pins reports it ('object::vertex_group', or '[object][vertex_group]' if a name holds '::'). It becomes the panel's selected pin.
+        path: File to write instead of the bound one. Absolute, or '//' relative to a saved .blend. A leading '~' is expanded.
     """
     kind = _check_kind(kind)
     _refuse_locked_connection_profile(kind, "saved")
@@ -905,68 +860,38 @@ def load_profile(
 ):
     """Apply a named entry from a profile file onto the scene.
 
-    The entry overwrites every setting its kind covers, so a MATERIAL entry
-    replaces the group's material parameters, including its Type and, when the
-    entry embeds pins, the operations of the pins it names. A parameter the
-    group has locked keeps its value, as it does against a preset and a paste;
-    those are reported under 'kept_locked'. Operations never replace those of
-    a keyframed or captured pin, and never come from one: a PIN load is
-    refused, and an embedded pin is kept and listed under 'kept_pins'. An
-    applied key whose setting
-    carries keyframes is also listed under 'keyframed': the solve follows the
-    keyframes, not the entry's value.
+    The entry overwrites the settings it names; others stay. MATERIAL replaces the group's material parameters, including Type, and any embedded pin operations.
 
-    An entry whose keys this kind's apply understands none of is refused
-    rather than applied as nothing, which is what loading an entry saved under
-    a different kind would otherwise look like. Keys the apply does drop are
-    reported under 'ignored_keys', for an entry written by an older build.
+    Reply lists:
 
-    Every value the entry names for one of this kind's own parameters is read
-    back off its property afterwards and compared with what the entry asked
-    for, and a value the property did not take raises, naming both. Blender
-    clamps a number outside a property's range and reports nothing, so a value
-    the entry names is otherwise reported as applied while the property holds
-    something else. A PIN entry's operations are rebuilt rather than assigned
-    to properties this way, so they are reported as applied without that
-    comparison.
+    - 'kept_locked': locked parameters, which keep their values.
+    - 'kept_pins': keyframed or captured pins, which keep their operations.
+    - 'keyframed': applied keys with keyframes, which the solve follows instead.
+    - 'ignored_keys': dropped keys, e.g. from an older build.
+    - 'kept_off': SAND switches allow_existing_intersection or allow_rest_proximity the entry would turn on. Turning them off works.
 
-    An entry holding a value its property would not take (a string for a
-    number, a vector of another length, an enum name this build does not
-    have, as a file from another add-on version may) or a number past its
-    property's limit, at the top level or in a dynamic parameter keyframe, a
-    collider or a pin operation, is refused naming each such key before
-    anything is applied.
+    Operations are never applied to, or taken from, a keyframed or captured pin: a PIN load is refused.
 
-    An entry that would store a zero-length direction or axis with a nonzero
-    magnitude (the scene's wind or a wind keyframe, a pin SPIN's axis) or a
-    zero Max Towards direction or wall normal, or a pin operation whose window
-    ends at or before its start, is refused before anything is
-    applied, as is a pin operation whose VERTEX center names a vertex the
-    object of the pin it would be written to does not have.
+    Refused:
 
-    On a SAND group, a MATERIAL entry that turns on allow_existing_intersection
-    or allow_rest_proximity, which a SAND group is never offered, leaves the
-    switch as it is and names it under 'kept_off'; an entry that turns it off
-    is written.
+    - an entry with no key this kind understands;
+    - before applying anything, values a property cannot take (wrong type, vector length, unknown enum, past a limit), naming each key. This covers top level, dynamic parameter keyframes, colliders and pin operations;
+    - a zero-length direction or axis with nonzero magnitude (wind, wind keyframe, SPIN);
+    - a zero Max Towards direction or wall normal;
+    - a pin operation ending at or before its start;
+    - a VERTEX center naming a vertex the pin's object lacks;
+    - CONNECTION while a connection is up or being made: disconnect first.
 
-    The file and the entry become the selection the panel shows.
+    Applied parameters are read back, and a mismatch raises, naming both values. PIN operations are rebuilt and not read back.
 
-    A CONNECTION entry is refused while a connection is up or being made, as
-    the panel's profile row and set_connection_settings refuse it then:
-    disconnect first.
+    The panel then selects the file and entry.
 
     Args:
         kind: SCENE, MATERIAL, PIN or CONNECTION.
-        name: Entry name, as reported by list_profiles.
+        name: Entry name from list_profiles.
         group_uuid: UUID of the group to write, for MATERIAL and PIN.
-        vertex_group_identifier: Pin to write, for PIN, as list_pins
-            reports it ('object::vertex_group', or '[object][vertex_group]'
-            when a name holds '::'). The pin also
-            becomes the one selected in the panel, which is how the pin
-            profile picker addresses a pin.
-        path: Profile file to read instead of the bound one. Absolute, or
-            '//' relative to a saved .blend; a leading '~' is
-            expanded before the path is bound.
+        vertex_group_identifier: Pin for PIN, as list_pins reports it ('object::vertex_group', or '[object][vertex_group]' if a name holds '::'). It becomes the panel's selected pin.
+        path: File to read instead of the bound one. Absolute, or '//' relative to a saved .blend. A leading '~' is expanded.
     """
     kind = _check_kind(kind)
     spec = _PROFILE_KINDS[kind]
@@ -1068,17 +993,11 @@ def load_profile(
 def clear_profile_path(kind: Literal[tuple(_PROFILE_KINDS)], group_uuid: str | None = None):
     """Unbind a profile file from the scene, leaving the file untouched.
 
-    This is the panel's Clear button: the scene stops pointing at the file,
-    and the dropdown for that kind goes empty. Nothing on disk changes, and
-    the settings the last load applied stay as they are. Removing an entry
-    from a profile file has no path in the addon, so no tool here does it.
-    CONNECTION is refused while a connection is up or being made, as the panel
-    greys its profile row then.
+    This is the panel's Clear button. The kind's dropdown empties, and loaded settings stay. No tool removes an entry from a profile file. CONNECTION is refused while a connection is up or being made.
 
     Args:
         kind: SCENE, MATERIAL, PIN or CONNECTION.
-        group_uuid: UUID of the group the file is bound to, for MATERIAL and
-            PIN.
+        group_uuid: UUID of the bound group, for MATERIAL and PIN.
     """
     kind = _check_kind(kind)
     _refuse_locked_connection_profile(kind, "cleared")
@@ -1122,17 +1041,12 @@ def _window_manager():
 def copy_material_parameters(group_uuid: str):
     """Copy a group's material parameters into the addon's material clipboard.
 
-    The clipboard holds one set of parameters at a time and lives on the
-    window manager, so it is not saved in the .blend and is empty again after
-    a Blender restart. Copying records the source group's Type as well, which
-    decides which parameters a later paste applies.
+    The clipboard holds one set and is lost on Blender restart. It records the source Type, which decides what a paste applies.
 
-    This copies parameters only. Identity, the group's Type, its overlay
-    color, its profile bindings, its per parameter locks and everything owned
-    by an assigned object stay with their own group.
+    Only parameters are copied: not identity, Type, overlay color, profile bindings, locks or anything assigned objects own.
 
     Args:
-        group_uuid: UUID of the group to copy from.
+        group_uuid: UUID of the source group.
     """
     group = get_active_group_by_uuid_helper(group_uuid)
     slot = get_group_index_by_uuid(group_uuid)
@@ -1166,23 +1080,18 @@ def copy_material_parameters(group_uuid: str):
 def paste_material_parameters(group_uuid: str):
     """Paste the material clipboard onto a group, keeping its locked values.
 
-    Call copy_material_parameters first: the clipboard lives on the window
-    manager, so a paste is refused after a restart, and after a session that
-    never copied.
+    Call copy_material_parameters first. The clipboard is lost on restart, and an empty one is refused.
 
-    A parameter the target has locked keeps its value, which is what the
-    padlock beside it promises; those are reported under 'kept_locked'. A
-    pasted parameter that carries keyframes is also listed under 'keyframed':
-    the solve follows the keyframes, not the pasted value. A parameter only
-    the source's Type reads is not pasted at all, so a paste between two Types
-    carries the shared parameters and leaves the target's own model fields
-    alone. The target's Type never changes. On a SAND group a clipboard that
-    holds allow_existing_intersection or allow_rest_proximity on, which a SAND
-    group is never offered, leaves the switch as it is and lists it under
-    'kept_off'.
+    Of the Type-specific parameters, only those of the source's Type are pasted. The target's Type never changes.
+
+    Reply lists:
+
+    - 'kept_locked': locked parameters, which keep their values.
+    - 'keyframed': pasted parameters with keyframes, which the solve follows instead.
+    - 'kept_off': SAND switches allow_existing_intersection or allow_rest_proximity, left unchanged though the clipboard has them on.
 
     Args:
-        group_uuid: UUID of the group to paste onto.
+        group_uuid: UUID of the target group.
     """
     group = get_active_group_by_uuid_helper(group_uuid)
     wm = _window_manager()
@@ -1235,14 +1144,11 @@ def paste_material_parameters(group_uuid: str):
 def copy_pin_operations(group_uuid: str, vertex_group_identifier: str):
     """Copy one pin's operations into the addon's pin operation clipboard.
 
-    The clipboard holds the operations of one pin at a time and lives on the
-    window manager, so it is not saved in the .blend and is empty again after
-    a Blender restart. The pin named here also becomes the one selected in the
-    panel, which is how the pin clipboard addresses a pin.
+    The clipboard holds one pin and is lost on Blender restart. The pin becomes the panel's selected pin.
 
     Args:
-        group_uuid: UUID of the group that owns the pin.
-        vertex_group_identifier: Pin id in 'object::vertex_group' form, as list_pins reports it ('[object][vertex_group]' when a name holds '::')
+        group_uuid: UUID of the pin's group.
+        vertex_group_identifier: Pin id 'object::vertex_group' from list_pins ('[object][vertex_group]' if a name holds '::').
     """
     group = get_active_group_by_uuid_helper(group_uuid)
     _refuse_rigid_pin(group, "operation clipboard")
@@ -1275,26 +1181,21 @@ def copy_pin_operations(group_uuid: str, vertex_group_identifier: str):
 def paste_pin_operations(group_uuid: str, vertex_group_identifier: str):
     """Paste the pin operation clipboard onto a pin, replacing its operations.
 
-    Every operation the target pin carries is discarded and replaced by the
-    clipboard's, so this is not an append. Call copy_pin_operations first: the
-    clipboard lives on the window manager, so a paste is refused after a
-    restart, and after a session that never copied.
+    All existing operations are discarded. Call copy_pin_operations first. The clipboard is lost on restart, and an empty one is refused.
 
-    A keyframed or captured pin keeps its motion, so pasting onto one is
-    refused, as is pasting operations copied from one. So is a clipboard
-    holding a SPIN with a zero-length axis and a nonzero angular velocity, or
-    a MAX_TOWARDS center with a zero-length direction, or an operation whose
-    window ends at or before its start, which the panel can store while one
-    field is typed after the other, and one whose VERTEX
-    center names a vertex the target pin's object does not have, as
-    add_pin_operation refuses it.
+    Refused:
 
-    The pin named here also becomes the one selected in the panel, which is
-    how the pin clipboard addresses a pin.
+    - a keyframed or captured pin, as target or source;
+    - a SPIN with zero-length axis and nonzero angular velocity;
+    - a MAX_TOWARDS center with zero-length direction;
+    - an operation ending at or before its start;
+    - a VERTEX center naming a vertex the target's object lacks.
+
+    The pin becomes the panel's selected pin.
 
     Args:
-        group_uuid: UUID of the group that owns the pin.
-        vertex_group_identifier: Pin id in 'object::vertex_group' form, as list_pins reports it ('[object][vertex_group]' when a name holds '::')
+        group_uuid: UUID of the pin's group.
+        vertex_group_identifier: Pin id 'object::vertex_group' from list_pins ('[object][vertex_group]' if a name holds '::').
     """
     group = get_active_group_by_uuid_helper(group_uuid)
     _refuse_rigid_pin(group, "operation clipboard")
@@ -1378,15 +1279,11 @@ def _velocity_object(group_uuid: str, object_name: str):
 def copy_velocity_keyframes(group_uuid: str, object_name: str):
     """Copy one object's velocity keyframes into the addon's velocity clipboard.
 
-    The clipboard holds one object's keyframes at a time and lives on the
-    window manager, so it is not saved in the .blend and is empty again after
-    a Blender restart. The object named here also becomes the one the
-    Velocity panel shows, which is how that clipboard addresses an object. An
-    object with no velocity keyframe is refused, as the greyed button is.
+    The clipboard holds one object and is lost on Blender restart. The Velocity panel switches to this object. An object with no velocity keyframe is refused.
 
     Args:
-        group_uuid: UUID of the group the object is assigned to.
-        object_name: Name of the object to copy from.
+        group_uuid: UUID of the object's group.
+        object_name: Object to copy from.
     """
     with _velocity_object(group_uuid, object_name):
         _run_operator(
@@ -1413,20 +1310,17 @@ def copy_velocity_keyframes(group_uuid: str, object_name: str):
 def paste_velocity_keyframes(group_uuid: str, object_name: str):
     """Paste the velocity clipboard onto an object, replacing its keyframes.
 
-    Every velocity keyframe the object carries is discarded and replaced by
-    the clipboard's, so this is not an append. Call copy_velocity_keyframes
-    first: the clipboard lives on the window manager, so a paste is refused
-    after a restart, and after a session that never copied. The object named
-    here also becomes the one the Velocity panel shows.
+    All existing velocity keyframes are discarded. Call copy_velocity_keyframes first. The clipboard is lost on restart, and an empty one is refused. The Velocity panel switches to this object.
 
-    A STATIC group takes none. A ROD or SAND object is sent no spin, so a
-    clipboard holding a keyframe that spins is refused there, with nothing
-    pasted. So is a clipboard holding a keyframe with a zero-length direction
-    and a nonzero speed, or a zero CUSTOM axis and a nonzero angular speed.
+    A STATIC group takes none. Refused with nothing pasted:
+
+    - spin keyframes on a ROD or SAND object;
+    - a zero-length direction with nonzero speed;
+    - a zero CUSTOM axis with nonzero angular speed.
 
     Args:
-        group_uuid: UUID of the group the object is assigned to.
-        object_name: Name of the object to paste onto.
+        group_uuid: UUID of the object's group.
+        object_name: Object to paste onto.
     """
     wm = _window_manager()
     if not getattr(wm, "velocity_keyframes_clipboard_valid", False):

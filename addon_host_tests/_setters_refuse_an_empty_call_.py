@@ -34,6 +34,9 @@ EXEMPT = {
                       "selection to automatic",
     "set_scene_keyframe": "the optional value and vector are alternatives "
                           "the handler requires one of by the setting's kind",
+    "set_group_material_keyframe": "the group, slider, frame and value are "
+                                   "required; the optional interpolation and "
+                                   "easing only shape the key",
 }
 
 

@@ -368,6 +368,7 @@ from . import bl_mcp_console_reads_current
 from . import bl_timer_failures_are_loud
 from . import bl_mcp_keys_on_locked_curves
 from . import bl_mcp_key_interpolation
+from . import bl_mcp_key_easing
 from . import bl_mcp_example_whole_float
 from . import bl_mcp_accept_readback_args
 from . import bl_mcp_examples_bounded
@@ -544,6 +545,11 @@ from . import bl_encode_pins_linear
 from . import bl_cbor_arrays
 from . import bl_mcp_staged_tools_headless
 from . import bl_mcp_staged_tools_yield
+from . import bl_mcp_staged_tools_interleave
+from . import bl_mcp_staged_tools_interleave_part2
+from . import bl_mcp_staged_tools_interleave_part3
+from . import bl_mcp_staged_tools_interleave_part4
+from . import bl_mcp_staged_tools_interleave_part5
 from . import bl_mcp_staged_tools_yield_part3
 from . import bl_mcp_staged_tools_yield_part2
 from . import bl_staged_encode_same_bytes
@@ -669,6 +675,7 @@ from . import bl_mcp_real_solve_object_types
 from . import bl_mcp_real_solve_runtime
 from . import bl_mcp_resume_drops_statistics
 from . import bl_mcp_resume_waits_for_frames
+from . import bl_mcp_staged_jobs_with_frames_queued
 from . import bl_mcp_selected_rows
 from . import bl_mcp_capture_available_and_poll_reason
 from . import bl_mcp_empty_setters_refuse
@@ -1323,6 +1330,7 @@ REGISTRY = {
     "bl_timer_failures_are_loud": bl_timer_failures_are_loud,
     "bl_mcp_keys_on_locked_curves": bl_mcp_keys_on_locked_curves,
     "bl_mcp_key_interpolation": bl_mcp_key_interpolation,
+    "bl_mcp_key_easing": bl_mcp_key_easing,
     "bl_mcp_example_whole_float": bl_mcp_example_whole_float,
     "bl_mcp_accept_readback_args": bl_mcp_accept_readback_args,
     "bl_mcp_examples_bounded": bl_mcp_examples_bounded,
@@ -1508,6 +1516,11 @@ REGISTRY = {
     "bl_cbor_arrays": bl_cbor_arrays,
     "bl_mcp_staged_tools_headless": bl_mcp_staged_tools_headless,
     "bl_mcp_staged_tools_yield": bl_mcp_staged_tools_yield,
+    "bl_mcp_staged_tools_interleave": bl_mcp_staged_tools_interleave,
+    "bl_mcp_staged_tools_interleave_part2": bl_mcp_staged_tools_interleave_part2,
+    "bl_mcp_staged_tools_interleave_part3": bl_mcp_staged_tools_interleave_part3,
+    "bl_mcp_staged_tools_interleave_part4": bl_mcp_staged_tools_interleave_part4,
+    "bl_mcp_staged_tools_interleave_part5": bl_mcp_staged_tools_interleave_part5,
     "bl_mcp_staged_tools_yield_part3": bl_mcp_staged_tools_yield_part3,
     "bl_mcp_staged_tools_yield_part2": bl_mcp_staged_tools_yield_part2,
     "bl_staged_encode_same_bytes": bl_staged_encode_same_bytes,
@@ -1655,6 +1668,7 @@ REGISTRY = {
     "bl_mcp_real_solve_runtime": bl_mcp_real_solve_runtime,
     "bl_mcp_resume_drops_statistics": bl_mcp_resume_drops_statistics,
     "bl_mcp_resume_waits_for_frames": bl_mcp_resume_waits_for_frames,
+    "bl_mcp_staged_jobs_with_frames_queued": bl_mcp_staged_jobs_with_frames_queued,
     "bl_mcp_selected_rows": bl_mcp_selected_rows,
     "bl_mcp_capture_available_and_poll_reason": bl_mcp_capture_available_and_poll_reason,
     "bl_mcp_empty_setters_refuse": bl_mcp_empty_setters_refuse,

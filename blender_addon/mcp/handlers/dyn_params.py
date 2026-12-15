@@ -54,15 +54,10 @@ def _require_used(state, param_type: str) -> None:
 def add_dynamic_param(param_type: str):
     """Add a dynamic (time-varying) scene parameter.
 
-    Creates an initial keyframe at frame 1 seeded from the current static
-    scene value. This schedule is a list of its own, apart from the timeline:
-    the panel keyframes the setting itself, which set_scene_keyframe does, and
-    opening a saved file turns the list into such keyframes. A setting that
-    already carries one is refused here, as is GRAVITY under Take Gravity from
-    Scene, since the solve would not read the list.
+    Creates a keyframe at frame 1 from the current static scene value. This list is separate from the timeline, which set_scene_keyframe keys. Opening a saved file turns the list into timeline keyframes. Refused for a setting with timeline keyframes, and for GRAVITY under Take Gravity from Scene.
 
     Args:
-        param_type: One of GRAVITY, WIND, AIR_DENSITY, AIR_FRICTION, VERTEX_AIR_DAMP
+        param_type: One of GRAVITY, WIND, AIR_DENSITY, AIR_FRICTION, VERTEX_AIR_DAMP.
     """
     if param_type not in _DYN_PARAM_TYPES:
         raise ValidationError(
@@ -106,7 +101,7 @@ def remove_dynamic_param(param_type: str):
     """Remove a dynamic scene parameter entry.
 
     Args:
-        param_type: One of GRAVITY, WIND, AIR_DENSITY, AIR_FRICTION, VERTEX_AIR_DAMP
+        param_type: One of GRAVITY, WIND, AIR_DENSITY, AIR_FRICTION, VERTEX_AIR_DAMP.
     """
     state = get_addon_data(bpy.context.scene).state
     idx, _ = _find_dyn_param(state, param_type)
@@ -126,14 +121,9 @@ def remove_dynamic_param(param_type: str):
 def list_dynamic_params():
     """List all dynamic scene parameters and their keyframes.
 
-    An entry the solve does not read, because the setting carries keyframes of
-    its own (list_scene_keyframes) or Take Gravity from Scene is on, says why
-    under `unused_reason`.
+    `unused_reason` says why the solve ignores an entry: the setting has its own keyframes (list_scene_keyframes), or Take Gravity from Scene is on.
 
-    Each keyframe reports the value the solve uses there: the first one
-    ("initial": true) is the scene setting itself at the simulation's starting
-    frame, whatever frame number it carries, and one with use_hold repeats the
-    value before it.
+    Keyframe values are what the solve uses. The first ("initial": true) is the scene setting at the starting frame, whatever its frame number. One with use_hold repeats the previous value.
     """
     state = get_addon_data(bpy.context.scene).state
     out = []
@@ -181,25 +171,18 @@ def add_dynamic_param_keyframe(
 ):
     """Add a keyframe to a dynamic scene parameter.
 
-    Supply the field matching the param_type (gravity for GRAVITY; wind_direction
-    + wind_strength for WIND; value for the scalar params).
+    Give the field matching param_type: gravity, wind_direction and wind_strength, or value.
 
-    A hold (use_hold) repeats the value before it and the panel draws no
-    value field for it, so any value beside use_hold is refused. A WIND
-    keyframe with a zero-length wind_direction and a nonzero wind_strength
-    is refused.
+    With use_hold, any value is refused. A WIND keyframe with zero-length wind_direction and nonzero wind_strength is refused.
 
     Args:
-        param_type: GRAVITY, WIND, AIR_DENSITY, AIR_FRICTION, or VERTEX_AIR_DAMP
-        frame: Blender frame, 1 to 1048574
-        gravity: [x, y, z] for GRAVITY param
-        wind_direction: [x, y, z] for WIND param; omit to take the scene's
-            current wind direction
-        wind_strength: Scalar speed (m/s) for WIND param; omit to take the
-            scene's current wind strength
-        value: Scalar for AIR_DENSITY, AIR_FRICTION, or VERTEX_AIR_DAMP, within
-            the range of that scene setting (set_scene_parameters)
-        use_hold: Hold previous keyframe value (step function)
+        param_type: GRAVITY, WIND, AIR_DENSITY, AIR_FRICTION, or VERTEX_AIR_DAMP.
+        frame: Blender frame, 1 to 1048574.
+        gravity: [x, y, z] for GRAVITY.
+        wind_direction: [x, y, z] for WIND. Omit for the scene's current direction.
+        wind_strength: Speed (m/s) for WIND. Omit for the scene's current strength.
+        value: Scalar for AIR_DENSITY, AIR_FRICTION, or VERTEX_AIR_DAMP, within that scene setting's range (set_scene_parameters).
+        use_hold: Hold the previous keyframe value (step function).
     """
     if frame < 1:
         raise ValidationError(f"frame must be >= 1, got {frame}")
@@ -304,8 +287,8 @@ def remove_dynamic_param_keyframe(param_type: DynParamType, frame: int):
     The initial keyframe (frame 1) cannot be removed.
 
     Args:
-        param_type: GRAVITY, WIND, AIR_DENSITY, AIR_FRICTION, or VERTEX_AIR_DAMP
-        frame: Frame number of the keyframe to remove
+        param_type: GRAVITY, WIND, AIR_DENSITY, AIR_FRICTION, or VERTEX_AIR_DAMP.
+        frame: Frame of the keyframe to remove.
     """
     state = get_addon_data(bpy.context.scene).state
     _, item = _find_dyn_param(state, param_type)
@@ -358,28 +341,21 @@ def set_collider_properties(
 ):
     """Update properties on an invisible collider.
 
-    Pass only the fields you want to change. `normal` is wall-only;
-    `radius`/`invert`/`hemisphere` are sphere-only.
-
-    active_duration is refused unless the call leaves enable_active_duration
-    on, as the panel hides the field otherwise.
+    Pass only the fields to change. active_duration is refused unless enable_active_duration ends up on.
 
     Args:
-        index: Zero-based collider index as reported by list_invisible_colliders
-        name: Display name. Refused when blank, or holding a line break, a
-            control character or a bidirectional control, as the panel's
-            field does.
-        position: [x, y, z] origin
-        normal: [x, y, z] outward normal (WALL only)
-        radius: Sphere radius (SPHERE only)
-        contact_gap: Contact gap tolerance
-        friction: Friction coefficient [0, 1]
-        thickness: Max penetration depth (> 0)
-        invert: Flip contact direction (SPHERE only)
-        hemisphere: Restrict to upper half (SPHERE only)
-        enable_active_duration: Enable per-collider active-until frame
-        active_duration: First frame the collider is no longer active,
-            1 to 1048574
+        index: Zero-based collider index from list_invisible_colliders.
+        name: Display name. Refused when blank or holding a line break, control character or bidirectional control.
+        position: [x, y, z] origin.
+        normal: [x, y, z] outward normal (WALL only).
+        radius: Sphere radius (SPHERE only).
+        contact_gap: Contact gap tolerance.
+        friction: Friction coefficient [0, 1].
+        thickness: Max penetration depth (> 0).
+        invert: Flip contact direction (SPHERE only).
+        hemisphere: Lower half plus a cylinder above it (SPHERE only).
+        enable_active_duration: Enable the per-collider active-until frame.
+        active_duration: First frame the collider is no longer active, 1 to 1048574.
     """
     state, col = _get_collider(index)
 
@@ -455,21 +431,14 @@ def add_collider_keyframe(
 ):
     """Add a keyframe to an invisible collider.
 
-    The collider's initial keyframe holds its own position (and radius) as the
-    state at the simulation's starting frame, so a keyframe added here has to
-    come after the starting frame; one at or before it is refused by name when
-    the scene is transferred.
-
-    A hold (use_hold) takes no position and no radius.
+    The initial keyframe is the collider's own state at the starting frame. New keyframes must come after it, or Transfer refuses them.
 
     Args:
-        index: Zero-based collider index
-        frame: Blender frame, 1 to 1048574, after the starting frame
-        position: [x, y, z] at this keyframe; omit to take the collider's own
-            position, as Add Keyframe does (not the previous keyframe's)
-        radius: Sphere radius at this keyframe (SPHERE only); omit to take the
-            collider's own radius
-        use_hold: Hold the previous keyframe value (step function)
+        index: Zero-based collider index.
+        frame: Blender frame, 1 to 1048574, after the starting frame.
+        position: [x, y, z]. Omit for the collider's own position (not the previous keyframe's).
+        radius: Sphere radius (SPHERE only). Omit for the collider's own radius.
+        use_hold: Hold the previous keyframe value (step function). Takes no position or radius.
     """
     if frame < 1:
         raise ValidationError(f"frame must be >= 1, got {frame}")
@@ -510,12 +479,11 @@ def add_collider_keyframe(
 def remove_collider_keyframe(index: int, frame: int):
     """Remove a keyframe from an invisible collider.
 
-    The initial keyframe (the first one listed) cannot be removed: it holds the
-    collider's state at the starting frame.
+    The initial keyframe (listed first) holds the starting-frame state and cannot be removed.
 
     Args:
-        index: Zero-based collider index
-        frame: Frame number of the keyframe to remove
+        index: Zero-based collider index.
+        frame: Frame of the keyframe to remove.
     """
     _, col = _get_collider(index)
     for i, kf in enumerate(col.keyframes):
@@ -546,13 +514,10 @@ def remove_collider_keyframe(index: int, frame: int):
 def list_collider_keyframes(index: int):
     """List keyframes on an invisible collider.
 
-    "position" and "radius" are what the solve uses there: the first keyframe
-    ("initial": true) is the collider's own state at the simulation's starting
-    frame, whatever frame number it carries, and one with use_hold repeats the
-    state before it.
+    "position" and "radius" are what the solve uses. The first keyframe ("initial": true) is the collider's own starting-frame state, whatever its frame number. One with use_hold repeats the previous state.
 
     Args:
-        index: Zero-based collider index
+        index: Zero-based collider index.
     """
     _, col = _get_collider(index)
     keyframes = [

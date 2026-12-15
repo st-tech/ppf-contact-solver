@@ -44,7 +44,7 @@
   </style>
 
   <!-- ============ Legend ============ -->
-  <rect x="480" y="14" width="360" height="46" rx="6" class="legend-box" />
+  <rect x="480" y="14" width="376" height="46" rx="6" class="legend-box" />
   <line x1="495" y1="32" x2="525" y2="32" class="arr-ctl" marker-end="url(#ds-arrow-b)" />
   <text x="532" y="36" class="lbl-ctl">lifecycle</text>
   <text x="532" y="50" class="note">start/stop/exec, port check</text>

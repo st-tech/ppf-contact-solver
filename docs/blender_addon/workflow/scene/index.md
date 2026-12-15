@@ -1,78 +1,67 @@
 # 🎭 Scene
 
-A Blender scene reaches the solver as **object groups** that carry a type,
-a material, and assigned objects. This chapter has four pages:
-[Object Groups](object_groups.md) covers creating groups and assigning
-objects, including **PDRD** rigid bodies; [Static Objects](static_objects.md)
-covers colliders and props that the solver does not simulate, including ones
-that move or that an armature deforms; [Hair Curves](hair_curves.md) covers
-Blender's hair objects, which are simulated as strands; and
-[Mesh Cleaning](mesh_cleaning.md) checks imported or edited geometry before
-you transfer it.
+The solver receives a scene as **object groups**: type, material, objects.
+
+- [Object Groups](object_groups.md): groups, assignment, **PDRD** rigid bodies.
+- [Static Objects](static_objects.md): unsimulated, possibly moving, colliders.
+- [Hair Curves](hair_curves.md): hair as strands.
+- [Mesh Cleaning](mesh_cleaning.md): pre-**Transfer** checks.
 
 :::{warning}
-**All objects must start the simulation without intersecting each other and
-without intersecting themselves.** The build refuses a scene in which any
-face passes through another face, on the same object or on a different one.
-It also refuses a scene in which two elements start closer together than
-their contact offsets allow, or in which vertices start on the wrong side of
-an invisible wall or sphere. Before you **Transfer**, separate every mesh
-from every other mesh, make sure that no mesh folds through itself, and keep
-every object clear of invisible walls and spheres. This rule applies to
-every object type, with two exceptions: a **Static** collider may overlap
-another **Static** collider or itself, and a pinned vertex is exempt from the
-wall and sphere check.
+**No object may intersect itself or another object at the start.** The build
+refuses a scene where:
 
-To move overlapping **Solid** and **PDRD** objects apart, or to reshape
-**Shell** cloth that passes through itself, without running the solver, use
-[Intersection Correction](mesh_cleaning.md#intersection-correction) in
-**Mesh Repair**.
+- a face passes through another face, on any object;
+- two elements start closer than their contact offsets allow;
+- vertices start on the wrong side of an invisible wall or sphere.
 
-Where geometry should pass through other geometry instead of colliding
-with it, use the settings in a group's
-[Allow Intersections](../params/material.md#allow-intersections) box (four
-settings, or three on a **Sand** group). They give up contact for whole
-objects or, with
-[Allow Existing Intersections](../params/material.md#allow-existing-intersections),
-only for the pairs that already overlap at the start. Set them on the moving
-object's group: a **Static** collider left in its rest pose ignores the boxes
-on its own group.
+Exceptions: **Static** colliders may overlap themselves and each other. Pinned
+vertices skip the wall and sphere check.
+
+To fix overlaps, use **Mesh Repair**.
+[Intersection Correction](mesh_cleaning.md#intersection-correction) moves
+**Solid** and **PDRD** objects.
+[Resolve All Intersections](mesh_cleaning.md#resolve-all-intersections) also
+reshapes **Shell** cloth.
+
+To let geometry pass through, use the
+[Allow Intersections](../params/material.md#allow-intersections) box (three
+settings on **Sand**, else five). They drop contact for whole objects, except
+[Allow Existing Intersections](../params/material.md#allow-existing-intersections)
+and **Allow Rest Proximity**, which drop only pairs overlapping or close at the start. Set them on the moving
+object's group. A **Static** collider left in its rest pose ignores its own
+group's boxes.
 :::
 
 (accepted-geometry)=
 
 :::{note}
-**Accepted geometry.** Mesh objects may contain triangles, quads,
-n-gons, or any mix of these. **Transfer** triangulates every polygon
-automatically, matching the tessellation you see in the viewport, so you
-do not triangulate by hand, and concave n-gons are handled correctly. If the
-way a face is split leaves a triangle too thin to simulate, **Transfer**
-refuses it and opens a dialog. Where a different split fixes every flagged
-face, the dialog carries a **Triangulate Faces** button (see
-[Mesh Cleaning](mesh_cleaning.md#triangulate-faces)). What else a group takes
-depends on its type:
+**Accepted geometry.** Meshes may contain triangles, quads, and n-gons.
+**Transfer** triangulates them as the viewport does. It refuses too-thin
+triangles with a dialog, offering
+[**Triangulate Faces**](mesh_cleaning.md#triangulate-faces) when that can fix
+all.
 
-- **Solid**: tetrahedralized internally. The tetrahedralizer is chosen per
-  object (see
-  [Tetrahedralizer (per object)](../params/material.md#tetrahedralizer-per-object)).
+By group type:
+
+- **Solid**: tetrahedralized internally, with a
+  [tetrahedralizer chosen per object](../params/material.md#tetrahedralizer-per-object).
   [fTetWild](https://github.com/wildmeshing/fTetWild), the tolerant default,
-  does not strictly need a closed manifold and handles small cracks or
-  near-duplicate vertices automatically.
-  [TetGen](https://www.wias-berlin.de/software/tetgen/) preserves the input
-  surface exactly but requires a clean, closed, manifold mesh.
-- **PDRD**: an exactly rigid body driven directly from its surface mesh,
-  so it is not tetrahedralized. The surface must be closed and wound
-  consistently, because the body's mass is its density times the enclosed
-  volume. It may face either way and be of any size.
-- **Rod**: a mesh (its edges become rod elements), a Blender curve, or a
-  Hair Curves object. See [Group Types](object_groups.md#group-types) for how
-  edges and curve points become rod vertices, and
-  [Hair Curves](hair_curves.md) for hair.
-- **Sand**: only a particle mesh made with **Convert To Solid Particle
-  Mesh**. Any other mesh is refused.
-- **Static**: any mesh that passes the checks under
-  [Which Errors Transfer Also Refuses](mesh_cleaning.md#which-errors-transfer-also-refuses),
-  which include a refusal of points that belong to no face.
+  does not strictly need a closed manifold. It handles small cracks and
+  near-duplicate vertices. [TetGen](https://www.wias-berlin.de/software/tetgen/)
+  preserves the input surface exactly but requires a clean, closed, manifold
+  mesh.
+- **PDRD**: an exactly rigid body driven by its surface mesh, not
+  tetrahedralized. The surface must be closed and consistently wound, facing
+  either way, at any size.
+- **Rod**: a mesh (edges become rod elements), a Blender curve, or a Hair Curves
+  object. See [Group Types](object_groups.md#group-types) and
+  [Hair Curves](hair_curves.md).
+- **Sand**: only a particle mesh made with **Convert To Solid Particle Mesh**.
+  Any other mesh is refused.
+- **Static**: any mesh that passes
+  [the Transfer checks](mesh_cleaning.md#which-errors-transfer-also-refuses).
+  These refuse points that belong to no face.
 :::
 
 ```{toctree}

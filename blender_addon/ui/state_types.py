@@ -1002,7 +1002,7 @@ class PinOperation(PropertyGroup):
     op_type: EnumProperty(
         name="Type",
         items=[
-            ("EMBEDDED_MOVE", "Embedded Move", "Deprecated: kept only so legacy .blend files decode correctly", "NONE", 0),
+            ("EMBEDDED_MOVE", "Embedded Move", "The pin's keyframed or captured motion, added by Make Keyframe or Capture Deformation", "NONE", 0),
             ("MOVE_BY", "Move By", "Move by delta over time range", "NONE", 1),
             ("SPIN", "Spin", "Rotate around axis", "NONE", 2),
             ("SCALE", "Scale", "Scale from center", "NONE", 3),
@@ -1031,7 +1031,7 @@ class PinOperation(PropertyGroup):
     spin_center_mode: EnumProperty(
         name="Center",
         items=[
-            ("CENTROID", "Centroid", "Compute center from vertex positions at runtime"),
+            ("CENTROID", "Centroid", "Center of the pinned vertices, computed once at Transfer"),
             ("ABSOLUTE", "Fixed", "Rotate about a fixed world position, entered in Center"),
             ("MAX_TOWARDS", "Max Towards", "Centroid of vertices furthest in a direction"),
             ("VERTEX", "Vertex", "Use a single vertex picked in Edit Mode"),
@@ -1076,7 +1076,7 @@ class PinOperation(PropertyGroup):
     scale_center_mode: EnumProperty(
         name="Center",
         items=[
-            ("CENTROID", "Centroid", "Compute center from vertex positions at runtime"),
+            ("CENTROID", "Centroid", "Center of the pinned vertices, computed once at Transfer"),
             ("ABSOLUTE", "Fixed", "Scale about a fixed world position, entered in Center"),
             ("MAX_TOWARDS", "Max Towards", "Centroid of vertices furthest in a direction"),
             ("VERTEX", "Vertex", "Use a single vertex picked in Edit Mode"),

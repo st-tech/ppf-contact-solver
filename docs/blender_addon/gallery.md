@@ -1,14 +1,12 @@
 # 🖼️ Gallery
 
-These clips are small examples produced with the Blender add-on. They cover
-a range of motion types: drape, compression, inflation, twisting, and
-contact-driven shape change. To set up a scene like these, start with
+Small examples made with the add-on: drape, compression, inflation, twisting,
+and contact-driven shape change. To build your own, see
 [Getting Started](getting_started/index.md) and [Workflow](workflow/index.md).
 
 ## Scenes Authored in the Blender UI
 
-These scenes were authored in Blender's UI. Each card links to a
-downloadable `.blend` and a video.
+Each card links to a `.blend` and a video.
 
 <div class="gallery-grid">
   <figure class="gallery-card">
@@ -63,24 +61,27 @@ downloadable `.blend` and a video.
 
 ## Scenes Built by a Python Script
 
-In these scenes, a Python script builds the simulated objects and sets up
-their groups and parameters. Cameras, lighting, and any non-simulated props
-are still set up in Blender's UI. Each card links to its script and a video.
+A Python script builds the simulated objects, groups and parameters. Cameras,
+lighting and non-simulated props are set up in Blender's UI. Each card links to
+its script and a video.
 
-To run a script, download it from GitHub, enable the add-on, and open the
-file in the Text Editor of the Scripting workspace (**Text > Open**). Run
-it with **Text > Run Script**. Each script starts with `solver.clear()`,
-which resets the add-on's state in the file and also deletes the animation
-data stored on the mesh data of every mesh object in it, such as vertex
-keyframes (see [Reset](integrations/python_api.md#reset)). Run a script in a
-new file, or in one where you do not need that. A script builds the scene and
-stops. Open a connection (see
-[Connections](connections/index.md)), then use **Transfer**, **Run**, and
-**Fetch All Animation** as for any other scene. The
-[`examples/blender`](https://github.com/st-tech/ppf-contact-solver/tree/main/examples/blender)
-folder on GitHub holds more scripts. The add-on carries the same scripts: its
-**Examples** panel builds any of them with editable parameters and no download
-(see [Examples](getting_started/tour.md#examples)).
+To run a script:
+
+1. Download it from GitHub and enable the add-on.
+2. In the Scripting workspace, open it (**Text > Open**).
+3. Run **Text > Run Script**.
+4. Open a connection (see [Connections](connections/index.md)), then
+   **Transfer**, **Run**, and **Fetch All Animation**.
+
+Each script starts with `solver.clear()`. This resets the add-on's state and
+deletes animation data on every mesh object's mesh data, such as vertex
+keyframes (see [Reset](integrations/python_api.md#reset)). Use a new file, or
+one where you do not need that.
+
+More scripts are in
+[`examples/blender`](https://github.com/st-tech/ppf-contact-solver/tree/main/examples/blender).
+The add-on's **Examples** panel builds any of them, with editable parameters and
+no download (see [Examples](getting_started/tour.md#examples)).
 
 <div class="gallery-grid">
   <figure class="gallery-card">
@@ -119,12 +120,10 @@ folder on GitHub holds more scripts. The add-on carries the same scripts: its
 
 ## Example Script: Drape a Sheet over a Sphere
 
-A Python script run in the Scripting workspace can set up a whole scene,
-which suits procedural scene setup and batch variants. The script below
-drapes a sheet over a sphere. It creates the geometry, a **Shell** group
-with its strain limit and bend parameters set, a **Static** group, a pin,
-and two scene parameters, and it stops before the solve. To connect and run
-from a script, see the
+A script can set up a whole scene, which suits procedural setup and batch
+variants. This one drapes a sheet over a sphere. It makes a **Shell** group with
+strain limit and bend set, a **Static** group, a pin, and two scene parameters. It
+stops before the solve. To connect and run from a script, see the
 [Blender Python API](integrations/python_api.md#connection-settings) and
 [Running the Simulation](workflow/sim/simulating.md#blender-python-api).
 
@@ -178,11 +177,9 @@ solver.param.step_size = 0.01
 
 ## UI Look
 
-Two screenshots of scenes set up with the add-on, with its panels in the
-3D Viewport sidebar. The full-size versions are linked under each
-thumbnail. Panel labels and layout in these screenshots can differ from the
-current add-on. The [Tour of the UI](getting_started/tour.md) describes the
-current panels.
+Scenes with the add-on's panels in the 3D Viewport sidebar; full-size links are
+below. The screenshots may be outdated; the
+[Tour of the UI](getting_started/tour.md) shows the current panels.
 
 <table>
 <tr>
@@ -197,10 +194,8 @@ current panels.
 
 ## The Add-on in Action
 
-The clip below shows the add-on running inside Blender. Geometry and
-constraints are authored locally, the simulation runs on a remote
-solver, and the resulting frames are fetched back and played in the
-viewport.
+Geometry and constraints are authored locally and simulated on a remote
+solver. The frames are fetched back and played in the viewport.
 
 ```{figure} images/blender.webp
 :alt: A screencast of the Blender add-on dispatching a scene to a remote solver and playing the fetched results in the Blender viewport.
@@ -212,14 +207,14 @@ fetched results in the viewport.
 
 ## From Prompt to Simulation (via MCP)
 
-The add-on also exposes an [MCP server](integrations/mcp.md) so an external
-agent can drive Blender and the solver directly. The clip below shows a
-natural-language prompt building a bowl-and-spheres scene end to end, with
-no clicks in Blender's UI. The clip starts with the connection already open.
-To reproduce it, start the server and add it to your MCP client (see
-[Starting the Server](integrations/mcp.md#starting-the-server) and
-[Adding the Server to an MCP Client](integrations/mcp.md#adding-the-server-to-an-mcp-client)),
-and have a solver connection ready (see [Connections](connections/index.md)).
+An external agent can drive Blender and the solver through the
+[MCP server](integrations/mcp.md). Here a natural-language prompt builds a
+bowl-and-spheres scene end to end, with no clicks in Blender's UI. The connection is already
+open at the start.
+
+To reproduce it, [start the server](integrations/mcp.md#starting-the-server),
+[add it to your MCP client](integrations/mcp.md#adding-the-server-to-an-mcp-client),
+and have a solver [connection](connections/index.md) ready.
 
 ```{figure} images/gallery/mcp.webp
 :alt: Codex terminal on the left driving Blender on the right through the MCP server, building a bowl-and-spheres scene from a natural language prompt.

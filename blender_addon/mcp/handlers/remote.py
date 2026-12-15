@@ -127,14 +127,11 @@ def _refuse_greyed_scene_fields(scene, state, param_map: dict) -> None:
 def abort_operation():
     """Abort the current in-progress operation.
 
-    Accepted for a transfer, a fetch or a build in flight, where the panel
-    offers Abort, and for the scene being prepared for an upload (the panel's
-    Cancel beside its progress bar: Transfer, Update Params, Run or Resume
-    started from the panel encode the scene in slices), which stops at its next
-    slice with nothing sent. Refused otherwise: a command or a status query in
-    flight ends by itself, an abort already asked for is still taking effect,
-    and a running simulation is not an operation in flight
-    (terminate_simulation or save_and_quit_simulation ends it).
+    Accepted for a transfer, fetch or build in flight. Also accepted for scene
+    encoding (Transfer, Update Params, Run or Resume), which stops with nothing
+    sent. Refused otherwise, including commands or status queries in flight and
+    aborts already pending. It does not stop a simulation: use
+    terminate_simulation or save_and_quit_simulation.
     """
     from ...ui.connection_ops import REMOTE_OT_Abort
     from ...ui.solver import SOLVER_OT_EncodeCancel
@@ -157,8 +154,7 @@ def abort_operation():
 def install_paramiko():
     """Install the Paramiko library.
 
-    The panel's Install Paramiko button, which it draws only while Paramiko is
-    missing: refused when it is already installed (get_install_status).
+    Refused when already installed (get_install_status).
     """
     from ...core.module import get_installing_status, module_exists
 
@@ -175,9 +171,7 @@ def install_paramiko():
 def install_docker():
     """Install the Docker library.
 
-    The panel's Install Docker-Py button, which it draws only while the docker
-    module is missing: refused when it is already installed
-    (get_install_status).
+    Refused when already installed (get_install_status).
     """
     from ...core.module import get_installing_status, module_exists
 
@@ -277,109 +271,91 @@ def set_scene_parameters(
 ):
     """Set global scene parameters for physics simulation.
 
-    Only the parameters passed are written; the rest keep their current value.
-    `updated_parameters` reports each one written as the scene holds it
-    afterward, under its argument name and in the form get_scene_parameters
-    reports it. `warnings` holds the line the Project Name field draws when a
-    project_name written holds a space or a special character: it is stored
-    as typed and Connect refuses it.
-    A setting that carries keyframes (list_scene_keyframes) is refused: the
-    keyframes drive it. So is a field the panel greys out or replaces, judged
-    on the state the call results in, so its switch can go in the same call.
-    A number outside its parameter's own limits, which the input schema
-    states as minimum and maximum, is refused by name and nothing from the
-    call is written: the property would otherwise store its nearest limit,
-    and two limits change a parameter's meaning (a world_scaling of 0
-    collapses the scene, a negative fix_xz turns the constraint off).
-    A wind the call would leave with a zero-length wind_direction and a
-    nonzero wind_strength is refused, judged on the resulting state: at the
-    current frame and, for a keyframed wind, at every frame Transfer samples
-    and every key.
-    Two of them are enums that reject anything else: friction_mode accepts
-    "MIN", "MAX" or "MEAN", and precond accepts "BLOCK_JACOBI", "SCHWARZ" or
-    "MULTIGRID".
-    post_snap_exactly and jupyter_port are the two parameters here that are
-    not sent to the solver. post_snap_exactly controls how already-simulated
-    frames are written back on fetch, so changing it takes effect on the next
-    fetch and needs no new run; jupyter_port only builds the notebook URL
-    get_connection_info reports.
+    Only the parameters passed are written. `updated_parameters` reports them
+    as the scene now holds them, in get_scene_parameters form. `warnings` holds
+    the Project Name line when project_name has a space or special character;
+    it is stored, but Connect refuses it.
+
+    Refused:
+
+    - A keyframed setting (list_scene_keyframes).
+    - A field the panel greys out or replaces, judged on the resulting state,
+      so its switch can go in the same call.
+    - A number outside the schema's minimum and maximum; nothing is written.
+    - A nonzero wind_strength with zero-length wind_direction, at the current
+      frame and, if keyframed, at sampled frames and keys.
+    - friction_mode other than "MIN", "MAX" or "MEAN".
+    - precond other than "BLOCK_JACOBI", "SCHWARZ" or "MULTIGRID".
+
+    post_snap_exactly and jupyter_port are not sent to the solver.
+    post_snap_exactly applies on the next fetch, without a new run.
 
     Args:
-        step_size: Simulation step size (seconds)
-        min_newton_steps: Minimum Newton iterations per step
-        frame_count: Number of simulation frames, 10 to 1048574 (the last
-            frame a Blender timeline holds). A range the call would leave
-            ending past that frame (starting frame + frame_count - 1) is
-            refused, and so is a Transfer of one
-        frame_start: Blender frame the simulation starts on (simulated time
-            zero), 0 to 1048574. Refused while use_scene_frame_start is on
-        use_scene_frame_start: Take the starting frame from the Blender
-            scene's start frame instead of the frame_start field
+        step_size: Simulation step size (seconds).
+        min_newton_steps: Minimum Newton iterations per step.
+        frame_count: Number of simulation frames, 10 to 1048574. A range ending
+            past frame 1048574 (starting frame + frame_count - 1) is refused,
+            as is its Transfer.
+        frame_start: Blender frame where the simulation starts (time zero),
+            0 to 1048574. Refused while use_scene_frame_start is on.
+        use_scene_frame_start: Start at the Blender scene's start frame instead
+            of frame_start.
         frame_rate: Frame rate for simulation. Refused while use_scene_fps is
-            on
+            on.
         gravity: Gravity acceleration vector [x, y, z] m/s^2. Refused while
-            use_scene_gravity is on
-        wind_direction: Wind direction vector [x, y, z]
-        wind_strength: Wind speed magnitude (m/s)
-        air_density: Air density (kg/m^3)
-        air_friction: Tangential/normal air friction ratio
-        world_scaling: Uniform scale applied to the scene before
-            simulating, which changes the physical size it is simulated at
-            (0.1 simulates a 15 m mesh at 1.5 m under the same gravity);
-            results are scaled back so the scene keeps its authored size.
-            Must be within [0.001, 1000.0], and 1.0 disables it. Positions,
-            contact gaps, velocities and constraint_ghat scale with it;
-            gravity, wind, material parameters and torques do not. Refused
-            while use_scene_unit_scale is on
-        vertex_air_damp: Vertex-level air damping factor
-        fix_xz: Height threshold (m) above which lateral motion (XY in
-            Blender, XZ in the solver's Y-up frame) is constrained. Must be
-            0 or greater, and 0 disables it. The threshold is scaled by
-            world_scaling along with the geometry
-        inactive_momentum_frames: Inactive momentum frame count. Refused
-            while no group is a SHELL, which is when the solve ignores it
-        line_search_max_t: CCD TOI extension factor
-        constraint_ghat: Boundary constraint gap distance
-        cg_max_iter: PCG max iterations
-        cg_tol: PCG relative tolerance
-        include_face_mass: Include shell face mass for solids' surface elements
-        friction_mode: How the friction coefficients of two contacting
-            elements combine: "MIN" (min(a, b), the default), "MAX"
-            (max(a, b)) or "MEAN" (0.5 * (a + b))
-        disable_contact: Disable all contact detection
-        auto_save: Enable auto-save
+            use_scene_gravity is on.
+        wind_direction: Wind direction vector [x, y, z].
+        wind_strength: Wind speed magnitude (m/s).
+        air_density: Air density (kg/m^3).
+        air_friction: Tangential/normal air friction ratio.
+        world_scaling: Uniform scale of the simulated physical size (0.1
+            simulates a 15 m mesh at 1.5 m under the same gravity); results are
+            scaled back. Must be within [0.001, 1000.0]; 1.0 disables it.
+            Positions, contact gaps, velocities and constraint_ghat scale;
+            gravity, wind, material parameters and torques do not. Refused while
+            use_scene_unit_scale is on.
+        vertex_air_damp: Vertex-level air damping factor.
+        fix_xz: Height (m) above which lateral motion (XY in Blender, XZ in the
+            solver's Y-up frame) is constrained. 0 or greater; 0 disables it.
+            Scaled by world_scaling.
+        inactive_momentum_frames: Inactive momentum frame count. Refused while
+            no group is a SHELL.
+        line_search_max_t: CCD TOI extension factor.
+        constraint_ghat: Boundary constraint gap distance.
+        cg_max_iter: PCG max iterations.
+        cg_tol: PCG relative tolerance.
+        include_face_mass: Include shell face mass for solids' surface elements.
+        friction_mode: How two contacting elements' friction coefficients
+            combine: "MIN" (min(a, b), the default), "MAX" (max(a, b)) or "MEAN"
+            (0.5 * (a + b)).
+        disable_contact: Disable all contact detection.
+        auto_save: Enable auto-save.
         auto_save_interval: Auto-save interval (frames). Refused while
-            auto_save is off
-        save_state_on_finish: Save a resumable state when the simulation finishes
-        keep_states: Number of most-recent saved states to retain (0 = keep
-            all). Refused while auto_save is off
+            auto_save is off.
+        save_state_on_finish: Save a resumable state when the simulation finishes.
+        keep_states: Most recent saved states to retain (0 = keep all). Refused
+            while auto_save is off.
         precond: PCG preconditioner: "BLOCK_JACOBI" (default), "SCHWARZ" or
-            "MULTIGRID" (geometric multigrid: far fewer iterations, faster
-            on large cloth and soft bodies, slower on small scenes). A scene
-            with a PDRD group that holds an included object cannot be
-            transferred with "MULTIGRID"; the transfer refuses it by name
-        schwarz_levels: Number of additive Schwarz levels, 1 (single-level
-            smoother) or 2 (two-level coarse correction, default). Refused
-            unless precond is "SCHWARZ"
-        use_scene_fps: Run the simulation at the Blender scene's frame
-            rate instead of the frame_rate field
-        use_scene_gravity: Use Blender's Scene > Gravity (its vector, or
-            none while its checkbox is off) instead of the gravity field
-        use_scene_unit_scale: Use the Blender scene's Unit Scale as World
-            Scaling instead of the world_scaling field
-        time_scale: Playback speed of the Blender animation in simulated
-            time (1.0 real time, 0.5 half speed); the solver's time
-            mapping runs at effective_fps * time_scale
-        post_snap_exactly: On fetch, move every stitched vertex exactly onto
-            its stitch target so seams appear joined. Applies to all stitch
-            pairs; turn it off to keep the raw simulated gap between
-            stitched parts
-        project_name: Project name used for remote session directory.
-            Renaming while connected switches the connection to the new
-            project, with no reconnect. A new name is refused while a
-            connection, a server command, a transfer or a run is in progress
-        jupyter_port: Port of the JupyterLab server on the solver host (the
-            JupyterLab section's Port), used in the notebook URL
+            "MULTIGRID" (geometric multigrid; far fewer iterations, faster on
+            large cloth and soft bodies, slower on small scenes). Transfer
+            refuses "MULTIGRID" with a PDRD group holding an included object.
+        schwarz_levels: Additive Schwarz levels, 1 (single-level smoother) or 2
+            (two-level coarse correction, default). Refused unless precond is
+            "SCHWARZ".
+        use_scene_fps: Use the Blender scene's frame rate instead of frame_rate.
+        use_scene_gravity: Use Blender's Scene > Gravity (none while its
+            checkbox is off) instead of gravity.
+        use_scene_unit_scale: Use the scene's Unit Scale instead of
+            world_scaling.
+        time_scale: Playback speed in simulated time (1.0 real time, 0.5 half);
+            time mapping runs at effective_fps * time_scale.
+        post_snap_exactly: On fetch, move every stitched vertex exactly onto its
+            stitch target, for all stitch pairs. Off keeps the simulated gap.
+        project_name: Project name for the remote session directory. Renaming
+            while connected switches projects without reconnecting. Refused
+            while a connection, server command, transfer or run is in progress.
+        jupyter_port: JupyterLab port on the solver host, used in the notebook
+            URL from get_connection_info.
     """
     scene = bpy.context.scene
     state = get_addon_data(scene).state
@@ -547,20 +523,18 @@ def set_scene_parameters(
 def get_scene_parameters():
     """Get current scene parameters.
 
-    `parameters` holds exactly the arguments set_scene_parameters takes, so
-    what it reports can be written straight back. The values the scene works
-    out from them are beside it, not in it: `effective_fps`,
-    `effective_gravity`, `effective_world_scaling` and `effective_start_frame`
-    are the frame rate, gravity, world scaling and starting frame in use,
-    which differ from `frame_rate`, `gravity`, `world_scaling` and
-    `frame_start` while the scene supplies them. A field the panel greys out
-    (the auto-save interval with Auto Save off) is reported with the value it
-    holds, and writing that same value back is accepted.
+    `parameters` holds exactly set_scene_parameters' arguments, so they can be
+    written back, except keyframed ones. Greyed-out fields report their held value, which may be
+    written back.
 
-    `keyframed` names the settings that carry keyframes, which the solve
-    follows instead of the value reported here; list_scene_keyframes gives
-    their keys. `notes` are the status lines the Scene Configuration panel
-    draws: a preconditioner Transfer will refuse, and scene gravity being off.
+    `effective_fps`, `effective_gravity`, `effective_world_scaling` and
+    `effective_start_frame` give the values in use. They differ from
+    `frame_rate`, `gravity`, `world_scaling` and `frame_start` when the scene
+    supplies them.
+
+    `keyframed` names keyframed settings, which the solve follows instead
+    (list_scene_keyframes gives keys). `notes` are Scene Configuration status
+    lines: a preconditioner Transfer will refuse, scene gravity off.
     """
     from ...core.encoder.scene_anim import (
         KEYABLE_SCENE_SETTINGS,
@@ -604,13 +578,9 @@ def get_scene_parameters():
 def set_save_checkpoint_frames(frames: list[int]):
     """Set the explicit frames at which to save a resumable checkpoint.
 
-    Replaces the current Save Checkpoints list. Frames are de-duplicated and
-    sorted ascending. These are the frames the Resume dialog offers, in
-    addition to Auto Save and Save State on Finish. A frame at or before the
-    starting frame is refused: nothing has been simulated there to save. So
-    is one past 1048574, the last frame a Blender timeline holds, which no
-    solve reaches and the panel's Add, taking the current frame, cannot
-    store.
+    Replaces the Save Checkpoints list, de-duplicated and sorted. These are
+    offered by Resume, besides Auto Save and Save State on Finish. Frames at or
+    before the starting frame, or past 1048574, are refused.
 
     Args:
         frames: Blender frames after the starting frame, at most 1048574, to
@@ -666,14 +636,10 @@ def list_save_checkpoint_frames():
 def install_cbor2():
     """Install the cbor2 library into the add-on's module directory.
 
-    cbor2 encodes every scene upload, so Transfer refuses without it. It
-    normally arrives as a wheel bundled with the add-on; this is the recovery
-    for an add-on copied in by hand, or carried over by a settings migration
-    without its wheels, and runs pip, which needs network access from the
-    machine Blender runs on. It is the Install cbor2 button, which the panel
-    draws only while cbor2 is missing: refused when it can already be
-    imported. Returns once the install has started; poll get_install_status
-    until `installing` is false.
+    Transfer refuses without cbor2. It normally ships as a bundled wheel; this
+    repairs a copied or migrated install. Runs pip, needing network access from
+    Blender's machine. Refused when cbor2 already imports. Returns once
+    started; poll get_install_status until `installing` is false.
     """
     from ...core.module import cbor2_available, get_installing_status
 
@@ -690,12 +656,11 @@ def install_cbor2():
 def get_install_status():
     """Report the optional Python libraries and the last install of one.
 
-    `available` says, per library, whether the add-on can import it now:
-    cbor2 (every upload needs it), paramiko (an SSH connection needs it) and
-    docker (a local Docker connection needs it), read the way the connection
-    panel reads them. `installing` is true while one of install_cbor2,
-    install_paramiko or install_docker runs; `last_result` is then null, and
-    afterwards true or false with `last_error` saying why one failed.
+    `available` says whether each imports: cbor2 (every upload), paramiko (SSH)
+    and docker (local Docker). `installing` is true while install_cbor2,
+    install_paramiko or install_docker runs, with `last_result` null.
+    Afterwards `last_result` is true or false, with `last_error` explaining
+    failure.
     """
     from ...core.module import (
         cbor2_available,

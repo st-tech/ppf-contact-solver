@@ -58,27 +58,19 @@ def _handler_result(handler, **kwargs) -> dict:
 class _Solver:
     """Top-level entry point for ZOZO's Contact Solver.
 
-    Available as ``solver`` when imported via::
+    Import it as ``solver``::
 
         from bl_ext.user_default.ppf_contact_solver.ops.api import solver
 
-    Scene parameters are accessed via :attr:`param` (a
-    :class:`SceneParam` proxy).  Groups, pins, and invisible colliders
-    are created via the methods below.
+    Scene parameters are on :attr:`param` (a :class:`SceneParam` proxy).
+    Groups, pins and invisible colliders are created by the methods below.
 
-    Unrecognized attribute access falls through to
-    ``bpy.ops.zozo_contact_solver.<name>()`` (a name that is no operator of
-    that namespace raises ``AttributeError``), so every operator
-    registered under that namespace (including every MCP handler)
-    can be called as a method on ``solver``.  The handler receives
-    exactly the keyword arguments given, as an MCP call carries only
-    the arguments it names: one left out keeps the handler's default,
-    and an empty string is passed as given, so
-    ``solver.set_force_field_settings(collection="")`` clears the
-    collection as the MCP tool does.  Such a call returns what a
-    Blender operator returns, ``{'FINISHED'}``, and raises on an
-    error; it never returns the handler's result.  Data is therefore
-    read through the methods below, such as :meth:`get_force_fields`.
+    Other names fall through to ``bpy.ops.zozo_contact_solver.<name>()``, else raise ``AttributeError``.
+    So every operator there, including every MCP handler, is a method.
+    Only the keyword arguments given are passed; an empty string is passed as is.
+    So ``solver.set_force_field_settings(collection="")`` clears the collection.
+    Such a call returns ``{'FINISHED'}`` or raises, never the handler's result.
+    Read data with methods such as :meth:`get_force_fields`.
 
     Example::
 
@@ -98,17 +90,16 @@ class _Solver:
         """Create a new dynamics group.
 
         Args:
-            name: Display name for the group.  Empty string leaves the
-                auto-generated name in place.
+            name: Display name.  Empty keeps the auto-generated name.
             type: One of ``"SOLID"``, ``"SHELL"``, ``"ROD"``, ``"STATIC"``,
                 ``"PDRD"``, ``"SAND"``.
 
         Returns:
-            A :class:`Group` proxy for the newly created group.
+            A :class:`Group` proxy.
 
         Raises:
-            ValueError: If ``type`` is not one of those, or every group
-                slot is taken.  Nothing is created then.
+            ValueError: If ``type`` is invalid or every group slot is taken.
+                Nothing is created.
 
         Example::
 
@@ -182,28 +173,24 @@ class _Solver:
 
     @blender_api
     def clear(self) -> "_Solver":
-        """Reset the entire solver state to defaults.
+        """Reset the solver state to defaults.
 
-        Deletes every active group, resets scene parameters (vector ones
-        such as ``gravity`` and ``force_field_preview_resolution``
-        included) to their property defaults, clears the force field
-        Collection, Script and every force field target list, merge
-        pairs, invisible colliders, dynamic parameters, the Save
-        Checkpoints frames, previously fetched frames, the keyframes of the add-on's scene settings and
-        material sliders, saved pin keyframes, and any residual
-        ``MESH_CACHE`` modifiers on mesh objects. The backend stays as
-        it is: the connection and its state, the project name, the
-        Backend Communicator, MCP and JupyterLab panels' own fields, and
-        the scene's record of the session and of the last transfer (the
-        server still holds that build, so a Run before the next Transfer
-        still warns that the scene has changed since).
-        Call this at the top of any script that needs a clean slate.
+        It deletes or resets:
+
+        - Every active group and its pins.
+        - Scene parameters, vector ones included.
+        - The force field Collection, Script and target lists.
+        - Merge pairs, invisible colliders, dynamic parameters and Save Checkpoints frames.
+        - Fetched frames, scene-setting and material keyframes, and saved pin keyframes.
+        - ``ContactSolverCache`` modifiers on mesh objects.
+
+        It keeps the connection, project name, and Backend Communicator, MCP and JupyterLab fields.
+        It keeps the session and last-transfer records, so Run still warns until Transfer.
+        Call it at the top of a script for a clean slate.
 
         Raises:
-            RuntimeError: While a bake, a capture, a scene encode, Render
-                Animation, Resolve Intersections, a fetch or a simulation
-                runs: each reads or writes the caches this deletes. Nothing
-                is changed.
+            RuntimeError: While a bake, capture, encode, Render Animation,
+                Resolve Intersections, fetch or simulation runs.  Nothing changes.
 
         Returns:
             ``self`` for chaining.
@@ -360,19 +347,16 @@ class _Solver:
         Args:
             source: A force field object's name, or ``"SCRIPT"`` for the
                 script.
-            groups: None (every simulated group, the default), or the groups
-                to push, as :class:`Group` objects or group uuids. Static
-                groups are refused: colliders ignore force fields.
+            groups: None (default, every group), or :class:`Group` objects or
+                uuids to push.  Static groups are refused.
 
         Returns:
             ``self`` for chaining.
 
         Raises:
-            ValueError: As the MCP tool refuses it: an unknown source or
-                group, a Static group, an empty list, and narrowing a
-                source the Force Fields box offers no groups for (the
-                script with none chosen, a field outside the chosen
-                collection, a field Transfer cannot send).
+            ValueError: For an unknown source or group, a Static group or an
+                empty list.  Also for narrowing the script with none chosen, a
+                field outside the chosen collection, or one Transfer cannot send.
 
         Example::
 
@@ -393,12 +377,11 @@ class _Solver:
 
     @blender_api
     def get_force_field_targets(self, source: str):
-        """The group uuids a force field source is narrowed to, or None when
-        it pushes every group.
+        """The group uuids a force field source is narrowed to, or None for every group.
 
         Args:
             source: A force field object's name, or ``"SCRIPT"`` for the
-                script, as for :meth:`set_force_field_targets`.
+                script.
         """
         from ...models import force_field_targets as targets
 
@@ -407,57 +390,37 @@ class _Solver:
 
     @blender_api
     def get_force_fields(self) -> list[dict]:
-        """Every force field object Transfer considers, with whether it
-        would be sent: the list the Force Fields panel shows and MCP's
-        ``get_force_field_settings`` returns as ``fields``.
+        """Every force field object Transfer considers, and whether it would be sent.
 
-        The objects are those with a force field in
-        ``solver.param.force_field_collection``, or in the whole scene
-        when no collection is chosen.  Nothing is changed.
+        It covers ``solver.param.force_field_collection``, or the whole scene.
+        It matches ``fields`` of MCP's ``get_force_field_settings``.
+        Nothing is changed.
 
         Returns:
             One dict per object, by name:
 
             * ``object``: the object's name.
-            * ``type``: Blender's ``field.type`` identifier (``"FORCE"``,
-              ``"WIND"``, ``"VORTEX"``, ``"TURBULENCE"``, ``"MAGNET"``,
-              ``"DRAG"``, ``"HARMONIC"``, ``"TEXTURE"`` and ``"FLUID_FLOW"``
-              are sent; ``"CHARGE"``, ``"BOID"``, ``"LENNARDJ"`` and
-              ``"GUIDE"`` are refused), and ``type_name`` the name Blender's
-              Physics tab shows for it (``"Magnetic"``, ``"Fluid Flow"``).
-            * ``refused``: why Transfer refuses the field, or None.  It
-              covers the field's settings, the scene around it (a Wind with
-              Air Density 0, a target group that cannot be used) and a Fluid
-              Flow's source as far as its metadata at the current frame
-              shows.  Transfer reads the source at the solve frames only, so
-              a finding at a current frame outside them is no refusal but
-              ``fluid["note"]``, except for a Volume that is not a sequence,
-              which reads its one file at every frame.  Transfer reads every
-              solve frame and every voxel, so it can still refuse what this
-              cannot see.
-            * ``groups``: the group uuids it is narrowed to, or None when
-              it pushes every group (see :meth:`set_force_field_targets`).
-            * ``pushes``: the names of the simulated objects it reaches;
-              Transfer refuses a field that pushes none.
-            * ``tracked``: whether Transfer samples it at every solve frame
-              (anything can move or animate it, or it is a Fluid Flow).
-            * ``fluid``, for a Fluid Flow only: its Domain Object at the
-              current frame, read from metadata, never from the grid:
-              ``source``, ``kind`` (``"domain"``, ``"volume"`` or None),
-              ``frame`` (the current frame), ``solve_start`` and
-              ``solve_frames`` (the first solve frame and how many there
-              are), ``resolution`` (or None when unknown),
-              ``bytes_per_frame_max`` and ``bytes_max`` (an upper bound on
-              the volume's share of the parameter payload, per frame and
-              over every solve frame: every brick of the box), ``last_read``
-              (what the last parameter encode read of it, its brick
-              ``occupancy`` and ``bytes`` included, or None when no encode
-              has read this source), ``problem`` (the source's part of
-              ``refused``), ``note`` (what the current frame shows wrong
-              when Transfer does not read it, or None), and for a domain
-              ``domain_type``, ``cache_type``, ``baked`` and
-              ``cache_frames``, for a Volume ``file``, ``sequence``,
-              ``velocity_grids`` and ``density_grid``.
+            * ``type``: Blender's ``field.type``. Sent: ``"FORCE"``, ``"WIND"``,
+              ``"VORTEX"``, ``"TURBULENCE"``, ``"MAGNET"``, ``"DRAG"``,
+              ``"HARMONIC"``, ``"TEXTURE"``, ``"FLUID_FLOW"``. Refused:
+              ``"CHARGE"``, ``"BOID"``, ``"LENNARDJ"``, ``"GUIDE"``.
+            * ``type_name``: the Physics tab name (``"Magnetic"``, ``"Fluid Flow"``).
+            * ``refused``: why Transfer refuses it, or None. It covers settings,
+              scene and Fluid Flow source metadata at the current frame. Findings
+              on unread frames go to ``fluid["note"]``. Transfer may still refuse
+              for other frames or voxel data.
+            * ``groups``: the group uuids it is narrowed to, or None for all.
+            * ``pushes``: names of simulated objects reached; none means refused.
+            * ``tracked``: whether it is sampled at every solve frame.
+            * ``fluid`` (Fluid Flow only): source metadata at the current frame:
+              ``source``, ``kind`` (``"domain"``, ``"volume"`` or None).  Then
+              ``frame``, ``solve_start``, ``solve_frames``, ``resolution`` (or
+              None).  ``bytes_per_frame_max`` and ``bytes_max`` are payload upper
+              bounds.  Also ``last_read`` (last encode's read, with ``occupancy`` and
+              ``bytes``, or None), ``problem``, ``note`` (or None). A domain adds
+              ``domain_type``, ``cache_type``, ``baked``, ``cache_frames``. A
+              Volume adds ``file``, ``sequence``, ``velocity_grids``,
+              ``density_grid``.
 
         Example::
 
@@ -472,33 +435,32 @@ class _Solver:
 
     @blender_api
     def get_force_field_builtins(self) -> list:
-        """Every function and constant a force field script may use, as
-        ``{"section", "name", "signature", "description"}`` dicts: the list
-        the panel's **Built-in Functions** button shows."""
+        """Every function and constant a force field script may use.
+
+        Each is a ``{"section", "name", "signature", "description"}`` dict, as under **Built-in Functions**.
+        """
         from ...core import force_field as ff
 
         return ff.builtins_reference()
 
     @blender_api
     def check_force_field_script(self, timeout: float = 60.0) -> dict:
-        """Compile the force field script on the running server and wait for
-        the answer, as the panel's **Compile and Check** does.
+        """Compile the force field script on the server and wait for the answer.
 
-        The script is the Text in ``solver.param.force_field_script``, a
-        ``def eval(x, y, z, t)`` returning ``(ax, ay, az)`` in m/s^2 in
-        Blender's axes. Nothing is transferred and no build starts.
+        The script is the Text in ``solver.param.force_field_script``.
+        It defines ``eval(x, y, z, t)``, returning ``(ax, ay, az)`` in m/s^2, in Blender's axes.
+        Nothing is transferred or built.
 
         Args:
             timeout: Seconds to wait for the server's answer.
 
         Returns:
             ``{"ok": True, "summary": ...}``, or
-            ``{"ok": False, "error": ..., "line": n}`` naming the offending
-            line of the script.
+            ``{"ok": False, "error": ..., "line": n}``.
 
         Raises:
-            RuntimeError: When no script is chosen, there is no connection to
-                a running server, or no answer arrives in ``timeout``.
+            RuntimeError: When no script is chosen, no server is connected, a
+                check is already running, or no answer arrives in ``timeout``.
 
         Example::
 
@@ -537,34 +499,26 @@ class _Solver:
                      clear_existing: bool = True) -> _CurveBuilder:
         """Start building a multi-spline Bezier curve object.
 
-        Returns a :class:`Curve` builder.  Use :meth:`Curve.add_spline`
-        for each spline, optionally :meth:`Curve.set_material` to color
-        them, then :meth:`Curve.finalize` to link the resulting object
-        into the scene.
+        Add splines with :meth:`Curve.add_spline`, optionally color them with :meth:`Curve.set_material`.
+        Then :meth:`Curve.finalize` links the object into the scene.
 
         Args:
-            name: Object name.  When ``clear_existing`` is true (the
-                default) any existing object with this name is removed
-                first so re-running the script starts from a clean
-                slate.
-            bevel_depth: Tube radius for visualization (Blender's
-                ``Curve.bevel_depth``).  ``0`` leaves the curve as a
-                wireframe.
-            bevel_resolution: Tube cross-section subdivisions
-                (``Curve.bevel_resolution``).
-            resolution_u: Spline interpolation resolution
-                (``Curve.resolution_u``).
+            name: Object name.
+            bevel_depth: Tube radius for display; ``0`` leaves a wireframe.
+            bevel_resolution: Tube cross-section subdivisions.
+            resolution_u: Spline interpolation resolution.
             dimensions: ``"3D"`` (default) or ``"2D"``.
-            clear_existing: Set ``False`` to skip the same-name cleanup.
+            clear_existing: Remove an existing curve of this name first
+                (default ``True``).  Another object type, or a curve in a
+                simulation group, raises ``ValueError`` and is kept.
 
         Returns:
             A :class:`Curve` builder.
 
         Raises:
-            ValueError: If ``name`` is empty, unreadable or longer than
-                Blender keeps, ``bevel_depth`` is not a finite number, or
-                ``dimensions`` is not ``"3D"`` or ``"2D"``.  Nothing is
-                removed or created.
+            ValueError: If ``name`` is empty, unreadable or too long,
+                ``bevel_depth`` is not finite, or ``dimensions`` is invalid.
+                Nothing is removed or created.
 
         Example::
 
@@ -586,18 +540,21 @@ class _Solver:
 
     @blender_api
     def snap(self, object_a: str, object_b: str) -> "_Solver":
-        """Translate *object_a* so its nearest vertex lands on *object_b*.
+        """Move *object_a* next to *object_b* and stitch them, as Snap does.
+
+        A small contact gap is left at the closest points.  If *object_a* is
+        STATIC, *object_b* moves instead.
 
         Args:
-            object_a: Name of the mesh that moves.
-            object_b: Name of the mesh that stays in place.
+            object_a: Name of the object to snap.
+            object_b: Name of the object it is snapped to.
 
         Returns:
             ``self`` for chaining.
 
         Raises:
-            ValueError: If either object is missing, not a mesh, or
-                validation in the underlying mutation service fails.
+            ValueError: If either object is missing, not a mesh or ROD curve,
+                or validation in the underlying mutation service fails.
 
         Example::
 
@@ -628,57 +585,41 @@ class _Solver:
 
         Args:
             *object_names: One or more mesh object names.
-            merge_threshold: Vertices closer together than this, in local
-                units, count as near-coincident.  Matches Blender's Merge
-                by Distance default.
-            area_eps: Faces at or below this area, in local units squared,
-                count as degenerate.  ``0.0`` reports only exactly
-                zero-area faces.
+            merge_threshold: Vertices closer than this (local units) count as
+                near-coincident.  Matches Blender's Merge by Distance default.
+            area_eps: Faces at or below this area (local units squared) count as
+                degenerate.  ``0.0`` reports only exactly zero-area faces.
 
         Returns:
-            ``{object_name: report}``.  Each report carries ``object`` (that
-            same name), ``n_errors``, ``n_notes``, ``total`` (every defect
-            count summed), the ``n_verts`` / ``n_polys`` /
-            ``merge_threshold`` / ``area_eps`` it was taken at,
-            ``dependents`` (what a vertex-count change on that object would
-            affect), and ``defects``.  A note is not a defect: an open quad
-            panel is an ordinary cloth mesh.
+            ``{object_name: report}``.  Each report has ``object``, ``n_errors``,
+            ``n_notes``, ``total`` (all defect counts), ``n_verts``, ``n_polys``,
+            ``merge_threshold``, ``area_eps``, ``dependents`` (what a
+            vertex-count change affects) and ``defects``.  ``total`` includes notes.
 
-            ``defects`` is keyed by the eight names below, and ``count`` is
-            the only key every entry has.  The rest differ per defect, and
-            three entries carry nothing but ``count`` when they find
-            nothing, so read anything else behind a non-zero ``count`` or
-            through ``dict.get``:
+            Every ``defects`` entry has ``count``.  Read other keys only when it
+            is non-zero, or with ``dict.get``:
 
-            * ``near_duplicates``: ``min_dist``, ``min_dist_world``,
-              ``preview`` (up to eight ``(i, j)`` vertex-index pairs) and
-              ``verts`` (every vertex index involved), all four present only
-              when ``count`` is non-zero.
-            * ``isolated_verts``, ``hanging_verts``: ``preview`` (up to
-              eight vertex indices) and ``verts``, always present and empty
-              at ``count`` zero.
-            * ``degenerate_faces``: ``preview`` (up to eight face indices),
-              present only when ``count`` is non-zero.  No ``verts``.
-            * ``duplicate_faces``: nothing beyond ``count``.
-            * ``surface``: ``boundary``, ``non_manifold`` and
-              ``bad_winding``, always present; ``count`` is their sum.  No
-              ``preview``, no ``verts``.
-            * ``resplittable``: ``max_fold_deg`` and ``past_flip``, present
-              only when ``count`` is non-zero.  No ``verts``.
-            * ``linked_duplicate``: ``siblings``, the names of the objects
-              sharing this mesh datablock, always present.
+            * ``near_duplicates``: ``min_dist``, ``min_dist_world``, ``preview``
+              (up to eight ``(i, j)`` vertex pairs), ``verts`` (all involved);
+              only when ``count`` is non-zero.
+            * ``isolated_verts``, ``hanging_verts``: ``preview`` (up to eight
+              indices) and ``verts``, always present.
+            * ``degenerate_faces``: ``preview`` (up to eight face indices), only
+              when non-zero.
+            * ``duplicate_faces``: ``count`` only.
+            * ``surface``: ``boundary``, ``non_manifold``, ``bad_winding``, always
+              present; ``count`` is their sum.
+            * ``resplittable``: ``max_fold_deg``, ``past_flip``, only when
+              non-zero.
+            * ``linked_duplicate``: ``siblings``, objects sharing the mesh, always
+              present.
 
-            The per-vertex ``verts`` lists come back whole here.  The MCP
-            tool strips them from its payload, where the counts and the
-            previews are what a client acts on.
+            ``verts`` lists are whole here; the MCP tool strips them.
 
         Raises:
-            ValueError: If a name is missing, is not a mesh, is outside the
-                active view layer, or cannot be selected in it (hidden in
-                the viewport, hidden by its collection, or carrying Disable
-                Selection), since the operators underneath read the
-                selection and would skip it.  Also if a named object
-                answered with no report.
+            ValueError: If a name is missing, not a mesh, or not selectable in
+                the active view layer (hidden, or Disable Selection).  Also if an
+                object answered with no report.
 
         Example::
 
@@ -721,36 +662,26 @@ class _Solver:
                           clear_stale_caches: bool = True) -> "_Solver":
         """Weld near-coincident vertices.  Changes the vertex count.
 
-        A surviving pair sits far inside the contact gap, where the cubic
-        barrier's ``mass / gap^2`` dynamic stiffness contributes Hessian
-        entries many orders of magnitude larger than the rest of the row,
-        so the fp32 Newton matrix loses rank and the run stops on the
-        solver's SPD guard naming no geometry.  Welding is what makes such
-        a mesh simulable.
+        A tiny gap between vertices makes the fp32 Newton matrix lose rank, stopping the run.
 
-        The vertex count moves, which invalidates the PC2 display cache
-        and any captured deformation on the object, and can shift which
-        vertices a pin group holds.  :meth:`scan_meshes` reports those per
-        object under ``dependents``.  Run Transfer again afterward.
+        The change invalidates the PC2 display cache and captured deformations, and can shift pin groups.
+        :meth:`scan_meshes` lists these under ``dependents``.
+        Run Transfer again afterward.
 
         Args:
             *object_names: One or more mesh object names.
-            merge_threshold: Weld vertices closer together than this, in
-                local units.
-            clear_stale_caches: Delete the display and capture caches the
-                count change invalidates, which is what the panel's
-                confirmation does.  Pass ``False`` to keep them, and expect
-                the viewport overlay to read data sized for the old vertex
-                count until the next Transfer rewrites it.
+            merge_threshold: Weld vertices closer together than this, in local
+                units.
+            clear_stale_caches: Delete the invalidated display and capture
+                caches.  If ``False``, the viewport overlay reads old-sized data
+                until the next Transfer.
 
         Returns:
             ``self`` for chaining.
 
         Raises:
-            ValueError: If a name is missing, is not a mesh, or the object
-                is outside the active view layer or cannot be selected in
-                it (hidden in the viewport, hidden by its collection, or
-                carrying Disable Selection).
+            ValueError: If a name is missing, not a mesh, or not selectable in
+                the active view layer (hidden, or Disable Selection).
 
         Example::
 
@@ -772,32 +703,25 @@ class _Solver:
                               clear_stale_caches: bool = True) -> "_Solver":
         """Delete vertices that belong to no face.  Changes the vertex count.
 
-        The solver averages a vertex's contact parameters over its
-        incident faces and aborts when it has none.  Loose edges go with
-        the vertices they connect.  Pinned vertices are exempt, since a
-        pin holds them regardless, and a SAND particle mesh is skipped
-        outright: every grain center is legitimately faceless.
+        The solver aborts on faceless vertices; their loose edges go too.
+        Pinned vertices are exempt except in a SOLID group.
+        SAND particle meshes are skipped.
 
-        The vertex count moves, which invalidates the PC2 display cache
-        and any captured deformation on the object, and can shift which
-        vertices a pin group holds.  Run Transfer again afterward.
+        The change invalidates the PC2 display cache and captured deformations, and can shift pin groups.
+        Run Transfer again afterward.
 
         Args:
             *object_names: One or more mesh object names.
-            clear_stale_caches: Delete the display and capture caches the
-                count change invalidates, which is what the panel's
-                confirmation does.  Pass ``False`` to keep them, and expect
-                the viewport overlay to read data sized for the old vertex
-                count until the next Transfer rewrites it.
+            clear_stale_caches: Delete the invalidated display and capture
+                caches.  If ``False``, the viewport overlay reads old-sized data
+                until the next Transfer.
 
         Returns:
             ``self`` for chaining.
 
         Raises:
-            ValueError: If a name is missing, is not a mesh, or the object
-                is outside the active view layer or cannot be selected in
-                it (hidden in the viewport, hidden by its collection, or
-                carrying Disable Selection).
+            ValueError: If a name is missing, not a mesh, or not selectable in
+                the active view layer (hidden, or Disable Selection).
 
         Example::
 
@@ -819,32 +743,25 @@ class _Solver:
                                   clear_stale_caches: bool = True) -> "_Solver":
         """Collapse zero-area faces and zero-length edges.
 
-        Changes the vertex count.  A face with no area has no defined
-        normal, so the contact normal and the bending hinge built on it
-        are both undefined.
-
-        The vertex count moves, which invalidates the PC2 display cache
-        and any captured deformation on the object, and can shift which
-        vertices a pin group holds.  Run Transfer again afterward.
+        Changes the vertex count.
+        Zero-area faces have no normal for contact or bending.
+        The change invalidates the PC2 display cache and captured deformations, and can shift pin groups.
+        Run Transfer again afterward.
 
         Args:
             *object_names: One or more mesh object names.
             merge_threshold: Edges shorter than this, in local units, are
                 collapsed.
-            clear_stale_caches: Delete the display and capture caches the
-                count change invalidates, which is what the panel's
-                confirmation does.  Pass ``False`` to keep them, and expect
-                the viewport overlay to read data sized for the old vertex
-                count until the next Transfer rewrites it.
+            clear_stale_caches: Delete the invalidated display and capture
+                caches.  If ``False``, the viewport overlay reads old-sized data
+                until the next Transfer.
 
         Returns:
             ``self`` for chaining.
 
         Raises:
-            ValueError: If a name is missing, is not a mesh, or the object
-                is outside the active view layer or cannot be selected in
-                it (hidden in the viewport, hidden by its collection, or
-                carrying Disable Selection).
+            ValueError: If a name is missing, not a mesh, or not selectable in
+                the active view layer (hidden, or Disable Selection).
 
         Example::
 
@@ -865,9 +782,9 @@ class _Solver:
     def delete_duplicate_faces(self, *object_names: str) -> "_Solver":
         """Delete faces that repeat an existing face's vertex set.
 
-        Two faces on the same vertices contribute their contact and
-        elastic terms twice.  The vertex count is unchanged, so no cache
-        is invalidated.  Run Transfer again afterward.
+        Duplicates count contact and elasticity twice.
+        No cache is invalidated.
+        Run Transfer again afterward.
 
         Args:
             *object_names: One or more mesh object names.
@@ -876,10 +793,8 @@ class _Solver:
             ``self`` for chaining.
 
         Raises:
-            ValueError: If a name is missing, is not a mesh, or the object
-                is outside the active view layer or cannot be selected in
-                it (hidden in the viewport, hidden by its collection, or
-                carrying Disable Selection).
+            ValueError: If a name is missing, not a mesh, or not selectable in
+                the active view layer (hidden, or Disable Selection).
 
         Example::
 
@@ -897,13 +812,10 @@ class _Solver:
     def triangulate_for_solver(self, *object_names: str) -> "_Solver":
         """Triangulate every face with more than three corners.
 
-        Transfer triangulates on its own at encode time, so this is for
-        when the triangulation has to be visible and stable in the
-        viewport: with the diagonals fixed in the mesh, Blender has none
-        left to re-pick from the deformed shape, and the displayed surface
-        stops drifting from the simulated one.  The vertex count is
-        unchanged, so no cache is invalidated.  For a mesh whose symmetry
-        matters under bending, use :meth:`symmetric_triangulate` instead.
+        Transfer triangulates on its own.
+        Use this to fix the diagonals, so the viewport matches the simulated surface.
+        No cache is invalidated.
+        Where symmetry matters under bending, use :meth:`symmetric_triangulate`.
 
         Args:
             *object_names: One or more mesh object names.
@@ -912,10 +824,8 @@ class _Solver:
             ``self`` for chaining.
 
         Raises:
-            ValueError: If a name is missing, is not a mesh, or the object
-                is outside the active view layer or cannot be selected in
-                it (hidden in the viewport, hidden by its collection, or
-                carrying Disable Selection).
+            ValueError: If a name is missing, not a mesh, or not selectable in
+                the active view layer (hidden, or Disable Selection).
 
         Example::
 
@@ -933,10 +843,8 @@ class _Solver:
     def recalculate_normals_outside(self, *object_names: str) -> "_Solver":
         """Make face winding consistent and outward.
 
-        Inconsistent winding flips the normal a face contributes, which
-        the contact and inflate terms read.  The vertex count is
-        unchanged, so no cache is invalidated, but the encoder captures
-        winding at Transfer time, so run Transfer again afterward.
+        The contact and inflate terms read face normals.
+        No cache is invalidated, but run Transfer again to pick up the winding.
 
         Args:
             *object_names: One or more mesh object names.
@@ -945,10 +853,8 @@ class _Solver:
             ``self`` for chaining.
 
         Raises:
-            ValueError: If a name is missing, is not a mesh, or the object
-                is outside the active view layer or cannot be selected in
-                it (hidden in the viewport, hidden by its collection, or
-                carrying Disable Selection).
+            ValueError: If a name is missing, not a mesh, or not selectable in
+                the active view layer (hidden, or Disable Selection).
 
         Example::
 
@@ -966,17 +872,10 @@ class _Solver:
     def symmetric_triangulate(self, *object_names: str) -> "_Solver":
         """Triangulate by poking each face, keeping the mesh symmetric.
 
-        A single-diagonal triangulation breaks a mirror-symmetric mesh's
-        symmetry, which shows up as a lopsided drape under bending.
-        Poking inserts a center vertex and fans the face into triangles
-        around it instead.
-
-        That adds one vertex per face, so the PC2 display cache and any
-        captured deformation on the object are invalidated exactly as the
-        count-changing repairs invalidate them.  Nothing here deletes
-        them: run Transfer to rewrite the display cache, and Capture
-        Deformation (or :meth:`recapture_all_deformations`) to re-take the
-        captures.
+        It adds one center vertex per face, avoiding the lopsided drape of single diagonals.
+        That invalidates the PC2 display cache and captured deformations, but deletes nothing.
+        Run Transfer to rewrite the display cache.
+        Re-take captures with Capture Deformation or :meth:`recapture_all_deformations`.
 
         Args:
             *object_names: One or more mesh object names.
@@ -985,10 +884,8 @@ class _Solver:
             ``self`` for chaining.
 
         Raises:
-            ValueError: If a name is missing, is not a mesh, or the object
-                is outside the active view layer or cannot be selected in
-                it (hidden in the viewport, hidden by its collection, or
-                carrying Disable Selection).
+            ValueError: If a name is missing, not a mesh, or not selectable in
+                the active view layer (hidden, or Disable Selection).
 
         Example::
 
@@ -1011,38 +908,31 @@ class _Solver:
     ) -> dict:
         """Push apart SOLID and PDRD objects that start out overlapping.
 
-        Transfer refuses a scene whose surfaces start through each other.
-        This opens the overlaps without the solver: each object moves as a
-        rigid body, by the smallest motions of all of them that separate
-        every overlapping pair.  Only object transforms are written, so
-        meshes, pins and caches stay valid.
+        Transfer refuses surfaces that start through each other.
+        Objects move as rigid bodies, by the smallest motions separating every pair.
+        Only transforms are written, so meshes, pins and caches stay valid.
 
-        Only the included mesh objects of active SOLID and PDRD groups take
-        part.  A pinned object, one whose transform is animated, driven or
-        constrained, and one linked from another file stay where they are
-        and the others move around them.  An object whose surface is open, non-manifold or
-        inconsistently wound is left out and named in the result.
+        Only included mesh objects of active SOLID and PDRD groups take part.
+        Pinned, animated, driven, constrained or linked objects stay put.
+        Open, non-manifold or inconsistently wound surfaces are left out and named.
 
         Args:
-            *object_names: The objects allowed to move.  With none given,
-                every free object may move.
-            max_iterations: Passes to spend.  Each finds the overlaps left
-                and moves the objects once.
-            clearance: How far apart to leave surfaces that overlap, beyond
-                their contact offsets, in multiples of each object's contact
-                gap, from 0.1 to 10.  Surfaces closer than half of it count
-                as overlapping.
+            *object_names: The objects allowed to move; none means every free
+                object.
+            max_iterations: Passes to spend; each moves the objects once.
+            clearance: Gap to leave between overlapping surfaces beyond their
+                contact offsets, in multiples of each contact gap (0.1 to 10).
+                Surfaces closer than half of it count as overlapping.
 
         Returns:
-            The result dict: ``moved`` (object name and largest vertex
-            displacement), ``remaining_pairs`` (name pairs still
-            overlapping), ``held`` (name to reason), ``skipped`` (names),
+            A dict: ``moved`` (object name and largest vertex displacement),
+            ``remaining_pairs``, ``held`` (name to reason), ``skipped``,
             ``iterations`` and the counts.
 
         Raises:
-            ValueError: If a name is missing or is not a mesh, an argument
-                is out of range, or there are not two closed SOLID or PDRD
-                objects with one of them free to move.
+            ValueError: If a name is missing or not a mesh, an argument is out of
+                range.  Also if there are not two closed SOLID or PDRD objects,
+                one free to move.
 
         Example::
 
@@ -1067,41 +957,34 @@ class _Solver:
     ) -> dict:
         """Open every overlap in the scene, SHELL cloth included.
 
-        Does what :meth:`resolve_intersections` does for the SOLID and PDRD
-        objects, then deforms the SHELL meshes until no triangle of one is
-        within the contact offsets of a triangle of another or of itself,
-        holding the SOLID, PDRD and STATIC objects where they are.  Run
-        Transfer again afterwards.
+        It runs :meth:`resolve_intersections`, then deforms SHELL meshes apart.
+        It aims to leave no triangle within another's contact offsets, its own mesh included.
+        SOLID, PDRD and STATIC objects are held meanwhile.
+        Run Transfer again afterwards.
 
-        The vertex coordinates of the SHELL meshes that moved are edited, and
-        one undo takes it all back.  Every vertex a pin holds stays where it
-        is, and so does a whole object that is linked from another file,
-        shares its mesh with another object, has shape keys, or is deformed at
-        the starting frame by a modifier stack.  The call holds Blender until
-        it finishes: seconds for a few thousand vertices, minutes for ten
-        thousand.
+        It edits moved SHELL vertex coordinates; one undo reverts all.
+        Pinned vertices stay put.
+        So do objects that are linked, share a mesh, have shape keys, or are modifier-deformed at the start.
+        It holds Blender until done: seconds for a few thousand vertices, minutes for ten thousand.
 
         Args:
-            *object_names: The objects allowed to move.  With none given,
-                every free object may move.
+            *object_names: The objects allowed to move; none means every free
+                object.
             max_iterations: Passes the rigid step may spend.
-            clearance: How far apart to leave surfaces that overlap, beyond
-                their contact offsets, in multiples of each object's contact
-                gap, from 0.1 to 10.  Surfaces closer than half of it count
-                as overlapping.
+            clearance: Gap to leave between overlapping surfaces beyond their
+                contact offsets, in multiples of each contact gap (0.1 to 10).
+                Surfaces closer than half of it count as overlapping.
 
         Returns:
-            The result dict: ``rigid`` (as :meth:`resolve_intersections`
-            returns it), and ``shell``: ``resolved``, ``moved`` (object name
-            and largest vertex displacement), ``held`` (name to reason),
-            ``pinned_vertices``, ``skipped``, the pair counts and ``detail``,
-            which says why a run that did not resolve the cloth did not.
+            A dict: ``rigid`` (as :meth:`resolve_intersections` returns), and
+            ``shell``.  ``shell`` has ``resolved``, ``moved``, ``held`` (name to reason),
+            ``pinned_vertices``, ``skipped``, pair counts and ``detail``, which
+            says why the cloth was not resolved.
 
         Raises:
-            ValueError: If a name is missing or is not a mesh, an argument
-                is out of range, or there is no SHELL object that may deform
-                and not two closed SOLID or PDRD objects with one of them
-                free to move.
+            ValueError: If a name is missing or not a mesh, an argument is out of
+                range, or there is nothing to resolve.  That is, no deformable
+                SHELL and not two closed SOLID or PDRD objects, one free.
 
         Example::
 
@@ -1125,41 +1008,29 @@ class _Solver:
                                  rng_seed: int = 0) -> int:
         """Replace a solid mesh with the grain cloud a SAND group simulates.
 
-        Destructive: the faces are discarded and the object becomes a
-        faceless mesh of loose vertices carrying a render-only Particle
-        Mesh modifier.  The grain count is not chosen, it is whatever
-        fills the volume at the given separation, which is why it is the
-        return value.
-
-        ``grain_radius`` is stamped onto the object and is what the
-        encoder reads, in preference to the group's ``sand_grain_radius``.
-        The non-overlapping seed spacing derives from it and it is also
-        the contact skin, so it is locked once the object is converted and
-        the panel shows it read-only.  Pick it before converting.
+        Destructive: faces are discarded, leaving loose vertices with a render-only Particle Mesh modifier.
+        The grain count is whatever fills the volume, and is returned.
+        ``grain_radius`` is stored on the object and overrides the group's ``sand_grain_radius``.
+        It sets the seed spacing and contact skin, and is read-only after conversion.
 
         Args:
-            object_name: Name of a mesh object that has faces and is not
-                already a particle mesh.
-            grain_radius: Physical grain radius, which is also the contact
-                skin.
-            extra_spacing: Gap added between grains beyond touching.
-                ``0.0`` packs them as densely as non-overlap allows.
-            rng_seed: Seed for the Poisson-disk seeding, for a repeatable
-                cloud.
+            object_name: A mesh object with faces that is not already a particle
+                mesh.
+            grain_radius: Physical grain radius, also the contact skin.
+            extra_spacing: Gap between grains beyond touching; ``0.0`` is densest.
+            rng_seed: Seed for Poisson-disk seeding.
 
         Returns:
             The number of grains seeded.
 
         Raises:
-            ValueError: If the object is missing, is not a mesh, has no
-                faces, is already a particle mesh, ``grain_radius`` is not
-                positive, or no grain fits inside the mesh.
+            ValueError: If the object is missing, not a mesh, has no faces or is
+                already a particle mesh.  Also if ``grain_radius`` is not positive, or no
+                grain fits.
 
         Example::
 
-            n_grains = solver.convert_to_particle_mesh(
-                "Pile", grain_radius=0.01,
-            )
+            n_grains = solver.convert_to_particle_mesh("Pile", grain_radius=0.01)
             sand = solver.create_group("Sand", type="SAND")
             sand.add("Pile")
             sand.param.sand_particle_mass = 10.0  # grams per grain
@@ -1179,18 +1050,20 @@ class _Solver:
 
     @blender_api
     def add_merge_pair(self, object_a: str, object_b: str) -> "_Solver":
-        """Mark two objects to be merged at their shared contact.
+        """Register a merge pair, without moving or stitching the objects.
+
+        Transfer refuses a pair with no stitch; :meth:`snap` records one.
 
         Args:
-            object_a: Name of the first mesh.
-            object_b: Name of the second mesh.
+            object_a: Name of the first mesh or ROD curve.
+            object_b: Name of the second mesh or ROD curve.
 
         Returns:
             ``self`` for chaining.
 
         Raises:
-            ValueError: If either object is missing, not a mesh, or
-                the pair is invalid.
+            ValueError: If either object is missing, not a mesh or ROD curve,
+                or the pair is invalid.
 
         Example::
 
@@ -1348,27 +1221,21 @@ class _Solver:
     def recapture_all_deformations(self) -> "_Solver":
         """Re-capture every deforming STATIC collider and every animated pin.
 
-        One pass over the whole scene instead of one Capture Deformation
-        per object.  The statics are captured first and the pins after,
-        since the two share the depsgraph and cannot run at once.
+        Statics are captured first, then pins.
 
         Note:
-            The captures advance on Blender's event loop: this returns
-            once the first one has started, and the rest complete over
-            later ticks.  A script that keeps running on the same tick
-            holds the loop and blocks them, so schedule whatever depends
-            on the caches and gate it on :meth:`is_capture_running`.  A
-            Blender started with ``--background`` runs no ticks and
-            captures nothing.
+            This returns once the first capture starts; the rest run on Blender's
+            event loop.  Schedule dependent work and gate it on
+            :meth:`is_capture_running`.  ``--background`` Blender captures
+            nothing.
 
         Returns:
             ``self`` for chaining.
 
         Raises:
-            ValueError: As the MCP tool refuses it: there is nothing to
-                re-capture, or a capture, a bake, a scene encode, Render
-                Animation or a Resolve Intersections run is going, or a
-                fetch or a simulation (running or starting) brings frames.
+            ValueError: If there is nothing to re-capture, or during a capture,
+                bake, encode, Render Animation, Resolve Intersections, fetch or
+                simulation.
 
         Example::
 
@@ -1392,19 +1259,15 @@ class _Solver:
     def clear_all_deformations(self) -> "_Solver":
         """Delete every captured deformation cache in the scene.
 
-        Covers the STATIC-collider deform caches and the animated-pin
-        captures across the active groups, plus any cache orphaned by an
-        object that was deleted or taken out of its group, which nothing
-        else reaches.  The objects keep their deformers, so
-        :meth:`recapture_all_deformations` rebuilds what this removes.
+        It covers STATIC and animated-pin captures, plus orphaned caches.
+        Deformers stay, so :meth:`recapture_all_deformations` rebuilds them.
 
         Returns:
             ``self`` for chaining.
 
         Raises:
-            ValueError: As the MCP tool refuses it: there is no captured
-                cache to clear, or a capture, a bake, a scene encode, Render
-                Animation or a Resolve Intersections run is going.
+            ValueError: If there is no cache, or during a capture, bake, encode,
+                Render Animation or Resolve Intersections.
 
         Example::
 
@@ -1417,13 +1280,9 @@ class _Solver:
 
     @blender_api
     def is_capture_running(self) -> bool:
-        """True while a deformation capture is in flight.
+        """True while a STATIC or pin deformation capture is in flight.
 
-        Covers both phases of :meth:`recapture_all_deformations`, the
-        STATIC-collider captures and the pin captures, so a script waits
-        on the whole pass with one predicate.  Read it from a timer or a
-        handler: a capture advances only when the script has handed
-        control back to Blender's event loop.
+        Poll it from a timer or handler, since captures advance on Blender's event loop.
 
         Example::
 
@@ -1450,31 +1309,22 @@ class _Solver:
     def export_usd(self, filepath: str) -> "_Solver":
         """Export the simulated mesh sequence as a USD cache.
 
-        A lighter result than baking shape keys: the deformation is
-        sampled per frame straight from the solver cache into a file other
-        DCC tools play back, and the scene itself is left untouched.
-
-        Every frame must be fetched before the export runs, and the export
-        refuses while a run, bake or capture is in flight, and outside
-        Object Mode.  Rod and curve objects are not carried by this
-        format; :meth:`get_unexportable_curves` names the ones that will
-        be left out.
+        The scene is untouched.
+        All frames must be fetched first.
+        Rod and curve objects are omitted; see :meth:`get_unexportable_curves`.
 
         Args:
-            filepath: Destination path, taken as written once a ``//``
-                blend-relative prefix is resolved.  The suffix is what
-                picks the USD flavor, so give one of ``.usdc`` (crate),
-                ``.usda`` (ASCII), ``.usd`` or ``.usdz`` (package).  The
+            filepath: Destination; ``//`` means blend-relative.  The suffix picks
+                the flavor: ``.usdc``, ``.usda``, ``.usd`` or ``.usdz``.  The
                 parent directory must exist.
 
         Returns:
             ``self`` for chaining.
 
         Raises:
-            ValueError: If frames are unfetched, another solver activity
-                is in progress, the scene is in Edit or Sculpt mode, there
-                is no simulated mesh sequence, the destination directory
-                does not exist, or the export did not complete.
+            ValueError: If frames are unfetched, a run, bake or capture is in
+                flight, or the scene is in Edit or Sculpt mode.  Also if there is
+                no mesh sequence, the directory is missing, or the export fails.
 
         Example::
 
@@ -1489,29 +1339,21 @@ class _Solver:
     def export_alembic(self, filepath: str) -> "_Solver":
         """Export the simulated mesh sequence as an Alembic (ABC) cache.
 
-        A lighter result than baking shape keys: the deformation is
-        sampled per frame straight from the solver cache into a file other
-        DCC tools play back, and the scene itself is left untouched.
-
-        Every frame must be fetched before the export runs, and the export
-        refuses while a run, bake or capture is in flight, and outside
-        Object Mode.  Rod and curve objects are not carried by this
-        format; :meth:`get_unexportable_curves` names the ones that will
-        be left out.
+        The scene is untouched.
+        All frames must be fetched first.
+        Rod and curve objects are omitted; see :meth:`get_unexportable_curves`.
 
         Args:
-            filepath: Destination ``.abc`` path, taken as written once a
-                ``//`` blend-relative prefix is resolved.  The parent
-                directory must exist.
+            filepath: Destination ``.abc``; ``//`` means blend-relative.  The
+                parent directory must exist.
 
         Returns:
             ``self`` for chaining.
 
         Raises:
-            ValueError: If frames are unfetched, another solver activity
-                is in progress, the scene is in Edit or Sculpt mode, there
-                is no simulated mesh sequence, the destination directory
-                does not exist, or the export did not complete.
+            ValueError: If frames are unfetched, a run, bake or capture is in
+                flight, or the scene is in Edit or Sculpt mode.  Also if there is
+                no mesh sequence, the directory is missing, or the export fails.
 
         Example::
 
@@ -1524,12 +1366,9 @@ class _Solver:
 
     @blender_api
     def get_unexportable_curves(self) -> list[str]:
-        """Names of the simulated curves a cache export leaves out.
+        """Names of simulated curves that USD and Alembic export omit.
 
-        A rod deforms through a frame-change handler rather than through
-        the cache modifier the exporters sample, so a CURVE object carrying
-        a solver cache cannot be written to USD or Alembic.  Bake Animation
-        is the route that carries one.
+        Bake Animation carries them.
 
         Example::
 

@@ -26,6 +26,8 @@
 
 from __future__ import annotations
 
+from . import _ports_lib
+
 MCP_LIB = r"""
 import base64
 import json
@@ -50,15 +52,9 @@ _MCP_NAME_SOURCE = {
 
 
 def mcp_alloc_free_port():
-    # Bind ephemeral, capture the port, close. The MCP server's start path
-    # rebinds with SO_REUSEADDR, so reuse after TIME_WAIT is safe in the small
-    # window between close() and start().
-    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    try:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-    finally:
-        s.close()
+    # From below the ephemeral range (see _ports_lib): a port of that range
+    # can be taken by any outgoing connection between this call and start().
+    return alloc_rig_port(31200, 32700)
 
 
 def mcp_start_server(pkg, port):
@@ -393,3 +389,5 @@ def mcp_listen_first_event(host, port, request_id, notifications, timeout=5.0,
     return {"status": status, "headers": response_headers, "event": event,
             "body": text, "error": error}
 """
+
+MCP_LIB += _ports_lib.PORTS_LIB

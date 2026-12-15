@@ -1,15 +1,13 @@
 # 🌀 Force Fields
 
-Blender's force field objects can act on the objects the solver simulates,
-the way they act on particles and cloth in Blender's own simulators:
-**Force**, **Wind**, **Vortex**, **Turbulence**, **Magnetic**, **Harmonic**,
-**Drag**, image **Texture** fields and **Fluid Flow**. The solver evaluates each
-field exactly at every vertex, so nothing is sampled on a grid and there is no
-resolution to set. For motion no field object can describe, a short Python
-function gives the push exactly, everywhere and at every moment.
+Blender force field objects can act on simulated objects: **Force**, **Wind**,
+**Vortex**, **Turbulence**, **Magnetic**, **Harmonic**, **Drag**, image
+**Texture**, and **Fluid Flow**. The solver evaluates each exactly at every
+vertex, with no grid or resolution. A Python [script](#script) covers other
+motion.
 
-Everything here is in the **Force Fields** box of the **Scene
-Configuration** panel, plus one slider per object group.
+The settings are in the **Force Fields** box of **Scene Configuration**, plus one
+slider per object group.
 
 ```{figure} ../../images/force_fields/panel.png
 :alt: Scene Configuration panel with the Force Fields box expanded. An empty Collection field is at the top, followed by two field rows, Turbulence and Wind, each with a check mark and an Apply to All Groups checkbox. A Script box shows a text named force_field.py, a Built-in Functions button, Apply to All Groups, a grayed-out Compile and Check button and the line Connect to a server to check the script. A Visualize box below has Visualize on and a Preview Resolution of 8, 8, 8
@@ -22,171 +20,145 @@ running server.
 
 ## Adding a Field
 
-1. Add a field the usual way: **Add > Force Field** in the 3D viewport, or
-   **Physics > Force Field** on an existing object. Move, rotate and
-   keyframe it like any other object.
-2. Choose its type and set its settings in Blender's **Physics** tab.
+1. Use **Add > Force Field**, or **Physics > Force Field** on an existing object.
+   Move and keyframe it like any object.
+2. Set its type and settings in the **Physics** tab.
 3. Open the **Force Fields** box in **Scene Configuration**.
 
-The box lists every field it will send, one row per field object, written
-`<object name>: <field type>`. A row has a check mark, or a warning triangle
-and the reason when the field is not supported. A field with a warning
-triangle stops **Transfer**, so fix it or remove it. With no field in the
-scene the box reads **No force field objects**.
+Rows read `<object name>: <field type>`, with a check mark, or a warning triangle
+and reason. A warning stops **Transfer**: fix or remove the field. With no
+fields, the box reads **No force field objects**.
 
-**Collection** at the top of the box limits the list to one collection and
-its children. Leave it empty to take every field in the scene.
+**Collection** limits the list to a collection and its children; empty means all.
 
 ## What Each Field Does
 
 | Field          | What it does to the simulated objects |
 | -------------- | ------------------------------------- |
-| **Force**      | Pushes away from the field's center (from its plane for a Plane shape), or pulls with a negative **Strength**. **Strength** is an acceleration in m/s². |
-| **Wind**       | Blows air along the field's Z axis at **Strength** m/s. It acts through air drag, so a surface facing the flow receives more of it than a surface edge-on, and it needs an **Air Density** above 0. |
-| **Vortex**     | Swirls around the field's Z axis. **Inflow** damps the velocity. |
-| **Turbulence** | Pushes in a smooth random pattern whose swirls are **Size** across. **Size** must be above 0. **Strength** is in m/s². |
-| **Magnetic**   | Pushes at right angles to the motion of the surface, so nothing acts on a surface at rest. |
-| **Harmonic**   | A spring toward the field's center (toward its plane for a Plane shape) with a **Rest Length**, critically damped by **Harmonic Damping**. A negative **Strength** pushes away. |
-| **Drag**       | Slows the surface with **Linear Drag** and **Quadratic Drag** against its velocity. **Strength** is not read. |
-| **Texture**    | An image texture pushes the surface. See [Image Texture Fields](#image-texture-fields). |
-| **Fluid Flow** | Carries the surface along with a fluid. See [Fluid Flow](#fluid-flow). |
+| **Force**      | Pushes from the center (Plane shape: from the plane); negative **Strength** pulls. **Strength** is in m/s². |
+| **Wind**       | Blows air along its Z axis at **Strength** m/s. Acts through air drag, so faces toward the flow get more. Needs **Air Density** above 0. |
+| **Vortex**     | Swirls around its Z axis. **Inflow** damps velocity. |
+| **Turbulence** | Smooth random pushes with swirls **Size** across (**Size** above 0). **Strength** in m/s². |
+| **Magnetic**   | Pushes at right angles to motion, so resting surfaces feel nothing. |
+| **Harmonic**   | Spring toward the center with **Rest Length** (Plane: toward the plane, ignoring it), critically damped by **Harmonic Damping**. Negative **Strength** pushes away. |
+| **Drag**       | Slows with **Linear Drag** and **Quadratic Drag**. **Strength** is not read. |
+| **Texture**    | See [Image Texture Fields](#image-texture-fields). |
+| **Fluid Flow** | See [Fluid Flow](#fluid-flow). |
 
-**Strength** is per unit mass, so the same push moves a light and a heavy
-fabric alike. Blender's own **Strength** is a force, so the two agree when the mass is 1.
-Lengths are in scene units and time is in seconds. A **Wind** field acts
-through air drag and only when **Air Density** is above zero.
+**Strength** is per unit mass, so it moves light and heavy fabrics alike.
+Blender's is a force; the two agree at mass 1. Lengths are in scene units, time
+in seconds.
 
-**Turbulence looks different from Blender's own.** Blender's noise cannot be
-reused here, so the solver's Turbulence, and the **Noise Amount** of any
-field, use their own random pattern. **Size**, **Strength**, **Noise Amount**
-and **Seed** mean the same thing, and the pattern is just as random, but it is
-not the pattern Blender's particles would show.
+**Turbulence looks different from Blender's own.** Turbulence and any field's
+**Noise Amount** use the solver's own random pattern. **Size**, **Strength**,
+**Noise Amount**, and **Seed** mean the same.
 
-The solver reads these settings of a field:
+The solver reads:
 
-- In **Settings**: **Shape** set to Point or Plane, **Strength**, **Noise Amount**,
-  **Seed**, **Global**, and for Turbulence **Size**. **Flow** is read on a
-  Vortex (its **Inflow**) and on a Fluid Flow; a Wind already is an air flow,
-  so its **Flow** adds nothing.
-- In **Falloff**: **Shape** set to Sphere, Tube or Cone, **Z Direction**
-  (which limits the field to one side), **Power**, **Min Distance** and **Max
-  Distance**, and for a Tube or a Cone the **Radial** settings (a Cone's are
-  angles in degrees). **Gravitation** multiplies the push by 1/d², without a
-  bound, so a vertex exactly at the field's center (or on a Plane field's
-  plane) stops the run with an error naming the field.
-- The type's own settings in the table above.
+- **Settings**: **Shape** (Point or Plane), **Strength**, **Noise Amount**,
+  **Seed**, **Global**, and Turbulence **Size**.
+- **Flow**: Vortex (**Inflow**) and Fluid Flow only. A Wind's **Flow** adds
+  nothing.
+- **Falloff**: **Shape** (Sphere, Tube, Cone), **Z Direction** (one side only),
+  **Power**, **Min Distance**, **Max Distance**.
+  - Tube and Cone also use **Radial** settings (Cone: angles in degrees).
+- **Gravitation**: multiplies by 1/d², unbounded. A vertex at the center or plane
+  stops the run, naming the field.
+- The type's settings above.
 
 :::{note}
-**Transfer** stops with a message naming the object when a field uses
-something the solver does not support, rather than ignoring it:
+**Transfer** stops, naming the object, on unsupported settings:
 
-- A **Charge**, **Boid**, **Lennard-Jones** or **Curve Guide** field. These
-  have no effect on cloth in Blender either.
-- A shape other than Point or Plane, or a falloff other than Sphere, Tube or
-  Cone.
-- **Flow** above 0 on any type except Wind, Vortex (its **Inflow**) and Fluid
-  Flow.
+- **Charge**, **Boid**, **Lennard-Jones**, or **Curve Guide** fields (no effect
+  on Blender cloth either).
+- Other shapes or falloffs.
+- **Flow** above 0, except Wind, Vortex, and Fluid Flow.
 - **Multiple Springs** (Harmonic), **2D**, or **Absorption**.
-- **Affect Location** turned off, since the field would move nothing.
-- **Apply Density** on any type except Fluid Flow.
-- A **Turbulence** with a **Size** of 0.
-- A zero or mirrored (negative) scale.
-- A Wind field in a scene whose **Air Density** is 0.
+- **Affect Location** off.
+- **Apply Density**, except on Fluid Flow.
+- Turbulence **Size** 0.
+- Zero or negative scale.
+- Wind with **Air Density** 0.
 :::
 
-A field that something can move or animate (its own keyframes, a driver, a
-parent or a constraint) is sampled at every solve frame, so moving a field,
-or keyframing its **Strength**, works as it does in Blender. **Transfer** then
-steps through the timeline once. A field that nothing can animate is read
-once, and its other settings must not change during the solve.
+Fields that keyframes, drivers, parents, or constraints can move are sampled
+every solve frame. **Transfer** then steps the timeline once. Other fields are
+read once, so their settings must not change during the solve.
 
 ### Image Texture Fields
 
-A **Texture** field uses an image texture. In RGB mode it pushes by 0.5
-minus the pixel's color, scaled by **Strength** (m/s²); Gradient and Curl take
-differences **Nabla** apart. The image spans x and y from -1 to
-1 in scene units, in world coordinates, or in the field's own coordinates with
-**Use Coordinates**. The extensions Extend, Repeat, Clip and Clip Cube work.
-Pixels are converted to linear values by the image's color space: sRGB,
-Non-Color and Linear Rec.709 are supported.
+A **Texture** field pushes by an image:
 
-**Transfer** refuses, with the reason, a texture field that has no texture or
-no image, a procedural or node-driven texture, the Checker extension, **Root
-Texture Coordinates**, an image sequence, movie, tiled (UDIM) or Render Result
-image, any other color space, and a texture setting the solver does not read
-when it is not at its default: **Flip Axis**, **Crop**, **Repeat** and
-**Mirror** under the Repeat extension, **Brightness**, **Contrast**,
-**Saturation**, the color factors, a color ramp, **Filter Size** and
-**Calculate Alpha**. With **Use Coordinates**, it also refuses a sheared
-transform (a rotated child of a non-uniformly scaled parent).
+- RGB mode: 0.5 minus pixel color, times **Strength** (m/s²).
+- Gradient and Curl: differences **Nabla** apart.
+- The image spans x and y from -1 to 1 scene units, in world coordinates, or
+  local with **Use Coordinates**.
+- Extensions: Extend, Repeat, Clip, Clip Cube.
+- Color spaces: sRGB, Non-Color, Linear Rec.709.
+
+**Transfer** refuses, with a reason:
+
+- no texture or image; procedural or node-driven textures;
+- the Checker extension; **Root Texture Coordinates**;
+- image sequences, movies, tiled (UDIM), or Render Result images; other color
+  spaces;
+- non-default **Flip Axis**, **Crop**, **Brightness**, **Contrast**,
+  **Saturation**, color factors, color ramp, **Filter Size**, **Calculate
+  Alpha**;
+- non-default **Repeat** or **Mirror** under the Repeat extension;
+- with **Use Coordinates**, a sheared transform (rotated child of a
+  non-uniformly scaled parent).
 
 ### Fluid Flow
 
-A **Fluid Flow** field carries the simulated surface with a fluid. It pushes
-each vertex toward the fluid's velocity at that point, at a rate of
-**Strength** per second, and the solver handles it implicitly. With **Flow**
-at 1 the surface relaxes toward the fluid's velocity, and **Apply Density**
-weighs the push by the smoke density. Outside the fluid's box nothing acts, damping included.
-The scene's **World Scaling** and **Time Scale** apply, as they do to every
-length and rate.
+A **Fluid Flow** field pushes each vertex toward the fluid velocity at
+**Strength** per second, solved implicitly. With **Flow** 1 the surface relaxes
+toward it. **Apply Density** weighs the push by smoke density. Nothing acts
+outside the fluid's box, damping included. **World Scaling** and **Time Scale**
+apply.
 
-Set the field's **Domain Object** to one of two sources:
+Set **Domain Object** to one of:
 
 - **A Mantaflow gas domain**, baked with Cache Type **All** or **Modular** over
-  every frame the solve reads. The surface then moves with the smoke as it was
-  simulated, and the domain's own **Time Scale** applies. **Transfer** refuses
-  a Replay cache, a domain that is not baked or is not baked over the solve
-  frames, a liquid domain, **Adaptive Domain**, a modifier placed after the
-  domain's Fluid modifier, a domain that the view layer does not evaluate
-  (disabled in viewports, in an excluded collection, or with the Fluid
-  modifier's **Show in Viewport** off), and **Apply Density** on a domain with
-  **Noise**.
-- **A Volume object** whose Velocity settings name a vector grid, or three
-  component grids. The velocity is read in the volume's **Velocity Unit** times
-  **Velocity Scale**, and a grid named `density` serves **Apply Density**.
-  **Transfer** refuses a modifier on the Volume, a transform that shears,
-  mirrors or flattens the voxels, and a file inside a fluid domain's cache
-  directory: point the field at the domain itself.
+  all solve frames. Its own **Time Scale** applies. **Transfer** refuses:
+  - Replay cache; unbaked or partly baked domain;
+  - liquid domain; **Adaptive Domain**; a modifier after the Fluid modifier;
+  - a domain the view layer does not evaluate (viewport-disabled, excluded
+    collection, **Show in Viewport** off);
+  - **Apply Density** with **Noise**.
+- **A Volume object** whose Velocity settings name a vector or three component
+  grids.
+  - Velocity is read in **Velocity Unit** × **Velocity Scale**. A `density` grid
+    serves **Apply Density**.
+  - **Transfer** refuses modifiers on the Volume, shearing, mirroring, or
+    flattening transforms, and files in a fluid domain's cache (point at the
+    domain).
 
-**Noise Amount**, **Wind Factor** and **Absorption** on a Fluid Flow are
-refused, so set them to 0 and off.
+Set **Noise Amount** and **Wind Factor** to 0 and **Absorption** off; Fluid Flow
+refuses them.
 
-The field's row in the box shows the source, the current frame, the grid
-resolution and an upper bound on the memory the fluid adds to what **Transfer**
-sends, and it shows the reason when the field is refused. **Transfer** reads the
-source at every solve frame, so a problem first reached at a later frame, or in
-a voxel, appears there.
+The field's row shows source, current frame, grid resolution, and a memory bound
+for **Transfer**, or the refusal reason. **Transfer** reads every solve frame, so
+later-frame or voxel problems appear there.
 
-Messages about a **Volume** source and their fixes:
+Messages and fixes:
 
-- *names no velocity grid*, or *holds no grid named '...'*: set **Velocity
-  Grid** in the Volume's properties to a grid the file holds (the message lists
-  them).
-- *the velocity grid ... is ..., not ...* (or *the density grid*): pick a grid
-  of the listed type.
-- *is a Mantaflow cache file*: point the field at its fluid domain.
-- *Apply Density is on and ... holds no density grid*: turn **Apply Density**
-  off, or supply a `density` grid.
-
-A **Transfer** carries a limited amount of data. *... past the ... a transfer
-carries* asks you to lower a fluid domain's resolution, shorten the solve or
-use a smaller image; with no fluid or image in the scene, send a smaller
-scene, and for a Volume with stray voxels, prune or clip them. A texture whose
-image *has no pixels* needs a different image. For one that *reads a color
-float32 cannot hold*, make every color finite or turn off the texture's **Use
-Alpha**.
+| Message | Fix |
+|---|---|
+| *names no velocity grid*, *holds no grid named '...'* | Set **Velocity Grid** to a listed grid. |
+| *the velocity grid ... is ..., not ...* (or *the density grid*) | Pick a grid of that type. |
+| *is a Mantaflow cache file* | Point at its fluid domain. |
+| *Apply Density is on and ... holds no density grid* | Turn **Apply Density** off, or supply a `density` grid. |
+| *... past the ... a transfer carries* | Lower domain resolution, shorten the solve, or use a smaller image. With no fluid or image, send a smaller scene. Prune or clip stray Volume voxels. |
+| Image *has no pixels* | Use another image. |
+| Image *reads a color float32 cannot hold* | Make colors finite, or turn off **Use Alpha**. |
 
 ## Script
 
-For a field no object describes, write it as Python.
-
-1. In the **Script** box, choose a text from the dropdown, or click **+**
-   (**New Script**) to create a text named `force_field.py` that holds a
-   working template.
-2. Edit the text in Blender's Text Editor.
-3. Click **Compile and Check** (see below).
-
-A script has this shape:
+1. In the **Script** box, pick a text, or click **+** (**New Script**) for a
+   template `force_field.py`.
+2. Edit it in the Text Editor.
+3. Click [**Compile and Check**](#compile-and-check).
 
 ```python
 import math
@@ -198,56 +170,44 @@ def eval(x, y, z, t):
     return (-y / r * swirl, x / r * swirl, 0.0)
 ```
 
-`x, y, z` is a point in Blender's world space, in scene units, and `t`
-is seconds since the simulation started. The function returns the push
-at that point as `(ax, ay, az)` in m/s² along Blender's axes. The solver
-evaluates it exactly at every simulated vertex, at every step, on top of
-any field objects.
+`x, y, z` is a world point in scene units; `t` is seconds since start. Return
+`(ax, ay, az)` in m/s² along Blender's axes. It is evaluated at every vertex and step, on top of field
+objects.
 
-The script is plain Python, limited to what the solver can run:
+Allowed Python:
 
-- `import math` at the top, the only import allowed, gives `math.sqrt`,
-  `math.sin`, `math.cos`, `math.tan`, `math.asin`, `math.acos`,
-  `math.atan`, `math.atan2`, `math.sinh`, `math.cosh`, `math.tanh`,
-  `math.exp`, `math.log`, `math.pow`, `math.hypot`, `math.fabs`,
-  `math.floor` and `math.ceil`, and the constants `math.pi`, `math.e` and
-  `math.tau`. Angles are in radians.
-- Arithmetic (`+ - * / // % **`), comparisons, `and`, `or`, `not`, `if` /
-  `elif` / `else`, `x if c else y`, and local variables.
-- `for i in range(n)` loops, with `n` an integer written in the script.
-  Loops are unrolled (at most 4096 iterations) and cannot contain
-  `return`.
-- `abs`, `min`, `max` and `float`.
-- The built-in noise below.
+- `import math`, the only import. Angles are in radians. It gives:
+  - `math.sqrt`, `math.sin`, `math.cos`, `math.tan`, `math.asin`, `math.acos`,
+    `math.atan`, `math.atan2`, `math.sinh`, `math.cosh`, `math.tanh`;
+  - `math.exp`, `math.log`, `math.pow`, `math.hypot`, `math.fabs`,
+    `math.floor`, `math.ceil`;
+  - `math.pi`, `math.e`, `math.tau`.
+- `+ - * / // % **`, comparisons, `and`, `or`, `not`, `if` / `elif` / `else`,
+  `x if c else y`, local variables.
+- `for i in range(n)` with a literal integer `n`, unrolled (at most 4096
+  iterations), without `return` inside.
+- `abs`, `min`, `max`, `float`, and the noise below.
 
-Every path must end with `return (ax, ay, az)`. Click **Built-in
-Functions** under the script for the complete list with what each one
-takes. **Compile and Check** refuses a call outside the list and names the
-functions that are available.
+Every path must end with `return (ax, ay, az)`. **Built-in Functions** lists all
+functions. **Compile and Check** refuses others and names the available ones.
 
 ### Built-in Noise
 
-Two noise functions are built in for turbulent motion:
-
-- `noise(x, y, z, octaves=1, seed=0, time=0.0, frequency=1.0, decay=0.0)`:
-  a smooth random value between about -1 and 1.
+- `noise(x, y, z, octaves=1, seed=0, time=0.0, frequency=1.0, decay=0.0)`: a
+  smooth random value, about -1 to 1.
 - `curl_noise(x, y, z, octaves=1, seed=0, time=0.0, frequency=1.0, decay=0.0)`:
-  a smooth random vector field with no sources or sinks: it does not
-  gather points in one place or push them apart. It gives three numbers:
-  `return curl_noise(...)` directly, or `cx, cy, cz = curl_noise(...)`.
-
-Both take the same settings:
+  a divergence-free random vector (points neither gather nor spread). Use
+  `return curl_noise(...)` or `cx, cy, cz = curl_noise(...)`.
 
 | Setting     | What it does                                                                                  |
 | ----------- | --------------------------------------------------------------------------------------------- |
-| `octaves`   | Layers of finer detail, a whole number from 1 to 8 written in the script.                     |
-| `seed`      | Picks a different random pattern.                                                             |
-| `time`      | Pass `t` to let the pattern change over time. Without it the pattern stays still.             |
-| `frequency` | How many times per second the pattern changes, in place rather than sliding along.            |
-| `decay`     | How fast it fades: the result is multiplied by `exp(-decay * time)`. 0 never fades.           |
+| `octaves`   | Detail layers, a literal whole number 1 to 8.                                                 |
+| `seed`      | Picks a random pattern.                                                                       |
+| `time`      | Pass `t` to animate; else the pattern is still.                                               |
+| `frequency` | Changes per second, in place rather than sliding.                                             |
+| `decay`     | Fade: multiplied by `exp(-decay * time)`. 0 never fades.                                      |
 
-Multiply the result to set the strength, and scale the position to
-change the size of the swirls:
+Multiply for strength; scale the position for swirl size:
 
 ```python
 def eval(x, y, z, t):
@@ -258,154 +218,129 @@ def eval(x, y, z, t):
     return (5.0 * cx, 5.0 * cy, 5.0 * cz)
 ```
 
-The **Turbulence** field uses the same gradient noise as `noise`, as three
-independent copies with one octave and no time input. A Turbulence field
-therefore does not change over time on its own: animate its **Strength** or
-location to change it. **Visualize** draws the script with a copy of the
-same algorithm, so the arrows match the solve.
+**Turbulence** fields use the same noise as `noise` (three independent copies,
+one octave, no time). So animate their **Strength** or location. **Visualize**
+uses the same algorithm, so arrows match the solve.
 
 ### Compile and Check
 
-**Compile and Check** has the connected solver compile the script without
-transferring anything. It is available when all of these hold:
+It compiles the script on the server without transferring. It needs a chosen
+script and a connected, running server. Otherwise it is gray, saying why:
 
-- A script is chosen in the **Script** box.
-- The add-on is connected to a server.
-- The server is running.
+- **Choose or create a script first**
+- **Connect to a server to check the script**
+- **Start the server to check the script**
 
-Otherwise the button is grayed out, and the line under it says why:
-**Choose or create a script first**, **Connect to a server to check the
-script** or **Start the server to check the script**.
+The status line shows:
 
-The status line then reads **Checking...** while the solver compiles,
-**Not checked since the last edit** before any answer, **OK** followed by a
-summary when the script compiles, or the problem and its line, for example
-`Line 3: 'Import' statements are not supported; see the force field script subset`.
-A top-level import other than `import math` reads `only 'import math' is allowed`.
-The answer stays shown until the text is edited.
+- **Checking...**, or **Not checked since the last edit**;
+- **OK** plus a summary;
+- the problem and line, such as `Line 3: 'Import' statements are not supported;
+  see the force field script subset`. A bad import reads `only 'import math' is
+  allowed`.
+
+The answer stays until the text is edited.
 
 ## Choosing Which Groups a Field Pushes
 
-Every field object, and the script, pushes every simulated group by
-default. To limit one:
+Fields and the script push every simulated group by default. To limit one:
 
-1. Click its **Apply to All Groups** checkbox off. On a field that was never
-   limited, the ticked box is the **Choose Groups** button.
-2. Click **+** (**Add Group**) and pick a group. Repeat for each group it
-   should push.
-3. To drop a group, select its row in the list and click **-** (**Remove
-   Group**).
+1. Untick **Apply to All Groups**. On a never-limited field, this is the
+   **Choose Groups** button.
+2. Click **+** (**Add Group**) for each group.
+3. To drop one, select it and click **-** (**Remove Group**).
 
-Over [MCP](../../integrations/mcp.md), `set_force_field_targets(source,
-group_uuids)` does the same, where `source` is a field object's name or
-`"SCRIPT"`, and omitting `group_uuids` returns to every group.
+The script has its own checkbox and list in the **Script** box, once a script is
+chosen. Over [MCP](../../integrations/mcp.md), use
+`set_force_field_targets(source, group_uuids)`. `source` is a field name or
+`"SCRIPT"`; omit `group_uuids` for all groups.
 
-The list follows your groups: renaming a group renames it here, and
-deleting a group removes it from every list. Static groups cannot be
-added, since colliders follow their own animation.
+Renames and deletions update the lists. **Static** groups cannot be added.
 
-The panel and **Transfer** report these cases:
-
-- **Apply to All Groups** is off and the list is empty. The box shows
-  **Choose at least one group** with a warning triangle, and **Transfer**
-  stops with a message naming the field.
-- A listed group has become Static. Its row shows a warning triangle and
-  the reason, for example `group 'Floor' is Static, and colliders ignore
-  force fields`, and **Transfer** refuses the field until you remove the
-  row.
-- The groups a field reaches hold no object. The row shows *Pushes no
-  object: assign objects to the groups it reaches* with a warning triangle,
-  and **Transfer** stops with `Force field 'Wind' pushes no object: assign
-  objects to the groups it reaches`.
-
-The script has its own **Apply to All Groups** checkbox and list in the
-**Script** box, drawn once a script is chosen.
+| Case | Box shows | **Transfer** |
+|---|---|---|
+| Unticked, empty list | **Choose at least one group** | Stops, naming the field. |
+| Listed group became Static | `group 'Floor' is Static, and colliders ignore force fields` | Refuses until you remove the row. |
+| Reached groups hold no object | *Pushes no object: assign objects to the groups it reaches* | `Force field 'Wind' pushes no object: assign objects to the groups it reaches` |
 
 ## Visualize
 
-1. Tick **Visualize** to draw the fields as arrows in the viewport. Arrows
-   appear once at least one simulated group holds objects.
-2. Set **Preview Resolution**, the number of arrows along X, Y and Z. The
-   default is 8 8 8 and each value runs from 2 to 48. The line under it
-   reads, for example, `512 arrows at the current frame, drawing only`.
+1. Tick **Visualize** to draw arrows. They need a simulated group with objects.
+2. Set **Preview Resolution** (arrows along X, Y, Z): default 8 8 8, range 2 to
+   48. The line below reads like `512 arrows at the current frame, drawing only`.
 
-The arrows are orange for fields that act as an acceleration, blue for Wind
-fields (an air velocity) and purple for the script. **Preview Resolution**
-changes only the drawing: the solver evaluates each field exactly at every
-vertex. A field the drawing cannot read is left out and named under the
-settings as *Not drawn:* followed by the reason; the other fields still draw.
-The arrows show the fields at the timeline's current frame, so scrub the
-timeline to watch animated fields change.
-
-Each color is scaled to its own strongest arrow, so arrow lengths show the
-shape of that field, not its absolute strength, and lengths are not
-comparable between colors. **Hide all directional arrows** in the
-**Visualization** panel hides these arrows, along with the gravity, wind
-and velocity arrows. See
-[Visualization](../../getting_started/tour.md#visualization).
+- Arrow colors: orange (acceleration), blue (Wind air velocity), purple
+  (script).
+- Resolution affects drawing only.
+- Undrawable fields are named under *Not drawn:* with the reason.
+- Arrows follow the current frame.
+- Each color is scaled to its strongest arrow, so lengths do not compare between
+  colors or show absolute strength.
+- **Hide all directional arrows** in
+  [Visualization](../../getting_started/tour.md#visualization) hides them with
+  gravity, wind, and velocity arrows.
 
 ## Per-Group Weight
 
-Each object group has a **Force Field Weight** in its **Material Params**
-box, below **Allow Intersections**. **1** applies the fields as authored,
-**0** leaves the group untouched, values in between scale them, and values
-above 1 amplify them (the slider stops at 2). It cannot be keyframed.
+**Force Field Weight** is in each group's **Material Params**, below **Allow
+Intersections**. **1** applies fields as authored, **0** none, above 1 amplifies
+(slider max 2). It cannot be keyframed. **Static** groups have none.
 
-Vertices held by a fixed pin follow the pin and ignore the fields.
-Vertices held by a **Pull** pin ignore the pushes of Force, Vortex and
-Turbulence fields and of the script, as they ignore gravity, because the
-pull replaces their inertia. A Wind field still acts on them through air
-drag. **Static** groups have no weight: colliders follow their own
-animation.
+Pinned vertices:
+
+- Fixed pin: ignores fields.
+- **Pull** pin: ignores Force, Vortex, Turbulence, and script pushes, like
+  gravity. Wind still acts through air drag.
 
 ## Python / MCP API
 
-The Python API sets the same settings, targets and script, lists the fields
-with their status, and reads the list of built-in functions. See the
-[Force Fields section of the Python API page](../../integrations/python_api.md#force-fields).
-The [MCP](../../integrations/mcp.md) tools are `get_force_field_settings`,
-`set_force_field_settings`, `set_force_field_targets` and
-`check_force_field_script`. `get_force_field_settings` returns the settings,
-every field object with its status (`type`, `refused`, `groups`, `pushes`,
-`tracked` and, for a Fluid Flow, `fluid`) and the last script check.
-`set_force_field_settings` takes these arguments:
+Python sets the same settings, targets, and script, lists field status, and lists
+built-ins (see
+[Force Fields section of the Python API page](../../integrations/python_api.md#force-fields)).
+
+[MCP](../../integrations/mcp.md) tools:
+
+- `get_force_field_settings`: settings, field status, and last script check.
+  Status is `type`, `refused`, `groups`, `pushes`, `tracked`, and (Fluid Flow)
+  `fluid`.
+- `set_force_field_settings`: see below.
+- `set_force_field_targets`
+- `check_force_field_script`
 
 | Argument             | Panel                                                                               |
 | -------------------- | ----------------------------------------------------------------------------------- |
 | `collection`         | **Collection**                                                                      |
-| `script_text`        | The name of the Text chosen in the **Script** box                                   |
-| `script_source`      | The source of that Text, or of a new Text named `force_field.py` when none is chosen |
+| `script_text`        | Name of the Text chosen in the **Script** box                                       |
+| `script_source`      | Source of that Text, or of a new `force_field.py` when none is chosen               |
 | `visualize`          | **Visualize**                                                                       |
 | `preview_resolution` | **Preview Resolution**                                                              |
 
-An empty `collection` or `script_text` clears it. There is no sampling box,
-spacing, time sampling or size limit to set.
+An empty `collection` or `script_text` clears it. There are no sampling box,
+spacing, time sampling, or size limit settings.
 
-Over MCP, `check_force_field_script` returns at once, where the Python call
-waits for the answer. Poll `get_force_field_settings` until `check_running`
-is false, then read `check`: `ok`, and either a `summary` or an `error`
-with its `line`. `check` is null when the script text changed since the
-last check, when the script was never checked, or when no script is
-chosen. `get_force_field_settings` also lists every function a script
-may call, under `script_builtins`. See
+`check_force_field_script` returns at once, unlike Python. Poll
+`get_force_field_settings` until `check_running` is false. Then read `check`:
+`ok`, and `summary` or `error` with `line`. `check` is null if the script changed
+since the last check, was never checked, or none is chosen. The settings
+result also lists callable functions under `script_builtins`. See
 [Scene Setup via MCP](../../integrations/mcp_scene_setup.md).
 
 :::{admonition} Under the hood
 :class: toggle
 
-A field object reaches the solver as its settings plus a track of per-frame
-samples of its position, orientation and every animatable value, taken at each
-solve frame when anything can move or animate it and once otherwise.
-Nothing is sent per vertex, and the solver evaluates every field exactly at
-each vertex. The fields enter as an acceleration added to the inertial target
-of every vertex that no pin holds, beside gravity, once per solver step, at the
-position the vertex starts that step from. Wind instead becomes an air velocity
-inside the air drag, which also acts on vertices held by a **Pull** pin. During
-the **Inactive Momentum Frames** the fields do not act. **Visualize**
-evaluates a script's noise in the add-on with a copy of the algorithm the
-solver runs, and the two agree to float32 rounding. A Fluid Flow's fluid is
-the one volume sent: it travels as sparse blocks of velocity and density per
-frame, and only blocks that hold a nonzero value are kept. World Scaling does
-not change how hard a field pushes: fields are authored in scene units and
-their strengths are physical, like gravity's.
+- A field reaches the solver as settings plus per-frame samples of position,
+  orientation, and animatable values (once, if nothing can animate it). Nothing
+  is sent per vertex.
+- Pushes add an acceleration to each unpinned vertex's inertial target, like
+  gravity. This happens once per step, at the step's start position.
+- **Drag**, **Harmonic**, **Fluid Flow**, and **Vortex** damping are solved
+  implicitly instead.
+- Wind becomes an air velocity in air drag, which also acts on **Pull** pins.
+- Fields do not act during **Inactive Momentum Frames**.
+- **Visualize** computes script noise in the add-on, matching the solver to
+  float32 rounding.
+- Only Fluid Flow sends a volume: sparse blocks of velocity and density per
+  frame, keeping nonzero blocks.
+- World Scaling does not change push strength; strengths are physical, like
+  gravity.
 :::

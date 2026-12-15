@@ -24,6 +24,7 @@ from __future__ import annotations
 import json
 import multiprocessing as mp
 import os
+import re
 import secrets
 import shlex
 import shutil
@@ -460,17 +461,6 @@ def _run_root(run_id: str) -> str:
     return path
 
 
-def _alloc_port(start: int = 19090) -> int:
-    """Return a free TCP port at or above ``start``. We bind+release a
-    socket to let the OS pick rather than scanning, since some macOS
-    setups deny SO_REUSEADDR-rebinding fast enough to cause a race."""
-    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    s.bind(("127.0.0.1", 0))
-    port = s.getsockname()[1]
-    s.close()
-    return port
-
-
 @dataclass
 class WorkerSpec:
     slot: int
@@ -525,7 +515,10 @@ def _provision_worker(run_root: str, slot: int, *,
     for d in (server_dir, project_dir, probe_dir):
         os.makedirs(d, exist_ok=True)
     scenario_log = os.path.join(workspace, "scenario.log")
-    server_port = _alloc_port()
+    # The server takes its own port (``--port 0``) and the wait for it to be
+    # ready reads the one it got: a number allocated here and bound later was
+    # taken by something else in between (see ``_wait_for_server_ready``).
+    server_port = 0
     return WorkerSpec(
         slot=slot,
         workspace=workspace,
@@ -588,7 +581,7 @@ def _spawn_server(spec: WorkerSpec, *, python: str,
     proc = subprocess.Popen(
         # `--idle-timeout 0`: the rig stops this server itself, and a run of
         # scenarios that never talk to it can outlast any idle time.
-        [server_bin, "--port", str(spec.server_port), "--debug", "--idle-timeout", "0"],
+        [server_bin, "--port", "0", "--debug", "--idle-timeout", "0"],
         cwd=spec.server_dir,
         env=env,
         stdout=stdout,
@@ -602,12 +595,43 @@ def _spawn_server(spec: WorkerSpec, *, python: str,
     return proc
 
 
-def _wait_for_server_ready(spec: WorkerSpec, *, timeout: float = 15.0) -> None:
-    """Poll progress.log + a TCP connect until SERVER_READY is visible."""
+_LISTENING = re.compile(r"listening on 127\.0\.0\.1:(\d+)")
+
+
+def _wait_for_server_ready(spec: WorkerSpec, proc: subprocess.Popen, *,
+                           timeout: float = 15.0) -> None:
+    """Poll progress.log + a TCP connect until SERVER_READY is visible. A
+    server that has exited ends the wait at once, naming its exit code and
+    what it wrote to stderr: waiting out the bound on a dead process reported
+    a port that was taken as a startup that was slow.
+
+    The server was started on port 0 and the port it was given is read from
+    its "listening on 127.0.0.1:PORT" line into ``spec.server_port``."""
     progress_path = os.path.join(spec.server_dir, "progress.log")
+    stdout_path = os.path.join(spec.server_dir, "stdout.log")
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        if os.path.exists(progress_path):
+        code = proc.poll()
+        if code is not None:
+            try:
+                with open(os.path.join(spec.server_dir, "stderr.log"),
+                          encoding=_LOG_ENCODING, errors=_LOG_ERRORS) as f:
+                    said = f.read().strip()
+            except OSError:
+                said = ""
+            raise ChildProcessError(
+                f"server (slot {spec.slot}, port {spec.server_port}) exited "
+                f"with code {code} before SERVER_READY: {said or 'no stderr'}")
+        if not spec.server_port:
+            try:
+                with open(stdout_path, encoding=_LOG_ENCODING,
+                          errors=_LOG_ERRORS) as f:
+                    match = _LISTENING.search(f.read())
+            except OSError:
+                match = None
+            if match:
+                spec.server_port = int(match.group(1))
+        if spec.server_port and os.path.exists(progress_path):
             try:
                 with open(progress_path, encoding=_LOG_ENCODING,
                           errors=_LOG_ERRORS) as f:
@@ -968,8 +992,8 @@ def run_one(scenario_name: str, *, slot: int, run_root: str,
     bspec = None
     try:
         try:
-            _wait_for_server_ready(spec, timeout=15.0)
-        except TimeoutError as e:
+            _wait_for_server_ready(spec, proc, timeout=15.0)
+        except (TimeoutError, ChildProcessError) as e:
             failed = WorkerResult(
                 slot=slot, scenario=scenario_name, status="fail",
                 duration_s=time.monotonic() - started_at,

@@ -160,6 +160,19 @@ def press(op, **kwargs):
             return ["RuntimeError: " + str(exc).strip()]
 
 
+# What the encode put on the connection: every reason it was given. The
+# connection's own error is not read back, because the status poll the add-on
+# sends on its own every ten seconds clears it on any answer, and under load a
+# stage outlasts that.
+reasons = []
+real_set_error = com.set_error
+
+
+def recording_set_error(message):
+    reasons.append(message)
+    return real_set_error(message)
+
+
 def reset_watch():
     parts[0] = 0
     seen.clear()
@@ -167,6 +180,7 @@ def reset_watch():
     ran.clear()
     resumed.clear()
     com.set_error("")
+    del reasons[:]
 
 
 def watch(limit=40.0, at=None):
@@ -217,6 +231,7 @@ def script():
     scene.frame_set(CURRENT_FRAME)
     bpy.ops.wm.save_mainfile()
     runner._backend = stub
+    com.set_error = recording_set_error
     com.build_pipeline = lambda **kw: (sent.append(
         (kw.get("data"), kw.get("param"))), kw["on_landed"](), True)[-1]
     com.run = lambda context=None, on_taken_up=None: (ran.append(1), True)[-1]
@@ -289,17 +304,16 @@ def script():
         press(bpy.ops.solver.transfer)
         yield from watch()
         fail_in[0] = ""
-        # The reason is applied by the engine's next tick.
-        facade.tick()
         label = GEOMETRY if stage == "geometry" else PARAMS
         rows[stage] = {"sent": len(sent), "frame": scene.frame_current,
-                       "error": com.error,
+                       "error": [m for m in reasons if m],
                        # A tick with the stage still to fail and parts of it done.
                        "ticked": any(seen.get(label, []))}
     dh.record(
         "C_refusal_sends_nothing",
         all(v["sent"] == 0 and v["frame"] == CURRENT_FRAME and v["ticked"]
-            and ("rig: refused in " + k) in v["error"]
+            and len(v["error"]) == 1
+            and ("rig: refused in " + k) in v["error"][0]
             for k, v in rows.items()),
         rows,
     )

@@ -279,7 +279,7 @@ def add_invisible_sphere(
 ) -> dict[str, Any]:
     """Add a sphere invisible collider.  ``invert=True`` flips the
     contact direction so the sphere acts as a cavity; ``hemisphere=True``
-    keeps only the upper half active."""
+    keeps the lower half plus a cylinder above it."""
     from .utils import check_vec3
     pos = check_vec3("position", position, MutationError)
     try:

@@ -1,43 +1,27 @@
 # 🧲 Snap and Merge
 
-**Snap A to B** moves one object onto another and joins the two with a soft
-stitch. Use it to sew a garment panel to a body, to join two cloth pieces
-along a seam, or to attach a rod to a cloth edge. One click:
+**Snap A to B** moves one object onto another and joins them with a soft stitch.
+Use it to sew panels, close seams, or attach a rod to a cloth edge. One click:
 
-1. Moves object A next to object B, so that the closest pair ends the
-   applied gap apart (see [Gap Rules](#gap-rules)). When A is a **Static**
-   collider, object B moves instead. Objects whose closest points already
-   coincide are not moved.
-2. Records a stitch for every vertex of the source object (see
-   [Which Pairs Can Be Stitched](#which-pairs-can-be-stitched)) that ends
-   up within reach of the other object (see
+1. Moves object A so the closest pair ends the applied gap apart (see
+   [Gap Rules](#gap-rules)). If A is **Static**, B moves. Already-coincident
+   objects are not moved.
+2. Records a stitch for every source vertex in reach (see
    [What a Snap Records](#what-a-snap-records)).
 3. Registers the two objects as a **merge pair**.
 
-At **Transfer**, the solver turns the pair's stitches into a soft spring
-force between the two objects. It is a spring, not a weld: its rest length
-comes from the two objects' **Contact Gap**, and the two objects stay
-separate meshes.
-
-The merge pair is what the solver turns into stitch forces, and a snap is
-what gives the pair its stitch points. A pair registered from Python or MCP
-without a snap has no stitch points and is refused at **Transfer** (see
+At **Transfer**, the stitches become a soft spring force, not a weld. Rest length
+comes from both **Contact Gap** values, and the meshes stay separate. A pair made
+without a snap has no stitch points (see
 [Merge Pairs Without Snapping](#merge-pairs-without-snapping)).
 
 :::{important}
-**Snap is a set-level operation, not a single-vertex operation.** It
-stitches every vertex of the source object that is within reach of the
-other object, so it works best on meshes whose geometry already lines up
-along the seam. For example, take two identically subdivided square
-patches that lie side by side with a gap between them: every vertex along
-the edge of one patch has a counterpart on the other patch, and the whole
-seam is stitched in one click.
+**Snap is a set-level operation, not a single-vertex operation.** Every source
+vertex in reach of the other object is stitched, and only those. Line up the
+seam before you snap.
 
-If only one vertex is within reach, only that one is stitched. A vertex is
-stitched when the other object's surface is within reach, whether or not a
-vertex of the other mesh lies there. A rod target is the exception: it is
-measured to the nearest sampled point of the rod, so rod points must line
-up. Author the meshes so that the intended seam lines up before you snap.
+A vertex needs only the other surface in reach, not a vertex there. Rod targets
+are measured to sampled rod points, so those points must line up.
 :::
 
 ```{figure} ../../images/snap_merge/snap_set_level.svg
@@ -54,64 +38,49 @@ reach is defined under [What a Snap Records](#what-a-snap-records).
 
 ## Snap and Merge Panel
 
-Open the sidebar (`N`) in the 3D viewport and switch to the add-on tab.
-The **Snap and Merge** panel sits below **Scene Configuration** and
-**Dynamics Groups**, and is **collapsed by default**. Click the header to
-expand it. The panel has three parts:
+In the 3D viewport sidebar (`N`), add-on tab, the **Snap and Merge** panel sits
+below **Scene Configuration** and **Dynamics Groups**. It is **collapsed by
+default** and holds:
 
-- A **Snap To Nearby Vertices** box with the **Object A (moves):** and
-  **Object B (target):** pickers and the **Snap A to B** button. The
-  eyedropper beside each picker (**Pick from Selection**) puts the active
-  object into that field. It is gray while there is no active object, and an
-  object the picker cannot list is refused with a warning that it *is not a
-  snap-eligible object*.
-- A **Merge Pairs** box, drawn once at least one pair exists.
-- The **Post Snap Exactly** checkbox, always drawn below the boxes.
+- **Snap To Nearby Vertices**: **Object A (moves):** and **Object B (target):**
+  pickers and **Snap A to B**.
+- **Merge Pairs**, once a pair exists.
+- The **Post Snap Exactly** checkbox.
+
+Each picker's eyedropper (**Pick from Selection**) sets the active object. It is
+gray with none active. It accepts any mesh; an unlisted non-mesh is refused:
+*is not a snap-eligible object*.
 
 ### Snap Two Objects
 
 Before you snap:
 
-- Add both objects to dynamics groups whose types form a supported pair
-  (see [Which Pairs Can Be Stitched](#which-pairs-can-be-stitched)). The
-  pickers list a mesh once it has been added to a group, and a curve only
-  while it is in a **Rod** group. A pair of unsupported types, or an object
-  in no group, is refused with *This object pair does not support
-  stitching*.
-- Use writable objects. Snap and merge reject library-linked objects,
-  because the add-on cannot write to them. Make them local first.
-- Put the timeline on the **Starting Frame**. Snap reads each object's
-  shape at the current frame, with its modifiers and rig applied, while
-  **Transfer** reads it at the starting frame. Snapping there records the
-  stitch against the pose the solver starts from.
-- Enable both objects in viewports and keep them in the view layer, or the snap
-  reports *'name' is disabled in viewports or excluded from the view layer*.
-- Do not change frame while a snap runs: it stops with *The frame changed;
-  nothing was moved*.
+- Put both objects in groups forming a
+  [supported pair](#which-pairs-can-be-stitched). The pickers list a mesh once
+  it is in a group, a curve only in a **Rod** group. Otherwise: *This object pair does not
+  support stitching*.
+- Make library-linked objects local; they are rejected.
+- Set the timeline to the **Starting Frame**. Snap reads the current frame's
+  shape (modifiers and rig applied); **Transfer** reads the starting frame.
+- Enable both objects in viewports and the view layer. Else: *'name' is disabled
+  in viewports or excluded from the view layer*.
+- Do not change frame during a snap. It stops with *The frame changed; nothing
+  was moved*.
 
 To snap:
 
-1. Choose **Object A (moves):** in the first dropdown. Alternatively,
-   select the object in the viewport or the Outliner and click the
-   eyedropper button beside the dropdown. The button sets the field to the
-   active object. If the active object is not in the dropdown, the add-on
-   reports *'name' is not a snap-eligible object*.
-2. Choose **Object B (target):** the same way.
-3. Click **Snap A to B**. The button stays disabled until two different
-   objects are chosen. The status bar reports, for example, *Stitched PatchA
-   to PatchB (was 0.5000 apart, positioned at gap 0.00221)*. The message
-   appears even when no stitch was recorded.
-4. Check the stitch lines in the viewport and the **Merge Pairs** box. If
-   the box shows a line with an error icon saying the pair has no stitch
-   points, the snap found no vertex of the source within reach of the
-   target (for a rod target, of a sampled point of the rod). Edit the
-   geometry so that a vertex of the source lies closer to the target, then
+1. Choose **Object A (moves):** from the dropdown, or with the eyedropper.
+2. Choose **Object B (target):** likewise.
+3. Click **Snap A to B** (needs two different objects). The status bar reports,
+   for example, *Stitched PatchA to PatchB (was 0.5000 apart, positioned at gap
+   0.00221)*. It appears even if nothing was stitched.
+4. Check the stitch lines and **Merge Pairs**. An error line about no stitch
+   points means no source vertex was in reach. Move a source vertex closer and
    click **Re-snap**, or remove the pair.
-5. Click **Transfer**. The snap moved one of the two objects, and the
-   solver needs the moved geometry together with the new pair.
+5. Click **Transfer**, so the solver gets the moved geometry and new pair.
 
-Snap moves an object by changing its location, so the mesh data is
-untouched, and it also works when the object has a parent.
+Snap changes only the object's location, not mesh data, and works with parented
+objects.
 
 ```{figure} ../../images/snap_merge/panel.png
 :alt: Snap and Merge panel expanded. The Snap To Nearby Vertices box shows Object A (moves) set to PatchA and Object B (target) set to PatchB, each with an eyedropper button, above the Snap A to B button. Below the box is the Post Snap Exactly checkbox, ticked.
@@ -145,44 +114,32 @@ meshes. The gap is too small to see at this scale.
 
 ### The Merge Pairs Box
 
-The **Merge Pairs** box appears below the snap box once at least one pair
-exists. It contains:
+- A list of pairs as *A ↔ B*. The eye (**Show Stitch**) toggles stitch lines. An
+  error icon means an object is missing from the file.
+- **Re-snap** repeats the snap on the selected pair: it moves A (or the
+  non-Static object) and records stitches. Position objects first. Use it after
+  mesh edits or [reported problems](#pairs-that-cannot-stitch).
+- **Remove** deletes the selected pair and moves nothing.
+- **Stitch Stiffness** shows for supported type pairs.
+- A pair that cannot stitch shows the same reason **Transfer** gives.
 
-- A list with one row per pair, showing the two object names as
-  *A ↔ B*. The eye icon at the right end of a row is **Show Stitch**: it
-  shows or hides that pair's stitch lines. An error icon in front of the
-  names means one of the two objects is missing from the file.
-- **Re-snap**, below the list. It repeats the whole snap on the selected
-  pair: it moves the pair's Object A (or the non-Static object) to the
-  applied gap again and records the stitch points again. Put the objects
-  where you want them before you click it. Use it after you edit either
-  mesh, or when the box reports a problem (see
-  [Pairs That Cannot Stitch](#pairs-that-cannot-stitch)). It is disabled
-  until a row is selected.
-- **Remove**, below that. It deletes the selected pair and moves nothing.
-  It is disabled until a row is selected.
-- **Stitch Stiffness**, a numeric field for the selected pair. It is drawn
-  when the pair's two types form a supported pair.
-- When the selected pair cannot stitch, a line with an error icon that
-  gives the reason, the same reason **Transfer** gives.
+**Re-snap** and **Remove** are disabled until a row is selected.
 
 | UI control | Key | Default | Description |
 | --- | --- | --- | --- |
-| **Stitch Stiffness** field | `stitch_stiffness` | 1.0 | Scales the pair's soft stitch force directly. Minimum 0 (the pair is kept but applies no force), soft maximum 10000. Raise it to hold the seam together more firmly. Separate from the group's **Stitch Stiffness** in [Material Parameters](../params/material.md), which applies to loose edges inside one object. Send a change with **Update Params on Remote**. |
-| Eye icon in the pair's row (**Show Stitch**) | `show_stitch` | on | Shows or hides this pair's stitch lines in the viewport. It does not affect the solve. |
+| **Stitch Stiffness** field | `stitch_stiffness` | 1.0 | Scales the pair's stitch force. Minimum 0 (no force), soft maximum 10000. Raise to hold seams firmer. Apply with **Update Params on Remote**. |
+| Eye icon in the pair's row (**Show Stitch**) | `show_stitch` | on | Toggles the pair's stitch lines. No effect on the solve. |
 
-The keys are the Blender property names, and the MCP tool
-`set_merge_pair_properties` takes the same names. It and
-`resnap_merge_pair` also take `object_a` and `object_b`, the names of the
-pair's two objects in either order (see
-[Blender Python API and MCP](#blender-python-api-and-mcp)).
+This is separate from the group's **Stitch Stiffness** in
+[Material Parameters](../params/material.md), for loose edges within one object.
 
-The overlay draws each stitch as a yellow line from the stitched vertex
-(orange dot) to the point on the other object it is stitched to (yellow
-dot). When a fetched result is shown, the lines follow the fetched
-positions. A pair's lines are drawn only while its eye icon is on and
-**Hide all snaps** is off. That toggle is in the **Visualization** panel
-and hides the lines of every pair at once.
+The keys are Blender property names, also taken by the MCP tool
+`set_merge_pair_properties`. It and `resnap_merge_pair` take `object_a` and
+`object_b`, in either order.
+
+Stitches draw as yellow lines from an orange dot (vertex) to a yellow dot
+(target point), following fetched positions. **Hide all snaps**
+(**Visualization** panel) hides all of them.
 
 ```{figure} ../../images/snap_merge/stitch_overlay.png
 :alt: Yellow stitch lines between the two subdivided patches. PatchA (magenta) has been moved straight down in Z after the snap, which stretches vertical yellow lines from every seam vertex of PatchA to the matching point on PatchB (blue). The patches were first shifted along the X axis only, so every vertex along PatchB's right edge has a counterpart on PatchA's left edge.
@@ -194,44 +151,32 @@ attached to the same vertex of PatchA and the same point on PatchB, so
 moving PatchA stretches the lines.
 ```
 
-A pair is removed automatically when either of its objects leaves its
-group: through **Remove Object**, **Delete Group**, **Delete All Groups**,
-**Bake Animation** or **Bake Single Frame** (baking moves the baked
-objects out of their groups), or by deleting the object. Otherwise a pair
-stays until you click **Remove**.
+A pair is removed automatically when an object is deleted or leaves its group.
+That includes **Remove Object**, **Delete Group**, **Delete All Groups**, **Bake
+Animation**, and **Bake Single Frame**.
 
 ### Post Snap Exactly
 
-**Post Snap Exactly** is a global checkbox (not per pair), drawn below the
-boxes. It is **on by default**. It only changes what you see after
-fetching and does not change how the solver computes the simulation.
+A global checkbox, **on by default**. It changes only the view of fetched frames,
+not the solve.
 
-- **On:** fetching a frame moves each stitched vertex exactly onto its
-  stitch target, so seams read as fully joined in the viewport. The same
-  toggle closes the loose-edge seams inside a **Shell** or **Solid**
-  object: the two ends of a seam that are closer than the object's
-  **Contact Offset** plus twice its **Contact Gap** are moved to their
-  midpoint.
-  **Rod** groups are not affected by this part.
-- **Off:** fetched frames show the simulated positions, including the
-  separation the soft stitch leaves.
+- **On:** fetching moves stitched vertices onto their targets. It also closes
+  loose-edge seams within a **Shell** or **Solid**: ends closer than **Contact
+  Offset** plus twice **Contact Gap** meet at their midpoint. **Rod** groups are
+  not affected by this.
+- **Off:** shows simulated positions, including the soft stitch's separation.
 
-From a script or an MCP client, set it as `post_snap_exactly` (see
+From Python or MCP it is `post_snap_exactly` (see
 [Blender Python API and MCP](#blender-python-api-and-mcp)).
 
 ## Snap Rules
 
 ### Which Pairs Can Be Stitched
 
-The supported pairs are **Shell** and **Shell**, **Solid** and **Solid**,
-**Rod** and **Rod**, **Shell** and **Solid**, **Rod** and **Shell**,
-**Rod** and **Solid**, and a **Static** collider with a **Shell**, a
-**Solid** or a **Rod**. **PDRD** and **Sand** groups, two **Static**
-colliders, and objects that are in no group cannot be stitched.
-
-The group types decide which object moves, which object supplies the
-stitched vertices (the source), and which one they are stitched to (the
-target):
+Supported: **Shell**-**Shell**, **Solid**-**Solid**, **Rod**-**Rod**,
+**Shell**-**Solid**, **Rod**-**Shell**, **Rod**-**Solid**, and **Static** with a
+**Shell**, **Solid**, or **Rod**. **PDRD**, **Sand**, two **Static** colliders,
+and ungrouped objects cannot be stitched.
 
 | Object A and Object B | Moves | Source (its vertices are stitched) | Target |
 | --- | --- | --- | --- |
@@ -243,112 +188,73 @@ target):
 | **Rod** and **Solid**, either order | A | the Rod | the Solid |
 | **Shell**, **Solid** or **Rod** with a **Static**, either order | the object that is not Static | the object that is not Static | the Static |
 
-Object A moves unless it is a **Static** collider, in which case object B
-moves. When both objects have the same type, Object A is the source and
-Object B the target. Otherwise the group types decide, as the table shows.
-
 ### Gap Rules
 
-The snap moves the closest pair to the applied gap, so the pair starts
-outside the combined **Contact Gap** and **Contact Offset** of the two
-objects. The one exception is a pair whose closest points already coincide
-(closer than 1e-9 Blender units): the snap does not move it and applies no
-gap, so separate such objects slightly before you snap. The applied gap is
-the same for every supported pair: 1.1 times the sum of both objects'
-**Contact Gap** and **Contact Offset**, plus 0.00001, in Blender units. The
-factor puts the closest pair strictly outside that range, and the added
-floor prevents the objects from coinciding when both values are 0.
+The applied gap is 1.1 × (both objects' **Contact Gap** + **Contact Offset**) +
+0.00001, in Blender units, for every pair type. So the closest pair starts just outside contact range,
+even if both values are 0.
 
-The values are read from the two groups when you click **Snap A to B**:
-the absolute **Contact Gap** and **Contact Offset**, or, on a group with
-**Use Object Bounding Box Diagonal** on, **Contact Gap Ratio** and
-**Contact Offset Ratio** times that object's own bounding-box diagonal.
-**World Scaling** does not change them, because the snap works in Blender
-units. A group's [Local Gap Limit](../params/material.md#local-gap-limit),
-which can lower an element's gap on a fine mesh when the scene is built,
-does not change them either: the snap uses the gap you authored.
+If the closest points already coincide (under 1e-9 Blender units), nothing moves
+and no gap applies. Separate them slightly first.
+
+The values are read from the groups when you click:
+
+- the absolute **Contact Gap** and **Contact Offset**; or
+- with **Use Object Bounding Box Diagonal** on, **Contact Gap Ratio** and
+  **Contact Offset Ratio** × the object's bounding-box diagonal.
+
+**World Scaling** and [Local Gap Limit](../params/material.md#local-gap-limit) do
+not change them.
 
 ### What a Snap Records
 
-After the move, the snap stitches every source vertex that lies within the
-**stitch reach** of the other object: 2.5 times the applied gap, and at
-least 0.0001 Blender units. The distance is measured to the nearest point
-on the target's surface. For a rod target it is measured to the nearest
-sampled point of the rod. A mesh target needs no vertex where the source
-vertex lands: the stitch is attached to the nearest point of a target
-triangle. Vertices that coincide with the other object are well inside the
-reach, and distant vertices are ignored, which is why coinciding geometry
-works best (see the figure at the top of the page).
+After moving, every source vertex within the **stitch reach** is stitched. The
+reach is 2.5 × the applied gap, at least 0.0001 Blender units.
 
-Each stitch stores the point on the other object that its vertex is
-attached to, so the stitch stays attached to the same vertices when the
-objects move. It stays valid while both meshes keep their vertex count.
-After you add or delete vertices on either object, click **Re-snap**.
-Reordering vertices keeps the count and is not detected, so click
-**Re-snap** after that too. The count is checked for mesh objects only.
+- Distance is to the nearest target surface point; for rods, the nearest sampled
+  rod point.
+- Stitches attach to the nearest point of a target triangle, so no target vertex
+  is needed.
+- Each stitch keeps its attachment point when objects move.
+- It stays valid while both meshes keep their vertex counts.
+- After adding, deleting, or reordering vertices, click **Re-snap**. Reordering
+  is not detected; counts are checked for meshes only.
 
 ### Stitching to a Static Collider
 
-A dynamic **Shell**, **Solid** or **Rod** can be stitched to a **Static**
-collider, which holds part of a dynamic mesh against the collider (for
-example a sleeve tacked to a mannequin panel). Choose the dynamic object as
-one side and the Static as the other, then snap as usual.
+A **Shell**, **Solid**, or **Rod** can be stitched to a **Static** collider, such
+as a sleeve tacked to a mannequin.
 
-The Static is always the target, and snap never moves it, even when it is
-Object A. The dynamic object moves into place and keeps the applied gap
-from the Static. The stitch force then holds the dynamic mesh against the
-Static during the solve. If the Static is animated, it keeps following its
-own motion and the stitch follows it.
+The Static is always the target and never moves. The dynamic object moves into
+place, keeping the gap. The stitch holds it there, following an animated Static.
 
 ## Merge Pairs Without Snapping
 
-A pair registered without a snap (from Python or MCP) has no stitch
-points, and **Transfer** refuses it. Click **Re-snap** on the pair (see
-[The Merge Pairs Box](#the-merge-pairs-box)) to record its stitch points,
-or remove the pair. A pair that has stitch points can also be unable to
-stitch, for the reasons listed next.
+Pairs registered from Python or MCP without a snap have no stitch points, so
+**Transfer** refuses them. Click **Re-snap** (see
+[The Merge Pairs Box](#the-merge-pairs-box)) or remove the pair.
 
 ### Pairs That Cannot Stitch
 
-The same refusal covers every state in which a pair's stitch cannot reach
-the solver. The pair and its stored stitch stay as they are. **Transfer**
-stops with *Merge pair(s) that cannot stitch*, naming each pair and its
-reason, **Update Params on Remote** refuses the same pairs, and the
-**Merge Pairs** box shows the reason under the selected pair. The reasons
-are:
+**Transfer** stops with *Merge pair(s) that cannot stitch*, naming each pair and
+reason. **Update Params on Remote** refuses them too, and **Merge Pairs** shows
+the reason. The pair and stored stitch are kept.
 
-- **No stitch points**: the pair was added without a snap, or the snap
-  found no vertex of the source within reach of the target. A rod target
-  is measured to the nearest sampled point of the rod, so a rod whose
-  points are far apart can leave every vertex out of reach. Click
-  **Re-snap**, or remove the pair.
-- **A mesh changed since the snap**: an object's vertex count differs from
-  when the pair was snapped. Click **Re-snap**.
-- **The stored stitch is damaged**: it cannot be read, it is incomplete or
-  inconsistent, or it names an object that is in no active dynamics group.
-  Click **Re-snap**.
-- **A Solid side has no recorded stitch points**: the pair was snapped
-  before a **Solid** side recorded its stitch points, so that side cannot
-  be placed. Click **Re-snap**.
-- **An object has no UUID**, the unique ID the add-on stores on each
-  object: remove the pair and snap again.
-- **An object is in no active dynamics group**: one of the pair's objects
-  is not assigned to any group. Add it to a group again or remove the
-  pair.
-- **An object is excluded from its group**: one of the pair's objects is
-  assigned to a group but excluded from the simulation there, so it is not
-  sent to the solver. Include it again or remove the pair.
-- **The two types cannot be stitched**: a group's **Type** changed after
-  the snap, to one of the unsupported combinations under
-  [Which Pairs Can Be Stitched](#which-pairs-can-be-stitched). Change the
-  type back or remove the pair.
+| Reason | Cause | Remedy |
+|---|---|---|
+| **No stitch points** | No snap, or no vertex in reach (widely spaced rod points can miss all). | **Re-snap**, or remove. |
+| **A mesh changed since the snap** | Vertex count differs. | **Re-snap**. |
+| **The stored stitch is damaged** | Unreadable, incomplete, inconsistent, or names an object in no active group. | **Re-snap**. |
+| **A Solid side has no recorded stitch points** | Snapped before Solids recorded them. | **Re-snap**. |
+| **An object has no UUID** | The add-on's unique object ID is missing. | Remove the pair and snap again. |
+| **An object is in no active dynamics group** | Not assigned. | Add it to a group, or remove the pair. |
+| **An object is excluded from its group** | Excluded from simulation, so not sent. | Include it, or remove the pair. |
+| **The two types cannot be stitched** | A group's **Type** changed to an [unsupported pair](#which-pairs-can-be-stitched). | Change it back, or remove the pair. |
 
 ## Blender Python API and MCP
 
-The same workflow is available from Python. Both objects must already be
-in groups that form a supported pair. The import below works for an
-add-on in the **User Default** repository. For an add-on installed from a
-remote repository, use the lookup under
+Objects must already be in groups forming a supported pair. The import suits the
+**User Default** repository; otherwise see
 [Blender Python API: Import](../../integrations/python_api.md#import).
 
 ```python
@@ -375,67 +281,53 @@ solver.remove_merge_pair("Shirt", "Mannequin")
 solver.clear_merge_pairs()
 ```
 
-Calling `solver.snap` again on an existing pair records its stitch points
-again. An object name that does not resolve raises `ValueError`, and a snap
-the add-on refuses (an unsupported pair, for example) raises
-`RuntimeError` carrying the message the button shows.
+- `solver.snap` on an existing pair re-records its stitches.
+- An unresolved name raises `ValueError`; a refused snap raises `RuntimeError`
+  with the button's message.
 
-Over MCP, `snap_to_vertices(object_a, object_b)` is **Snap A to B**: it
-moves object A (object B when A is in a **Static** group), records the
-stitch points and registers the pair, with the same gap as the button.
-While a deformation capture or a bake runs, which steps the current frame,
-**Snap A to B** and **Re-snap** are grayed and both tools are refused.
-`add_merge_pair` and `remove_merge_pair` register and remove a pair
-without moving anything, `clear_merge_pairs` removes every pair, and
-`resnap_merge_pair`, `list_merge_pairs` and `set_merge_pair_properties`
-(per-pair **Stitch Stiffness** and **Show Stitch**) cover the rest of the
-**Merge Pairs** box. See the
-[MCP Tool Reference](../../integrations/mcp_reference.rst).
+MCP:
 
-**Post Snap Exactly** is `solver.param.post_snap_exactly` in Python and the
-`post_snap_exactly` argument of the MCP tool `set_scene_parameters`.
-Changing it takes effect on the next fetch and needs no new run.
+- `snap_to_vertices(object_a, object_b)` is **Snap A to B**: same moves (B when A
+  is **Static**), stitches, pair, and gap.
+- `add_merge_pair`, `remove_merge_pair`, `clear_merge_pairs` edit pairs without
+  moving anything.
+- `resnap_merge_pair`, `list_merge_pairs`, and `set_merge_pair_properties`
+  (**Stitch Stiffness**, **Show Stitch**) cover the rest.
+- During a deformation capture or bake, **Snap A to B** and **Re-snap** are
+  grayed, and both tools are refused.
+
+See the [MCP Tool Reference](../../integrations/mcp_reference.rst).
+
+**Post Snap Exactly** is `solver.param.post_snap_exactly` in Python, or
+`post_snap_exactly` in MCP `set_scene_parameters`. It takes effect at the next
+fetch, with no new run.
 
 :::{admonition} Under the hood
 :class: toggle
 
 **Closest pair and move**
 
-Snap finds the source vertex whose closest point on the target's nearest
-triangle (or rod segment) is globally minimal. The search is feature-based:
-it measures to the closest point on a triangle or segment, not to the
-nearest vertex. The moving object is translated along the approach
-direction by changing its location, so the closest pair ends the applied
-gap apart. When the moving object is the target of the stitch (Object A is
-a Solid stitched to a Shell, for example), the translation is inverted so
-the target is pulled toward the source.
+- Snap finds the source vertex closest to the target's nearest triangle or rod
+  segment (surface distance, not vertex).
+- The moving object's location is translated until the closest pair is the gap
+  apart.
+- If the mover is the stitch target (Object A a Solid, stitched to a Shell), the
+  translation is inverted.
 
 **Stored stitch**
 
-Each merge pair carries the captured payload:
+Each pair stores:
 
-- Source and target object identifiers.
-- Per source vertex, a six-wide row: indices `[si, si, si, t0, t1, t2]`
-  (a degenerate source barycentric plus the target triangle) and weights
-  `[1.0, 0.0, 0.0, α, β, γ]`.
-- Source and target positions at snap time, one per row. A **Solid** side
-  needs them to be placed on its tetrahedral surface.
-- Vertex counts at snap time for mesh objects, so a changed mesh can be
-  detected.
+- source and target object identifiers;
+- per source vertex, indices `[si, si, si, t0, t1, t2]` and weights `[1.0, 0.0,
+  0.0, α, β, γ]`;
+- per row, source and target positions at snap time (a **Solid** side needs
+  them);
+- mesh vertex counts, to detect changes.
 
-The full barycentric anchor is what reaches the solver: each stitch row
-stores its three target vertices and their weights. Only a rod *target*
-degenerates to a single vertex with weight 1, which is the rod-to-rod case;
-a rod paired with a shell or a solid is the source side and still anchors to
-a target triangle.
+The solver receives each row's three target vertices and weights. Only a rod
+*target* collapses to one vertex with weight 1 (rod-to-rod). A rod paired with a
+shell or solid is the source.
 
-**Merge-pair encoding**
-
-Merge pairs are tracked by object identifier, so renaming either object
-preserves the link. The **Transfer** check, the parameter encoder and the
-panel line all call one function that returns the reason a pair cannot
-stitch, so they accept and reject the same pairs, and none of them writes
-to the pair. A pair with a **Solid** side needs the six-wide rows and the
-snap-time positions, so a pair stored with four-wide rows is upgraded to
-six-wide rows at encode time only when neither side is a **Solid**.
+Pairs track object identifiers, so renames keep the link.
 :::

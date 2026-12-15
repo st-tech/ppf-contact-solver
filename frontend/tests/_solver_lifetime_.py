@@ -90,6 +90,25 @@ def test_an_interrupt_stops_the_solver(tmp_path):
     assert not alive(inner), "the process under the shell outlived the driver"
 
 
+def test_stopping_the_solver_waits_for_all_of_it(tmp_path):
+    # The shell dies at once of the group's SIGTERM; the solver under it takes
+    # its time to wind down (it saves what it holds). The stop returned when
+    # the shell was gone, with the solver alive: the next run was refused as
+    # "already running". Under a loaded host the same happened to a solver
+    # that was merely slow to be scheduled.
+    marker = tmp_path / "pid"
+    process = subprocess.Popen(
+        f"sh -c 'echo $$ > {marker}; trap \"sleep 1; exit 0\" TERM; "
+        f"while :; do sleep 0.05; done'",
+        shell=True, start_new_session=True)
+    inner = wait_for(marker)
+    time.sleep(0.3)  # the trap is set once the loop runs
+    with pytest.raises(KeyboardInterrupt):
+        with _solver_bound_to_caller(process):
+            raise KeyboardInterrupt
+    assert not alive(inner), "the solver outlived the stop that waited for it"
+
+
 def test_a_sigterm_to_the_driver_stops_the_solver(tmp_path):
     marker = tmp_path / "pid"
     driver = tmp_path / "driver.py"

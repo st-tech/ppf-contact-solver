@@ -30,18 +30,13 @@ def _call(fn, *args, **kwargs):
 
 @mcp_handler
 def clear_solver():
-    """Reset the entire solver state to defaults, the keyframes of scene
-    settings and material parameters included.
+    """Reset the whole solver state to defaults, including scene and material keyframes.
 
-    The groups and settings reset are the active scene's. Playback is cleared
-    across the whole .blend: every mesh object loses its solver cache
-    (modifier and PC2 file) and every mesh data-block its animation, except
-    an object a group of another scene still holds (a Linked Copy shares its
-    objects), whose cache that group keeps playing.
+    Groups and settings are reset for the active scene only. Playback is cleared across the .blend:
+    mesh objects lose solver caches (modifier and PC2 file), and mesh data-blocks lose animation.
+    Objects held by another scene's group keep theirs.
 
-    Refused, with nothing changed, while a bake, a capture, a scene encode,
-    Render Animation, Resolve Intersections, a fetch or a simulation runs:
-    each reads or writes the caches this deletes.
+    Refused, changing nothing, during a bake, capture, scene encode, Render Animation, Resolve Intersections, fetch, or simulation (running or starting).
     """
     from ...ops.api import solver as solver_api
     from ...ui.solver import solver_cache_delete_refusal
@@ -60,16 +55,14 @@ def clear_solver():
 
 @mcp_handler
 def add_invisible_wall(position: list[float], normal: list[float]):
-    """Add an invisible wall collider at a given position and normal.
+    """Add an invisible wall collider.
 
-    The new wall is the last entry of list_invisible_colliders.
+    It becomes the last entry of list_invisible_colliders.
 
     Args:
         position: Wall origin in Blender world space [x, y, z].
-        normal: Outward-facing normal vector [x, y, z]; the solver
-            normalizes it, so its length does not matter. Refused when every
-            component is zero or too small for the setting's single
-            precision, which reads back as zero.
+        normal: Outward normal [x, y, z], normalized by the solver.
+            Refused if zero, or too small for single precision.
     """
     _call(mutation.add_invisible_wall, position, normal)
     return "Invisible wall added"
@@ -87,8 +80,8 @@ def add_invisible_sphere(
     Args:
         position: Center in Blender world space [x, y, z].
         radius: Sphere radius.
-        invert: If true, acts as an inverted sphere (contact from inside).
-        hemisphere: If true, only the upper half acts as a collider.
+        invert: Invert the sphere (contact from inside).
+        hemisphere: Keep the lower half, with a cylinder rising from the equator.
     """
     _call(
         mutation.add_invisible_sphere,
@@ -102,12 +95,10 @@ def add_invisible_sphere(
 
 @mcp_handler
 def list_invisible_colliders():
-    """Return a list of all invisible colliders currently in the scene.
+    """List all invisible colliders in the scene.
 
-    Each carries its type, name, position, contact gap, friction, thickness
-    and active duration (enable_active_duration, active_duration), and a
-    wall its normal or a sphere its radius, invert and hemisphere: the
-    settings set_collider_properties writes, under its names.
+    Each has type, name, position, contact gap, friction, thickness, enable_active_duration, and active_duration.
+    Walls add normal; spheres add radius, invert, and hemisphere. Names match set_collider_properties.
     """
     out = []
     for item in bpy.context.scene.zozo_contact_solver.state.invisible_colliders:
@@ -134,10 +125,10 @@ def list_invisible_colliders():
 
 @mcp_handler
 def remove_invisible_collider(index: int):
-    """Remove an invisible collider by its index in the scene list.
+    """Remove an invisible collider by index.
 
     Args:
-        index: Zero-based index as reported by list_invisible_colliders.
+        index: Zero-based index from list_invisible_colliders.
     """
     _call(mutation.remove_invisible_collider, index)
     return f"Removed collider at index {index}"
@@ -174,19 +165,13 @@ def _resolve_name_to_uuid(object_name: str) -> tuple[str, str]:
 
 @mcp_handler
 def add_merge_pair(object_a: str, object_b: str):
-    """Register a merge pair between two objects, without moving anything or
-    computing a stitch.
+    """Register a merge pair between two objects, without moving or stitching them.
 
-    A new pair carries no stitch points, and Transfer refuses it until
-    resnap_merge_pair builds them (which moves one object). snap_to_vertices
-    does both in one step, as the panel's Snap button does, and is the tool
-    for stitching two objects. list_merge_pairs reports each pair's
-    ``problem``.
+    Transfer refuses the pair until resnap_merge_pair builds its stitch, which moves one object.
+    To stitch two objects, use snap_to_vertices instead. list_merge_pairs reports each pair's ``problem``.
 
-    Two objects whose group types cannot be stitched (a SAND or PDRD object,
-    two STATIC ones) are refused, as the Snap button refuses them, and so is
-    an object the Snap pulldowns never list: anything but a mesh, or the
-    curve of a ROD group. An object in no group yet is taken.
+    Unstitchable group types (SAND, PDRD, two STATIC) are refused.
+    So are objects other than meshes and ROD group curves. Ungrouped objects are accepted.
 
     Args:
         object_a: Name of the source object.
@@ -219,8 +204,7 @@ def add_merge_pair(object_a: str, object_b: str):
 def remove_merge_pair(object_a: str, object_b: str):
     """Remove a merge pair by the two object names.
 
-    A pair naming a deleted object is removed by the names list_merge_pairs
-    reports for it.
+    For deleted objects, use the names list_merge_pairs reports.
 
     Args:
         object_a: Name of the source object.
@@ -235,20 +219,13 @@ def remove_merge_pair(object_a: str, object_b: str):
 
 @mcp_handler
 def list_merge_pairs():
-    """Return every stored merge pair with its names, UUIDs and stitch state.
+    """List every merge pair with names, UUIDs, and stitch state.
 
-    ``stitch_row_count`` is how many stitch anchors the pair currently
-    carries. A pair reporting 0 contributes no stitch to the solve whatever
-    its ``stitch_stiffness``, and resnap_merge_pair rebuilds the anchors.
-    Anchors invalidated by a later mesh edit are dropped when the scene is
-    encoded, so a nonzero count reports what is stored rather than a fresh
-    check against the current topology. ``problem`` is the line the panel
-    draws under a pair whose stitch cannot reach the solver, which is also
-    what the transfer refuses it with, or null. ``object_a`` and
-    ``object_b`` are the names the panel's list draws: each object's current
-    name, else the name stored on the pair, else "(missing)". ``missing`` is
-    true when either object no longer exists, which is when the panel draws
-    the row with its error icon; ``problem`` then says so.
+    ``stitch_row_count`` counts stored stitch anchors. At 0 there is no stitch; use resnap_merge_pair.
+    Mesh edits drop no anchors; after a vertex count change, ``problem`` asks for a re-snap.
+    ``problem`` says why the stitch cannot reach the solver, and Transfer refuses it; else null.
+    ``object_a`` and ``object_b`` are current names, else stored names, else "(missing)".
+    ``missing`` is true when either object no longer exists.
     """
     from ...mesh_ops.merge_ops import (
         merge_pair_problem,
@@ -289,19 +266,13 @@ def clear_merge_pairs():
 
 @mcp_handler
 def snap_to_vertices(object_a: str, object_b: str):
-    """Snap object A to object B and stitch them, as the panel's Snap button
-    does.
+    """Snap object A to object B and stitch them, like the Snap button.
 
-    Object A moves (object B instead when A is in a STATIC group) until the
-    closest point pair is a small gap apart, sized from their contact
-    offsets, and the two become a merge pair whose stitch is built from the
-    points near the seam. Group types that cannot be stitched are refused,
-    and so is an object disabled in viewports or excluded from the view
-    layer, which Blender does not place. Refused while a deformation capture,
-    a bake or Render Animation is running, since those step the current frame,
-    while a Transfer is encoding the scene, while a Resolve Intersections
-    run moves the objects, and while a Run waits for the server to take it
-    up (it then puts every shape back).
+    A moves (B if A is STATIC) until the closest points are a small gap apart, set by contact offsets.
+    They become a merge pair stitched near the seam.
+
+    Refused for unstitchable group types, and objects disabled in viewports or excluded from the view layer.
+    Also refused during a deformation capture, bake, Render Animation, Transfer encode, Resolve Intersections run, or pending Run.
 
     Args:
         object_a: Name of the object that moves (see above).
@@ -351,15 +322,12 @@ def _refuse_nothing_to_bake() -> None:
 def bake_all_animation():
     """Bake simulated animation for every dynamic group to Blender keyframes.
 
-    As the Bake All button: every assigned mesh and curve then leaves its
-    group, colliders and objects with no simulated animation included. It is
-    refused when no object has any, and, with nothing changed, when one
-    object's cache does not fit its mesh or curve or cannot be read, or when
-    one baked object's mesh is shared with another object. Poll
-    get_modal_job_status for how the bake ended. Refused, with the reason, while another bake, a deformation capture, a
-    scene encode, Render Animation or a Resolve Intersections run is going,
-    as the button is greyed then, and while a fetch or a running
-    simulation's frames are being applied.
+    Like Bake All, every assigned mesh and curve then leaves its group, including colliders and unanimated objects.
+    Refused if nothing has animation.
+    Also refused, changing nothing, if a cache does not fit or cannot be read, or a baked mesh is shared.
+    Poll get_modal_job_status for the outcome.
+
+    Refused during a bake, deformation capture, scene encode, Render Animation, Resolve Intersections run, or while a fetch or simulation applies frames.
     """
     _refuse_nothing_to_bake()
     # Call via bpy.ops so the operator's modal/confirm flow runs in the
@@ -377,17 +345,13 @@ def bake_all_animation():
 def bake_all_single_frame():
     """Bake the current frame as frame 1 for every dynamic group.
 
-    Each object with simulated animation takes that pose as its own and leaves
-    its group; the others stay. A mesh takes the solve's pose at the current
-    frame, without the modifiers below its simulation cache, which stay on
-    it; before the Starting Frame it takes the pose its own animation shows.
-    Refused, with nothing changed, if any such mesh has shape keys besides
-    Basis, or is disabled in viewports before the Starting Frame, or if any
-    object's cache does not fit it or cannot be read, or if its mesh is
-    shared with another object. Refused, with the reason, while another bake, a deformation capture, a
-    scene encode, Render Animation or a Resolve Intersections run is going,
-    as the button is greyed then, and while a fetch or a running
-    simulation's frames are being applied.
+    Objects with simulated animation take that pose and leave their group; others stay.
+    A mesh takes the solved pose, without modifiers below its simulation cache, which remain.
+    Before the Starting Frame it takes its own animation's pose.
+
+    Refused, changing nothing, if any such mesh has shape keys besides Basis, or is viewport-disabled before the Starting Frame.
+    Also refused if any cache does not fit or cannot be read, or a mesh is shared.
+    Refused during a bake, deformation capture, scene encode, Render Animation, Resolve Intersections run, or while a fetch or simulation applies frames.
     """
     from ...models.groups import iterate_active_object_groups
 
@@ -447,21 +411,13 @@ def _geometry_counts(obj) -> dict:
 
 @mcp_handler
 def get_scene_info():
-    """Enumerate the current Blender scene: objects, frame range, and groups.
+    """List the current scene's objects, frame range, and groups.
 
-    This is the starting point for an agent that did not create the scene: it
-    reports what is in the file and which objects are already assigned to a
-    dynamics group, so the caller can tell setup work that remains from work
-    already done.
+    Start here for a scene you did not create: it shows which objects are already assigned.
 
-    A group's "missing_object_names" are the members whose object has been
-    deleted, which remove_object_from_group takes out.
-
-    Returns the scene's frame range as Blender holds it, alongside the
-    simulation frame count and fps the solver will actually use, which are
-    separate values and are resolved differently. `blend_file` is the path of
-    the open .blend, empty while it has never been saved: its name without the
-    extension is what the panel's project-name-from-file button writes, and
+    A group's "missing_object_names" are deleted members; remove them with remove_object_from_group.
+    Reports Blender's frame range and, separately, the solver's frame count and fps.
+    `blend_file` is the .blend path, empty if never saved. Its stem is what the project-name-from-file button writes.
     '//' profile paths are relative to it.
     """
     from ...core.encoder import resolve_fps
@@ -591,25 +547,17 @@ def set_merge_pair_properties(
     stitch_stiffness: float | None = None,
     show_stitch: bool | None = None,
 ):
-    """Set one merge pair's own stitch stiffness and stitch visualization.
+    """Set one merge pair's stitch stiffness and stitch visualization.
 
-    This ``stitch_stiffness`` belongs to the PAIR and is a separate solver
-    input from the group parameter of the same name that
-    set_group_material_properties writes: the solver scales this pair's
-    stitch gradient and Hessian by it directly, with no mass or dt
-    normalization, so raise it to hold this one seam harder.
+    This ``stitch_stiffness`` is per PAIR, separate from the group parameter in set_group_material_properties.
+    It scales the stitch gradient and Hessian directly, without mass or dt normalization. Raise it to hold the seam harder.
 
-    The value reaches the solver only through the stitch anchors captured at
-    snap time, so it stays inert on a pair whose ``stitch_row_count`` (see
-    list_merge_pairs) is 0; call resnap_merge_pair to build the anchors. An
-    argument left out is not written.
-
-    stitch_stiffness is refused on a pair whose two group types cannot be
-    stitched.
+    It has no effect while ``stitch_row_count`` is 0 (see list_merge_pairs); use resnap_merge_pair.
+    Omitted arguments stay unchanged. stitch_stiffness is refused for unstitchable group types.
 
     Args:
         object_a: Name of one object in the pair.
-        object_b: Name of the other object in the pair, in either order.
+        object_b: Name of the other, in either order.
         stitch_stiffness: Stiffness of this pair's stitch, 0 or greater.
         show_stitch: Draw this pair's stitch in the viewport.
     """
@@ -669,26 +617,17 @@ class _SnapReports:
 
 @mcp_handler
 def resnap_merge_pair(object_a: str, object_b: str):
-    """Re-run the snap on an existing merge pair to rebuild its stitch.
+    """Re-snap an existing merge pair to rebuild its stitch.
 
-    The two objects must already form a merge pair (add_merge_pair or
-    snap_to_vertices). The snap MOVES one of them: object A of the STORED
-    pair, unless that side is in a STATIC group, in which case the other side
-    moves instead. Which object moves therefore follows the stored pair, not
-    the argument order used here. The two are left a small gap apart, sized
-    from their contact offsets, rather than coincident.
+    Use after mesh edits, or on pairs from add_merge_pair. At ``stitch_row_count`` 0 there is no stitch.
+    It MOVES the STORED pair's object A, or B if A is STATIC, regardless of argument order.
+    The objects end a small gap apart, set by contact offsets.
 
-    This is what makes a pair's stitch anchors current after either mesh was
-    edited, and what gives a pair anchors at all when it was created without
-    a snap. A pair whose ``stitch_row_count`` stays 0 forms no stitch at
-    solve time. Refused while a deformation capture, a bake or Render
-    Animation is running, since those step the current frame, while a
-    Transfer is encoding the scene, and while a Resolve Intersections run
-    moves the objects.
+    Refused during a deformation capture, bake, Render Animation, Transfer encode, or Resolve Intersections run.
 
     Args:
         object_a: Name of one object in the pair.
-        object_b: Name of the other object in the pair, in either order.
+        object_b: Name of the other, in either order.
     """
     from ...core.uuid_registry import get_object_by_uuid
     from ...mesh_ops.merge_ops import pair_stitch_row_count
@@ -748,11 +687,8 @@ def _visualization_report(state) -> dict:
 def get_visualization_settings():
     """Report the scene's viewport drawing switches.
 
-    The Visualization panel's master toggles (hide_pins, hide_arrows,
-    hide_overlay_colors, hide_snaps, hide_pin_operations) and the gravity and
-    wind direction previews (preview_gravity_direction,
-    preview_wind_direction). They change what the viewport draws, and so what
-    capture_viewport_image shows; none of them reaches the solver.
+    These are hide_pins, hide_arrows, hide_overlay_colors, hide_snaps, hide_pin_operations, preview_gravity_direction, and preview_wind_direction.
+    They affect the viewport and capture_viewport_image, not the solver.
     """
     from ...models.groups import get_addon_data
 
@@ -771,21 +707,16 @@ def set_visualization_settings(
 ):
     """Set the scene's viewport drawing switches.
 
-    Only the switches passed are written; the rest keep their value. Each
-    takes effect in the viewport at once, as its panel checkbox does, and
-    none of them reaches the solver.
+    Only passed switches change, immediately; none affects the solver.
 
     Args:
-        hide_pins: Hide pin vertex overlays across all groups
-        hide_arrows: Hide gravity, wind, and per-object velocity direction
-            arrows
-        hide_overlay_colors: Suppress per-group object color tinting in the
-            viewport
-        hide_snaps: Hide snap correspondence lines and merge-pair markers
-        hide_pin_operations: Hide pin operation overlays (spin circles,
-            move/scale trajectories, torque arcs)
-        preview_gravity_direction: Draw the gravity direction in the viewport
-        preview_wind_direction: Draw the wind direction in the viewport
+        hide_pins: Hide pin vertex overlays in all groups.
+        hide_arrows: Hide gravity, wind, and velocity arrows.
+        hide_overlay_colors: Hide per-group object color tinting.
+        hide_snaps: Hide snap lines and merge-pair markers.
+        hide_pin_operations: Hide pin operation overlays (spin, move, scale, torque).
+        preview_gravity_direction: Draw the gravity direction.
+        preview_wind_direction: Draw the wind direction.
     """
     from ...models.groups import get_addon_data
 

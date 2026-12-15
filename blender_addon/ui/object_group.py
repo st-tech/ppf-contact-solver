@@ -717,7 +717,7 @@ class ObjectGroup(PropertyGroup):
     enable_strain_limit: BoolProperty(
         name="Enable Strain Limit",
         default=OBJECT_GROUP_DEFAULTS["enable_strain_limit"],
-        description="Enable strain limit for the shell material",
+        description="Limit how far a shell or rod can stretch",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
     # Stored and displayed as a percentage (1% allows 1% stretch). The encoder
@@ -867,7 +867,7 @@ class ObjectGroup(PropertyGroup):
         min=0.0,
         soft_max=100.0,
         precision=2,
-        description="Bending stiffness for the shell material",
+        description="Bending stiffness of a shell or rod",
     )  # pyright: ignore
     # Credit: Material damping was requested by Geetaur (GitHub discussion
     # #61, issue #63).

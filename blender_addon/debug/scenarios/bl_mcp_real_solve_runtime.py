@@ -177,8 +177,13 @@ try:
         after = fetch_after["payload"].get("fetched_frames") or []
         if not after:
             return frames_before == []
+        # The live fetch takes the newest frame on its own cadence, so on a
+        # loaded box the frames applied BEFORE the reload can skip some
+        # (2, 4); those are kept as they were. Only what lands after them
+        # continues without a gap.
+        tail = after[max(len(frames_before) - 1, 0):]
         return (after[:len(frames_before)] == frames_before
-                and after == list(range(after[0], after[0] + len(after)))
+                and tail == list(range(tail[0], tail[0] + len(tail)))
                 and caches_after["payload"].get("missing_pc2_paths") == [])
 
     def session():

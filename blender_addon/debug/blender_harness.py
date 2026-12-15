@@ -775,14 +775,6 @@ def _bootstrap_source(spec: BlenderSpec) -> str:
 # Lifecycle
 # ---------------------------------------------------------------------------
 
-def alloc_port() -> int:
-    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    s.bind(("127.0.0.1", 0))
-    port = s.getsockname()[1]
-    s.close()
-    return port
-
-
 def spawn(spec: BlenderSpec) -> subprocess.Popen:
     """Launch Blender with the addon enabled and the bootstrap script
     queued. Returns the Popen so the caller can wait/kill it.

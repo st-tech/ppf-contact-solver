@@ -4,24 +4,23 @@ orphan: true
 
 # 🤖 MCP Gallery Clip: Source Prompt
 
-This is the natural-language prompt that drove the bowl-and-spheres clip on
-the [Gallery](gallery.md#from-prompt-to-simulation-via-mcp) page. The agent
-in the clip is Codex. The text below is the prompt as it appears in the
-clip, including the original spelling ("hemispher"). The agent planned and
-executed every step through the [add-on's MCP server](integrations/mcp.md).
-The clip starts with the connection already open; after that, nothing in
-Blender was clicked by hand.
+This prompt drove the bowl-and-spheres clip on the
+[Gallery](gallery.md#from-prompt-to-simulation-via-mcp) page. The agent is
+Codex, using the [add-on's MCP server](integrations/mcp.md). The text is as in
+the clip, including the original spelling ("hemispher"). The clip starts
+connected; after that, nothing in Blender was clicked by hand.
 
-The prompt is free-form text. It is not one of the add-on's four
+The prompt is free-form, not one of the add-on's four
 [prompt templates](integrations/mcp.md#instructions-and-prompts).
 
-To try something similar, start the MCP server and add it to your MCP client
-(see [Starting the Server](integrations/mcp.md#starting-the-server) and
-[Adding the Server to an MCP Client](integrations/mcp.md#adding-the-server-to-an-mcp-client)),
-then send the prompt from the client. If no connection is open, the agent
-needs the host details to open one with a `connect_*` tool, so either connect
-the add-on first (see [Connections](connections/index.md)) or put the details
-in your prompt.
+To try it:
+
+1. Start the MCP server and add it to your client (see
+   [Starting the Server](integrations/mcp.md#starting-the-server) and
+   [Adding the Server to an MCP Client](integrations/mcp.md#adding-the-server-to-an-mcp-client)).
+2. Connect the add-on (see [Connections](connections/index.md)), or put the
+   host details in your prompt for a `connect_*` tool.
+3. Send the prompt.
 
 ## Prompt
 
@@ -86,6 +85,5 @@ Detailed Implementation Steps:
 Result: Physics simulation of 8 spheres falling into a static hemisphere bowl under gravity.
 ```
 
-The prompt leaves details such as mesh resolution, exact sphere placement,
-and solver parameters open. The agent fills them in as it calls MCP tools
-in sequence.
+The prompt leaves mesh resolution, sphere placement, solver parameters and
+other details to the agent.

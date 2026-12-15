@@ -80,7 +80,13 @@ def colliders(kind: str) -> None:
 def overlay() -> None:
     bpy.ops.mesh.primitive_cube_add(size=2.0)
     bpy.context.active_object.name = "Cloth"
+    bpy.context.active_object.show_wire = True
     solver.create_group("Cloth", type="SHELL").add("Cloth")
+    # Studio lighting leaves a face unshaded in software rendering, so the cube
+    # is drawn flat, with its edges shown to tell the faces apart.
+    for area in bpy.context.window.screen.areas:
+        if area.type == "VIEW_3D":
+            area.spaces.active.shading.light = "FLAT"
 
 
 clear()

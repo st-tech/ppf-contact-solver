@@ -82,20 +82,18 @@ def _check_value(param: catalog.Param, value):
 def list_examples():
     """List the example scenes the Examples panel can populate.
 
-    The scripts are read as they are on disk now, as the panel's Refresh
-    reads them, and nothing in them runs. Each entry has `key` (what
-    populate_example takes), `title`, `description`, and `parameters`: one
-    per keyword parameter of the script's build() that a panel field can
-    hold, with its `kind` (INT, FLOAT, BOOL, STR or VEC3), its `default`,
-    `optional` when the default is null and the script then picks its own
-    value, and `minimum` and `maximum` when the script bounds it (a value
-    outside is refused). `budget` is null, or what the whole build may ask
-    for: `what` it counts (vertices or curve points), the `most` it allows
-    and the `parameters` that size it together, since sizes multiply and a
-    build asking for more is refused whatever each parameter's own range.
-    `skipped` names build() parameters with no panel field, which
-    keep the script's default. An entry carrying `error` cannot be populated,
-    and the error says why.
+    Scripts are read from disk now, without running them.
+    Each entry has:
+
+    - `key`: what populate_example takes.
+    - `title` and `description`.
+    - `parameters`: build()'s keyword parameters that a panel field can hold.
+      Each has `kind` (INT, FLOAT, BOOL, STR or VEC3), `default` and `optional`.
+      `optional` means the default is null and the script picks a value.
+      `minimum` and `maximum` appear when the script bounds the value.
+    - `budget`: null, or a limit on the whole build. `what` it counts (vertices or curve points), the `most` allowed, and the `parameters` sizing it together.
+    - `skipped`: build() parameters without a panel field, which keep their defaults.
+    - `error`: why the entry cannot be populated.
     """
     examples = catalog.read_catalog()
     return {
@@ -124,32 +122,27 @@ def populate_example(
     target: Literal["NEW", "CURRENT"] = "NEW",
     parameters: Optional[dict] = None,
 ):
-    """Populate a scene with one of the example scenes, as Populate does.
+    """Populate a scene with an example scene, as Populate does.
 
-    The script is loaded fresh from its file and runs what running it from
-    the Scripting workspace runs: the solver setup is cleared, then the
-    script's build() builds the scene. With target NEW (the default) that
-    happens in a new Blender scene, which becomes the active one, so nothing
-    already in the file is touched; with CURRENT this scene's solver setup
-    (groups, pins and parameters) is reset first. Either way, objects and
-    meshes carrying the example's names are replaced in every scene, as the
-    panel's confirmation warns. A failed build removes the new scene it made.
-    Refused, as the button is, while a bake, a capture, an encode, Render
-    Animation or Resolve Intersections runs, while a fetch or a running
-    simulation's frames are being applied, or while a Run waits for the
-    server to take it up (it then puts every shape back).
+    The script is loaded fresh, clears the solver setup, then runs build().
+    NEW uses a new Blender scene, made active, leaving the rest untouched.
+    CURRENT first resets this scene's groups, pins and parameters.
+    Either way, objects and meshes with the example's names are replaced in every scene.
+    A failed build removes the new scene it made.
+
+    Refused during a bake, capture, encode, Render Animation or Resolve Intersections run.
+    Also refused while frames are applied from a fetch or simulation.
+    Also refused while a Run awaits the server, since its start puts every shape back.
 
     Args:
-        example: The example's key, from list_examples
-        target: NEW for a new scene, or CURRENT for this one
+        example: The example's key, from list_examples.
+        target: NEW for a new scene, or CURRENT for this one.
         parameters: Values for build()'s parameters by name, as list_examples
-            gives them; one left out takes the script's default, and null
-            passes the script its own choice where the parameter is optional.
-            A value outside the parameter's minimum and maximum, a set of
-            values asking for more than the example's budget, or values the
-            script says it cannot build (a fabric with no yarn in it, an
-            empty object_name, a friction_mode the solver has no name for)
-            is refused before anything is built
+            gives them. An omitted one takes the default. Null lets the script
+            choose, for optional parameters. Refused before building if a value
+            is out of range or over budget, or the script cannot build it (e.g.
+            a fabric with no yarn, an empty object_name, an unknown
+            friction_mode).
     """
     from ...ui.examples import populate_example as populate
 

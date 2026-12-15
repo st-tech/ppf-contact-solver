@@ -308,10 +308,8 @@ def create_group(name: str = "", type: str = "SOLID"):
     """Create a new dynamics group.
 
     Args:
-        name: Display name for the new group (optional). Refused when only
-            spaces, or holding a line break, a control character or a
-            bidirectional control, as the panel's field does.
-        type: Group type (SOLID, SHELL, ROD, STATIC, PDRD, SAND)
+        name: Optional display name. Refused when only spaces, or holding a line break, control character or bidirectional control.
+        type: Group type (SOLID, SHELL, ROD, STATIC, PDRD, SAND).
     """
     valid_types = {"SOLID", "SHELL", "ROD", "STATIC", "PDRD", "SAND"}
     if type not in valid_types:
@@ -361,10 +359,10 @@ def create_group(name: str = "", type: str = "SOLID"):
 
 @group_handler
 def delete_group(group_uuid: str):
-    """Delete a specific group by UUID, with its material keyframes.
+    """Delete a group by UUID, with its material keyframes.
 
     Args:
-        group_uuid: UUID of group to delete
+        group_uuid: UUID of the group.
     """
     scene = bpy.context.scene
     group = get_active_group_by_uuid(scene, group_uuid)
@@ -390,7 +388,7 @@ def delete_group(group_uuid: str):
 def delete_all_groups():
     """Delete all active groups, with their material keyframes.
 
-    Refused when there is no group, where the button is greyed.
+    Refused when there is no group.
     """
     # Count active groups before deletion
     scene = bpy.context.scene
@@ -412,7 +410,7 @@ def duplicate_group(group_uuid: str):
     """Duplicate a dynamics group (material params only, no objects or pins).
 
     Args:
-        group_uuid: UUID of the source group to duplicate
+        group_uuid: UUID of the source group.
     """
     scene = bpy.context.scene
     src = get_active_group_by_uuid_helper(group_uuid)
@@ -444,17 +442,14 @@ def duplicate_group(group_uuid: str):
 
 @group_handler
 def rename_group_object(group_uuid: str, object_name: str, new_name: str):
-    """Rename an assigned object, as typing in its row of the group's object
-    list does.
+    """Rename an assigned object from its group's object list.
 
-    The Blender object itself is renamed; the groups, pins and merge pairs
-    that hold it follow. A name another object carries is refused, where
-    Blender would add a numeric suffix.
+    The Blender object is renamed, and groups, pins and merge pairs follow. A name another object has is refused.
 
     Args:
-        group_uuid: UUID of a group holding the object
-        object_name: Its present name
-        new_name: The name to give it
+        group_uuid: UUID of a group holding the object.
+        object_name: Current name.
+        new_name: New name.
     """
     from ...core.uuid_registry import resolve_assigned, resolve_pin
 
@@ -485,11 +480,8 @@ def rename_group(group_uuid: str, name: str):
     """Rename a dynamics group.
 
     Args:
-        group_uuid: UUID of group to rename
-        name: New display name (an empty string leaves the group unnamed:
-            the reply's name is empty and the panel draws it as 'Group N').
-            Refused when only spaces, or holding a line break, a control
-            character or a bidirectional control, as the panel's field does.
+        group_uuid: UUID of the group.
+        name: New display name. Empty unnames the group (drawn as 'Group N'). Refused when only spaces, or holding a line break, control character or bidirectional control.
     """
     group = get_active_group_by_uuid_helper(group_uuid)
     refuse_unreadable_name("name", name, allow_empty=True)
@@ -507,22 +499,19 @@ def rename_group(group_uuid: str, name: str):
 def bake_group_animation(group_uuid: str, object_name: str):
     """Bake simulated animation for one object in a group to Blender keyframes.
 
-    The call starts the bake, which runs after it returns: poll
-    get_modal_job_status until ``bake`` is no longer running, and read how it
-    ended in its last_outcomes. When it completes the object is removed from
-    the group and keeps its baked animation. An object with no simulated
-    animation is refused, as the greyed-out button is.
-    So is one whose cache does not fit its mesh or curve (edited since the
-    fetch) or cannot be read, and one whose mesh another object shares (a
-    Linked Duplicate made after it was assigned), with nothing changed.
-    Refused, with the reason, while another bake, a deformation capture, a
-    scene encode, Render Animation or a Resolve Intersections run is going,
-    as the button is greyed then, and while a fetch or a running
-    simulation's frames are being applied.
+    The bake runs after the call returns. Poll get_modal_job_status until ``bake`` stops running, then read last_outcomes. On completion the object leaves the group and keeps its animation.
+
+    Refused, changing nothing:
+
+    - no simulated animation;
+    - an unreadable cache, or one not fitting the edited mesh or curve;
+    - a mesh another object shares (Linked Duplicate);
+    - during another bake, a deformation capture, scene encode, Render Animation or Resolve Intersections;
+    - while fetched or running-simulation frames are being applied.
 
     Args:
-        group_uuid: UUID of group containing the object
-        object_name: Name of the object to bake
+        group_uuid: UUID of the object's group.
+        object_name: Object to bake.
     """
     group, _, idx, obj_uuid = resolve_assigned_with_index(group_uuid, object_name)
     group_index = get_group_slot_index(bpy.context.scene, group_uuid)
@@ -556,20 +545,19 @@ def bake_group_animation(group_uuid: str, object_name: str):
 def bake_group_single_frame(group_uuid: str, object_name: str):
     """Bake the current frame as frame 1 for one object and drop it from the group.
 
-    A mesh takes the solve's pose at the current frame, without the modifiers
-    below its simulation cache, which stay on it; before the Starting Frame it
-    takes the pose its own animation shows. Refused, with nothing changed, for
-    a mesh with shape keys besides Basis, and before the Starting Frame for
-    one disabled in viewports. Refused too for a cache that does not fit the
-    object or cannot be read, and for a mesh another object shares.
-    Refused, with the reason, while another bake, a deformation capture, a
-    scene encode, Render Animation or a Resolve Intersections run is going,
-    as the button is greyed then, and while a fetch or a running
-    simulation's frames are being applied.
+    A mesh takes the solve's current pose, keeping the modifiers below its simulation cache. Before the Starting Frame it takes its own animation's pose.
+
+    Refused, changing nothing:
+
+    - a mesh with shape keys besides Basis;
+    - before the Starting Frame, a mesh disabled in viewports;
+    - an unreadable or unfitting cache, or a mesh another object shares;
+    - during another bake, a deformation capture, scene encode, Render Animation or Resolve Intersections;
+    - while fetched or running-simulation frames are being applied.
 
     Args:
-        group_uuid: UUID of group containing the object
-        object_name: Name of the object to bake
+        group_uuid: UUID of the object's group.
+        object_name: Object to bake.
     """
     group, _, idx, obj_uuid = resolve_assigned_with_index(group_uuid, object_name)
     group_index = get_group_slot_index(bpy.context.scene, group_uuid)
@@ -597,12 +585,12 @@ def bake_group_single_frame(group_uuid: str, object_name: str):
 
 @group_handler
 def set_object_included(group_uuid: str, object_name: str, included: bool):
-    """Toggle whether an assigned object is included in the simulation.
+    """Include or mute an assigned object in the simulation.
 
     Args:
-        group_uuid: UUID of the group
-        object_name: Name of the assigned object
-        included: True to include, False to mute
+        group_uuid: UUID of the group.
+        object_name: Assigned object.
+        included: True to include, False to mute.
     """
     group = get_active_group_by_uuid_helper(group_uuid)
     from ...core.uuid_registry import get_object_uuid
@@ -630,12 +618,10 @@ def set_object_included(group_uuid: str, object_name: str, included: bool):
 def get_group(group_uuid: str):
     """Get one active group by UUID.
 
-    An assigned object flagged "missing" is one whose object has been deleted,
-    which the panel draws as "(Missing)"; remove_object_from_group takes the
-    row out by the name given here.
+    A "missing" object has been deleted. Remove its row with remove_object_from_group and the name given here.
 
     Args:
-        group_uuid: UUID of group
+        group_uuid: UUID of the group.
     """
     group = get_active_group_by_uuid_helper(group_uuid)
     return {"group": _serialize_group(group)}
@@ -643,10 +629,9 @@ def get_group(group_uuid: str):
 
 @group_handler
 def get_active_groups():
-    """Get list of all active groups with their properties.
+    """List all active groups with their properties.
 
-    An assigned object flagged "missing" is one whose object has been deleted,
-    as get_group describes.
+    A "missing" object has been deleted, as get_group describes.
     """
     groups = _list_groups()
     return {"groups": groups, "group_count": len(groups)}
@@ -705,36 +690,25 @@ def _check_selectable(objects) -> None:
 def add_objects_to_group(group_uuid: str, object_names: list[str]):
     """Add objects to a dynamics group.
 
-    Every group type takes MESH objects. A ROD group also takes CURVE
-    objects and Hair Curves objects (type CURVES), both simulated as rods;
-    any other pairing is reported as a warning and the object is left out,
-    as is one already in a group. A name that matches no object refuses the
-    whole call, and so does a call that would add nothing, unless every
-    object it names is already in this group.
-    An object the panel refuses to assign (a Linked Duplicate, a mesh with
-    duplicate faces, or for a SAND group anything but a particle mesh)
-    refuses the whole call, and nothing is added. So does an object the panel
-    cannot select: one outside the active view layer, hidden in the viewport
-    or carrying Disable Selection. The viewport selection is left as it is.
-    An object linked from another .blend, or a library override, refuses the
-    call too: Blender would not keep what the add-on records on it.
+    Every group takes MESH objects. ROD also takes CURVE and Hair Curves (type CURVES) objects, simulated as rods. Other pairings, and objects already in a group, are skipped with a warning.
 
-    A Hair Curves point is a rod vertex, so point i of the object is vertex
-    i everywhere a pin or a result names one. Every curve needs at least two
-    points and has to be Catmull Rom or Poly; a Bezier or NURBS curve is
-    refused at transfer. When hair is the first object of its group the
-    group's Rest Angle becomes From Initial Geometry, so the groom keeps its
-    shape, and its Contact Offset becomes zero, so a strand is held off
-    other surfaces by the Contact Gap alone. Hair attached to a surface gets
-    a pin named "Roots" that holds the first segment of every curve. When
-    that surface moves, run capture_pin_deformation on the pin so the roots
-    follow it. A stack that generates children is simulated at its guides:
-    the solve is played back in front of the first modifier that changes the
-    point count, and that modifier builds the children from the result.
+    The whole call is refused, adding nothing, for:
+
+    - an unknown name;
+    - nothing to add, unless every object is already in this group;
+    - a Linked Duplicate, a mesh with duplicate faces, or a non-particle mesh for SAND;
+    - an object outside the view layer, hidden in the viewport or with Disable Selection;
+    - an object linked from another .blend, or a library override.
+
+    The viewport selection is unchanged.
+
+    Hair Curves point i is vertex i for pins and results. Each curve needs at least two points and must be Catmull Rom or Poly; Bezier and NURBS fail at Transfer.
+
+    When hair is a group's first object, a Flat Rest Angle becomes From Initial Geometry. Contact Offset also becomes zero, unless padlocked. Surface-attached hair gets a "Roots" pin on every curve's first segment. Run capture_pin_deformation on it so roots follow a moving surface. A stack generating children is simulated at its guides, and the children are rebuilt from the result.
 
     Args:
-        group_uuid: UUID of target group
-        object_names: List of object names to add
+        group_uuid: UUID of the target group.
+        object_names: Object names to add.
     """
     scene = bpy.context.scene
     from ...core.uuid_registry import (
@@ -863,20 +837,15 @@ def add_objects_to_group(group_uuid: str, object_names: list[str]):
 
 @group_handler
 def remove_object_from_group(group_uuid: str, object_name: str):
-    """Remove an object from a dynamics group, as the Remove button does.
+    """Remove an object from a dynamics group.
 
-    The object's pins, intersection allowance entries and merge pairs in the
-    scene go with it, and so does its playback cache of simulated frames.
-    A row whose object has been deleted ("missing" in get_group) is removed
-    by the name that row reports. Refused, as the Remove button is, while
-    Render Animation runs (get_render_animation_status), since it plays that
-    cache; a bake or a capture of the object stops instead, writing nothing.
-    The cache file is deleted for good: Ctrl+Z brings the object back into the
-    group without it, since no undo step brings a file back.
+    Its pins, intersection allowance entries, merge pairs and playback cache go too. Remove a deleted object's row by the name get_group reports ("missing").
+
+    Refused while Render Animation runs (get_render_animation_status). A running bake or capture of the object stops, writing nothing. The cache file is deleted for good: Ctrl+Z restores the object without it.
 
     Args:
-        group_uuid: UUID of group
-        object_name: Name of object to remove
+        group_uuid: UUID of the group.
+        object_name: Object to remove.
     """
     from ...ui.dynamics.group_ops import group_removal_refusal
 
@@ -938,12 +907,10 @@ def remove_object_from_group(group_uuid: str, object_name: str):
 def remove_all_objects_from_group(group_uuid: str):
     """Remove all objects from a dynamics group.
 
-    Each one leaves as remove_object_from_group takes it out: with its pins,
-    intersection allowance entries, merge pairs and playback cache, and it is
-    refused when that is: while Render Animation runs.
+    Each leaves as in remove_object_from_group, with its pins, allowance entries, merge pairs and playback cache. Refused while Render Animation runs.
 
     Args:
-        group_uuid: UUID of group to clear
+        group_uuid: UUID of the group.
     """
     from ...ui.dynamics.group_ops import group_removal_refusal
 
@@ -1121,44 +1088,25 @@ def _serialize_assigned_object(group, assigned, obj) -> dict:
 def get_group_objects(group_uuid: str):
     """Get the objects assigned to a dynamics group, with their own state.
 
-    Every per-object field the object tools write is reported: "included"
-    from set_object_included, "locks" from set_object_locks, "pdrd_hinge"
-    from set_pdrd_hinge, "tet" from set_object_tet_settings and
-    "rest_shape_source" from set_rest_shape_source. The three
-    counts say how many rows each per-object list holds; read the rows with
-    list_static_ops, list_velocity_keyframes and list_collision_windows.
-    "notes" are the status lines the panel draws about the object's locks,
-    rest shape and bending reference; one of level "error" names what the
-    transfer or build will refuse.
+    Per object:
 
-    A row whose object has been deleted, which the panel draws as
-    "(Missing)", reports "missing" true with its stored "name", "uuid" and
-    "included" and nothing else; remove_object_from_group takes it out.
+    - "included" (set_object_included), "locks" (set_object_locks), "pdrd_hinge" (set_pdrd_hinge).
+    - "tet" (set_object_tet_settings) and "rest_shape_source" (set_rest_shape_source).
+    - Three row counts. Read rows with list_static_ops, list_velocity_keyframes and list_collision_windows.
+    - "notes": panel status lines on locks, rest shape and bending reference. Level "error" names what Transfer or build refuses.
+    - "shape_keys": the object's shape keys, Basis first, for set_bend_reference_shape_key. Empty if none.
+    - "bend_reference": read only when bend_rest_angle_source is FROM_REFERENCE.
 
-    Material parameters are per GROUP, not per object, and are reported by
-    get_group_material_properties instead.
+    bend_reference "source" is "OBJECT", "SHAPE_KEY" (own key "shape_key_name") or "SHAPE_KEY_MIX" (whole mix, followed when animated). "object_name" is null when the referenced object left the scene.
 
-    A field is stored on every assigned object whatever the group type, and
-    the scene build reads it only where it applies: a hinge on PDRD, a
-    tetrahedralizer setting on SOLID, a bending reference on SHELL and ROD.
-    So a value reported for a type that does not use it is stored and unread.
+    A deleted object's row has only "missing": true, "name", "uuid" and "included". remove_object_from_group removes it.
 
-    "shape_keys" lists the object's own shape keys, Basis first, which are the
-    names set_bend_reference_shape_key takes (the choices the panel's shape-key
-    search field offers); it is empty for an object with none.
+    Every field is stored for any group type but read only where it applies. Hinge: PDRD. Tetrahedralizer: SOLID. Bending reference: SHELL and ROD.
 
-    "bend_reference" is this object's own bending rest angle reference,
-    which the scene build reads only while the group's
-    bend_rest_angle_source is FROM_REFERENCE. Its "source" says which
-    reference is read: "OBJECT", "SHAPE_KEY" (the object's own shape key
-    named by "shape_key_name") or "SHAPE_KEY_MIX" (its whole shape-key mix,
-    followed over time when animated). Its object is stored by UUID:
-    "object_name" is what that UUID resolves to in the scene now, and is null
-    when it resolves to nothing, which is a reference whose object has left
-    the scene.
+    Material parameters are per group: use get_group_material_properties.
 
     Args:
-        group_uuid: UUID of group
+        group_uuid: UUID of the group.
     """
     group = get_active_group_by_uuid_helper(group_uuid)
     objects = []
@@ -1191,31 +1139,16 @@ def set_intersection_allowance_objects(
 ):
     """Narrow one intersection allowance to named objects of a group.
 
-    An allowance ("allow_self_intersection",
-    "allow_inter_object_intersection", "allow_inter_group_intersection" or
-    "allow_existing_intersection", all set by set_group_material_properties)
-    reaches every object of its group while the matching "..._all_objects" switch is on. This tool writes
-    the subset the allowance reaches instead, and turns that switch OFF, so the
-    allowance covers exactly the objects named here and no others. Pass an
-    empty list to clear the subset, which leaves the allowance reaching
-    nothing; turn "..._all_objects" back on with
-    set_group_material_properties to go back to covering the whole group.
+    Allowances allow_self_intersection, allow_inter_object_intersection, allow_inter_group_intersection and allow_existing_intersection are set by set_group_material_properties. While its "..._all_objects" switch is on, an allowance covers the whole group.
 
-    The list is refused while the allowance itself is off, as the panel draws
-    none then; set_group_material_properties turns it on.
-    get_group_objects reports, per object, whether an allowance reaches it
-    and by which of the two routes.
+    This tool turns that switch OFF, so only the named objects are covered. An empty list covers nothing. Turn "..._all_objects" on to cover the whole group again.
 
-    Every name must be an object currently assigned to this group. A name
-    that is not is refused and nothing is written, because an allowance
-    stored for a non-member would reach no vertex at build time while this
-    call reported success.
+    Refused while the allowance is off, or if any name is not assigned to this group. get_group_objects reports which objects an allowance reaches, and by which route.
 
     Args:
-        group_uuid: UUID of group
-        allowance: "self", "inter_object", "inter_group" or "existing"
-            ("existing" is refused on a SAND group)
-        object_names: Objects of this group the allowance is narrowed to
+        group_uuid: UUID of the group.
+        allowance: "self", "inter_object", "inter_group" or "existing" ("existing" is refused on SAND).
+        object_names: Objects of this group to cover.
     """
     group = get_active_group_by_uuid_helper(group_uuid)
     try:
@@ -1302,8 +1235,8 @@ def set_group_type(group_uuid: str, type: str):
     """Set the type of a dynamics group.
 
     Args:
-        group_uuid: UUID of group
-        type: Group type (SOLID, SHELL, ROD, STATIC, PDRD, SAND)
+        group_uuid: UUID of the group.
+        type: Group type (SOLID, SHELL, ROD, STATIC, PDRD, SAND).
     """
     valid_types = ["SOLID", "SHELL", "ROD", "STATIC", "PDRD", "SAND"]
     if type not in valid_types:
@@ -1545,25 +1478,14 @@ def _create_mesh_vertex_group(
 def list_vertex_groups(object_name: str):
     """List what a pin can name on an object, and how many vertices each holds.
 
-    For a mesh these are its vertex groups: the names add_pin_vertex_group
-    accepts and create_vertex_group will refuse as duplicates.
-    ``vertex_count`` counts the vertices assigned to the group at any weight;
-    a group holding zero vertices pins nothing.
+    For a mesh: its vertex groups, which add_pin_vertex_group accepts and create_vertex_group refuses as duplicates. ``vertex_count`` counts vertices at any weight. A group with zero pins nothing.
 
-    For Hair Curves (object type CURVES) these are the names the panel's pin
-    pulldown offers: its boolean and float point attributes, and "Roots".
-    ``weighted`` marks a float attribute, whose values weigh the pull.
+    For Hair Curves (type CURVES): boolean and float point attributes, and "Roots". ``weighted`` marks a float attribute, whose values weigh the pull.
 
-    A curve's pinned control points live on the curve object and are reported
-    by list_pins once they are pinned, so a CURVE is refused.
-
-    Refuses an object that is in Edit Mode. That session holds the geometry
-    and the weights in a BMesh the mesh datablock does not receive until the
-    mode is left, so the counts would describe the mesh as it stood before the
-    session. Leave Edit Mode and call again.
+    CURVE objects are refused; get_object_vertices reads a curve pin's points, named by list_pins. An object in Edit Mode is refused, since its counts would be stale. Leave Edit Mode first.
 
     Args:
-        object_name: Name of the mesh or Hair Curves object to inspect.
+        object_name: Mesh or Hair Curves object.
     """
     obj = bpy.data.objects.get(object_name)
     hair = obj is not None and obj.type == "CURVES"
@@ -1655,28 +1577,17 @@ def get_object_vertices(
 ):
     """Read vertex indices and world positions of an object, with their centroid.
 
-    This is what the viewport shows an artist: which vertices a pin holds
-    (name its vertex group), which are selected in Edit Mode, and where they
-    are. The selection is what the panel's Create button pins: for a mesh pass
-    it to create_vertex_group, for a curve or Hair Curves object to
-    add_pin_vertex_group as indices, with the rows' ``weight`` as weights when
-    a hair selection carries them. The centroid is what Pick from Selected writes as a pin operation's
-    center, and an index is what Pick Vertex writes; set both with
-    set_pin_operation. Name at most one of vertex_group, selected and indices;
-    with none, every vertex is read.
+    Name at most one of vertex_group, selected and indices. With none, all vertices are read.
+
+    To pin the selection, pass it to create_vertex_group (mesh). For curves or Hair Curves, pass it to add_pin_vertex_group as indices, with any ``weight`` as weights. Set the centroid or an index as a pin operation's center with set_pin_operation.
 
     Args:
-        object_name: A mesh, curve or Hair Curves object
-        vertex_group: Read the vertices of this vertex group (mesh), pin
-            property (curve) or point attribute pin (Hair Curves)
-        selected: Read the vertices, control points or hair points selected
-            in the object's Edit Mode session
-        indices: Read these vertex indices, in this order; a vertex named
-            twice is listed and counted once
-        offset: First row of the matching vertices to list
-        limit: Most rows to list, 0 to list none, at most 10000; count and
-            centroid always cover every matching vertex. Read a larger set page
-            by page, advancing offset
+        object_name: Mesh, curve or Hair Curves object.
+        vertex_group: A vertex group (mesh), pin property (curve) or point attribute pin (Hair Curves).
+        selected: Read vertices or points selected in Edit Mode.
+        indices: Read these vertex indices, in order. Duplicates count once.
+        offset: First matching row to list.
+        limit: Most rows to list, 0 for none, at most 10000. Count and centroid cover all matches. Page with offset.
     """
     obj = bpy.data.objects.get(object_name)
     if obj is None or obj.type not in ("MESH", "CURVE", "CURVES"):
@@ -1763,16 +1674,14 @@ def get_object_vertices(
 def select_pin_vertices(
     group_uuid: str, vertex_group_identifier: str, select: bool = True,
 ):
-    """Select or deselect a pin's vertices, as the pin list's Select and
-    Deselect buttons do.
+    """Select or deselect a pin's vertices, as the pin list's buttons do.
 
-    Like them it works on an Edit Mode session of the pin's object, and adds
-    to or removes from the selection already there.
+    Works in an Edit Mode session of the pin's object, adding to or removing from the current selection.
 
     Args:
-        group_uuid: UUID of the group holding the pin
-        vertex_group_identifier: Pin id in 'object::vertex_group' form, as list_pins reports it ('[object][vertex_group]' when a name holds '::')
-        select: False deselects
+        group_uuid: UUID of the pin's group.
+        vertex_group_identifier: Pin id 'object::vertex_group' from list_pins ('[object][vertex_group]' if a name holds '::').
+        select: False deselects.
     """
     group = get_active_group_by_uuid_helper(group_uuid)
     index = _find_pin(group, group_uuid, vertex_group_identifier)[0]
@@ -1810,33 +1719,24 @@ def create_vertex_group(
 ):
     """Create a vertex group on a mesh and assign the given vertices to it.
 
-    This is the membership a mesh pin names: create the group here, then pass
-    "object_name::name" to add_pin_vertex_group to pin it. Call
-    list_vertex_groups first to see which names the object already carries.
+    To pin it, pass "object_name::name" to add_pin_vertex_group. list_vertex_groups shows existing names.
 
-    The object does not have to be the active one and Blender can be in any
-    mode. An object in Edit Mode is taken to Object Mode for the write and put
-    back, which also writes the edit session to the mesh, so the indices below
-    address the geometry the caller can see.
+    Any Blender mode and active object work. An Edit Mode object is briefly switched to Object Mode, which writes the edits to the mesh.
 
-    Fails before creating anything, leaving Blender as it was found, when the
-    object is not a MESH, when it is not in the active view layer (it belongs
-    to another scene, or its collection is excluded), when it is library-linked, when indices is empty,
-    when any index is outside the mesh, or when the object already carries a
-    group of that name. An existing group can be driven by an armature or a
-    modifier, so it is overwritten only with replace=true, which gives it
-    exactly these vertices, as the panel's Create button does for a name
-    already in use. That is how the vertices of an existing pin are changed.
+    Refused, changing nothing, for:
+
+    - a non-MESH object, or one library-linked or outside the active view layer;
+    - empty or out-of-range indices;
+    - an existing name, unless replace=true.
+
+    replace=true gives the group exactly these vertices, which is how to change a pin's vertices. An existing group may drive an armature or modifier.
 
     Args:
-        object_name: Name of the mesh object to create the vertex group on.
-        name: Name for the new vertex group; must not already exist on the object.
-        indices: Vertex indices to assign, each in 0 to vertex_count - 1.
-            Repeated indices are assigned once.
-        weight: Weight for every assigned vertex, in [0, 1]. Defaults to 1.0,
-            which is what the panel's Create button assigns.
-        replace: Rewrite the membership of the group of that name, which has
-            to exist.
+        object_name: Mesh object.
+        name: Group name; must be new unless replace is true.
+        indices: Vertex indices, each 0 to vertex_count - 1. Duplicates are assigned once.
+        weight: Weight for every vertex, in [0, 1]. Defaults to 1.0.
+        replace: Rewrite the membership of an existing group of that name.
     """
     obj = _resolve_mesh_object(object_name)
     created = _create_mesh_vertex_group(obj, name, indices, weight, replace)
@@ -1865,48 +1765,23 @@ def add_pin_vertex_group(
 ):
     """Add a vertex group to the pin list of a dynamics group.
 
-    For a MESH, the vertex group the identifier names has to exist on the
-    object already: create it with create_vertex_group, or read what the
-    object carries with list_vertex_groups. Passing 'indices' for a mesh is
-    refused, because the vertex group holds the membership, not this call.
+    MESH: the vertex group must exist (create_vertex_group, list_vertex_groups), and 'indices' is refused.
 
-    A pin the group already holds is refused as nothing to add, unless
-    'indices' rewrites its points.
+    CURVE: 'indices' defines the pinned control points, numbered across splines in order. They are stored as "_pin_<vertex_group_name>". Out-of-range indices are refused.
 
-    For a CURVE, which has no vertex groups, 'indices' is how the pinned
-    control points are defined: they are written onto the curve as
-    "_pin_<vertex_group_name>" and pinned in the same call. Points are
-    numbered across the splines in order, and an index the curve does not
-    have is refused.
+    Hair Curves (type CURVES): a pin is a point attribute. Boolean pins marked points; float pins points weighted above zero. 'indices' writes one, with point i counted over all curves. Without 'indices', name an existing attribute or "Roots".
 
-    For Hair Curves (object type CURVES), which has no vertex groups either,
-    a pin is a point attribute of that name: a boolean one holds the points
-    it marks, a float one every point with a weight above zero. 'indices'
-    writes one from point indices, where point i is the i-th point over all
-    curves in order, and pins it in the same call. Without 'indices' the name
-    has to be an attribute the object already carries, or "Roots", which
-    holds the first segment of every curve (its first two points) and is
-    derived from the curves each time it is read, so it follows a groom
-    through any edit. Roots keeps a strand on the scalp but does not fix the
-    direction it leaves in: a rod does not resist bending at a point that is
-    held exactly, so a strand turns about its second point. Hair attached to
-    a surface gets its Roots pin when it joins the group.
+    "Roots" holds every curve's first two points and follows groom edits. It does not fix the exit direction, since a strand turns about its second point. Surface-attached hair gets it on joining the group.
 
-    'weights' makes a Hair Curves pin a weighted one: one weight per entry of
-    'indices', each above 0 and at most 1. Once the pin pulls (use_pull on
-    set_pin_settings), each point is pulled with pull_strength times its own
-    weight, so a pull can fade along a strand. A pin that holds exactly holds
-    every listed point alike. Where two pins share a point the later pin in
-    the list wins it, so list a pin that holds the roots exactly AFTER a
-    weighted pin that covers them (move_pin_vertex_group reorders).
+    A pin already in the group is refused unless 'indices' rewrites its points.
+
+    'weights' makes a weighted Hair Curves pin. With use_pull on (set_pin_settings), each point is pulled with pull_strength times its weight. A non-pull pin holds all points alike. The later pin wins shared points. List an exact root pin AFTER a weighted pin covering it (move_pin_vertex_group).
 
     Args:
-        group_uuid: UUID of group
-        vertex_group_identifier: Pin id in 'object::vertex_group' form, as list_pins reports it ('[object][vertex_group]' when a name holds '::')
-        indices: Control-point indices of a CURVE, or point indices of a
-            Hair Curves object; refused for a mesh
-        weights: One weight per entry of indices, above 0 and at most 1,
-            for a Hair Curves object; refused for anything else
+        group_uuid: UUID of the group.
+        vertex_group_identifier: Pin id 'object::vertex_group' from list_pins ('[object][vertex_group]' if a name holds '::').
+        indices: CURVE control-point or Hair Curves point indices. Refused for a mesh.
+        weights: One per index, above 0 and at most 1. Hair Curves only.
     """
     return _add_pin_vertex_group_impl(
         group_uuid, vertex_group_identifier, indices, weights,
@@ -1984,12 +1859,11 @@ def _pin_order(group) -> list[str]:
 def remove_pin_vertex_group(group_uuid: str, vertex_group_identifier: str):
     """Remove a vertex group from the pin list of a dynamics group.
 
-    A pin whose object has been deleted is removed by the identifier
-    list_pins reports for it.
+    For a deleted object's pin, use the identifier list_pins reports.
 
     Args:
-        group_uuid: UUID of group
-        vertex_group_identifier: Pin id in 'object::vertex_group' form, as list_pins reports it ('[object][vertex_group]' when a name holds '::')
+        group_uuid: UUID of the group.
+        vertex_group_identifier: Pin id 'object::vertex_group' from list_pins ('[object][vertex_group]' if a name holds '::').
     """
     group = get_active_group_by_uuid_helper(group_uuid)
     try:
@@ -2029,16 +1903,10 @@ def remove_pin_vertex_group(group_uuid: str, vertex_group_identifier: str):
 def list_pins(group_uuid: str):
     """List all pins in a dynamics group, in list order.
 
-    Each pin carries every setting set_pin_settings writes, under the name
-    that tool takes it by. Where two pins share a vertex the later one in
-    this order wins it. A pin reported as ``weighted`` is a Hair Curves pin
-    stored as a float point attribute: once it pulls, each point is pulled
-    with ``pull_strength`` times its own weight. ``notes`` are the status
-    lines the panel draws about the pin; one of level "error" names what the
-    transfer will refuse.
+    Each pin has every set_pin_settings setting, under that tool's names. The later pin wins shared vertices. A ``weighted`` pin is a float Hair Curves attribute; each point pulls with ``pull_strength`` times its weight. ``notes`` are panel status lines; level "error" names what Transfer refuses.
 
     Args:
-        group_uuid: UUID of group
+        group_uuid: UUID of the group.
     """
     from ..rna_bindings import written_values
 
@@ -2099,26 +1967,19 @@ def rename_pin_vertex_group(
 ):
     """Rename the vertex group a pin names, on the object and in the pin list.
 
-    This renames the membership as well as the pin entry: on a mesh the
-    object's vertex group is renamed, on a curve the "_pin_<name>"
-    property holding the pinned control points is, and on Hair Curves the
-    point attribute storing the pin is. The derived "Roots" pin of a Hair Curves
-    object has no stored membership and is refused. Anything else that names
-    that vertex group, an armature or a modifier for instance, refers to it by
-    name and stops finding it, so rename a group only the solver pin uses.
+    Renames the mesh vertex group, curve "_pin_<name>" property or Hair Curves point attribute. Armatures, modifiers or others using the old name stop finding it. The object's name is unchanged.
 
-    The object keeps its name; only the vertex group half of the identifier
-    changes. Refused before anything is renamed when the new name is empty,
-    when it is the name the pin already has, when the object already carries
-    a vertex group (on a curve, a pin property) under that name, or when the
-    name is longer in UTF-8 bytes than a mesh vertex group name field holds,
-    since Blender would in the last two cases store a name other than the one
-    asked for.
+    Refused, renaming nothing:
+
+    - the derived "Roots" pin;
+    - an empty or unchanged name;
+    - a name the object already uses;
+    - a name too long in UTF-8 bytes for a mesh vertex group.
 
     Args:
-        group_uuid: UUID of the group holding the pin.
-        vertex_group_identifier: Pin id in 'object::vertex_group' form, as list_pins reports it ('[object][vertex_group]' when a name holds '::')
-        new_name: New name for the vertex group half of the identifier.
+        group_uuid: UUID of the pin's group.
+        vertex_group_identifier: Pin id 'object::vertex_group' from list_pins ('[object][vertex_group]' if a name holds '::').
+        new_name: New vertex group name.
     """
     group = get_active_group_by_uuid_helper(group_uuid)
     index, _pin_item, obj_name, obj_uuid, vg_name = _find_pin(
@@ -2212,23 +2073,14 @@ def move_pin_vertex_group(
 ):
     """Move a pin one place up or down its group's pin list.
 
-    Pin order decides what two pins of one group do where they hold the same
-    vertex: the scene build writes each pin's settings in list order, so for a
-    shared vertex the pin lower in the list is the one whose duration, pull
-    and operations that vertex takes. Order says nothing about pins that share
-    no vertex.
+    For a shared vertex, the lower pin's duration, pull and operations apply. Order matters only for shared vertices.
 
-    One place per call. list_pins reports the pins in list order, so the
-    position of a pin in that array is the position this moves it from. A pin
-    already at the top cannot move up and one already at the bottom cannot
-    move down; either is refused rather than reported as a move that did
-    nothing.
+    list_pins reports list order. Moving the top pin up, or the bottom pin down, is refused.
 
     Args:
-        group_uuid: UUID of the group holding the pin.
-        vertex_group_identifier: Pin id in 'object::vertex_group' form, as list_pins reports it ('[object][vertex_group]' when a name holds '::')
-        direction: "UP" to move it one place toward the start of the list,
-            "DOWN" to move it one place toward the end.
+        group_uuid: UUID of the pin's group.
+        vertex_group_identifier: Pin id 'object::vertex_group' from list_pins ('[object][vertex_group]' if a name holds '::').
+        direction: "UP" (toward the start) or "DOWN" (toward the end).
     """
     group = get_active_group_by_uuid_helper(group_uuid)
     index, _pin_item, obj_name, obj_uuid, vg_name = _find_pin(
@@ -2298,18 +2150,15 @@ def set_group_overlay_color(
 ):
     """Set the viewport overlay color for a dynamics group.
 
-    The color tints every object of the group in the viewport while the
-    group's Show Overlay Color checkbox is on, which show sets; show false
-    keeps the color and turns the tint off. A channel outside [0, 1] is
-    refused rather than clamped.
+    The color tints the group's objects while Show Overlay Color (show) is on. show false keeps the color. Channels outside [0, 1] are refused.
 
     Args:
-        group_uuid: UUID of group
-        r: Red channel in [0, 1]
-        g: Green channel in [0, 1]
-        b: Blue channel in [0, 1]
-        a: Alpha channel in [0, 1]
-        show: Draw the tint (the group's Show Overlay Color checkbox)
+        group_uuid: UUID of the group.
+        r: Red in [0, 1].
+        g: Green in [0, 1].
+        b: Blue in [0, 1].
+        a: Alpha in [0, 1].
+        show: Draw the tint.
     """
     group = get_active_group_by_uuid_helper(group_uuid)
     from ..rna_bindings import value_refusal
@@ -2732,61 +2581,32 @@ def _check_material_value(group, name: str, value) -> None:
 def get_group_material_properties(group_uuid: str):
     """Report every material parameter a group accepts, with its value.
 
-    Which parameters a group carries is decided by its object_type, and the
-    set reported here is exactly the set set_group_material_properties
-    accepts for this group, so a name absent from this report is refused by
-    that tool. A parameter another type carries is reachable only by
-    retyping the group with set_group_type first.
+    The set depends on object_type and matches what set_group_material_properties accepts. Use set_group_type to reach another type's parameters.
 
-    Each entry carries the current value, the add-on default, the
-    description the panel shows for it (or, where the property carries none,
-    the descriptions its own options carry), and the limits the property
-    enforces: min and max for a number, the accepted identifiers for an enum.
-    set_group_material_properties refuses a value outside those limits
-    instead of storing a clamp of it, so a value within them is one that tool
-    stores as written.
+    Each entry has:
 
-    An enum reports only the identifiers its picker offers. A group loaded
-    from a `.blend` holding a withdrawn identifier reports it as the value,
-    with "value_withdrawn": true and the identifier absent from "options";
-    the transfer refuses the group while it holds one, so set the parameter
-    to one of the offered identifiers before transferring.
+    - current value, default and panel description (or its options' descriptions);
+    - enforced limits: min and max, or enum identifiers;
+    - "unit" where stored in one (e.g. "radians" for bend_plasticity_threshold, shown as degrees; "percent");
+    - "locked" for padlockable parameters (set_group_material_locks);
+    - "animatable" (set_group_material_keyframe) and "animated".
 
-    The values are the authored ones, not what the solver derives from them.
-    Contact distances in particular are stored as an absolute pair
-    (contact_gap, contact_offset) and a relative pair (contact_gap_rat,
-    contact_offset_rat), and both pairs are reported whichever one
-    use_group_bounding_box_diagonal currently selects. The relative pair is a
-    fraction of each assigned object's OWN bounding-box diagonal, so in that
-    mode the objects of one group are solved at different distances.
-    contact_gap_limit_percent (every type but SAND) then caps the gap the
-    selected pair gives: an element is solved at the smaller of that gap and
-    this percentage of the room between its mesh neighbors, so the gap an
-    element is solved at can be below the authored one.
+    Locked or animated parameters refuse new values. Presets and paste skip locked ones. The solve follows an animated parameter's keyframes.
 
-    A number whose stored value is in a unit carries "unit" (for example
-    "radians" for bend_plasticity_threshold, which the panel shows in
-    degrees, or "percent"). A parameter a padlock can guard carries "locked",
-    which set_group_material_locks writes; a locked parameter is refused by
-    set_group_material_properties, as the panel disables its field, and the
-    material presets and paste skip it. "animatable" says whether the
-    parameter can be keyframed (set_group_material_keyframe), and "animated"
-    whether it is: the solve then follows the keyframes, and
-    set_group_material_properties refuses a static value for it. On a SAND
-    group sand_grain_radius is reported with "fixed": true as the radius the
-    group is solved at, which convert_to_particle_mesh fixed, and it is
-    refused as a write.
+    A withdrawn enum from an old `.blend` shows "value_withdrawn": true and is absent from "options". Set an offered one, or Transfer refuses.
 
-    "notes" are the status lines the panel draws for the group, and
-    "has_loose_edge_stitches" says whether a SHELL or SOLID group holds the
-    loose edges stitch_stiffness acts on (null for other types).
+    Values are as authored. Both contact pairs are reported, except on ROD and SAND: absolute (contact_gap, contact_offset) and relative (contact_gap_rat, contact_offset_rat). use_group_bounding_box_diagonal selects the pair used. Relative values are fractions of each object's OWN bounding-box diagonal.
 
-    Per-object state (inclusion, locks, hinge, bending reference,
-    tetrahedralizer) is reported by get_group_objects, and a parameter driven
-    across the surface by a weight map is reported by list_material_maps.
+    contact_gap_limit_percent (not SAND) caps an element's solved gap at that percent of the room to mesh neighbors.
+
+    SAND reports sand_grain_radius with "fixed": true, set by convert_to_particle_mesh; writes are refused.
+
+    Other fields: "notes" (panel status lines) and "has_loose_edge_stitches". The latter says whether loose edges exist for stitch_stiffness (null unless SHELL or SOLID).
+
+    See get_group_objects for per-object state and list_material_maps for weight-map parameters.
 
     Args:
-        group_uuid: UUID of the group to report.
+        group_uuid: UUID of the group.
     """
     group = get_active_group_by_uuid_helper(group_uuid)
     names = _MATERIAL_PROPERTIES_BY_TYPE.get(group.object_type)
@@ -2932,170 +2752,70 @@ def refuse_unshown_material(group, props: dict, *, stored_ok: bool = False) -> N
 def set_group_material_properties(group_uuid: str, properties: dict):
     """Set material properties for a dynamics group.
 
-    A value the property itself cannot hold is refused, and nothing is
-    written when one is: a number past the property's own minimum or
-    maximum, or an enum identifier its picker does not offer. Blender stores
-    the nearest limit for the first and keeps the second for the scene build
-    to substitute for, so either would leave the group holding something
-    other than what was asked for while this call reported success.
-    get_group_material_properties reports the range and the accepted
-    identifiers of every parameter this tool takes. An enum value is read as
-    in every enum argument: the identifier, or its letters in another case
-    or with spaces around them.
+    Any refusal writes nothing. Refused:
 
-    A value the panel hides or greys out is refused, judged on the state the
-    call results in, so its switch can go in the same call: for example
-    strain_limit_percent while enable_strain_limit is off, contact_gap while
-    the bounding-box-diagonal ratio is used (and the ratio fields while it
-    is not), bend plasticity under FROM_REFERENCE, and stitch_stiffness on a
-    group with no stitches.
+    - a number past the property's limits, or an unoffered enum identifier (see get_group_material_properties);
+    - a change to a value the panel hides or greys out;
+    - a change to a locked (set_group_material_locks) or keyframed (set_group_material_keyframe) parameter, reported as "locked" and "animated".
 
-    The value a parameter already holds is not a change, so the whole
-    "properties" report of get_group_material_properties can be written back
-    as it is: a hidden parameter and the idle contact pair are taken at the
-    value they hold, and so are sand_grain_radius on a SAND group and
-    allow_self_intersection on a STATIC group, which are fixed. With both
-    contact pairs in one call, use_group_bounding_box_diagonal names the pair
-    that is read, and the other has to hold what it holds. Only a parameter
-    that is locked or keyframed (reported as "locked" and "animated") is
-    refused, as a change; its own value is taken like any other.
+    Enum values ignore case and surrounding spaces.
+
+    Hidden or greyed state is judged after the call, so a switch can go with its values. Examples: strain_limit_percent with enable_strain_limit off; the contact pair not in use; bend plasticity under FROM_REFERENCE; stitch_stiffness without stitches.
+
+    Unchanged values are accepted, so a get_group_material_properties "properties" report can be written back. Exceptions: a withdrawn enum, or a SAND switch still on. This includes hidden parameters, the idle contact pair, SAND sand_grain_radius and STATIC allow_self_intersection. With both contact pairs, also pass use_group_bounding_box_diagonal and leave the idle pair unchanged.
 
     Args:
-        group_uuid: UUID of target group
-        properties: Dict of property_name -> value mappings
+        group_uuid: UUID of the group.
+        properties: Dict of property_name -> value.
 
     Supported properties by group type:
 
-    - SHELL: enable_strain_limit, strain_limit_percent, shell_density, shell_young_modulus, shell_poisson_ratio, shell_model, bend, bend_warp, bend_weft, shrink_x, shrink_y, deformation_damping, bending_damping, young_mod_density_normalized, friction, enable_inflate, inflate_pressure, stitch_stiffness, enable_plasticity, plasticity, plasticity_threshold, bend_rest_angle_source, enable_bend_plasticity, bend_plasticity, bend_plasticity_threshold
+    - SHELL: enable_strain_limit, strain_limit_percent, shell_density, shell_young_modulus, shell_poisson_ratio, shell_model, bend, bend_warp,bend_weft, shrink_x,shrink_y, deformation_damping, bending_damping, young_mod_density_normalized, friction, enable_inflate, inflate_pressure, stitch_stiffness, enable_plasticity, plasticity, plasticity_threshold, bend_rest_angle_source, enable_bend_plasticity, bend_plasticity, bend_plasticity_threshold
     - SOLID: solid_density, solid_young_modulus, solid_poisson_ratio, solid_model, shrink, deformation_damping, young_mod_density_normalized, friction, stitch_stiffness, enable_plasticity, plasticity, plasticity_threshold, enable_skin, skin_young_modulus, skin_poisson_ratio
     - ROD: rod_density, rod_young_modulus, rod_model, deformation_damping, bending_damping, young_mod_density_normalized, friction, bend, length_factor, enable_strain_limit, strain_limit_percent, bend_rest_angle_source, enable_bend_plasticity, bend_plasticity, bend_plasticity_threshold
-    - PDRD: pdrd_density, pdrd_restitution, friction (the hinge joint is per-object; use the set_pdrd_hinge tool)
-    - SAND: sand_particle_mass, sand_friction (faceless granular body of loose grain-center vertices). Its grain radius is fixed by convert_to_particle_mesh and refused here; it is also the grains' contact offset, so a SAND group takes contact_gap and no other contact distance
-    - STATIC: friction, enable_soft_constraint, soft_constraint_stiffness (a collider tracks its animation exactly unless soft constraints are on, which holds it with springs of that stiffness so contact can push it off its path)
+    - PDRD: pdrd_density, pdrd_restitution, friction (the hinge is per object: set_pdrd_hinge)
+    - SAND: sand_particle_mass, sand_friction (loose grain-center vertices). The grain radius, set by convert_to_particle_mesh, is also the contact offset. So contact_gap is its only contact distance
+    - STATIC: friction, enable_soft_constraint, soft_constraint_stiffness (soft constraints are springs that let contact push a collider off its animation)
 
-    bend_rest_angle_source (Shell and Rod) is FLAT (a shell hinge rests flat,
-    a rod joint straight), FROM_GEOMETRY (the starting pose) or
-    FROM_REFERENCE. Under FROM_REFERENCE every object of the group reads its
-    own reference, set with set_bend_reference, set_bend_reference_shape_key
-    or set_bend_reference_shape_key_mix, and the scene build refuses an
-    object that has none; Bend Plasticity does not apply there.
-    enable_plasticity / plasticity / plasticity_threshold (Solid and Shell)
-    let the rest shape creep toward the current one, and
-    enable_bend_plasticity / bend_plasticity / bend_plasticity_threshold
-    (Shell and Rod) do the same for the bending rest angle.
+    bend_rest_angle_source (SHELL and ROD):
 
-    force_field_weight (every type but STATIC) scales the scene's force fields
-    and force-field script on the group's objects: 1.0 as authored, 0.0 leaves
-    the group unaffected.
+    - FLAT: flat hinge or straight joint.
+    - FROM_GEOMETRY: the starting pose.
+    - FROM_REFERENCE: each object's own reference, set with set_bend_reference, set_bend_reference_shape_key or set_bend_reference_shape_key_mix. Scene build refuses an object without one. Bend Plasticity does not apply.
 
-    Rayleigh damping (deformation_damping on Solid/Shell/Rod, bending_damping on
-    Shell/Rod only) and young_mod_density_normalized (interpret Young's modulus
-    as true pascals when False) are per-group. Solid has no bending term, so
-    bending_damping is rejected for Solid. PDRD groups carry only density,
-    restitution, friction, contact, intersection and force field settings.
+    Plasticity (SOLID, SHELL) lets the rest shape creep toward the current one. Bend plasticity (SHELL, ROD) does so for the rest angle.
 
-    length_factor (Rod only) multiplies every rod edge's rest length, so below
-    1.0 it tensions a pinned rod and above 1.0 it slackens it; mass is taken
-    from the drawn length and does not move with it. Rod bending stiffness is
-    normalized against that same rest length and varies as its inverse square,
-    so halving length_factor also makes the rod about four times stiffer in
-    bending.
+    force_field_weight (not STATIC) scales force fields and the force-field script: 1.0 as authored, 0.0 none.
 
-    Intersection allowances (accepted on every group type: SOLID, SHELL, ROD,
-    PDRD, SAND, STATIC, except allow_existing_intersection, which SAND does
-    not accept). A SAND group that carries allow_existing_intersection or
-    allow_rest_proximity on, from before it was switched to SAND or from a
-    paste or an older file, lists it in get_group_material_properties and
-    accepts false for it, which the build asks for; never true. Each reaches every object assigned to the group while
-    its allow_self_intersection_all_objects /
-    allow_inter_object_intersection_all_objects /
-    allow_inter_group_intersection_all_objects /
-    allow_existing_intersection_all_objects switch is on, and all four
-    switches default on; set_intersection_allowance_objects narrows one to
-    named objects and turns its switch off. Self versus inter-object is decided
-    per Blender object, not per group, whichever way the allowance is narrowed:
+    Rayleigh damping is deformation_damping (SOLID, SHELL, ROD) and bending_damping (SHELL, ROD). young_mod_density_normalized False reads Young's modulus as true pascals. PDRD groups carry only density, restitution, friction, contact, intersection and force field settings.
 
-    - allow_self_intersection: one object may pass through itself. Its
-      elements get no contact force with each other, no CCD filter in the line
-      search, and no intersection report. An overlap between two objects
-      assigned to the same group is an inter-object pair, which this key does
-      not cover.
-    - allow_inter_object_intersection: the same for two different objects,
-      including two objects of this group and a static collider mesh, but not
-      the invisible walls and spheres. Either side is enough, so setting it on
-      a garment also lets it pass through the body it is fitted to.
-    - allow_inter_group_intersection: the same for two objects assigned to
-      DIFFERENT groups, including a static collider (a group holds one type,
-      so a collider never shares a group with a dynamic object), but not the
-      invisible walls and spheres. Two objects of this same group still
-      collide with each other, which is what separates it from
-      allow_inter_object_intersection. Either side is enough.
-    - allow_existing_intersection: names no pair by identity. The pairs this
-      object STARTS the simulation intersecting with, or closer than their
-      contact offsets, are found once by the scene-build check and exempted
-      from contact for the whole run, together with the elements sharing a
-      vertex with them; every other pair keeps full contact, and a new
-      intersection still stops the run. Without it such a start is refused
-      at build. It covers self, inter-object and static collider pairs, but
-      not the invisible walls and spheres, and either side is enough. It does
-      not untangle anything.
-    - allow_rest_proximity and rest_proximity_distance (not SAND): the
-      checkbox (default off) and the DISTANCE it applies while on, in Blender
-      units (scaled by World Scaling, default 0.001), one value for the whole
-      group. Pairs of elements that share no vertex and START closer than the
-      distance are exempted from contact for the whole run, exactly as
-      allow_existing_intersection exempts a tangled pair; every other pair
-      keeps full contact. Between two objects with different distances the
-      mean of the two is used, so one side alone covers a pair within half its
-      distance. For dense fiber networks (a felt) whose fibers start nearly
-      touching. A STATIC collider that is only a collision mesh counts as 0.0
-      whatever its own group sets, so set it on the dynamic side.
+    length_factor (ROD) scales rest lengths: below 1.0 tensions a pinned rod, above 1.0 slackens. Mass is unchanged. Bending stiffness varies as its inverse square, so halving it quadruples stiffness.
 
-    On a STATIC group allow_self_intersection is fixed on and refused as a
-    write: no pair between two static elements is ever checked or contacted,
-    so a static object's self-intersections, and its intersections with other
-    static objects, are always allowed. The other three keys reach the solver
-    for pairs with dynamic objects whenever the collider is
-    part of the solved scene, which covers an animated collider, a
-    soft-constrained one, and one named as a cross-stitch endpoint: each of
-    those decodes to a pin shell whose vertices carry the policy. A collider
-    that is none of them stays a contact-only collision mesh, its vertices
-    carry no object id and an empty policy, and a pair involving it is
-    tolerated only when the opposing dynamic side opts in.
+    Intersection allowances apply to every type, except allow_existing_intersection on SAND. A SAND group still carrying it or allow_rest_proximity on (retyped, pasted or old file) accepts only false, as the build requires.
 
-    Contact properties (mutually exclusive modes):
+    Each covers all objects while its switch is on (default). The switches are allow_self_intersection_all_objects, allow_inter_object_intersection_all_objects, allow_inter_group_intersection_all_objects and allow_existing_intersection_all_objects. set_intersection_allowance_objects narrows it. "Self" and "inter-object" are per Blender object, not per group:
 
-    - Absolute mode: contact_gap, contact_offset (sets use_group_bounding_box_diagonal=False).
-      One distance for every object of the group.
-    - Relative mode: contact_gap_rat, contact_offset_rat (sets use_group_bounding_box_diagonal=True).
-      Each is a fraction of an assigned object's OWN bounding-box diagonal, so
-      every object of the group gets a distance in proportion to its own size.
-      The box is the object's and never the one around the group, whatever
-      the flag's name says: how far apart the objects of a group were placed
-      does not enter.
-    - A ROD group takes absolute mode only, and carries no switch: the box
-      around a strand says nothing about how thick it is.
-    - A use_group_bounding_box_diagonal passed beside the distances must be
-      the mode that reads them; the other value is refused.
+    - allow_self_intersection: one object may pass through itself, with no contact, CCD or intersection report.
+    - allow_inter_object_intersection: same between different objects, including static collider meshes.
+    - allow_inter_group_intersection: same between objects of DIFFERENT groups, including static colliders.
+    - allow_existing_intersection: pairs intersecting, or within contact offsets, at the start are exempt for the whole run.
 
-    A parameter whose padlock is on (set_group_material_locks), and one that
-    carries keyframes (set_group_material_keyframe), is refused by name when
-    the call would change it, and nothing from the call is written;
-    get_group_material_properties reports
-    both as "locked" and "animated".
+    For the last three, either side is enough. Other pairs keep full contact. Allowances never cover invisible walls and spheres. allow_existing_intersection also exempts elements sharing a vertex with those pairs. It covers self, inter-object and static pairs. It does not untangle; new intersections still stop the run. Without it, such a start is refused at build.
 
-    contact_gap_limit_percent (every type but SAND; 1 to 50, default 25)
-    belongs to neither mode and combines with both. It caps each element's
-    contact gap at that percentage of the room its own mesh leaves between
-    neighbors: the smallest altitude among a triangle and the triangles
-    sharing a vertex with it, or the shortest among a rod segment and the
-    segments sharing a vertex with it, less twice the contact offset. A gap
-    wider than that room starts the solve with mesh neighbors pressing on
-    each other, which swells the mesh and stiffens it against bending, so the
-    cap is what lets one gap serve a fine mesh and a coarse one. A STATIC
-    collider and a PDRD body press no neighbors of their own, and there the
-    cap keeps a gap taken from a large bounding box at the scale of the mesh.
-    A SAND group has no mesh and takes no cap.
+    - allow_rest_proximity (not SAND; default off): element pairs sharing no vertex that START closer than rest_proximity_distance are exempt. It lasts the whole run. The distance is one per group, default 0.001 Blender units, and World Scaling scales it.
+
+    Differing distances are averaged, so one side alone covers pairs within half its distance. It suits dense fiber networks such as felt. A collision-mesh-only STATIC collider counts as 0.0, so set the dynamic side.
+
+    On STATIC, allow_self_intersection is fixed on; static-static pairs are never checked. The other allowances reach the solver if the collider is animated, soft-constrained or a cross-stitch endpoint. Otherwise only the dynamic side's opt-in tolerates a pair.
+
+    Contact modes (mutually exclusive):
+
+    - Absolute: contact_gap, contact_offset (sets use_group_bounding_box_diagonal=False). One distance for all objects.
+    - Relative: contact_gap_rat, contact_offset_rat (sets use_group_bounding_box_diagonal=True). Fractions of each object's OWN bounding-box diagonal, never the group's.
+    - ROD is absolute only, with no switch.
+    - A use_group_bounding_box_diagonal passed with distances must match their mode.
+
+    contact_gap_limit_percent (not SAND; 1 to 50, default 25) works in both modes. Unless the object allows self-intersection, it caps element gaps at that percent of neighbor room minus twice the contact offset. Room is the smallest altitude of adjacent triangles, or shortest adjacent rod segment. Wider gaps swell the mesh and stiffen bending. On STATIC and PDRD it keeps large-box gaps at mesh scale.
 
     Returns:
         Dict with success message and properties set
@@ -3324,23 +3044,15 @@ def set_group_material_properties(group_uuid: str, properties: dict):
 
 @group_handler
 def set_group_material_locks(group_uuid: str, locks: dict):
-    """Lock or unlock material parameters of a group, as the panel's padlocks do.
+    """Lock or unlock material parameters of a group (the panel's padlocks).
 
-    A lock guards a parameter's value against being changed: the panel
-    disables a locked field, set_group_material_properties refuses it, and
-    the tools that overwrite a whole group at once, apply_material_preset,
-    paste_material_parameters and load_profile (MATERIAL), leave it as it is
-    and name it under 'kept_locked'. A lock does not stop keyframes the
-    parameter already carries, and a locked parameter can still be keyframed
-    at its current value. get_group_material_properties reports each lockable parameter's
-    lock as "locked".
+    set_group_material_properties refuses a locked parameter. apply_material_preset, paste_material_parameters and load_profile (MATERIAL) skip it and report 'kept_locked'. Existing keyframes still apply, and keying the current value works. get_group_material_properties reports "locked".
 
-    Only parameters the group's type carries and that have a padlock are
-    accepted, and a call naming any other is refused with nothing written.
+    A name without a padlock for this type refuses the whole call.
 
     Args:
         group_uuid: UUID of the group.
-        locks: Dict of parameter name -> true to lock it, false to unlock it.
+        locks: Dict of parameter name -> true to lock, false to unlock.
     """
     group = get_active_group_by_uuid_helper(group_uuid)
     if not locks:

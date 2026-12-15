@@ -233,48 +233,23 @@ def add_material_map(
     target_value: float,
     enabled: bool = True,
 ):
-    """Add a spatial material map, varying one parameter across the surface
-    of a shell or a solid, or along a rod.
+    """Add a spatial material map, varying one parameter across a shell or solid surface, or along a rod.
 
-    The value at a vertex is lerp(base, target, weight), where base is the
-    group's own slider for that parameter and weight is read per vertex from
-    the named source, clamped to [0, 1]. A weight of 0 therefore reproduces the
-    unmapped result exactly. Each element takes the mean of its own vertices'
-    weights, which for a rod is the two ends of a segment.
+    Vertex value is lerp(base, target, weight). base is the group's slider, and weight is the named source clamped to [0, 1]. Weight 0 gives the unmapped result. Each element takes the mean weight of its vertices.
 
-    Only SHELL, SOLID and ROD groups carry the element tables a map is reduced
-    over, and each object type reads a different set of parameters, so
-    'parameter' is checked against this group's type: a ROD group takes
-    young-mod, bend, friction, deformation-damping, bending-damping,
-    strain-limit and bend-plasticity. 'pressure' is never mappable. A group
-    takes at most one enabled map per parameter.
+    Only SHELL, SOLID and ROD groups take maps, and 'parameter' is checked against the group's type. ROD takes young-mod, bend, friction, deformation-damping, bending-damping, strain-limit and bend-plasticity. 'pressure' is never mappable. Each parameter takes at most one enabled map.
 
-    The source is resolved when the scene is built, so the vertex group or
-    attribute does not have to exist yet. A vertex group is read by name from
-    the object; an attribute is read from the evaluated mesh on the POINT
-    domain, which is where a Store Named Attribute node writes one.
+    The source is resolved at scene build, so it need not exist yet. A vertex group is read by name from the object. An attribute is read from the evaluated mesh's POINT domain (a Store Named Attribute node writes there).
 
-    A Hair Curves object has no vertex groups, so a map on a ROD group that
-    holds one takes source_type ATTRIBUTE: a float, integer or boolean point
-    attribute of the groom, or one a Geometry Nodes modifier in front of the
-    first modifier that generates curves stores (the Spline Parameter gives a
-    value running from root to tip). A legacy Curve object in the group is
-    refused when the scene is built, since its rod vertices are sampled along
-    the curve.
+    Hair Curves in a ROD group take only source_type ATTRIBUTE. It must be a float, integer or boolean point attribute. The groom holds it, or a Geometry Nodes modifier before the first curve-generating modifier stores it. Spline Parameter gives root-to-tip values. A legacy Curve object in the group is refused at scene build.
 
     Args:
-        group_uuid: UUID of the group to add the map to.
-        parameter: Solver key to vary. One of young-mod, bend, friction,
-            deformation-damping, bending-damping, strain-limit, plasticity,
-            bend-plasticity, bend-warp, bend-weft.
-        source_type: VERTEX_GROUP to read weight paint, ATTRIBUTE to read a
-            float attribute off the evaluated mesh, or a point attribute of
-            a Hair Curves object.
-        source_name: Name of the vertex group or float attribute holding the
-            weights at the start frame.
-        target_value: Value reached where the weight is 1, in the same units as
-            the group's own slider for this parameter.
-        enabled: Whether the map is included in the simulation.
+        group_uuid: UUID of the group.
+        parameter: Solver key: young-mod, bend, friction, deformation-damping, bending-damping, strain-limit, plasticity, bend-plasticity, bend-warp, bend-weft.
+        source_type: VERTEX_GROUP (weight paint) or ATTRIBUTE (float attribute of the evaluated mesh, or Hair Curves point attribute).
+        source_name: Vertex group or float attribute holding the start-frame weights.
+        target_value: Value where weight is 1, in the slider's units.
+        enabled: Whether the map is simulated.
     """
     group = get_active_group_by_uuid_helper(group_uuid)
     parameter = _check_parameter(group, parameter)
@@ -313,24 +288,16 @@ def set_material_map(
 ):
     """Edit fields of an existing spatial material map.
 
-    Every field left out keeps its current value. A resulting row that is
-    enabled is validated whole before anything is written, so a refusal leaves
-    the map exactly as it was; a row that stays disabled may be incomplete,
-    and only the fields named are judged, so enabled=false is always taken.
-    That means changing 'parameter' alone can be refused because the
-    target already stored is below the new parameter's own minimum; pass both
-    in one call.
+    Omitted fields keep their values. An enabled result is validated whole, and a refusal changes nothing. A disabled map may be incomplete, so only named fields are checked and enabled=false always works. Changing 'parameter' alone can be refused if the stored target is below its minimum. Pass both together.
 
     Args:
-        group_uuid: UUID of the group that owns the map.
-        index: Zero-based index as reported by list_material_maps.
-        parameter: New solver key to vary, or omit to keep the current one.
-        source_type: VERTEX_GROUP or ATTRIBUTE, or omit to keep the current one.
-        source_name: New vertex group or attribute name, or omit to keep it.
-        target_value: New value reached where the weight is 1, or omit to keep
-            it.
-        enabled: Whether the map is included in the simulation, or omit to keep
-            the current setting.
+        group_uuid: UUID of the group.
+        index: Zero-based index from list_material_maps.
+        parameter: New solver key, or omit to keep.
+        source_type: VERTEX_GROUP or ATTRIBUTE, or omit to keep.
+        source_name: New vertex group or attribute name, or omit to keep.
+        target_value: New value where weight is 1, or omit to keep.
+        enabled: Whether the map is simulated, or omit to keep.
     """
     group, entry = _resolve_map(group_uuid, index)
     if all(
@@ -380,9 +347,8 @@ def remove_material_map(group_uuid: str, index: int):
     """Remove a spatial material map and every weight source on it.
 
     Args:
-        group_uuid: UUID of the group that owns the map.
-        index: Zero-based index as reported by list_material_maps. Removing a
-            map renumbers the ones after it.
+        group_uuid: UUID of the group.
+        index: Zero-based index from list_material_maps. Later maps are renumbered.
     """
     group, entry = _resolve_map(group_uuid, index)
     parameter = entry.parameter
@@ -404,17 +370,12 @@ def remove_material_map(group_uuid: str, index: int):
 def list_material_maps(group_uuid: str):
     """List a group's spatial material maps and its mappable parameters.
 
-    Each map reports the slider it blends away from as 'base_property', and
-    'gate_closed_reason' whenever the parameter is switched off for the whole
-    solve, in which case the build refuses the map: a map target cannot
-    reintroduce a value the group turned off.
+    'base_property' is the slider a map blends from. 'gate_closed_reason' appears when the parameter is switched off; the build then refuses the map.
 
-    'available_parameters' is what this group's object type can map, which is
-    what add_material_map accepts. 'start_frame' is the frame the map's own
-    source describes, and every weight sample has to sit after it.
+    'available_parameters' is what add_material_map accepts for this object type. 'start_frame' is the frame of the map's own source. Every sample must come after it.
 
     Args:
-        group_uuid: UUID of the group to report.
+        group_uuid: UUID of the group.
     """
     group = get_active_group_by_uuid_helper(group_uuid)
     return {
@@ -450,25 +411,16 @@ def add_material_map_sample(
 ):
     """Add a later weight source to a spatial material map.
 
-    The map's own source is the weights at the simulation start frame, and each
-    sample names a different source reached at its own frame. Between two
-    consecutive samples the weights are the linear interpolation of the two, so
-    a constant hold is two samples naming one source.
+    The map's own source gives the weights at the start frame. Each sample names a source reached at its frame. Weights interpolate linearly between samples, so two samples of one source hold constant.
 
-    A frame at or before the start frame is refused, because the map's own
-    source already describes that frame. Only a SHELL group carries a
-    per-element material schedule, so a map on any other type takes a single
-    source and no samples.
+    A frame at or before the start frame is refused. Only SHELL maps take samples.
 
     Args:
-        group_uuid: UUID of the group that owns the map.
-        index: Zero-based index of the map, as reported by list_material_maps.
-        frame: Blender frame at which the weights are exactly this source,
-            1 to 1048574.
-        source_name: Vertex group or float attribute holding this sample's
-            weights.
-        source_type: VERTEX_GROUP or ATTRIBUTE. Omit to use the map's own
-            source type.
+        group_uuid: UUID of the group.
+        index: Zero-based map index from list_material_maps.
+        frame: Blender frame where the weights equal this source, 1 to 1048574.
+        source_name: Vertex group or float attribute holding the weights.
+        source_type: VERTEX_GROUP or ATTRIBUTE. Omit for the map's source type.
     """
     group, entry = _resolve_map(group_uuid, index)
     if group.object_type != "SHELL":
@@ -516,14 +468,12 @@ def add_material_map_sample(
 def remove_material_map_sample(group_uuid: str, index: int, frame: int):
     """Remove the weight source at a given frame from a material map.
 
-    The map's own source is not a sample and cannot be removed here; change it
-    with set_material_map instead.
+    The map's own source is not a sample. Change it with set_material_map.
 
     Args:
-        group_uuid: UUID of the group that owns the map.
-        index: Zero-based index of the map, as reported by list_material_maps.
-        frame: Frame of the sample to remove, as reported by
-            list_material_maps.
+        group_uuid: UUID of the group.
+        index: Zero-based map index from list_material_maps.
+        frame: Sample frame, as reported by list_material_maps.
     """
     group, entry = _resolve_map(group_uuid, index)
     for i, sample in enumerate(entry.samples):

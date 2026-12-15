@@ -1,25 +1,20 @@
 # Localization catalogs
 
-This directory holds the addon's UI translations. Blender's
-`bpy.app.translations` system swaps the English UI text for a translation
-when the user turns on **Preferences > Interface > Language** and picks a
-language. The loader in `__init__.py` reads every catalog here and registers
-it when the addon starts.
+UI translations for the add-on. `__init__.py` registers every catalog at
+startup. Users pick a language under **Preferences > Interface > Language**.
 
 ## Files
 
-- `en.json` is the master list of every translatable English string. It is an
-  identity map (each key maps to itself). When the add-on gains a string, add
-  it here and to every locale file in the same change;
-  `addon_host_tests/_i18n_catalog_coverage_.py` fails on any string the add-on
-  shows that is missing from this file, and names where it is used.
-- `<locale>.json` (for example `ja_JP.json`, `zh_HANS.json`, `ko_KR.json`)
-  maps each English string from `en.json` to its translation.
+- `en.json`: every translatable English string, mapped to itself. Add new
+  strings here and to every locale file in the same change.
+  `addon_host_tests/_i18n_catalog_coverage_.py` fails on a shown string missing
+  here, and names where it is used.
+- `<locale>.json` (`ja_JP.json`, `zh_HANS.json`, `ko_KR.json`, ...): English to
+  translation.
 
 ## Translating
 
-You only edit the value side of a `<locale>.json` file. Nothing else in the
-addon needs to change.
+Edit only the values in `<locale>.json`:
 
 ```json
 {
@@ -31,22 +26,16 @@ addon needs to change.
 
 Rules:
 
-- An empty value (`""`) means "not translated yet". The UI shows the English
-  source string for those, so a partial catalog is fine and safe to ship.
-- Keep every `{placeholder}` token exactly as written, including the braces
-  and any `:format` spec such as `{value:.2f}`. These are filled in at runtime.
-  You may move a placeholder to wherever it reads naturally in your language.
-  A translation whose placeholders do not match the source is ignored (the UI
-  falls back to English) so a typo can never break the addon.
-- Leave technical names untranslated: MCP, UUID, SSH, TCP, PC2, Docker,
-  Jupyter, GPU, CUDA, Zozo.
-- Preserve surrounding punctuation, quotes, ellipses, and trailing colons.
+- `""` means untranslated; English shows. Partial catalogs are safe.
+- Keep every `{placeholder}` exactly, with braces and format spec
+  (`{value:.2f}`). You may move it. Mismatched placeholders make the UI use
+  English.
+- Do not translate MCP, UUID, SSH, TCP, PC2, Docker, Jupyter, GPU, CUDA, Zozo.
+- Keep punctuation, quotes, ellipses and trailing colons.
 
 ## Adding a language
 
-1. Copy `en.json` to `<locale>.json`, where `<locale>` is a Blender language
-   code (see the list in Preferences > Interface > Language, for example
-   `fr_FR`, `de_DE`, `es`, `zh_HANT`).
-2. Replace each value with your translation, or leave it empty to defer.
-3. That is all. The loader picks the file up automatically on the next start.
-   No Python change and no code review of the strings is needed.
+1. Copy `en.json` to `<locale>.json`, using a Blender language code (`fr_FR`,
+   `de_DE`, `es`, `zh_HANT`).
+2. Translate each value, or leave it empty.
+3. Restart. No Python change or code review of strings is needed.

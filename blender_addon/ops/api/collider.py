@@ -118,18 +118,17 @@ def _resolved_before(item, frame):
 class _ColliderParamProxy:
     """Attribute proxy for invisible-collider parameters.
 
-    Accessed via :attr:`Wall.param` or :attr:`Sphere.param`.  Attribute
-    access is whitelisted: reading or writing a name outside the
-    whitelist raises :class:`AttributeError`.
+    Accessed via :attr:`Wall.param` or :attr:`Sphere.param`.
+    Unlisted names raise :class:`AttributeError`.
 
-    Whitelisted attributes:
+    Attributes:
 
     - ``friction``: contact friction coefficient
     - ``contact_gap``: contact gap thickness
     - ``thickness``: wall/sphere shell thickness
     - ``enable_active_duration``: ``True`` to limit collider lifetime
-    - ``active_duration``: the first Blender frame at which the collider is
-      no longer active (exclusive cutoff), not a frame count
+    - ``active_duration``: first Blender frame where the collider is inactive,
+      not a frame count
 
     Example::
 
@@ -166,8 +165,9 @@ class _ColliderParamProxy:
 class _InvisibleWallBuilder:
     """Chainable builder for invisible wall colliders.
 
-    Returned by :meth:`Solver.add_wall`.  Keyframe frames must be
-    strictly increasing.  Every mutating method returns ``self``.
+    Returned by :meth:`Solver.add_wall`.
+    Keyframe frames must strictly increase.
+    Mutating methods return ``self``.
 
     Example::
 
@@ -324,8 +324,9 @@ class _InvisibleWallBuilder:
 class _InvisibleSphereBuilder:
     """Chainable builder for invisible sphere colliders.
 
-    Returned by :meth:`Solver.add_sphere`.  Keyframe frames must be
-    strictly increasing.  Every mutating method returns ``self``.
+    Returned by :meth:`Solver.add_sphere`.
+    Keyframe frames must strictly increase.
+    Mutating methods return ``self``.
 
     Example::
 

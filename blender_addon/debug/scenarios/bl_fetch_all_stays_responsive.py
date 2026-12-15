@@ -33,8 +33,8 @@ from . import _runner as r
 
 NEEDS_BLENDER = True
 
-# Slowed by sleeps and counted in loop turns, which a loaded box stretches
-# alike; nothing here is a wall-clock bound.
+# Slowed by sleeps that end on a count of loop turns; nothing here is a
+# wall-clock bound.
 BACKENDS = ("real",)
 
 NEEDS_EVENT_LOOP = True
@@ -93,9 +93,22 @@ def scenario():
     writes, steps = [], []
     fault = {"download": None, "delay": True}
 
+    # A stage is slowed by a sleep, and what it must show is turns of the
+    # event loop meanwhile. How many turns fit in a sleep is the box's to
+    # say: a loaded one gave 0 or 1 in a 0.3 s sleep where an idle one gives
+    # 10, with the main thread entirely free. So the sleep ends only once the
+    # loop has taken TURNS_WANTED turns (or TURN_WAIT_S has passed), and a
+    # stage is counted as yielding when it saw them. A main thread held by
+    # the stage takes none, and waits out the bound.
+    TURNS_WANTED = 2
+    TURN_WAIT_S = 3.0
+
     def slow(stage, seconds):
         before = turns[0]
         time.sleep(seconds)
+        end = time.monotonic() + TURN_WAIT_S
+        while turns[0] - before < TURNS_WANTED and time.monotonic() < end:
+            time.sleep(0.005)
         seen.setdefault(stage, []).append(turns[0] - before)
 
     def before_read(name):

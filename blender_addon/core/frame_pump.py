@@ -175,6 +175,15 @@ class PPF_OT_FramePump(Operator):
         from .utils import own_timer_event
         if not own_timer_event(self):
             return {"PASS_THROUGH"}
+        # A staged encode (Transfer, Update Params, Run, Resume) reads the
+        # scene a slice per tick and ends, sending nothing, when the scene
+        # changes between two slices. What the pump writes (the cache files,
+        # the mesh cache modifier, a heal) is such a change, and the frames
+        # queued when one of these starts are those of the run it replaces:
+        # they wait until the encode is over.
+        from . import encode_progress
+        if encode_progress.is_active():
+            return {"PASS_THROUGH"}
         try:
             from .client import (
                 PUMP_BUDGET_S, apply_animation, heal_mesh_caches_if_stale,

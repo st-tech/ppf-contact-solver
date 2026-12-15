@@ -45,15 +45,9 @@ def _remove_if_exists(name: str) -> None:
 class _CurveBuilder:
     """Builder for a multi-spline Bezier curve object.
 
-    Created via :meth:`Solver.create_curve`.  Each :meth:`add_spline`
-    appends one Bezier spline to the underlying curve datablock;
-    :meth:`finalize` links the resulting object into the active scene
-    and returns it.
-
-    Pin definition is *not* part of this builder.  Pass the
-    control-point indices to :meth:`Group.create_pin` instead, which
-    writes the ``_pin_<name>`` custom property and registers the pin
-    in one call.
+    Created via :meth:`Solver.create_curve`.
+    :meth:`add_spline` appends splines; :meth:`finalize` links the object into the scene.
+    To pin, pass control-point indices to :meth:`Group.create_pin`.
 
     Example::
 
@@ -121,17 +115,16 @@ class _CurveBuilder:
         """Append a Bezier spline with AUTO handles.
 
         Args:
-            points: Iterable of ``(x, y, z)`` control-point coordinates
-                (a NumPy array of shape ``(n, 3)`` works).
-            closed: Set ``True`` to make the spline cyclic.
+            points: Iterable of ``(x, y, z)`` control points (or an ``(n, 3)``
+                array).
+            closed: ``True`` makes the spline cyclic.
 
         Returns:
-            Zero-based index of the new spline within this curve.  Use
-            it with :meth:`set_material`.
+            Zero-based spline index, for :meth:`set_material`.
 
         Raises:
-            ValueError: If ``points`` has fewer than two coordinates, a point
-                that is not exactly three finite numbers.  Nothing is added.
+            ValueError: For fewer than two points, or a point not three finite
+                numbers.  Nothing is added.
             RuntimeError: After :meth:`finalize`.
         """
         self._refuse_finalized()
@@ -204,14 +197,11 @@ class _CurveBuilder:
                      material: "bpy.types.Material") -> "_CurveBuilder":
         """Bind a material to a spline by index.
 
-        The material is appended to the curve's slots if it isn't
-        already present.  Pre-existing slots are reused so repeated
-        calls with the same material don't grow the slot list.
+        The material is added to the curve's slots, reusing an existing one.
 
         Args:
             spline_index: Index returned by :meth:`add_spline`.
-            material: An existing ``bpy.types.Material``.  Create it
-                with ``bpy.data.materials.new(...)`` before calling.
+            material: An existing ``bpy.types.Material``.
 
         Returns:
             ``self`` for chaining.
@@ -232,11 +222,10 @@ class _CurveBuilder:
 
     @blender_api
     def finalize(self) -> "bpy.types.Object":
-        """Create the ``bpy.types.Object``, link it to the scene, and
-        return it.
+        """Create the object, link it to the scene, and return it.
 
         Raises:
-            RuntimeError: If called more than once on the same builder.
+            RuntimeError: If called twice on one builder.
         """
         if object.__getattribute__(self, "_finalized"):
             raise RuntimeError(

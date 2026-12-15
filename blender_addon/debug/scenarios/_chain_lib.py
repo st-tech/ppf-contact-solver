@@ -282,6 +282,12 @@ def step_run(h):
     # take 200+ seconds for a chain run that the local dev box clears in
     # 30s; without this padding the test fires "saw_running=False" even
     # though the solver did reach RUNNING, just past the previous window.
+    # A Run is taken up only from READY, RESUMABLE or FAILED. After an abort
+    # the solver can still read STARTING until the next status answer, and the
+    # add-on refuses the Run (the Run button is greyed then). Wait for the
+    # state a Run is taken up from, as the artist would; one that never
+    # leaves STARTING fails here and names the state.
+    h.dh.wait_run_admitted(timeout=60.0)
     saw_running = h.dh.run_and_wait(timeout=240.0)
     h.dh.force_frame_query(expected_frames=1, timeout=30.0)
     s = h.dh.facade.engine.state
@@ -318,7 +324,7 @@ def step_clear_animation(h):
 
 
 def step_save_and_quit(h):
-    h.dh.com.run()
+    h.dh.taken_up(h.dh.com.run(), "Run")
     # Dispatch save_and_quit immediately after run(): a fast CUDA sim
     # can finish in well under one addon poll interval (~200ms), so a
     # gate like "wait until s.frame >= 1 then dispatch" loses the
@@ -396,7 +402,7 @@ def step_abort_during_run(h):
     # exercises the abort path: the server processes the abort whether
     # the solver is mid-run or already finished, and the addon's
     # activity transitions to IDLE either way.
-    h.dh.com.run()
+    h.dh.taken_up(h.dh.com.run(), "Run")
     saw_running = False
     h.dh.facade.engine.dispatch(h.dh.events.AbortRequested())
     aborted = True

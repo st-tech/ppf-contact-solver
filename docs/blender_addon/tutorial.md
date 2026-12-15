@@ -1,17 +1,15 @@
 # 🎬 Video Tutorials
 
-Recorded walkthroughs of the add-on. The videos are hosted on an external site
-and open in a new tab. Watch **Introduction** first. **Windows Setup** and
-**Setting Up vast.ai** cover installing the add-on and connecting it to a
-solver.
+Videos on an external site, opening in a new tab. Watch **Introduction** first.
+**Windows Setup** and **Setting Up vast.ai** cover installing and connecting.
 
-Panel labels and layout in the videos can differ from the current add-on. The
-documentation pages describe the current panels.
+Panel labels and layout in the videos may be outdated; these docs show the
+current panels.
 
 ## Setup
 
-Install the add-on and connect it to a solver. The written steps are in
-[Install](getting_started/install.md) and [Connections](connections/index.md).
+Written steps: [Install](getting_started/install.md) and
+[Connections](connections/index.md).
 
 <div class="tutorial-grid">
 <figure>
@@ -36,7 +34,7 @@ Install the add-on and connect it to a solver. The written steps are in
 
 ## Pins, Colliders, and Stitching
 
-The written reference is [Pins and Operations](workflow/constraints/pins.md),
+Reference: [Pins and Operations](workflow/constraints/pins.md),
 [Static Objects](workflow/scene/static_objects.md), and [Snap and
 Merge](workflow/constraints/snap_merge.md).
 
@@ -87,8 +85,8 @@ Merge](workflow/constraints/snap_merge.md).
 
 ## Material and Scene Parameters
 
-The written reference is [Material Parameters](workflow/params/material.md)
-and [Scene Parameters](workflow/params/scene.md).
+Reference: [Material Parameters](workflow/params/material.md) and
+[Scene Parameters](workflow/params/scene.md).
 
 <div class="tutorial-grid">
 <figure>
@@ -137,9 +135,8 @@ and [Scene Parameters](workflow/params/scene.md).
 
 ## Example Scenes
 
-These videos build complete example scenes. More finished examples are in the
-[Gallery](gallery.md). The **Curves** video uses curve objects as rods; the
-written reference is [Object Groups](workflow/scene/object_groups.md).
+Complete example scenes; see also the [Gallery](gallery.md). Reference for
+**Curves**: [Object Groups](workflow/scene/object_groups.md).
 
 <div class="tutorial-grid">
 <figure>
@@ -176,7 +173,7 @@ written reference is [Object Groups](workflow/scene/object_groups.md).
 
 ## Running and Integrations
 
-The written reference is [Running the Simulation](workflow/sim/simulating.md),
+Reference: [Running the Simulation](workflow/sim/simulating.md),
 [JupyterLab](workflow/sim/jupyterlab.md), and [MCP
 Server](integrations/mcp.md).
 

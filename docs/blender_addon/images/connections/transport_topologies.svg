@@ -1,7 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 820" role="img" aria-label="Transport topologies: where the Blender add-on and ppf-cts-server live for each of the five connection types, and how the add-on reaches the solver in each one">
-  <title>Transport topologies across the five connection types</title>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 820" role="img" aria-label="Transport topologies: where the Blender add-on and ppf-cts-server live for each of the eight connection types, and how the add-on reaches the solver in each one">
+  <title>Transport topologies across the eight connection types</title>
   <desc>
-    Five stacked block diagrams, one per connection type, showing which
+    Five stacked block diagrams, one per connection layout, showing which
     machine the Blender add-on and ppf-cts-server each live on. Top row,
     Linux Native / macOS Native keeps both on the Blender workstation and talks
     over a loopback TCP socket with no transport boundary. Second row,
@@ -129,7 +129,7 @@
 
   <!-- ============ Row 4: Docker over SSH / over SSH Command ============ -->
   <text x="20" y="540" class="mode-title">Docker over SSH  /  over SSH Command</text>
-  <text x="20" y="558" class="mode-sub">Daemon and container on a remote Linux host. Detailed in <tspan class="lbl-mono">connections/docker</tspan>.</text>
+  <text x="20" y="558" class="mode-sub">Daemon and container on a remote Linux host. Detailed in <tspan class="lbl-mono">connections/docker_over_ssh</tspan>.</text>
 
   <rect x="20"  y="570" width="230" height="100" rx="8" class="machine-box" />
   <text x="36"  y="588" class="machine-lbl">Blender workstation</text>
@@ -144,16 +144,16 @@
   <text x="420" y="615" text-anchor="middle" class="hdr-title">Docker daemon</text>
   <text x="420" y="631" text-anchor="middle" class="hdr-sub">on the remote host</text>
 
-  <rect x="610" y="598" width="240" height="40" rx="6" class="hdr-container" />
-  <text x="730" y="615" text-anchor="middle" class="hdr-title">container</text>
-  <text x="730" y="631" text-anchor="middle" class="lbl-mono">ppf-cts-server :PORT (-p &lt;port&gt;:&lt;port&gt;)</text>
+  <rect x="578" y="598" width="298" height="40" rx="6" class="hdr-container" />
+  <text x="727" y="615" text-anchor="middle" class="hdr-title">container</text>
+  <text x="727" y="631" text-anchor="middle" class="lbl-mono">ppf-cts-server :PORT (-p &lt;port&gt;:&lt;port&gt;)</text>
 
   <line x1="235" y1="610" x2="300" y2="610" class="arr-ctl" marker-end="url(#f-arrow-b)" />
-  <line x1="540" y1="610" x2="610" y2="610" class="arr-ctl" marker-end="url(#f-arrow-b)" />
+  <line x1="540" y1="610" x2="578" y2="610" class="arr-ctl" marker-end="url(#f-arrow-b)" />
   <text x="267" y="604" text-anchor="middle" class="lbl-mono">ssh</text>
-  <text x="575" y="604" text-anchor="middle" class="lbl-mono">exec</text>
+  <text x="558" y="604" text-anchor="middle" class="lbl-mono">exec</text>
 
-  <path d="M 235 638 Q 420 668 610 638" class="arr-data" marker-end="url(#f-arrow-p)" />
+  <path d="M 235 638 Q 420 668 578 638" class="arr-data" marker-end="url(#f-arrow-p)" />
   <text x="420" y="665" text-anchor="middle" class="note">SSH tunnel to remote localhost:&lt;port&gt;</text>
 
   <!-- ============ Row 5: Windows Native ============ -->

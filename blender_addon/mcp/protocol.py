@@ -26,7 +26,9 @@ import binascii
 import json
 import math
 import re
+import tomllib
 
+from pathlib import Path
 from typing import Any
 
 # ---------------------------------------------------------------- versions
@@ -64,7 +66,21 @@ ERA_MODERN = "modern"
 ERA_LEGACY = "legacy"
 
 SERVER_NAME = "zozo_contact_solver"
-SERVER_VERSION = "0.1.0"
+
+
+def _addon_version() -> str:
+    """The add-on release, from the manifest Blender installs it by.
+
+    serverInfo names the server a client talks to, which is the add-on, so a
+    release moves it. A manifest that cannot be read stops the import rather
+    than naming a version that is not there.
+    """
+    path = Path(__file__).resolve().parent.parent / "blender_manifest.toml"
+    with path.open("rb") as handle:
+        return str(tomllib.load(handle)["version"])
+
+
+SERVER_VERSION = _addon_version()
 
 
 # ------------------------------------------------------------ `_meta` keys
