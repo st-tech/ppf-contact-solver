@@ -51,7 +51,30 @@ try:
         sys.platform, "LINUX_NATIVE")
     ssh.server_type = native
     facade.tick()
-    setattr(ssh, native.lower() + "_path", tempfile.mkdtemp())
+    # A Native root is resolved by walking UP from the chosen folder (a
+    # subfolder of a checkout resolves to the checkout), so a folder under the
+    # rig's own temp directory finds a server in any ancestor that holds one:
+    # on CI the box's built server in ~/target/release, six levels up from
+    # <debug root>/<run>/worker-NN/tmp/, made this "empty" root valid and the
+    # Connect never failed (run 49711495299). So the root is made where no
+    # ancestor holds a server, and it is checked to be so.
+    conn = __import__(pkg + ".core.connection", fromlist=["resolve_linux_native_root"])
+    resolver = {"WIN_NATIVE": conn.resolve_win_native_root,
+                "MAC_NATIVE": conn.resolve_mac_native_root}.get(
+        native, conn.resolve_linux_native_root)
+
+    def empty_root():
+        tried = []
+        for base in ("/tmp", tempfile.gettempdir()):
+            if not os.path.isdir(base):
+                continue
+            path = tempfile.mkdtemp(dir=base)
+            if resolver(path) is None:
+                return path
+            tried.append(path)
+        raise RuntimeError("no folder without a server above it: %r" % (tried,))
+
+    setattr(ssh, native.lower() + "_path", empty_root())
     ssh.docker_port = <<SERVER_PORT>>
     # The rig's workers attach to a server without looking for a binary; this
     # Connect must look, as an artist's does, and so fail before any spawn.

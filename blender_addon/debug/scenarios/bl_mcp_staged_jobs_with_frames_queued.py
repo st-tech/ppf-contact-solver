@@ -217,12 +217,16 @@ try:
                 return False, {"run_seen": seen[-5:]}
             # The frames the run produced reach the pump's queue on the add-on's
             # own fetch cadence, which a loaded box slows: stop only once some
-            # are on their way (held, so they stay), not at a frame count the
-            # server alone reached.
+            # are IN THE QUEUE (held, so they stay), not at a frame count the
+            # server alone reached, and not while one is merely downloading.
+            # frames_arriving() also counts a live fetch in flight, which ends
+            # with nothing queued once the server is gone: run 49711495299 saw
+            # it true before the save and false after the quit, and the
+            # premise of check E failed with no frame waiting.
             queued = False
             waited = 0.0
             while waited < 60.0:
-                queued = yield from frames_arriving()
+                queued = bool(dh.com.has_pending_animation_frames())
                 if queued:
                     break
                 yield 0.5
