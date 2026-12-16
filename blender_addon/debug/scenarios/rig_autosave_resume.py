@@ -476,7 +476,17 @@ def run_case(case):
     # the wrong rest shape) or loses the channel, which `channels_differ`
     # sees. So each value may differ by twice its control or one rounding
     # step, and by 0.1% of its largest magnitude where the control is not zero;
-    # a deterministic backend (control zero) must still match to the bit.
+    # a deterministic backend (every control zero) must still match to the bit.
+    # NOISE IS A PROPERTY OF THE BACKEND, NOT OF ONE VALUE. A control that
+    # reads exactly zero for one value is a sample of that value's noise that
+    # happened to land on zero (a stretch that moved in no frame of the
+    # control), while speed and velocity of the same run differ, so the
+    # backend is not deterministic. Then a zero control gives no bit-exact
+    # bound: public run 49731414606 failed area_stretch at 1.19e-7 (one float32
+    # step of a value near 1.3) against a control of 0.0 while the control's
+    # speed and velocity differed by 5e-8. Only a run whose every control is
+    # zero must match to the bit.
+    noisy = bound > 0.0 or any(v > 0.0 for v in stat_bound.values())
     stat_allowed, stat_over = {}, {}
     for key in STAT_KEYS:
         values = [abs(stat_value(obj, key)) for frame_ in stats_uninterrupted.values()
@@ -485,7 +495,7 @@ def run_case(case):
         step = float(np.spacing(np.float32(largest)))
         control = stat_bound[key]
         stat_allowed[key] = (max(2.0 * max(control, step), 1e-3 * largest)
-                             if control > 0.0 else 0.0)
+                             if control > 0.0 or noisy else 0.0)
         if stat_diff[key] > stat_allowed[key]:
             stat_over[key] = {"difference": stat_diff[key], "control": control,
                               "allowed": stat_allowed[key], "largest_value": largest}
