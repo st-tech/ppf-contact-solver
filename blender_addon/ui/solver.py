@@ -397,8 +397,8 @@ def _staged_encode_active() -> bool:
     final stage, so ``engine.state.busy`` (which the action polls otherwise
     rely on to disable each other) stays False for the whole encode window.
     The action operators add ``not _staged_encode_active()`` to their poll so
-    a second Transfer / Run / Update Params / Resume cannot start while an
-    encode is still staging.
+    a second Transfer / Run / Update Params on Remote / Resume cannot start
+    while an encode is still staging.
     """
     return encode_progress.is_active()
 
@@ -493,34 +493,29 @@ def _stage_project_answer(context):
 
 
 def _check_uuid_consistency(context) -> str:
-    """Check UUID consistency for all assigned objects.
+    """Check that every assigned object's record carries a UUID.
 
     Returns an error message string, or empty string if all OK.
     """
-    from ..core.uuid_registry import get_object_uuid, resolve_assigned
-
     missing_uuid = []
-    stale_uuid = []
+    gone = []  # no UUID, and no object of that name for a migration to find
     for group in iterate_active_object_groups(context.scene):
         for assigned in group.assigned_objects:
-            if not assigned.included:
-                continue
-            obj = resolve_assigned(assigned)
-            if obj is None:
-                continue
-            obj_uuid = get_object_uuid(obj)
-            if not obj_uuid:
-                missing_uuid.append(obj.name)
-            elif assigned.uuid != obj_uuid:
-                stale_uuid.append(obj.name)
+            # Read off the record, ahead of any lookup: resolving a record
+            # with no UUID raises.
+            if assigned.included and not assigned.uuid:
+                if assigned.name and bpy.data.objects.get(assigned.name):
+                    missing_uuid.append(assigned.name)
+                else:
+                    gone.append(assigned.name or "?")
+    if gone:
+        names = ", ".join(gone[:3])
+        more = iface_(" (+{count} more)").format(count=len(gone) - 3) if len(gone) > 3 else ""
+        return iface_("Group members with no UUID and no object in this file: {names}{more}. Remove them from their groups.").format(names=names, more=more)
     if missing_uuid:
         names = ", ".join(missing_uuid[:3])
         more = iface_(" (+{count} more)").format(count=len(missing_uuid) - 3) if len(missing_uuid) > 3 else ""
         return iface_("Objects missing UUID: {names}{more}. Run UUID Migration first.").format(names=names, more=more)
-    if stale_uuid:
-        names = ", ".join(stale_uuid[:3])
-        more = iface_(" (+{count} more)").format(count=len(stale_uuid) - 3) if len(stale_uuid) > 3 else ""
-        return iface_("Stale UUID references: {names}{more}. Run UUID Migration first.").format(names=names, more=more)
     # Check if broader migration is needed (pins, pairs, keyframes)
     from ..core.migrate import needs_migration
     return needs_migration()
@@ -1454,14 +1449,16 @@ class SOLVER_OT_ResumeFrom(AsyncOperator):
 
     def invoke(self, context, event):
         # Run the drift guards BEFORE opening the checkpoint picker, so the user
-        # is told to Transfer / Update Params up front instead of after choosing
+        # is told to Transfer / Update Params on Remote up front instead of after choosing
         # a checkpoint. Resume does NOT re-upload or rebuild; it continues the
         # simulation already on the server from the chosen checkpoint (a rebuild
-        # happens only on "Transfer" or "Update Params"). So, like Run, refuse
+        # happens only on "Transfer" or "Update Params on Remote"). So, like
+        # Run, refuse
         # when the live encoding has drifted from what the server last echoed: a
         # geometry change invalidates the cached state entirely (a fresh
         # Transfer + Run is required), and a param change must be pushed via
-        # "Update Params" (which preserves the checkpoints) before resuming.
+        # "Update Params on Remote" (which preserves the checkpoints) before
+        # resuming.
         # The panel's press (``staged``) runs the guards a slice at a time, and
         # their last stage opens the picker (``checked``); a script's runs them
         # here.
@@ -2609,7 +2606,7 @@ class SOLVER_OT_DeleteRemoteData(AsyncOperator):
         # first poll lands. status.in_progress() covers the local-side
         # window right after Run/Resume/Fetch is clicked; is_running
         # only flips once the remote echoes BUSY, which can lag a tick.
-        # A staged encode (Transfer, Update Params, Run) is not busy yet: it
+        # A staged encode (Transfer, Update Params on Remote, Run) is not busy yet: it
         # dispatches only on its last stage, which would then upload onto, or
         # start a run on, the data deleted under it.
         return (

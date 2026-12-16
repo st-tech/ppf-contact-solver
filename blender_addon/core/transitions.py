@@ -51,6 +51,7 @@ from .events import (
     Connected,
     ConnectionFailed,
     ConnectionLost,
+    ConnectionTypeChanged,
     DisconnectRequested,
     ConnectRequested,
     ErrorOccurred,
@@ -459,6 +460,12 @@ def _transition(state: AppState, event: Event) -> tuple[AppState, list[Effect]]:
             return state, [DoLog(
                 f"Ignored a connection report for an attempt no longer "
                 f"awaited ({state.phase.name.lower()}).")]
+
+        # Offline, the error shown is of the connection tried before the
+        # change. Over a live connection or an attempt it is theirs and stays
+        # (a script can set the Type then; the panel cannot).
+        case ConnectionTypeChanged() if state.phase == Phase.OFFLINE:
+            return replace(state, error=""), []
 
         case DisconnectRequested():
             return (

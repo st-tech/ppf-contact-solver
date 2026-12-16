@@ -240,6 +240,54 @@ try:
         backends.console.write = saved_console_write
         backends._clear_query_failure()
 
+    # ---- the query waits long only for a server that has answered ----
+    # A program that holds the port and says nothing holds the I/O worker for
+    # as long as the query waits, with Start Server queued behind it.
+    class _Channel:
+        def __init__(self, owner):
+            self.owner, self.reply = owner, list(owner.reply)
+
+        def settimeout(self, seconds):
+            self.owner.waits.append(seconds)
+
+        def sendall(self, data):
+            pass
+
+        def send(self, data):
+            return len(data)
+
+        def recv(self, size):
+            if not self.reply:
+                raise TimeoutError("timed out")
+            return self.reply.pop(0)
+
+        def close(self):
+            pass
+
+    class _Backend:
+        def __init__(self):
+            self.waits, self.reply = [], []
+
+        def open_channel(self):
+            return _Channel(self)
+
+    holder = _Backend()
+    saved_console_write = backends.console.write
+    backends.console.write = lambda msg, **kw: None
+    try:
+        backends._query_via_channel(holder.open_channel, {}, "proj", 4096)
+        holder.reply = [b"{}", b""]
+        backends._query_via_channel(holder.open_channel, {}, "proj", 4096)
+        holder.reply = []
+        backends._query_via_channel(holder.open_channel, {}, "proj", 4096)
+    finally:
+        backends.console.write = saved_console_write
+        backends._clear_query_failure()
+    short, long = backends._FIRST_ANSWER_TIMEOUT_S, backends._QUERY_CHANNEL_TIMEOUT_S
+    record("silent_holder_is_waited_on_briefly",
+           holder.waits == [short, short, long] and short <= 5.0,
+           {"waits": holder.waits})
+
     # ---- the cbor2 recovery button carries the reason it failed ----
     # See bl_cbor2_missing_reported for the missing-wheel reporting itself.
     import time as _time

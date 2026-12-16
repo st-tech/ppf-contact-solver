@@ -60,6 +60,8 @@ ADD_ON_OWNED = {
         "the project's manifest, written to a temp file and renamed over",
     ("core/shell_untangle.py", "start"):
         "a Resolve run's log in its own temporary folder",
+    ("core/unsaved_dir.py", "_lock"):
+        "the lock file of a temporary folder slot; nothing is written to it",
     ("core/shell_untangle.py", "cancel"):
         "a Resolve run's cancel marker in its own temporary folder",
     ("core/shell_untangle.py", "hook"):

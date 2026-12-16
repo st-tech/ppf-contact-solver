@@ -133,6 +133,38 @@ def cleanup_group_references_for_objects(group: ObjectGroup, object_uuids: set):
     cleanup_merge_pairs_for_objects(group.id_data, object_uuids)
 
 
+def cleanup_unmigrated_references(group: ObjectGroup, object_name: str):
+    """Drop what names *object_name* and, like its record, has no UUID.
+
+    An empty UUID matches every reference that was never migrated, so these
+    are found by the name they are still kept under.
+    """
+    from ...models.collection_utils import safe_update_index
+    from ...models.groups import decode_vertex_group_identifier, get_addon_data
+
+    if not object_name:
+        return
+    pins = group.pin_vertex_groups
+    for index in reversed(range(len(pins))):
+        if pins[index].object_uuid or not pins[index].name:
+            continue
+        if decode_vertex_group_identifier(pins[index].name)[0] == object_name:
+            pins.remove(index)
+    group.pin_vertex_groups_index = safe_update_index(
+        group.pin_vertex_groups_index, len(pins)
+    )
+    state = get_addon_data(group.id_data).state
+    for index in reversed(range(len(state.merge_pairs))):
+        pair = state.merge_pairs[index]
+        if (pair.object_a == object_name and not pair.object_a_uuid) or (
+            pair.object_b == object_name and not pair.object_b_uuid
+        ):
+            state.merge_pairs.remove(index)
+    state.merge_pairs_index = safe_update_index(
+        state.merge_pairs_index, len(state.merge_pairs)
+    )
+
+
 def cleanup_merge_pairs_for_objects(scene, object_uuids: set):
     """Remove every merge pair naming one of *object_uuids* from *scene*.
 

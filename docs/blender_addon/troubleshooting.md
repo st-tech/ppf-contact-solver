@@ -665,7 +665,7 @@ UV-only edits never raise it. Click **Transfer** again, since a changed vertex
 count would put frames on the wrong vertices. See
 [Mesh Topology Changed Warning](workflow/sim/simulating.md#mesh-topology-changed-warning).
 
-### "UUID migration needed", "Objects missing UUID" and "Stale UUID references"
+### "UUID migration needed" and "Objects missing UUID"
 
 *UUID migration needed (...). Run UUID Migration first.* counts the groups,
 objects, pins or merge pairs without an ID. *Objects missing UUID: Cloth. Run
@@ -674,10 +674,9 @@ with no stored ID, for example records a script added. Tick **Debug Options**
 in the Backend Communicator panel, click **Run UUID Migration**, then
 **Transfer**. See [UUID Migration](#uuid-migration).
 
-*Stale UUID references: Cloth. Run UUID Migration first.* means the stored ID
-differs from the object's own. **Run UUID Migration** fills only empty IDs, so
-it cannot fix this. Select the object in its group, click **Remove Object**,
-and add it again with **Add Selected Objects**.
+*Group members with no UUID and no object in this file: ...* names records
+whose object was deleted or renamed. Migration cannot find it. Select the
+entry in its group, click **Remove Object**, then add the object again.
 
 ### "... while preparing; run it again"
 

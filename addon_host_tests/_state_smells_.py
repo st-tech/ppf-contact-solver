@@ -73,6 +73,8 @@ def test_no_mutable_default_argument():
 
 # (file, function) -> why the handle is not closed by a `with` in that function.
 OPEN_WITHOUT_WITH = {
+    ("core/unsaved_dir.py", "_lock"):
+        "holds the folder's lock, so it stays open as long as the process runs",
     ("core/backends.py", "_open_shared_for_read"):
         "returns the handle to a caller that reads and closes it",
     ("core/cache_files.py", "writer"):

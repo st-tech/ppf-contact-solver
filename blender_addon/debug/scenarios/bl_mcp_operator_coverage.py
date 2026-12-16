@@ -222,6 +222,8 @@ FACADE_ROUTES = {
     # A rename while connected switches through ui.state.switch_scene_project,
     # which also forgets the scene's fetched-frame record.
     "switch_project": "set_scene_parameters",
+    # The connect tools write the connection Type, whose update calls this.
+    "connection_type_changed": "connect_ssh",
     # The connect tools press the Connect button, which calls these.
     "connect_ssh": "connect_ssh",
     "connect_docker": "connect_docker",

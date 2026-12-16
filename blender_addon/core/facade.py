@@ -773,6 +773,10 @@ class CommunicatorFacade:
             return ""
         return get_addon_data(scene).state.last_session_id or ""
 
+    def connection_type_changed(self):
+        from .events import ConnectionTypeChanged
+        self._engine.dispatch(ConnectionTypeChanged())
+
     def set_error(self, error_msg: str):
         from .events import LocalError
         self._engine.dispatch(LocalError(error=error_msg))

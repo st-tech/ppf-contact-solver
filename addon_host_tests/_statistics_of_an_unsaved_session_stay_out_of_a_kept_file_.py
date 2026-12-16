@@ -21,7 +21,7 @@ def _setup(tmp_path, monkeypatch):
     (temp / "data" / "u1.stats").write_text("unsaved")
     target = tmp_path / "data" / "B"
     target.mkdir(parents=True)
-    monkeypatch.setattr(stats.tempfile, "gettempdir", lambda: str(temp))
+    monkeypatch.setattr(stats, "unsaved_dir", lambda: str(temp / "data"))
     monkeypatch.setattr(stats, "get_pc2_dir", lambda: str(target))
     return temp / "data", target
 

@@ -462,6 +462,12 @@ class LocalError(Event):
 
 
 @dataclass(frozen=True)
+class ConnectionTypeChanged(Event):
+    """The connection's Type was set. Offline, the error shown is of the
+    connection tried before the change, so it is cleared."""
+
+
+@dataclass(frozen=True)
 class ErrorOccurred(Event):
     """An error happened in a background operation."""
     error: str = ""

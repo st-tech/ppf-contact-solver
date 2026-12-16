@@ -244,8 +244,8 @@ async fn serve(args: Args) -> anyhow::Result<()> {
             probe_bases.push(cwd);
         }
         // Walk up from the binary to the tree it belongs to:
-        // `<root>/target/release/<bin>` in a checkout, and
-        // `<root>/target/<backend>/release/<bin>` in a distribution.
+        // `<root>/target/release/<bin>`, or
+        // `<root>/target/<backend>/release/<bin>`.
         if let Ok(exe) = std::env::current_exe() {
             if let Some(root) = ppf_cts_core::datamodel::app::tree_root_of_exe(&exe) {
                 if !probe_bases.contains(&root) {

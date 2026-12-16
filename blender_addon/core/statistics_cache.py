@@ -9,11 +9,11 @@ from __future__ import annotations
 import hashlib
 import os
 import struct
-import tempfile
 
 from . import cache_files
 from .file_identity import same_file
 from .pc2 import get_pc2_dir
+from .unsaved_dir import unsaved_dir
 
 
 STATISTICS_VERSION = 1
@@ -521,7 +521,7 @@ def generation() -> int:
 def _cache_directories() -> set:
     directories = {get_pc2_dir()}
     if not bpy_data_is_saved():
-        directories.add(os.path.join(tempfile.gettempdir(), "data"))
+        directories.add(unsaved_dir())
     return directories
 
 
@@ -587,7 +587,7 @@ def migrate_statistics_on_save() -> None:
     cache_files.release_all()
 
     target_dir = get_pc2_dir()
-    source_dir = os.path.join(tempfile.gettempdir(), "data")
+    source_dir = unsaved_dir()
     if same_file(target_dir, source_dir) or not os.path.isdir(source_dir):
         return
     # A file that already keeps statistics of its own (the manifest is the

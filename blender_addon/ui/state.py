@@ -264,6 +264,13 @@ _THIS_PLATFORM_NATIVE = {
 }.get(sys.platform, "LINUX_NATIVE")
 
 
+def _on_server_type(self, _context):
+    """Drop the error left by a connection of the Type set before."""
+    from ..core.client import communicator as com
+
+    com.connection_type_changed()
+
+
 class SSHState(PropertyGroup):
     profile_path: StringProperty(
         name="Profile",
@@ -403,6 +410,7 @@ class SSHState(PropertyGroup):
             ),
         ],
         default=_THIS_PLATFORM_NATIVE,
+        update=_on_server_type,
         options=NOT_ANIMATABLE,
     )
     command: StringProperty(name="SSH Command", default="ssh -p xxx root@zzz")  # pyright: ignore

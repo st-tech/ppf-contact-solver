@@ -151,6 +151,8 @@ from . import bl_pin_vgroup_enum_ref
 from . import bl_enum_items_survive_getter
 from . import bl_snap_coincident_message
 from . import bl_list_buttons_follow_poll
+from . import bl_transfer_missing_uuid
+from . import bl_server_type_drops_stale_error
 from . import bl_ui_texts_and_order
 from . import bl_allowance_note_cases
 from . import bl_enum_props_guard
@@ -1125,6 +1127,8 @@ REGISTRY = {
     "bl_enum_items_survive_getter": bl_enum_items_survive_getter,
     "bl_snap_coincident_message": bl_snap_coincident_message,
     "bl_list_buttons_follow_poll": bl_list_buttons_follow_poll,
+    "bl_transfer_missing_uuid": bl_transfer_missing_uuid,
+    "bl_server_type_drops_stale_error": bl_server_type_drops_stale_error,
     "bl_ui_texts_and_order": bl_ui_texts_and_order,
     "bl_allowance_note_cases": bl_allowance_note_cases,
     "bl_enum_props_guard": bl_enum_props_guard,

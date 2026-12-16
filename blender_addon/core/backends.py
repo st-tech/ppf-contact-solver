@@ -140,6 +140,13 @@ def command_lines(text: str) -> list[str]:
 # paramiko Channel expose settimeout.
 _QUERY_CHANNEL_TIMEOUT_S = 30.0
 
+# The long wait above is for a server that has answered before. Until one has,
+# what accepts and stays silent may be another program holding the port, and
+# every job queued behind the query (Start Server among them) waits with it.
+# A healthy server that is only slow to give its first answer is asked again by
+# the next poll.
+_FIRST_ANSWER_TIMEOUT_S = 5.0
+
 # The data-transfer and upload-notify channels need the same guard as the query
 # channel above. Their recv()/send() loops otherwise block forever when the
 # co-located server accepts the connection but stalls mid-exchange (never writes
@@ -427,6 +434,8 @@ def _query_via_channel(
 
     global _last_query_unreachable, _last_query_closed
     _last_query_closed = False
+    # The backend whose channel this is, which remembers that a server answered.
+    backend = getattr(channel_opener, "__self__", None)
     channel = None
     try:
         try:
@@ -438,7 +447,11 @@ def _query_via_channel(
         # Bound every send/recv so a wedged server can't block the I/O worker
         # forever; on timeout the except below returns (alive=False) and the
         # caller retries on the next poll. See _QUERY_CHANNEL_TIMEOUT_S.
-        channel.settimeout(_QUERY_CHANNEL_TIMEOUT_S)
+        channel.settimeout(
+            _QUERY_CHANNEL_TIMEOUT_S
+            if getattr(backend, "server_answered", False)
+            else _FIRST_ANSWER_TIMEOUT_S
+        )
         payload = flattened.encode()
         channel.sendall(HEADER_TEXT_CMD)
         channel.sendall(len(payload).to_bytes(4, "big"))
@@ -461,6 +474,8 @@ def _query_via_channel(
             raise _ClosedUnanswered("Empty JSON response.")
         response = json.loads(response_data.decode())
         _clear_query_failure()
+        if backend is not None:
+            backend.server_answered = True
         return response, True
     except Exception as e:
         # The contract here is (response, alive), so the cause has nowhere to

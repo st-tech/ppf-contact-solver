@@ -66,6 +66,7 @@ meanwhile.
      **Start Server on Remote**.
    - If the host, container, or Docker daemon is unreachable, **Connect** fails
      and shows why. See [Troubleshooting](../troubleshooting.md).
+   - While disconnected, changing **Type** clears the failed connection's error.
 2. **Start Server on Remote** starts `ppf-cts-server` and waits up to
    **16 seconds** for it to be ready.
    - A server error shows at once.

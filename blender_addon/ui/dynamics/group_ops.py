@@ -17,6 +17,7 @@ from ..state import (
     iterate_active_object_groups,
 )
 from .utils import (
+    cleanup_unmigrated_references,
     assigned_resolver,
     cleanup_group_references_for_object,
     cleanup_group_references_for_objects,
@@ -96,7 +97,8 @@ class OBJECT_OT_DeleteGroup(Operator):
         from ...core.pc2 import group_pointers, held_outside
         from ...core.uuid_registry import resolve_assigned
         for obj_ref in group.assigned_objects:
-            obj = resolve_assigned(obj_ref)
+            # A record with no UUID names nothing that can be looked up.
+            obj = resolve_assigned(obj_ref) if obj_ref.uuid else None
             if obj and not held_outside(obj_ref.uuid, group_pointers([group])):
                 reset_object_display(obj)
 
@@ -189,7 +191,7 @@ class OBJECT_OT_DeleteAllGroups(Operator):
             group: ObjectGroup | None = getattr(get_addon_data(scene), prop_name, None)
             if group and group.active:
                 for obj_ref in group.assigned_objects:
-                    obj = resolve_assigned(obj_ref)
+                    obj = resolve_assigned(obj_ref) if obj_ref.uuid else None
                     # Not an object a group of another scene still holds
                     if obj and not held_outside(obj_ref.uuid, mine):
                         reset_object_display(obj)
@@ -452,8 +454,9 @@ def remove_assigned_object(group, index: int) -> None:
     from ...core.uuid_registry import resolve_assigned
 
     assigned = group.assigned_objects[index]
-    obj = resolve_assigned(assigned)
     obj_uuid = assigned.uuid
+    obj_name = assigned.name
+    obj = resolve_assigned(assigned) if obj_uuid else None
     from ...core.pc2 import group_pointers, held_outside
 
     # A group of another scene (a Linked Copy shares its objects) may still
@@ -465,7 +468,10 @@ def remove_assigned_object(group, index: int) -> None:
         reset_object_display(obj)
 
     group.assigned_objects.remove(index)
-    cleanup_group_references_for_object(group, obj_uuid)
+    if obj_uuid:
+        cleanup_group_references_for_object(group, obj_uuid)
+    else:
+        cleanup_unmigrated_references(group, obj_name)
     group.assigned_objects_index = safe_update_index(
         index, len(group.assigned_objects)
     )

@@ -164,15 +164,25 @@ pub fn home_dir() -> Option<PathBuf> {
     std::env::var_os("HOME").map(PathBuf::from)
 }
 
-/// The tree an executable runs from: the packaged tree it belongs to, else the
-/// third parent, `<root>` of a checkout's `<root>/target/release/<binary>`.
+/// The tree an executable runs from: the packaged tree it belongs to, else
+/// `<root>` of a checkout's `<root>/target/release/<binary>` or
+/// `<root>/target/<backend>/release/<binary>`.
 pub fn tree_root_of_exe(exe: &Path) -> Option<PathBuf> {
     packaged_root_of_exe(exe).or_else(|| {
-        exe.parent()
-            .and_then(Path::parent)
-            .and_then(Path::parent)
-            .map(Path::to_path_buf)
+        let third = exe.parent()?.parent()?.parent()?;
+        Some(checkout_above_target(third).unwrap_or(third).to_path_buf())
     })
+}
+
+/// The checkout holding `dir`, when `dir` is its `target` directory: the
+/// third parent of a binary built into `target/<backend>` or `target/<triple>`.
+/// A checkout that is itself named `target` carries its own manifest.
+fn checkout_above_target(dir: &Path) -> Option<&Path> {
+    let has_manifest = |d: &Path| ppf_cts_disk::symlink_metadata(d.join("Cargo.toml")).is_ok();
+    if dir.file_name()? != "target" || has_manifest(dir) {
+        return None;
+    }
+    dir.parent().filter(|parent| has_manifest(parent))
 }
 
 /// The variables through which a process or a library it loads picks a
@@ -588,6 +598,22 @@ mod tests {
         let exe = root.join("target/release/ppf-cts-server");
         assert_eq!(tree_root_of_exe(&exe).as_deref(), Some(root));
         assert_eq!(packaged_root_of_exe(&exe), None);
+    }
+
+    #[test]
+    fn a_checkout_built_per_backend_finds_its_tree() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        ppf_cts_disk::write(root.join("Cargo.toml"), "").unwrap();
+        ppf_cts_disk::create_dir_all(root.join("target/cpu/release")).unwrap();
+        for exe in ["target/cpu/release/ppf-cts-server", "target/release/ppf-cts-server"] {
+            assert_eq!(tree_root_of_exe(&root.join(exe)).as_deref(), Some(root), "{exe}");
+        }
+        // A checkout that is itself named `target` stays its own root.
+        let named = root.join("target");
+        ppf_cts_disk::write(named.join("Cargo.toml"), "").unwrap();
+        let exe = named.join("target/release/ppf-cts-server");
+        assert_eq!(tree_root_of_exe(&exe).as_deref(), Some(named.as_path()));
     }
 
     #[test]

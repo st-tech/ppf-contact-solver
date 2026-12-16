@@ -7,7 +7,6 @@
 import contextlib
 import os
 import struct
-import tempfile
 from typing import NamedTuple
 
 import numpy
@@ -16,6 +15,7 @@ from . import cache_files
 from .deferred import once
 from .file_identity import is_within, same_file
 from .replace_file import rename_without_replacing
+from .unsaved_dir import unsaved_dir
 
 try:
     import bpy  # pyright: ignore
@@ -392,8 +392,8 @@ def get_pc2_dir():
     When the .blend is saved, files are stored under a per-blend subfolder so
     multiple .blend files sharing the same directory don't collide:
         <blend_dir>/data/<blend_basename_noext>/<name>.pc2
-    Before first save, a flat temp dir is used; migrate_pc2_on_save moves
-    those files into the per-blend layout on save_post.
+    Before first save, this process's temp folder is used (see unsaved_dir);
+    migrate_pc2_on_save moves those files into the per-blend layout.
     """
     return pc2_dir_for(bpy.data.filepath if bpy else "")
 
@@ -403,7 +403,7 @@ def pc2_dir_for(blend_path: str) -> str:
     if blend_path:
         basename = os.path.splitext(os.path.basename(blend_path))[0]
         return os.path.join(os.path.dirname(blend_path), "data", basename)
-    return os.path.join(tempfile.gettempdir(), "data")
+    return unsaved_dir()
 
 
 def get_pc2_path(key):
@@ -2331,7 +2331,7 @@ def migrate_pc2_on_save(*_args):
     cache_files.release_all()
     migrate_statistics_on_save()
     target_dir = get_pc2_dir()
-    tmp_dir = os.path.realpath(os.path.join(tempfile.gettempdir(), "data"))
+    tmp_dir = os.path.realpath(unsaved_dir())
     # The pin-deform files of the temp folder, keyed by every "<uuid>__" they
     # can start with. The folder is listed once, on the first object that
     # asks: a listing per object made a save grow with objects times files.

@@ -154,8 +154,8 @@ fn spelled_otherwise(entries: &[String], name: &str) -> Option<String> {
 
 /// Resolve the repo root from the running binary, or `None` when it
 /// can't be recovered. The binary lives at
-/// `<repo>/target/release/ppf-cts-server`, so walk three parents up
-/// (file -> release -> target -> root). Returns `None` inside
+/// `<repo>/target/release/ppf-cts-server`, or one directory deeper under
+/// `target/<backend>`; `tree_root_of_exe` answers both. Returns `None` inside
 /// `cargo test`, where the test binary lives somewhere unrelated to
 /// the repo root. Callers keep their own fallback so the single definition
 /// of the parent-walk depth is shared without changing each site's

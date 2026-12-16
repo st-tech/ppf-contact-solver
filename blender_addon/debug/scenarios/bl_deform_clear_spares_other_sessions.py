@@ -18,6 +18,8 @@
 #   C. session_written_goes: a capture this session holds in memory goes.
 #   D. none_to_clear: with no file the sweep removes nothing and says so.
 #   E. saved_folder_is_swept: after a save the per-file folder is swept whole.
+#   F. sessions_get_own_folders: while one holder has the temp "data" folder, a
+#      second gets "data-2", and takes "data" again once the first lets go.
 #
 # Pure Blender scenario: no server, no solver, no transfer.
 
@@ -102,6 +104,23 @@ try:
     result["checks"]["E_saved_folder_is_swept"] = {
         "ok": present(saved_static) == [] and swept[0] == 1,
         "details": {"swept": swept}}
+
+    # F: the lock kept by ``held`` stands for another running Blender.
+    import sys
+    folders = __import__(pkg + ".core.unsaved_dir", fromlist=["unsaved_dir"])
+    first = folders.unsaved_dir()
+    held = getattr(sys, folders._HELD)
+    delattr(sys, folders._HELD)
+    second = folders.unsaved_dir()
+    getattr(sys, folders._HELD)[2].close()
+    held[2].close()
+    delattr(sys, folders._HELD)
+    third = folders.unsaved_dir()
+    temp = tempfile.gettempdir()
+    result["checks"]["F_sessions_get_own_folders"] = {
+        "ok": first == third == os.path.join(temp, "data")
+        and second == os.path.join(temp, "data-2"),
+        "details": {"first": first, "second": second, "third": third}}
 except Exception as exc:
     result["errors"].append(type(exc).__name__ + ": " + str(exc))
     result["errors"].append(traceback.format_exc())

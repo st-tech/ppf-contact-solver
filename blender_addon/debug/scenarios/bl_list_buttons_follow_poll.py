@@ -14,8 +14,13 @@
 #   C. two_row_lists_follow_position: with two rows, the top row can only move
 #      down and the bottom row only up.
 #
+#   D. force_field_groups_remove_follows_row: the group list of a force field
+#      (the script's and a field object's) draws Remove grey while it is empty
+#      or no row is selected, and lit on a selected row.
+#
 # Lists drawn: material maps (and their samples), velocity keyframes, collision
-# windows, static ops, pin vertex groups and pin operations (PDRD pins).
+# windows, static ops, pin vertex groups, pin operations (PDRD pins) and force
+# field groups.
 # Pure UI scenario: no server, no solver, no transfer.
 
 from __future__ import annotations
@@ -87,6 +92,7 @@ BUTTONS = {
     "object.move_pin_vertex_group": "move",
     "object.remove_pin_operation": "remove",
     "object.move_pin_operation": "move",
+    "scene.force_field_remove_group": "remove",
 }
 
 
@@ -160,6 +166,31 @@ try:
         found += drawn(panels._draw_collision_windows, shell, shell_i)
         found += drawn(panels._draw_static_ops, shell, shell_i)
         return found
+
+    # The force field group lists, the script's and a field object's.
+    targets = __import__(pkg + ".models.force_field_targets", fromlist=["x"])
+    state = groups_mod.get_addon_data(bpy.context.scene).state
+    bpy.ops.object.effector_add(type="WIND")
+    field = bpy.context.active_object
+    state.force_field_script_all = False
+    targets.set_targets(bpy.context.scene, state, field, [shell.uuid])
+
+    def remove_buttons(source, rows, pick):
+        _, coll, owner, index_attr = targets.source_view(state, source)
+        coll.clear()
+        for _ in range(rows):
+            coll.add()
+        setattr(owner, index_attr, pick)
+        name = source if source == targets.SCRIPT else source.name
+        return [on for _, _, _, on in drawn(
+            panels._draw_force_field_targets, bpy.context, state, source, name)]
+
+    seen = {}
+    for label, source in (("script", targets.SCRIPT), ("object", field)):
+        seen[label] = [remove_buttons(source, 0, 0), remove_buttons(source, 1, -1),
+                       remove_buttons(source, 2, 1)]
+    record("D_force_field_groups_remove_follows_row",
+           all(v == [[False], [False], [True]] for v in seen.values()), seen)
 
     def lit(found, kind, direction=None):
         return [(n, d) for n, k, d, on in found if k == kind and on

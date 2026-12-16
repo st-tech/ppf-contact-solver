@@ -50,7 +50,7 @@ The **Solver** panel buttons:
 | **Bake Animation** | Converts fetched animation to shape keys (meshes) or control-point keyframes (rods). See [Baking Animation](baking.md). | The scene holds fetched animation, and no solve or bake is running. |
 | **Bake Single Frame** | Writes the current pose into the geometry and sets the playhead to the **Starting Frame**, without keyframes. See [Baking Animation](baking.md). | The scene holds fetched animation, and no solve or bake is running. |
 | **Re-capture All Deformations** | Re-records every deforming **Static** collider, then every animated pin, with a progress bar and **Abort**. See [Static Objects](../scene/static_objects.md). | Something can be captured, and no capture or bake is running. |
-| **Clear All Deformations** | Deletes every captured deformation, including those of deleted or ungrouped objects. In an unsaved file it spares captures of other Blender sessions, which share one temp folder. | A recording exists, and no capture or bake is running. |
+| **Clear All Deformations** | Deletes every captured deformation, including those of deleted or ungrouped objects. In an unsaved file it spares captures that other sessions left in the temp folder. | A recording exists, and no capture or bake is running. |
 | **Export USD**, **Export Alembic (ABC)** | Write fetched animation to a point cache. See [Exporting USD and Alembic Caches](exporting.md). | A simulated mesh is in the view layer, and no solve, bake or capture is running. |
 
 A capture, **Render Animation** or **Resolve Intersections** also grays **Update
