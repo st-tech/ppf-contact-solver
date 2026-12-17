@@ -821,11 +821,11 @@ Deploying on vast.ai, Scaleway, Amazon Web Services and Google Compute Engine [(
 </tr>
 <tr>
 <td width="50%" valign="top"><a href="https://www.youtube.com/watch?v=FfCDo5dDYro"><img src="https://img.youtube.com/vi/FfCDo5dDYro/maxresdefault.jpg" alt="ZOZOs CLOTH SIMULATION TUTORIAL BLENDER!"></a></td>
-<td width="50%" valign="top"></td>
+<td width="50%" valign="top"><a href="https://www.youtube.com/watch?v=1anAYEKQjqE&t=133s"><img src="https://img.youtube.com/vi/1anAYEKQjqE/maxresdefault.jpg" alt="Amazing New Cloth Solvers Are Released"></a></td>
 </tr>
 <tr>
 <td valign="top"><a href="https://www.youtube.com/watch?v=FfCDo5dDYro"><em>ZOZOs CLOTH SIMULATION TUTORIAL BLENDER!</em></a> by <a href="https://www.youtube.com/@faebetutorials">Faebe Tutorials</a>.</td>
-<td valign="top"></td>
+<td valign="top"><a href="https://www.youtube.com/watch?v=1anAYEKQjqE&t=133s"><em>Amazing New Cloth Solvers Are Released</em></a> by <a href="https://www.youtube.com/@InspirationTuts">InspirationTuts</a>.</td>
 </tr>
 </table>
 
