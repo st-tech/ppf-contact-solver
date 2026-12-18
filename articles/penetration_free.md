@@ -4,11 +4,11 @@ We employ Continuous Collision Detection (CCD), **not Discrete Collision Detecti
 
 ## ✅ How Do We Promise No Intersections?
 
-An intersection checker confirms **zero penetration** after every successful run and every step in [GitHub Actions](../README.md#-github-actions), so no hidden intersections are left behind.
+In [GitHub Actions](../README.md#-github-actions), an intersection checker confirms **zero penetration** at every step and after every successful run. This way, no hidden intersections are left behind.
 
 ## 🚨 Intersection Errors Can Also Indicate an Impossible Setup
 
-Examples include pinned panels driven through each other ([#116](https://github.com/st-tech/ppf-contact-solver/issues/116)) and cloth trapped in a self-intersecting character animation ([#110](https://github.com/st-tech/ppf-contact-solver/issues/110)). Stopping preserves the guarantee, while completing would silently accept penetration. Check the scene before reporting a bug.
+Examples include pinned panels driven through each other ([#116](https://github.com/st-tech/ppf-contact-solver/issues/116)) and cloth trapped in a self-intersecting character animation ([#110](https://github.com/st-tech/ppf-contact-solver/issues/110)). Stopping preserves the guarantee, whereas completing the run would silently accept penetration. So please check your scene before reporting a bug.
 
 If a cloth is pinched by an animated character or a shape-keyed collider (see [#160](https://github.com/st-tech/ppf-contact-solver/issues/160)), the solver may stop with "Newton solve made no progress (over-constrained configuration)". In that case, enable "Soft Constraint" on the group of the collider. The collider then gives way slightly where it presses on the cloth, and the scene can run to the end.
 

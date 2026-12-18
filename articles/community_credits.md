@@ -1,6 +1,6 @@
 # Community Credits 🙏
 
-This solver is better because people reported bugs, asked for features, shared scenes and tested fixes. This page records who, and where in the code their work shows.
+This solver is better because people reported bugs, asked for features, shared scenes and tested fixes. Here we credit them by name, together with the place in the code that changed.
 
 - `#N` is a [GitHub issue](https://github.com/st-tech/ppf-contact-solver/issues) and `DN` is a [discussion](https://github.com/st-tech/ppf-contact-solver/discussions).
 - The code carries a matching comment starting with `Credit:`. List them all with `git grep -n "Credit:"`.
@@ -8,7 +8,7 @@ This solver is better because people reported bugs, asked for features, shared s
 
 ## 🧮 Solver Correctness and Stability
 
-| Who | Thread | What it led to | Code |
+| By | Thread | Change | Code |
 |---|---|---|---|
 | <a id="issue-154"></a>[keqingsdog](https://github.com/keqingsdog) | [#154](https://github.com/st-tech/ppf-contact-solver/issues/154) | Sand grains could pass into a rod's contact offset. The missing CCD sweep was added. | [`contact.rs`](../crates/ppf-cts-solver/src/driver/contact.rs)<br>[`ccd_sweep.kernel.cpp`](../crates/ppf-cts-solver/src/kernels/contact/ccd_sweep.kernel.cpp) |
 | <a id="issue-170"></a>[keqingsdog](https://github.com/keqingsdog) | [#170](https://github.com/st-tech/ppf-contact-solver/issues/170) | Rigid bodies changed shape in dense contact. The best-fit rotation is now exact. | [`pdrd_polar.hpp`](../crates/ppf-cts-solver/src/kernels/energy/model/pdrd_polar.hpp) |
@@ -24,7 +24,7 @@ This solver is better because people reported bugs, asked for features, shared s
 
 ## ⚡️ Performance and Platforms
 
-| Who | Thread | What it led to | Code |
+| By | Thread | Change | Code |
 |---|---|---|---|
 | <a id="issue-108"></a>[PhysicalTesting](https://github.com/PhysicalTesting) | [#108](https://github.com/st-tech/ppf-contact-solver/issues/108) | Pin setup became very slow on dense characters. | [`_decoder_.py`](../frontend/_decoder_.py) |
 | <a id="issue-175"></a>[keqingsdog](https://github.com/keqingsdog) | [#175](https://github.com/st-tech/ppf-contact-solver/issues/175) | Proposed computing contact geometry once and reusing it, with a patch and benchmark scenes. Edge-edge contact on the CPU now caches its geometry in parallel and only deposits in order. Results match up to floating-point rounding. | [`contact.rs`](../crates/ppf-cts-solver/src/driver/contact.rs)<br>[`contact_narrow.kernel.cpp`](../crates/ppf-cts-solver/src/kernels/contact/contact_narrow.kernel.cpp) |
@@ -36,7 +36,7 @@ This solver is better because people reported bugs, asked for features, shared s
 
 ## 🔌 Setup, Connection and Server
 
-| Who | Thread | What it led to | Code |
+| By | Thread | Change | Code |
 |---|---|---|---|
 | <a id="issue-18-2"></a><a id="issue-20"></a><a id="issue-83"></a>[MaxKruse](https://github.com/MaxKruse), [INdIEDeV016](https://github.com/INdIEDeV016), [MaxsonRichards](https://github.com/MaxsonRichards), [goldennboyy888](https://github.com/goldennboyy888) | [#18](https://github.com/st-tech/ppf-contact-solver/issues/18) [#20](https://github.com/st-tech/ppf-contact-solver/issues/20) [#83](https://github.com/st-tech/ppf-contact-solver/issues/83) | Solver paths containing spaces broke the add-on. | [`utils.py`](../blender_addon/core/utils.py) |
 | <a id="discussion-122"></a><a id="issue-123"></a>[ansorre](https://github.com/ansorre) | [D122](https://github.com/st-tech/ppf-contact-solver/discussions/122) [#123](https://github.com/st-tech/ppf-contact-solver/issues/123) | Asked how to choose a GPU. The add-on now has a selector. | [`gpu_devices.py`](../blender_addon/core/gpu_devices.py) |
@@ -48,7 +48,7 @@ This solver is better because people reported bugs, asked for features, shared s
 
 ## 🧹 Mesh Checks and Repair
 
-| Who | Thread | What it led to | Code |
+| By | Thread | Change | Code |
 |---|---|---|---|
 | <a id="issue-72"></a>[recappingdude-code](https://github.com/recappingdude-code) | [#72](https://github.com/st-tech/ppf-contact-solver/issues/72) | A vertex midway along a seam stopped the run silently. It is now reported. | [`mesh.py`](../blender_addon/core/encoder/mesh.py) |
 | <a id="issue-144"></a>[recappingdude-code](https://github.com/recappingdude-code) | [#144](https://github.com/st-tech/ppf-contact-solver/issues/144) | Sliver triangles produced a PCG breakdown. They are rejected early and can be repaired. | [`utils.py`](../blender_addon/core/utils.py) |
@@ -63,7 +63,7 @@ This solver is better because people reported bugs, asked for features, shared s
 
 ## 📌 Pins, Animation and Playback
 
-| Who | Thread | What it led to | Code |
+| By | Thread | Change | Code |
 |---|---|---|---|
 | <a id="discussion-77"></a><a id="issue-80"></a>[kivig2](https://github.com/kivig2) | [D77](https://github.com/st-tech/ppf-contact-solver/discussions/77) [#80](https://github.com/st-tech/ppf-contact-solver/issues/80) | Asked for a simulation start frame. | [`__init__.py`](../blender_addon/core/encoder/__init__.py) |
 | <a id="issue-100"></a>[kivig2](https://github.com/kivig2) | [#100](https://github.com/st-tech/ppf-contact-solver/issues/100) | Fetched motion jittered against the timeline. Frames are now written at their exact times. | [`backend.rs`](../crates/ppf-cts-solver/src/backend.rs) |
@@ -84,7 +84,7 @@ This solver is better because people reported bugs, asked for features, shared s
 
 ## ✨ Features That Started as Requests
 
-| Who | Thread | What it led to | Code |
+| By | Thread | Change | Code |
 |---|---|---|---|
 | <a id="issue-45"></a>[recappingdude-code](https://github.com/recappingdude-code), [Geetaur](https://github.com/Geetaur) | [#45](https://github.com/st-tech/ppf-contact-solver/issues/45) | Pleats, through a rest angle taken from reference geometry. | [`utils.py`](../blender_addon/core/utils.py) |
 | <a id="issue-57"></a><a id="issue-70"></a>[ilisho](https://github.com/ilisho), [Geetaur](https://github.com/Geetaur) | [#57](https://github.com/st-tech/ppf-contact-solver/issues/57) [#70](https://github.com/st-tech/ppf-contact-solver/issues/70) | Snapping that keeps positions and works for solids and static objects. | [`snap_ops.py`](../blender_addon/mesh_ops/snap_ops.py) |
@@ -108,7 +108,7 @@ This solver is better because people reported bugs, asked for features, shared s
 
 ## 🌏 Interface and Language
 
-| Who | Thread | What it led to | Code |
+| By | Thread | Change | Code |
 |---|---|---|---|
 | <a id="issue-145"></a>[kivig2](https://github.com/kivig2) | [#145](https://github.com/st-tech/ppf-contact-solver/issues/145) | Blender's auto-save stopped while the add-on was enabled. | [`frame_pump.py`](../blender_addon/core/frame_pump.py) |
 | <a id="discussion-94"></a><a id="issue-97"></a><a id="issue-137"></a>[narznarznarz](https://github.com/narznarznarz) | [D94](https://github.com/st-tech/ppf-contact-solver/discussions/94) [#97](https://github.com/st-tech/ppf-contact-solver/issues/97) [#137](https://github.com/st-tech/ppf-contact-solver/issues/137) | Asked for Korean and a language setting, and polished the Korean catalog. | [`__init__.py`](../blender_addon/i18n/__init__.py) |
@@ -123,7 +123,7 @@ This solver is better because people reported bugs, asked for features, shared s
 
 These were closed without review. The code has since changed in the places they pointed at.
 
-| Who | Thread | What it led to | Code |
+| By | Thread | Change | Code |
 |---|---|---|---|
 | <a id="issue-27"></a>[xiaolai](https://github.com/xiaolai) | [#27](https://github.com/st-tech/ppf-contact-solver/issues/27) | Conditioning of a 2x2 solve in the distance routines. | [`distance.hpp`](../crates/ppf-cts-solver/src/kernels/contact/distance.hpp) |
 | <a id="issue-28"></a>[xiaolai](https://github.com/xiaolai) | [#28](https://github.com/st-tech/ppf-contact-solver/issues/28) | An upload size was reserved up front before any byte arrived. | [`protocol.rs`](../crates/ppf-cts-server/src/protocol.rs) |
@@ -142,5 +142,3 @@ These were closed without review. The code has since changed in the places they 
 - <a id="issue-39"></a>[cgmatter](https://github.com/cgmatter) ([#39](https://github.com/st-tech/ppf-contact-solver/issues/39)): Showed that pins following modifiers needed to be explained better.
 - <a id="discussion-119"></a><a id="discussion-121"></a>[TheWanderer45](https://github.com/TheWanderer45) ([D119](https://github.com/st-tech/ppf-contact-solver/discussions/119) [D121](https://github.com/st-tech/ppf-contact-solver/discussions/121)): Asked how to use a rented GPU from Blender.
 - <a id="issue-173"></a>[thomasboni](https://github.com/thomasboni) ([#173](https://github.com/st-tech/ppf-contact-solver/issues/173)): Proposed locking the GitHub workflow actions to exact commits, and sent a reference implementation. Earlier, security patch support was reported by email.
-
-And thank you to everyone whose request is still open, among them mesh tearing ([#58](https://github.com/st-tech/ppf-contact-solver/issues/58)), keyframeable pin activation ([#95](https://github.com/st-tech/ppf-contact-solver/issues/95)), squish limits ([#101](https://github.com/st-tech/ppf-contact-solver/issues/101)) and mixed object types in one mesh ([#118](https://github.com/st-tech/ppf-contact-solver/issues/118)).

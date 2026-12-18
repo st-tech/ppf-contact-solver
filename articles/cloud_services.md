@@ -1,13 +1,13 @@
 # 📡 Deploying on Cloud Services
 
-Running our solver on the cloud has a few practical advantages:
+Our contact solver is designed for heavy use in cloud services, enabling:
 
-- **💰 Pay only when you use it**: Spin up an instance, run your experiment, and delete it when you're done. You pay for hours, not for a GPU sitting on your desk.
-- **📈 Scale on demand**: If you have a deadline, just launch multiple instances and run experiments in parallel. No waiting in a queue.
-- **🤝 Share with collaborators**: Send the JupyterLab link to a remote teammate and they can watch the simulation right alongside you.
-- **🔒 Cloud-grade security**: You inherit whatever security the provider gives you, which is usually a lot more than you'd set up yourself.
-- **🐛 Reproducible environments**: Users and developers share the same kernel and driver, making bug reproduction more reliable than across heterogeneous local setups.
-- **🛠️ No hardware maintenance**: No driver updates, no thermal management, and no replacement costs when hardware fails.
+- **💰 Cost-Effective Development**: Quickly deploy testing environments and delete them when not in use, saving costs. You pay for hours, not for a GPU sitting on your desk.
+- **📈 Flexible Scalability**: Scale as needed. For example, you can launch multiple instances for short-term spiky demands, such as a deadline.
+- **🤝 Work Together**: Share the JupyterLab link with remote collaborators to work together.
+- **🔒 Strong Security**: Benefit from the security features provided by cloud providers.
+- **🐛 Fast Bug Tracking**: Users and developers can easily share the same hardware, kernel, and driver environment, making it easier to reproduce and fix bugs.
+- **🛠️ Zero Hardware Maintenance**: No need to maintain hardware or introduce redundancy for malfunctions.
 
 Below, we describe how to deploy our solver on major cloud services. These instructions are up to date as of late 2024 and are subject to change.
 

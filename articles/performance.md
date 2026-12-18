@@ -1,16 +1,16 @@
 ## 🚀 How We Made the Solver 2 to 3 Times Faster
 
 The solver is now 2 to 3 times faster per finished frame than the previous
-version (commit 97ac227, May 21, 2026). Running the same scenes on the same
-machine, every scene got faster: on average about **2.9x per finished frame**,
+version (commit 97ac227, May 21, 2026). We ran the same scenes on the same
+machine, and every scene got faster: on average about **2.9x per finished frame**,
 with a median of **2.2x**, and up to **5.4x** on the scenes that benefit most.
 
 ### 🧪 Method
 
 - Same scenes and settings for both versions; only the solver differed.
 - One NVIDIA L40S, scenes run one at a time so nothing competed for the card.
-- "Per frame" is the wall-clock time to finish one frame of the animation. This
-  is the number that matters, because it is what you actually wait for.
+- "Per frame" is the wall-clock time to finish one frame of the animation. We
+  chose this number because it is what you actually wait for.
 
 ### 📊 Results
 

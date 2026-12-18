@@ -8,7 +8,7 @@ If you build something on top of this solver, we would love to hear about it, bu
 
 ## 🔧 Building Your Own Solver
 
-If you like, we suggest taking the whole source code apart and building your own solver tailored to your specific needs. With the recent advances in coding agents, this is very likely possible even without any expertise in physics or coding.
+If you like, we suggest taking the whole source code apart and building your own solver tailored to your specific needs. With the recent advances in coding agents, this is very likely possible even without any expertise in physics or coding. Give it a try!
 
 Once you build your own, you are free to publish it as your own project or commercialize it, as long as you follow the license terms described above.
 

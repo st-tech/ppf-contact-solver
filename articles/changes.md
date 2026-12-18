@@ -2,8 +2,8 @@
 
 ---
 
-This page records the full change history of the project, newest first.
-For the latest highlights, see the [README](../README.md).
+This page keeps the full change history of the project, newest first.
+For the latest highlights, please see the [README](../README.md).
 
 ### 2026
 
