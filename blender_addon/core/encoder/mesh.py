@@ -289,46 +289,50 @@ def compute_object_bounding_box_diagonal(obj):
         if len(local) == 0:
             return MIN_OBJECT_DIAGONAL
         mat = np.array(world_mat, dtype=np.float64)
-        world = local.astype(np.float64) @ mat[:3, :3].T + mat[:3, 3]
-        extent = world.max(axis=0) - world.min(axis=0)
+        # One contiguous row per axis: a reduction down the rows of an
+        # (N, 3) array runs about 200 times slower than along a row.
+        world = np.ascontiguousarray(
+            (local.astype(np.float64) @ mat[:3, :3].T + mat[:3, 3]).T)
+        extent = world.max(axis=1) - world.min(axis=1)
         return max(float(np.linalg.norm(extent)), MIN_OBJECT_DIAGONAL)
     if obj.type == "CURVE":
-        points = np.array(
+        axes = np.ascontiguousarray(np.array(
             [world_mat @ Vector(corner) for corner in obj.bound_box],
             dtype=np.float32,
-        )
+        ).T)
     else:
-        points = _world_vertex_positions(obj.data, world_mat)
-    if len(points) == 0:
+        axes = _world_vertex_axes(obj.data, world_mat)
+    if axes.shape[1] == 0:
         return MIN_OBJECT_DIAGONAL
 
     # The box is what comparing the points one by one gives: a point replaces
     # the bound only when it is strictly beyond it, so a coordinate that is
     # not a number is ignored unless it is the first one, which then stays.
-    first = points[0]
-    low = np.where(np.isnan(first), first, np.fmin.reduce(points, axis=0))
-    high = np.where(np.isnan(first), first, np.fmax.reduce(points, axis=0))
+    first = axes[:, 0]
+    low = np.where(np.isnan(first), first, np.fmin.reduce(axes, axis=1))
+    high = np.where(np.isnan(first), first, np.fmax.reduce(axes, axis=1))
     return max(Vector(high - low).length, MIN_OBJECT_DIAGONAL)
 
 
-def _world_vertex_positions(mesh, world_mat):
+def _world_vertex_axes(mesh, world_mat):
     """Every vertex of *mesh* in world space, as ``world_mat @ vertex.co``
     computes it (products in single precision, summed in double, rounded
     once), read in bulk: this runs for each object on every encode and on
-    every frame a fetch closes stitches on.
+    every frame a fetch closes stitches on. The result is ``(3, count)``,
+    one contiguous row per axis, which is the layout the box is reduced in.
     """
     count = len(mesh.vertices)
     co = np.empty(count * 3, dtype=np.float32)
     mesh.vertices.foreach_get("co", co)
     co = co.reshape(count, 3)
     matrix = np.array(world_mat, dtype=np.float32)
-    world = np.empty((count, 3), dtype=np.float32)
+    world = np.empty((3, count), dtype=np.float32)
     for row in range(3):
         total = (co[:, 0] * matrix[row, 0]).astype(np.float64)
         total += co[:, 1] * matrix[row, 1]
         total += co[:, 2] * matrix[row, 2]
         total += float(matrix[row, 3])
-        world[:, row] = total
+        world[row] = total
     return world
 
 

@@ -25,6 +25,7 @@ from .protocol import INVALID_PARAMS, ProtocolError
 # validated arguments. `arguments` follows the PromptArgument schema, and the
 # `title` is the human-readable label a client shows in a prompt picker.
 _PROMPTS: dict[str, dict[str, Any]] = {
+    # [feature] prompt:run_simulation
     "run_simulation": {
         "title": "Run a simulation end to end",
         "description": (
@@ -51,6 +52,7 @@ _PROMPTS: dict[str, dict[str, Any]] = {
             },
         ],
     },
+    # [feature] prompt:pin_and_constrain
     "pin_and_constrain": {
         "title": "Pin and constrain an object",
         "description": (
@@ -73,6 +75,7 @@ _PROMPTS: dict[str, dict[str, Any]] = {
             },
         ],
     },
+    # [feature] prompt:tune_parameters
     "tune_parameters": {
         "title": "Tune solver parameters",
         "description": (
@@ -90,6 +93,7 @@ _PROMPTS: dict[str, dict[str, Any]] = {
             },
         ],
     },
+    # [feature] prompt:diagnose_failure
     "diagnose_failure": {
         "title": "Diagnose a failed or stalled solve",
         "description": (

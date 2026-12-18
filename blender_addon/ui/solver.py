@@ -622,6 +622,7 @@ class TransferRequestMixin:
         return com.query(_DELETE_QUERY, _DELETE_MESSAGE)
 
 
+# [feature] panel:SSH_PT_SolverPanel
 class SOLVER_PT_SolverPanel(Panel):
     bl_label = "Solver"
     bl_idname = "SSH_PT_SolverPanel"
@@ -850,6 +851,7 @@ class SOLVER_PT_SolverPanel(Panel):
             sub.prop(state, "mcp_port", text="Port")
 
 
+# [feature] op:solver.encode_cancel
 @refuse_when_unavailable
 class SOLVER_OT_EncodeCancel(Operator):
     """Stop preparing the scene; nothing is sent"""
@@ -868,6 +870,7 @@ class SOLVER_OT_EncodeCancel(Operator):
         return {"FINISHED"}
 
 
+# [feature] op:solver.transfer
 @refuse_when_unavailable
 class SOLVER_OT_Transfer(AsyncOperator):
     """Upload the scene to the solver, overwriting data.pickle and
@@ -877,6 +880,7 @@ class SOLVER_OT_Transfer(AsyncOperator):
     bl_idname = "solver.transfer"
     bl_label = "Transfer"
 
+    # [feature] prop:SOLVER_OT_Transfer.at_once
     at_once: BoolProperty(options={"HIDDEN", "SKIP_SAVE"})  # pyright: ignore
 
     _mode = None
@@ -1033,6 +1037,7 @@ class SOLVER_OT_Transfer(AsyncOperator):
         report_build_outcome_if_landed(self)
 
 
+# [feature] op:solver.run
 @refuse_when_unavailable
 class SOLVER_OT_Run(AsyncOperator):
     """Run the solver."""
@@ -1041,6 +1046,7 @@ class SOLVER_OT_Run(AsyncOperator):
     bl_label = "Run"
     cancel_message = "Canceled before the run was started."
 
+    # [feature] prop:SOLVER_OT_Run.at_once
     at_once: BoolProperty(options={"HIDDEN", "SKIP_SAVE"})  # pyright: ignore
 
     timeout: float = 86400.0  # 24 hours for long simulations
@@ -1302,6 +1308,7 @@ def _resume_check_stages(op, context):
     ]
 
 
+# [feature] op:solver.resume
 @refuse_when_unavailable
 class SOLVER_OT_Resume(AsyncOperator):
     """Resume the solver."""
@@ -1311,6 +1318,7 @@ class SOLVER_OT_Resume(AsyncOperator):
     cancel_message = "Canceled before resuming."
 
     # Run the drift guards a slice per tick: the MCP tool sets it.
+    # [feature] prop:SOLVER_OT_Resume.staged
     staged: BoolProperty(options={"HIDDEN", "SKIP_SAVE"})  # pyright: ignore
 
     timeout: float = 86400.0  # 24 hours for long simulations
@@ -1406,6 +1414,7 @@ def _open_checkpoint_picker(window):
     once(_open)
 
 
+# [feature] op:solver.resume_from
 @refuse_when_unavailable
 class SOLVER_OT_ResumeFrom(AsyncOperator):
     """Continue the simulation from a saved state picked in a dialog. Nothing is re-uploaded or rebuilt, so it is refused when the geometry or parameters have changed since the last upload."""
@@ -1416,7 +1425,9 @@ class SOLVER_OT_ResumeFrom(AsyncOperator):
 
     # The panel's button sets ``staged``; ``checked`` is set for the press that
     # shows the picker once the guards have passed, and for its OK.
+    # [feature] prop:SOLVER_OT_ResumeFrom.staged
     staged: BoolProperty(options={"HIDDEN", "SKIP_SAVE"})  # pyright: ignore
+    # [feature] prop:SOLVER_OT_ResumeFrom.checked
     checked: BoolProperty(options={"HIDDEN", "SKIP_SAVE"})  # pyright: ignore
 
     timeout: float = 86400.0
@@ -1587,6 +1598,7 @@ class SOLVER_OT_ResumeFrom(AsyncOperator):
         return com.is_aborting()
 
 
+# [feature] op:solver.update_params
 @refuse_when_unavailable
 class SOLVER_OT_UpdateParams(AsyncOperator):
     """Update the parameters of the solver."""
@@ -1596,6 +1608,7 @@ class SOLVER_OT_UpdateParams(AsyncOperator):
     cancel_message = "Canceled before the parameters were uploaded."
 
     # A script's call that answers later: the MCP tool sets it.
+    # [feature] prop:SOLVER_OT_UpdateParams.staged
     staged: BoolProperty(options={"HIDDEN", "SKIP_SAVE"})  # pyright: ignore
 
     _mode = None
@@ -1930,6 +1943,7 @@ def cache_folder_refusal() -> str:
     return capture_refusal("OTHER") or solver_writes_refusal()
 
 
+# [feature] op:solver.clear_animation
 @refuse_when_unavailable
 class SOLVER_OT_ClearAnimation(Operator):
     """Reset the position of the object."""
@@ -1957,6 +1971,7 @@ class SOLVER_OT_ClearAnimation(Operator):
         return {"FINISHED"}
 
 
+# [feature] op:solver.remove_stale_caches
 @refuse_when_unavailable
 class SOLVER_OT_RemoveStaleCaches(Operator):
     """Remove ContactSolverCache modifiers left on objects that belong to no
@@ -2002,6 +2017,7 @@ class SOLVER_OT_RemoveStaleCaches(Operator):
 
 # Credit: recappingdude-code asked not to capture each deformation by hand
 # (GitHub issue #79).
+# [feature] op:solver.recapture_all_deformations
 @refuse_when_unavailable
 class SOLVER_OT_RecaptureAllDeformations(Operator):
     """Re-capture deformation for every deforming STATIC collider and every
@@ -2056,6 +2072,7 @@ class SOLVER_OT_RecaptureAllDeformations(Operator):
             return {"CANCELLED"}
         self._phase = None
         self._summary = {"objs": 0, "pins": 0}
+        self._skipped = []
         if not self._start_next(context):
             self.report({"WARNING"}, iface_("Nothing to capture"))
             return {"CANCELLED"}
@@ -2091,6 +2108,9 @@ class SOLVER_OT_RecaptureAllDeformations(Operator):
                 self._phase = kind
                 return True
             if err:
+                # Kept for the outcome too: the status-bar line is gone when
+                # the pass ends, and an MCP caller never sees it.
+                self._skipped.append(err)
                 self.report({"WARNING"}, err)
         self._phase = None
         return False
@@ -2140,32 +2160,46 @@ class SOLVER_OT_RecaptureAllDeformations(Operator):
                 return {"RUNNING_MODAL"}
             return self._finish(context)
         except Exception as exc:  # noqa: BLE001 — must restore state
-            self._cleanup_active(context)
-            redraw_all_areas(context)
-            report_outcome(
-                self, RECAPTURE_ALL, "ERROR",
-                iface_("Re-capture failed: {error}").format(error=exc))
-            return self._end_timer(context, {"CANCELLED"})
+            # The cleanup can raise too (a capture's frame restore fails where
+            # the tick did): the outcome is recorded and the timer ended all
+            # the same, and the cleanup's own error then propagates.
+            try:
+                self._cleanup_active(context)
+            finally:
+                try:
+                    redraw_all_areas(context)
+                    report_outcome(
+                        self, RECAPTURE_ALL, "ERROR",
+                        iface_("Re-capture failed: {error}").format(error=exc))
+                finally:
+                    self._end_timer(context, {"CANCELLED"})
+            return {"CANCELLED"}
 
     def _cleanup_active(self, context):
         from .dynamics import pin_capture_ops as pc
         from .dynamics import static_deform_ops as sd
 
-        if self._phase == self._PHASE_STATIC:
+        phase, self._phase = self._phase, None
+        if phase == self._PHASE_STATIC:
             sd.cleanup_capture(context)
-        elif self._phase == self._PHASE_PIN:
+        elif phase == self._PHASE_PIN:
             pc.cleanup_pin_capture(context)
-        self._phase = None
 
     def _abort(self, context, err):
-        self._cleanup_active(context)
-        redraw_all_areas(context)
-        if err:
-            report_outcome(self, RECAPTURE_ALL, "ERROR", err)
-        else:
-            report_outcome(
-                self, RECAPTURE_ALL, "INFO", iface_("Re-capture aborted"))
-        return self._end_timer(context, {"CANCELLED"})
+        # A cleanup that raises still records the outcome and ends the timer.
+        try:
+            self._cleanup_active(context)
+        finally:
+            try:
+                redraw_all_areas(context)
+                if err:
+                    report_outcome(self, RECAPTURE_ALL, "ERROR", err)
+                else:
+                    report_outcome(
+                        self, RECAPTURE_ALL, "INFO", iface_("Re-capture aborted"))
+            finally:
+                self._end_timer(context, {"CANCELLED"})
+        return {"CANCELLED"}
 
     def _finish(self, context):
         redraw_all_areas(context)
@@ -2175,9 +2209,13 @@ class SOLVER_OT_RecaptureAllDeformations(Operator):
         if self._summary["pins"]:
             parts.append(iface_("{count} pin(s)").format(count=self._summary["pins"]))
         target = join(", ", parts) if parts else iface_("nothing")
-        report_outcome(
-            self, RECAPTURE_ALL, "INFO",
-            iface_("Re-captured deformation for {target}").format(target=target))
+        skipped = getattr(self, "_skipped", [])
+        if skipped:
+            message = iface_("Re-captured deformation for {target}; not captured: {why}").format(
+                target=target, why=join("; ", skipped))
+        else:
+            message = iface_("Re-captured deformation for {target}").format(target=target)
+        report_outcome(self, RECAPTURE_ALL, "WARNING" if skipped else "INFO", message)
         return self._end_timer(context, {"FINISHED"})
 
     def _end_timer(self, context, retval):
@@ -2190,10 +2228,13 @@ class SOLVER_OT_RecaptureAllDeformations(Operator):
 
     def cancel(self, context):
         record_canceled(RECAPTURE_ALL)
-        self._cleanup_active(context)
-        self._end_timer(context, {"CANCELLED"})
+        try:
+            self._cleanup_active(context)
+        finally:
+            self._end_timer(context, {"CANCELLED"})
 
 
+# [feature] op:solver.clear_all_deformations
 @refuse_when_unavailable
 class SOLVER_OT_ClearAllDeformations(Operator):
     """Delete every captured deformation cache in one pass: all STATIC-collider
@@ -2305,6 +2346,7 @@ def _remove_made(path):
         os.remove(path)
 
 
+# [feature] op:solver.migrate_pc2_folder
 @refuse_when_unavailable
 class SOLVER_OT_MigratePC2Folder(Operator):
     """Rename or copy data/<old>/ to match the current .blend basename
@@ -2315,6 +2357,7 @@ class SOLVER_OT_MigratePC2Folder(Operator):
     bl_label = "Migrate PC2 Cache"
     bl_options = {"REGISTER", "UNDO"}
 
+    # [feature] prop:SOLVER_OT_MigratePC2Folder.keep_copy
     keep_copy: BoolProperty(  # pyright: ignore
         name="Keep Copy",
         description="Preserve the old data/<name>/ folder as a backup "
@@ -2487,6 +2530,7 @@ class SOLVER_OT_MigratePC2Folder(Operator):
         return {"FINISHED"}
 
 
+# [feature] op:solver.fetch_remote_data
 @refuse_when_unavailable
 class SOLVER_OT_FetchData(AsyncOperator):
     """Fetch data on the remote server."""
@@ -2580,6 +2624,7 @@ class SOLVER_OT_FetchData(AsyncOperator):
             bpy.ops.screen.animation_play()
 
 
+# [feature] op:solver.delete_remote_data
 @refuse_when_unavailable
 class SOLVER_OT_DeleteRemoteData(AsyncOperator):
     """Delete data on the remote server."""

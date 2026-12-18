@@ -791,6 +791,11 @@ skin's rest shape is the surface of the solid's, so it follows ``shrink`` and
 an animated rest shape; a keyframed or mapped ``shrink`` beside a skin is
 refused, as is a skin on anything but a solid.
 
+``skin-strain-limit`` caps the skin's tensile strain, as ``strain-limit`` does
+for a shell (``0.05`` is 5% stretch). It works with ``skin-young-mod`` at
+``0.0``, so a very soft solid can have a skin that only limits. It is refused
+beside a ``shrink`` other than ``1.0`` and beside an animated rest shape.
+
 .. _spatially-varying-parameters:
 
 Spatially Varying Parameters

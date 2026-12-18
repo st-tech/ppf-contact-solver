@@ -99,6 +99,7 @@ def parse_server_script(script: str) -> tuple[dict, list]:
     return key_values, dropped
 
 
+# [feature] op:debug.execute_server
 @refuse_when_unavailable
 class DEBUG_OT_ExecuteServer(AsyncOperator):
     """Send a query through the solver server."""
@@ -135,6 +136,7 @@ class DEBUG_OT_ExecuteServer(AsyncOperator):
         self.report({"INFO"}, iface_("Python script result ready."))
 
 
+# [feature] op:debug.execute_shell
 @refuse_when_unavailable
 class DEBUG_OT_ExecuteShell(Operator):
     """Execute a shell command."""
@@ -160,6 +162,7 @@ class DEBUG_OT_ExecuteShell(Operator):
         return {"FINISHED"}
 
 
+# [feature] op:debug.data_send
 @refuse_when_unavailable
 class DEBUG_OT_DataSend(AsyncOperator):
     """Send data to the remote server."""
@@ -204,6 +207,7 @@ class DEBUG_OT_DataSend(AsyncOperator):
         redraw_all_areas(context)
 
 
+# [feature] op:debug.data_receive
 @refuse_when_unavailable
 class DEBUG_OT_DataReceive(AsyncOperator):
     """Receive data from the remote server."""
@@ -256,6 +260,7 @@ class DEBUG_OT_DataReceive(AsyncOperator):
             self.report({"ERROR"}, iface_("Data received does not match test data."))
 
 
+# [feature] op:debug.transfer_without_build
 @refuse_when_unavailable
 class DEBUG_OT_TransferWithoutBuild(TransferRequestMixin, AsyncOperator):
     """Transfer data and parameters without triggering a remote build."""
@@ -427,6 +432,7 @@ class DEBUG_OT_TransferWithoutBuild(TransferRequestMixin, AsyncOperator):
         return {"PASS_THROUGH"}
 
 
+# [feature] op:debug.build
 @refuse_when_unavailable
 class DEBUG_OT_Build(AsyncOperator):
     """Trigger a remote build without retransferring data."""
@@ -470,6 +476,7 @@ class DEBUG_OT_Build(AsyncOperator):
         report_build_outcome(self)
 
 
+# [feature] op:debug.git_pull
 @refuse_when_unavailable
 class DEBUG_OT_GitPull(Operator):
     """Pull the latest changes from the Git repository."""
@@ -488,6 +495,7 @@ class DEBUG_OT_GitPull(Operator):
         return {"FINISHED"}
 
 
+# [feature] op:debug.compile
 @refuse_when_unavailable
 class DEBUG_OT_Compile(Operator):
     """Compile the project."""
@@ -506,6 +514,7 @@ class DEBUG_OT_Compile(Operator):
         return {"FINISHED"}
 
 
+# [feature] op:debug.browse_log_path
 class DEBUG_OT_BrowseLogPath(Operator):
     """Pick a destination for the console log file (enables file logging)."""
 
@@ -513,7 +522,9 @@ class DEBUG_OT_BrowseLogPath(Operator):
     bl_label = "Browse Log Path"
     bl_options = {"UNDO"}
 
+    # [feature] prop:DEBUG_OT_BrowseLogPath.filepath
     filepath: StringProperty(subtype="FILE_PATH")  # pyright: ignore
+    # [feature] prop:DEBUG_OT_BrowseLogPath.filter_glob
     filter_glob: StringProperty(default="*.txt;*.log", options={"HIDDEN"})  # pyright: ignore
 
     def invoke(self, context, event):
@@ -535,6 +546,7 @@ class DEBUG_OT_BrowseLogPath(Operator):
         return {"FINISHED"}
 
 
+# [feature] op:debug.clear_log_path
 @refuse_when_unavailable
 class DEBUG_OT_ClearLogPath(Operator):
     """Clear the log path (disables file logging)."""
@@ -553,6 +565,7 @@ class DEBUG_OT_ClearLogPath(Operator):
         return {"FINISHED"}
 
 
+# [feature] op:debug.delete_log
 @refuse_when_unavailable
 class DEBUG_OT_DeleteLog(Operator):
     """Delete the log file specified in the export log path."""
@@ -586,6 +599,7 @@ class DEBUG_OT_DeleteLog(Operator):
         return {"FINISHED"}
 
 
+# [feature] op:debug.git_pull_local
 @refuse_when_unavailable
 class DEBUG_OT_GitPullLocal(AsyncOperator):
     """Pull the latest changes from the local Git repository."""
@@ -690,6 +704,7 @@ class DEBUG_OT_GitPullLocal(AsyncOperator):
         AsyncOperator.on_failure(self, context, message)
 
 
+# [feature] op:wm.open_github_link
 class WM_OT_OpenGitHubLink(Operator):
     """Open the GitHub repository link."""
 
@@ -701,6 +716,7 @@ class WM_OT_OpenGitHubLink(Operator):
         return {"FINISHED"}
 
 
+# [feature] op:debug.run_uuid_migration
 class DEBUG_OT_RunUUIDMigration(Operator):
     """Migrate legacy name-based data to UUID-based identification"""
 
@@ -1037,6 +1053,7 @@ def _expected_frame_paths(context):
     ]
 
 
+# [feature] op:debug.render_animation
 @refuse_when_unavailable
 class DEBUG_OT_RenderAnimation(Operator):
     """Render the active frame range one frame at a time.
@@ -1129,6 +1146,7 @@ class DEBUG_OT_RenderAnimation(Operator):
         return {"FINISHED"}
 
 
+# [feature] op:debug.stop_render_animation
 @refuse_when_unavailable
 class DEBUG_OT_StopRender(Operator):
     """Cancel the in-progress manual Render Animation.

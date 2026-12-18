@@ -8,6 +8,7 @@ import numpy as np
 from . import _rust  # type: ignore[attr-defined]
 
 
+# [feature] frontend:AssetManager
 class AssetManager:
     """Registry for mesh data assets.
 
@@ -40,6 +41,7 @@ class AssetManager:
         self._add = AssetUploader(self)
         self._fetch = AssetFetcher(self)
 
+    # [feature] frontend:AssetManager.list
     def list(self) -> list[str]:
         """List the names of all assets currently registered.
 
@@ -59,6 +61,7 @@ class AssetManager:
         """
         return list(self._registry.list())
 
+    # [feature] frontend:AssetManager.remove
     def remove(self, name: str) -> bool:
         """Remove an asset from the manager.
 
@@ -82,6 +85,7 @@ class AssetManager:
         """
         return self._registry.remove(name)
 
+    # [feature] frontend:AssetManager.clear
     def clear(self):
         """Remove all assets from the manager.
 
@@ -116,6 +120,7 @@ class AssetManager:
         if snapshot:
             self._registry.restore(snapshot)
 
+    # [feature] frontend:AssetManager.add
     @property
     def add(self) -> "AssetUploader":
         """The uploader used to register new assets.
@@ -130,6 +135,7 @@ class AssetManager:
         """
         return self._add
 
+    # [feature] frontend:AssetManager.fetch
     @property
     def fetch(self) -> "AssetFetcher":
         """The fetcher used to retrieve registered assets.
@@ -145,6 +151,7 @@ class AssetManager:
         return self._fetch
 
 
+# [feature] frontend:AssetUploader
 class AssetUploader:
     """Uploader used to register mesh assets with an :class:`AssetManager`.
 
@@ -165,6 +172,7 @@ class AssetUploader:
         """Initialize the uploader bound to ``manager``."""
         self._manager = manager
 
+    # [feature] frontend:AssetUploader.check_bounds
     def check_bounds(self, V: np.ndarray, E: np.ndarray):
         """Check that every index in ``E`` refers to a valid row of ``V``.
 
@@ -190,6 +198,7 @@ class AssetUploader:
         """
         _rust.check_bounds(E, V.shape[0])
 
+    # [feature] frontend:AssetUploader.tri
     def tri(self, name: str, V: np.ndarray, F: np.ndarray):
         """Upload a triangle mesh to the asset manager.
 
@@ -230,6 +239,7 @@ class AssetUploader:
             # Copy so later caller mutation doesn't reach the manager.
             self._manager._registry.add_tri(name, V.copy(), F, None)
 
+    # [feature] frontend:AssetUploader.tet
     def tet(self, name: str, V: np.ndarray, F: np.ndarray, T: np.ndarray):
         """Upload a tetrahedral mesh to the asset manager.
 
@@ -261,6 +271,7 @@ class AssetUploader:
         self.check_bounds(V, T)
         self._manager._registry.add_tet(name, V, F, T)
 
+    # [feature] frontend:AssetUploader.rod
     def rod(self, name: str, V: np.ndarray, E: np.ndarray):
         """Upload a rod mesh to the asset manager.
 
@@ -288,6 +299,7 @@ class AssetUploader:
         self.check_bounds(V, E)
         self._manager._registry.add_rod(name, V, E)
 
+    # [feature] frontend:AssetUploader.points
     def points(self, name: str, V: np.ndarray):
         """Upload a positions-only point cloud to the asset manager.
 
@@ -317,6 +329,7 @@ class AssetUploader:
         # Copy so later caller mutation doesn't reach the manager.
         self._manager._registry.add_points(name, V.copy())
 
+    # [feature] frontend:AssetUploader.stitch
     def stitch(self, name: str, stitch: tuple[np.ndarray, np.ndarray]):
         """Upload a stitch asset to the asset manager.
 
@@ -361,6 +374,7 @@ class AssetUploader:
         self._manager._registry.add_stitch(name, Ind, W)
 
 
+# [feature] frontend:AssetFetcher
 class AssetFetcher:
     """Fetcher used to retrieve mesh assets from an :class:`AssetManager`.
 
@@ -380,6 +394,7 @@ class AssetFetcher:
         """Initialize the fetcher bound to ``manager``."""
         self._manager = manager
 
+    # [feature] frontend:AssetFetcher.get_type
     def get_type(self, name: str) -> str:
         """Return the type tag of a registered asset.
 
@@ -406,6 +421,7 @@ class AssetFetcher:
         """
         return self._manager._registry.get_type(name)
 
+    # [feature] frontend:AssetFetcher.get
     def get(self, name: str) -> dict[str, np.ndarray]:
         """Return the raw arrays stored for an asset.
 
@@ -441,6 +457,7 @@ class AssetFetcher:
         """
         return self._manager._registry.get(name)
 
+    # [feature] frontend:AssetFetcher.tri
     def tri(self, name: str) -> tuple[np.ndarray, np.ndarray]:
         """Return the vertex and face arrays of a triangle mesh asset.
 
@@ -469,6 +486,7 @@ class AssetFetcher:
         """
         return self._manager._registry.get_tri(name)
 
+    # [feature] frontend:AssetFetcher.tet
     def tet(self, name: str) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """Return the arrays of a tetrahedral mesh asset.
 
@@ -497,6 +515,7 @@ class AssetFetcher:
         """
         return self._manager._registry.get_tet(name)
 
+    # [feature] frontend:AssetFetcher.rod
     def rod(self, name: str) -> tuple[np.ndarray, np.ndarray]:
         """Return the vertex and edge arrays of a rod mesh asset.
 
@@ -526,6 +545,7 @@ class AssetFetcher:
         """
         return self._manager._registry.get_rod(name)
 
+    # [feature] frontend:AssetFetcher.stitch
     def stitch(self, name: str) -> tuple[np.ndarray, np.ndarray]:
         """Return the index and weight arrays of a stitch asset.
 

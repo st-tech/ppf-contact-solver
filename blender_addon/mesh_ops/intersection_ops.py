@@ -50,7 +50,9 @@ from bpy.types import Operator  # pyright: ignore
 from mathutils import Matrix  # pyright: ignore
 
 from ..core.client import communicator as com
-from ..core.intersection_correction import Body, resolve
+from ..core.intersection_correction import Body, resolve_steps
+from ..core.stepped import drain
+from ..core.stepped_op import SteppedOperator
 from ..core.utils import _may_move
 from ..core.uuid_registry import resolve_assigned, resolve_pin
 from ..models.groups import get_addon_data, iterate_active_object_groups
@@ -195,7 +197,15 @@ def held_reason(group, obj, selected_only: bool):
 
 
 def collect_bodies(context, *, selected_only: bool, clearance: float):
-    """The bodies of the scene, in the pose Transfer would ship.
+    """:func:`collect_bodies_steps`, run to its end."""
+    return drain(collect_bodies_steps(
+        context, selected_only=selected_only, clearance=clearance,
+    ))
+
+
+def collect_bodies_steps(context, *, selected_only: bool, clearance: float):
+    """The bodies of the scene, in the pose Transfer would ship, a generator
+    that yields after each object it has read.
 
     Returns ``(bodies, objects, held, skipped)``: the bodies for
     `resolve`, the Blender object behind each by name, ``{name: reason}`` for
@@ -210,6 +220,7 @@ def collect_bodies(context, *, selected_only: bool, clearance: float):
     bodies, objects, held, skipped = [], {}, {}, []
     with evaluate_at_start_frame(context, state):
         for group, assigned, obj in volumetric_entries(scene):
+            yield
             defects = find_surface_defects(obj.data)
             if defects["count"]:
                 skipped.append(obj.name)
@@ -247,6 +258,7 @@ def collect_bodies(context, *, selected_only: bool, clearance: float):
                 )
             )
             objects[obj.name] = obj
+        yield
     return bodies, objects, held, skipped
 
 
@@ -257,7 +269,19 @@ STOPPED_HELD = "held"
 
 def run_rigid(context, *, selected_only: bool, clearance: float,
               max_iterations: int):
-    """Push apart the SOLID and PDRD objects of the scene and write the result.
+    """:func:`run_rigid_steps`, run to its end, with Blender's progress bar."""
+    return drain(run_rigid_steps(
+        context, selected_only=selected_only, clearance=clearance,
+        max_iterations=max_iterations,
+    ))
+
+
+def run_rigid_steps(context, *, selected_only: bool, clearance: float,
+                    max_iterations: int, job=None):
+    """Push apart the SOLID and PDRD objects of the scene and write the result,
+    a generator that yields between units of work. *job*, when given, is the
+    stepped run's: it carries the progress and is told when the transforms
+    are written; without one, Blender's progress bar shows the passes.
 
     Returns ``(report, stopped)``. ``stopped`` is None when the passes ran, and
     ``report`` is then the dict `get_last_report` serves; otherwise ``report``
@@ -265,7 +289,7 @@ def run_rigid(context, *, selected_only: bool, clearance: float,
     `STOPPED_HELD` (every one of them is held in place). Raises ValueError when
     a pose cannot be shipped (`collect_bodies`).
     """
-    bodies, objects, held, skipped = collect_bodies(
+    bodies, objects, held, skipped = yield from collect_bodies_steps(
         context, selected_only=selected_only, clearance=clearance,
     )
     if len(bodies) < 2:
@@ -273,15 +297,25 @@ def run_rigid(context, *, selected_only: bool, clearance: float,
     if not any(body.movable for body in bodies):
         return None, STOPPED_HELD
 
-    wm = context.window_manager
-    wm.progress_begin(0, max_iterations)
-    try:
-        outcome = resolve(
-            bodies, max_iterations=max_iterations,
-            progress=lambda done, _left: wm.progress_update(done),
+    if job is not None:
+        # The run shows its own progress: the passes are a share of it, from
+        # the first (collecting the bodies) to the write at the end.
+        def progress(done, _left):
+            job.progress = 0.1 + 0.85 * min(1.0, done / max_iterations)
+
+        outcome = yield from resolve_steps(
+            bodies, max_iterations=max_iterations, progress=progress,
         )
-    finally:
-        wm.progress_end()
+    else:
+        wm = context.window_manager
+        wm.progress_begin(0, max_iterations)
+        try:
+            outcome = yield from resolve_steps(
+                bodies, max_iterations=max_iterations,
+                progress=lambda done, _left: wm.progress_update(done),
+            )
+        finally:
+            wm.progress_end()
 
     # Every target is formed from the transforms the bodies were read at,
     # and a parent is written before its children: writing a world
@@ -294,6 +328,8 @@ def run_rigid(context, *, selected_only: bool, clearance: float,
     }
     for name in sorted(targets, key=lambda n: _parent_depth(objects[n])):
         objects[name].matrix_world = targets[name]
+        if job is not None:
+            job.wrote = True
     context.view_layer.update()
     # A Transfer that was refused left its violations drawn over the
     # scene as it was uploaded. Those highlights now mark where the
@@ -325,8 +361,9 @@ def clearance_note(report: dict) -> str | None:
     ).format(percent=f"{100.0 * scale:.3g}")
 
 
+# [feature] op:object.resolve_intersections
 @refuse_when_unavailable
-class OBJECT_OT_ResolveIntersections(Operator):
+class OBJECT_OT_ResolveIntersections(SteppedOperator, Operator):
     """Push apart SOLID and PDRD objects that start out overlapping, so
     Transfer accepts the scene. Each object moves as a rigid body, by the
     smallest motions that open every overlap; only object transforms change.
@@ -338,6 +375,7 @@ class OBJECT_OT_ResolveIntersections(Operator):
     bl_label = "Resolve Intersections"
     bl_options = {"REGISTER", "UNDO"}
 
+    # [feature] prop:OBJECT_OT_ResolveIntersections.max_iterations
     max_iterations: IntProperty(
         name="Max Iterations",
         description=(
@@ -349,6 +387,7 @@ class OBJECT_OT_ResolveIntersections(Operator):
         soft_max=200,
         max=1000,
     )  # pyright: ignore
+    # [feature] prop:OBJECT_OT_ResolveIntersections.clearance
     clearance: FloatProperty(
         name="Clearance",
         description=(
@@ -361,6 +400,7 @@ class OBJECT_OT_ResolveIntersections(Operator):
         min=0.1,
         max=MAX_INTERSECTION_CLEARANCE,
     )  # pyright: ignore
+    # [feature] prop:OBJECT_OT_ResolveIntersections.selected_only
     selected_only: BoolProperty(
         name="Selected Only",
         description=(
@@ -376,17 +416,18 @@ class OBJECT_OT_ResolveIntersections(Operator):
 
     def invoke(self, context, event):
         push_undo_before("Resolve Intersections (before)")
-        return self.execute(context)
+        return super().invoke(context, event)
 
-    def execute(self, context):
+    def steps(self, context, job):
         global _last_report
         # The panel shows what the last press did: a press that is refused or
         # fails leaves no earlier run's outcome behind it.
         _last_report = None
         try:
-            report, stopped = run_rigid(
+            report, stopped = yield from run_rigid_steps(
                 context, selected_only=self.selected_only,
                 clearance=self.clearance, max_iterations=self.max_iterations,
+                job=job,
             )
         except ValueError as e:
             self.report({"ERROR"}, str(e))

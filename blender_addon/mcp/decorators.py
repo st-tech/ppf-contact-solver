@@ -951,8 +951,17 @@ def mcp_handler(
                 {name: validated_args[name] for name in args if name in validated_args},
             )
 
+            # A tool that only reads finds each object of a group by UUID from
+            # one walk of the file: Blender's own lookup by name walks the
+            # object list, so a read of a group of N objects cost N squared.
+            from ..core.uuid_registry import object_index
+            from .undo_steps import READS
+
             # Call the original function
-            with english_text():
+            with english_text(), (
+                object_index() if func.__name__ in READS
+                else contextlib.nullcontext()
+            ):
                 result = func(**validated_args)
 
             if isinstance(result, Deferred):

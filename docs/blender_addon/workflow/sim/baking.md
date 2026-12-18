@@ -82,7 +82,7 @@ Always bake in a *copy* of your `.blend`:
    data/project/ → data/project_baked/** button, and **Missing files (N)**.
    ```
 
-4. **Press the Migrate button**. The **Migrate PC2 Cache** dialog shows *From*,
+4. **Press the Migrate button**. The **Migrate PC2 Cache** dialog shows *From*, <!-- [feature] op:solver.migrate_pc2_folder -->
    *To* and **Keep Copy** (on by default):
 
    ```{figure} ../../images/baking/migrate_dialog.png
@@ -148,9 +148,10 @@ During a bake, these are grayed out:
 
 - **Transfer**, **Update Params on Remote**, **Run**, **Resume**, **Fetch All
   Animation**, **Clear Local Animation** and the bake buttons.
-- **Transfer without Build** in **JupyterLab**.
+- **Transfer without Build** in **JupyterLab**. <!-- [feature] op:debug.transfer_without_build -->
 - The **Deformations** and **Export** boxes.
 
+<!-- [feature] op:debug.build -->
 **Delete Remote Data** and **Build** stay enabled, as they act only on the solver
 host.
 
@@ -264,6 +265,7 @@ bpy.ops.solver.bake_abort()
 To migrate a renamed or duplicated file from MCP, call `get_cache_status` (its
 `migration` names the folders), then `migrate_pc2_cache(keep_copy=True)`.
 
+<!-- [feature] tool:bake_group_single_frame --> <!-- [feature] tool:bake_all_single_frame -->
 The MCP handlers are `bake_all_animation`, `bake_all_single_frame`,
 `bake_group_animation`, `bake_group_single_frame` and `abort_bake` (see
 [MCP Server](../../integrations/mcp.md)). The animation bakes return once

@@ -61,6 +61,7 @@ def _interp_samples(samples: list, times: list, time: float):
     return samples[hi - 1] + (samples[hi] - samples[hi - 1]) * alpha
 
 
+# [feature] frontend:Object
 class Object:
     """The object class.
 
@@ -111,6 +112,7 @@ class Object:
         self._param_spatial_elem: dict[tuple[str, str], list] = {}
         self.clear()
 
+    # [feature] frontend:Object.name
     @property
     def name(self) -> str:
         """Get name of the object.
@@ -123,6 +125,7 @@ class Object:
         """
         return self._name
 
+    # [feature] frontend:Object.static
     @property
     def static(self) -> bool:
         """Get whether the object is static.
@@ -137,6 +140,7 @@ class Object:
         """
         return self._static
 
+    # [feature] frontend:Object.pdrd
     @property
     def pdrd(self) -> bool:
         """Get whether the object is a PDRD body.
@@ -153,6 +157,7 @@ class Object:
         """
         return self._is_pdrd
 
+    # [feature] frontend:Object.cosserat
     @property
     def cosserat(self) -> bool:
         """Get whether the object is a Cosserat rod.
@@ -169,6 +174,7 @@ class Object:
         """
         return self._is_cosserat
 
+    # [feature] frontend:Object.visible
     @property
     def visible(self) -> bool:
         """Get whether the object is drawn.
@@ -224,6 +230,7 @@ class Object:
             )
         return w
 
+    # [feature] frontend:Object.map_element_key
     @property
     def map_element_key(self) -> Optional[str]:
         """The connectivity array a spatial map on this object is reduced
@@ -241,6 +248,7 @@ class Object:
             return "E"
         return None
 
+    # [feature] frontend:Object.set_param_spatial
     def set_param_spatial(self, key: str, weights, target: float) -> "Object":
         """Vary one material parameter across this object's elements.
 
@@ -272,6 +280,7 @@ class Object:
         self._param_spatial[key] = ([w], [0.0], float(target))
         return self
 
+    # [feature] frontend:Object.set_param_spatial_anim
     def set_param_spatial_anim(
         self, key: str, weight_frames, times, target: float
     ) -> "Object":
@@ -324,11 +333,13 @@ class Object:
         self._param_spatial[key] = (frames, t, float(target))
         return self
 
+    # [feature] frontend:Object.param_spatial
     @property
     def param_spatial(self) -> dict:
         """Spatial material maps, keyed by parameter."""
         return self._param_spatial
 
+    # [feature] frontend:Object.animated_spatial_keys
     @property
     def animated_spatial_keys(self) -> list[str]:
         """Parameters whose map changes over time."""
@@ -353,6 +364,7 @@ class Object:
         self._param_spatial_elem[(key, element_key)] = reduced
         return reduced
 
+    # [feature] frontend:Object.element_param_values
     def element_param_values(
         self, key: str, base: float, time: float, element_key: str = "F"
     ) -> Optional[np.ndarray]:
@@ -376,6 +388,7 @@ class Object:
         w_elem = _interp_samples(reduced, times, time)
         return base + (target - base) * w_elem
 
+    # [feature] frontend:Object.set_param_anim
     def set_param_anim(self, key: str, values: list[float]) -> "Object":
         """Animate one material parameter over the scene's keyframe times.
 
@@ -423,11 +436,13 @@ class Object:
         self._param_anim[key] = [float(v) for v in values]
         return self
 
+    # [feature] frontend:Object.param_anim
     @property
     def param_anim(self) -> dict[str, list[float]]:
         """Animated material values, keyed by parameter, one entry per keyframe."""
         return self._param_anim
 
+    # [feature] frontend:Object.param
     @property
     def param(self) -> ParamHolder:
         """Get the material parameters of the object.
@@ -442,6 +457,7 @@ class Object:
         """
         return self._param
 
+    # [feature] frontend:Object.obj_type
     @property
     def obj_type(self) -> str:
         """Get the type of the object.
@@ -459,6 +475,7 @@ class Object:
         """
         return self._asset.fetch.get_type(self._name)
 
+    # [feature] frontend:Object.object_color
     @property
     def object_color(self) -> Optional[list[float]]:
         """Get the object color.
@@ -477,6 +494,7 @@ class Object:
         else:
             return color.tolist()
 
+    # [feature] frontend:Object.position
     @property
     def position(self) -> list[float]:
         """Get the object translation from the transform matrix.
@@ -489,6 +507,7 @@ class Object:
         """
         return self._transform[:3, 3].tolist()
 
+    # [feature] frontend:Object.object_velocity
     @property
     def object_velocity(self) -> list[float] | np.ndarray:
         """Get the object velocity.
@@ -501,6 +520,7 @@ class Object:
         """
         return self._velocity
 
+    # [feature] frontend:Object.uv_coords
     @property
     def uv_coords(self) -> Optional[list[np.ndarray]]:
         """Get the UV coordinates.
@@ -514,6 +534,7 @@ class Object:
         """
         return self._uv
 
+    # [feature] frontend:Object.dynamic_color
     @property
     def dynamic_color(self) -> EnumColor:
         """Get the dynamic color type.
@@ -526,6 +547,7 @@ class Object:
         """
         return self._dyn_color
 
+    # [feature] frontend:Object.dynamic_intensity
     @property
     def dynamic_intensity(self) -> float:
         """Get the dynamic color intensity.
@@ -538,6 +560,7 @@ class Object:
         """
         return self._dyn_intensity
 
+    # [feature] frontend:Object.pin_list
     @property
     def pin_list(self) -> list[PinHolder]:
         """Get the list of pin holders.
@@ -552,6 +575,7 @@ class Object:
         """
         return self._pin
 
+    # [feature] frontend:Object.clear
     def clear(self):
         """Clear the object data.
 
@@ -664,6 +688,7 @@ class Object:
         # viewer and rendered image. Set via :meth:`invisible`.
         self._visible = True
 
+    # [feature] frontend:Object.as_pdrd
     def as_pdrd(self) -> "Object":
         """Switch the object to Painless Differentiable Rotation Dynamics.
 
@@ -696,6 +721,7 @@ class Object:
         self._param = ParamHolder(object_param("pdrd"))
         return self
 
+    # [feature] frontend:Object.as_cosserat
     def as_cosserat(self) -> "Object":
         """Switch the object to a Cosserat rod.
 
@@ -760,6 +786,7 @@ class Object:
         self._param = ParamHolder(object_param("cosserat"))
         return self
 
+    # [feature] frontend:Object.tilt
     def tilt(self, tilt) -> "Object":
         """Set a Cosserat rod's roll about its tangent, per vertex.
 
@@ -797,6 +824,7 @@ class Object:
         self._cosserat_tilt = arr
         return self
 
+    # [feature] frontend:Object.report
     def report(self):
         """Report the object data.
 
@@ -818,6 +846,7 @@ class Object:
         else:
             print("pin:", sum([len(p.index) for p in self._pin]))
 
+    # [feature] frontend:Object.bbox
     def bbox(self) -> tuple[np.ndarray, np.ndarray]:
         """Compute the bounding box of the object.
 
@@ -843,6 +872,7 @@ class Object:
         size, center = _rust.scene_object_bbox(v_in, M)
         return (size, center)
 
+    # [feature] frontend:Object.normalize
     def normalize(self) -> "Object":
         """Normalize the object so that it fits within a unit cube.
 
@@ -860,6 +890,7 @@ class Object:
         self._normalize = True
         return self
 
+    # [feature] frontend:Object.get
     def get(self, key: str) -> Optional[np.ndarray]:
         """Get an associated value of the object with respect to the key.
 
@@ -900,6 +931,7 @@ class Object:
             else:
                 return None
 
+    # [feature] frontend:Object.vertex
     def vertex(self, translate: bool) -> np.ndarray:
         """Get the transformed vertices of the object.
 
@@ -921,6 +953,7 @@ class Object:
         else:
             return self.apply_transform(vert, translate)
 
+    # [feature] frontend:Object.grab
     def grab(self, direction: list[float], eps: float = 1e-3) -> list[int]:
         """Select vertices that are furthest along a specified direction.
 
@@ -942,6 +975,7 @@ class Object:
         d = [float(direction[0]), float(direction[1]), float(direction[2])]
         return [int(i) for i in _rust.scene_grab_indices(v, d, float(eps))]
 
+    # [feature] frontend:Object.mat4x4
     def mat4x4(self, matrix: np.ndarray) -> "Object":
         """Set the full 4x4 transformation matrix directly.
 
@@ -966,6 +1000,7 @@ class Object:
         self._transform = np.asarray(matrix, dtype=np.float64).reshape(4, 4)
         return self
 
+    # [feature] frontend:Object.transform_matrix
     @property
     def transform_matrix(self) -> np.ndarray:
         """Get the current 4x4 transformation matrix.
@@ -978,6 +1013,7 @@ class Object:
         """
         return self._transform
 
+    # [feature] frontend:Object.at
     def at(self, x: float, y: float, z: float) -> "Object":
         """Set the translation component of the transform.
 
@@ -997,6 +1033,7 @@ class Object:
         self._transform[:3, 3] = [x, y, z]
         return self
 
+    # [feature] frontend:Object.jitter
     def jitter(self, r: float = 1e-2) -> "Object":
         """Add random jitter to the translation.
 
@@ -1016,6 +1053,7 @@ class Object:
         self._transform[2, 3] += r * np.random.random()
         return self
 
+    # [feature] frontend:Object.scale
     def scale(self, _scale: float) -> "Object":
         """Apply uniform scale to the transform.
 
@@ -1034,6 +1072,7 @@ class Object:
         self._transform = _rust.scene_mat4_apply_scale(M, float(_scale))
         return self
 
+    # [feature] frontend:Object.rotate
     def rotate(self, angle: float, axis: str) -> "Object":
         """Apply rotation around a specified axis to the transform.
 
@@ -1054,6 +1093,7 @@ class Object:
         self._transform = _rust.scene_mat4_apply_rotate(M, float(angle), a)
         return self
 
+    # [feature] frontend:Object.move
     def move(
         self, delta, t_start: float = 0.0, t_end: float = 1.0
     ) -> "Object":
@@ -1088,6 +1128,7 @@ class Object:
         )
         return self
 
+    # [feature] frontend:Object.animate_rotate
     def animate_rotate(
         self,
         axis,
@@ -1197,6 +1238,7 @@ class Object:
             scales=[scale],
         )
 
+    # [feature] frontend:Object.max
     def max(self, dim: str) -> float:
         """Get the maximum coordinate value along a specified dimension.
 
@@ -1218,6 +1260,7 @@ class Object:
         _, hi = _rust.scene_axis_min_max(v, ax)
         return float(hi)
 
+    # [feature] frontend:Object.min
     def min(self, dim: str) -> float:
         """Get the minimum coordinate value along a specified dimension.
 
@@ -1238,6 +1281,7 @@ class Object:
         lo, _ = _rust.scene_axis_min_max(v, ax)
         return float(lo)
 
+    # [feature] frontend:Object.apply_transform
     def apply_transform(self, x: np.ndarray, translate: bool) -> np.ndarray:
         """Apply the object's transformation to a set of vertices.
 
@@ -1266,6 +1310,7 @@ class Object:
             )
         return _rust.scene_apply_transform_batch(v_in, M, bool(translate))
 
+    # [feature] frontend:Object.static_color
     def static_color(self, red: float, green: float, blue: float) -> "Object":
         """Set the static color of the object.
 
@@ -1286,6 +1331,7 @@ class Object:
         self._static_color = [red, green, blue]
         return self
 
+    # [feature] frontend:Object.default_color
     def default_color(self, red: float, green: float, blue: float) -> "Object":
         """Set the default color of the object.
 
@@ -1305,6 +1351,7 @@ class Object:
         self._default_color = [red, green, blue]
         return self
 
+    # [feature] frontend:Object.color
     def color(self, red: float, green: float, blue: float) -> "Object":
         """Set the color of the object.
 
@@ -1324,6 +1371,7 @@ class Object:
         self._color = [red, green, blue]
         return self
 
+    # [feature] frontend:Object.vert_color
     def vert_color(self, color: np.ndarray) -> "Object":
         """Set the vertex colors of the object.
 
@@ -1344,6 +1392,7 @@ class Object:
         self._color = color
         return self
 
+    # [feature] frontend:Object.direction_color
     def direction_color(self, x: float, y: float, z: float) -> "Object":
         """Set the color along the direction of the object.
 
@@ -1367,6 +1416,7 @@ class Object:
         )
         return self.vert_color(color)
 
+    # [feature] frontend:Object.cylinder_color
     def cylinder_color(
         self, center: list[float], direction: list[float], up: list[float]
     ) -> "Object":
@@ -1396,6 +1446,7 @@ class Object:
         )
         return self.vert_color(color)
 
+    # [feature] frontend:Object.dyn_color
     def dyn_color(self, color: str, intensity: float = 0.75) -> "Object":
         """Set the dynamic color of the object.
 
@@ -1417,6 +1468,7 @@ class Object:
         self._dyn_intensity = intensity
         return self
 
+    # [feature] frontend:Object.invisible
     def invisible(self, hidden: bool = True) -> "Object":
         """Take the object out of the picture without taking it out of the scene.
 
@@ -1450,6 +1502,7 @@ class Object:
         self._visible = not hidden
         return self
 
+    # [feature] frontend:Object.group
     def group(self, label: str) -> "Object":
         """Put the object in a named group.
 
@@ -1488,6 +1541,7 @@ class Object:
         self._group_label = label
         return self
 
+    # [feature] frontend:Object.velocity
     def velocity(self, u: float, v: float, w: float, t: float = 0.0) -> "Object":
         """Set the velocity of the object.
 
@@ -1515,6 +1569,7 @@ class Object:
             self._velocity_schedule.append((t, list(vel)))
         return self
 
+    # [feature] frontend:Object.angular_velocity
     def angular_velocity(self, wx: float, wy: float, wz: float) -> "Object":
         """Set an initial angular velocity (radians per second) about
         the object's centroid.
@@ -1542,6 +1597,7 @@ class Object:
         self._angular_velocity = [float(wx), float(wy), float(wz)]
         return self
 
+    # [feature] frontend:Object.hinge
     def hinge(self, pca_axis: int = 2) -> "Object":
         """Pin a PDRD body as a hinge about one of its principal axes.
 
@@ -1582,6 +1638,7 @@ class Object:
         self._joint = ("hinge", int(pca_axis))
         return self
 
+    # [feature] frontend:Object.lock_translation
     def lock_translation(self, x: float = 1.0, y: float = 0.0, z: float = 0.0) -> "Object":
         """Constrain this object's center of mass to a fixed world-space line.
 
@@ -1630,6 +1687,7 @@ class Object:
         self._translation_lock_all = False
         return self
 
+    # [feature] frontend:Object.lock_all_translations
     def lock_all_translations(self) -> "Object":
         """Pin this object's center of mass to a fixed world-space point.
 
@@ -1667,6 +1725,7 @@ class Object:
         self._translation_lock = None
         return self
 
+    # [feature] frontend:Object.lock_rotation
     def lock_rotation(self, x: float = 1.0, y: float = 0.0, z: float = 0.0) -> "Object":
         """Restrict this object's rigid rotation to a fixed world-space axis.
 
@@ -1718,6 +1777,7 @@ class Object:
         self._rotation_lock_all = False
         return self
 
+    # [feature] frontend:Object.lock_all_rotations
     def lock_all_rotations(self) -> "Object":
         """Forbid this object's rigid rotation about every world axis.
 
@@ -1758,6 +1818,7 @@ class Object:
         self._rotation_lock_prohibit_axis = False
         return self
 
+    # [feature] frontend:Object.lock_rotation_prohibit_axis
     def lock_rotation_prohibit_axis(self, prohibit: bool = True) -> "Object":
         """Flip Lock Rotation between an allow-only axis and a forbidden one.
 
@@ -1798,6 +1859,7 @@ class Object:
         self._rotation_lock_prohibit_axis = bool(prohibit)
         return self
 
+    # [feature] frontend:Object.lock_group
     def lock_group(self, name: str) -> "Object":
         """Lock this object together with every object of the same group.
 
@@ -1833,6 +1895,7 @@ class Object:
         self._lock_group = name
         return self
 
+    # [feature] frontend:Object.velocity_schedule
     def velocity_schedule(self, schedule: list) -> "Object":
         """Set a list of (time, [vx, vy, vz]) velocity overrides.
 
@@ -1861,6 +1924,7 @@ class Object:
                 self._velocity_schedule.append((t, list(vel)))
         return self
 
+    # [feature] frontend:Object.angular_velocity_pca
     def angular_velocity_pca(
         self, pca_index: int, speed: float, t: float = 0.0
     ) -> "Object":
@@ -1895,6 +1959,7 @@ class Object:
         )
         return self
 
+    # [feature] frontend:Object.angular_velocity_schedule_pca
     def angular_velocity_schedule_pca(self, schedule: list) -> "Object":
         """Set the list of principal-axis angular velocity overwrite keyframes.
 
@@ -1921,6 +1986,7 @@ class Object:
             )
         return self
 
+    # [feature] frontend:Object.angular_velocity_world
     def angular_velocity_world(
         self, wx: float, wy: float, wz: float, t: float = 0.0
     ) -> "Object":
@@ -1949,6 +2015,7 @@ class Object:
         )
         return self
 
+    # [feature] frontend:Object.angular_velocity_schedule_world
     def angular_velocity_schedule_world(self, schedule: list) -> "Object":
         """Set the list of fixed world-axis angular overwrite keyframes.
 
@@ -1963,6 +2030,7 @@ class Object:
             )
         return self
 
+    # [feature] frontend:Object.collision_windows
     def collision_windows(self, windows: list) -> "Object":
         """Set collision active time windows: list of (t_start, t_end) pairs.
 
@@ -1974,6 +2042,7 @@ class Object:
         self._collision_windows = windows
         return self
 
+    # [feature] frontend:Object.update_static
     def update_static(self, stitched: bool = False):
         """Recompute whether the object is static.
 
@@ -2038,6 +2107,7 @@ class Object:
             [list(p.index) for p in self._pin],
         )
 
+    # [feature] frontend:Object.pin
     def pin(self, ind: Optional[list[int]] = None,
             allow_intersection: bool = False) -> PinHolder:
         """Set specified vertices as pinned.
@@ -2082,6 +2152,7 @@ class Object:
         self._pin.append(holder)
         return holder
 
+    # [feature] frontend:Object.stitch
     def stitch(self, name: str, rest_length=None) -> "Object":
         """Apply stitch to the object.
 
@@ -2131,6 +2202,7 @@ class Object:
         self._stitch_rest_length = rest_length
         return self
 
+    # [feature] frontend:Object.set_uv
     def set_uv(self, uv: list[np.ndarray]) -> "Object":
         """Set the UV coordinates of the object.
 
@@ -2153,6 +2225,7 @@ class Object:
         self._uv = uv
         return self
 
+    # [feature] frontend:Object.set_bend_rest_vert
     def set_bend_rest_vert(self, vert: np.ndarray) -> "Object":
         """Set the world-space reference vertices for the bending rest angle.
 
@@ -2167,6 +2240,7 @@ class Object:
         self._bend_rest_vert = np.ascontiguousarray(vert, dtype=np.float64)
         return self
 
+    # [feature] frontend:Object.set_bend_rest_vert_anim
     def set_bend_rest_vert_anim(self, times, verts) -> "Object":
         """Animate the reference vertices of the bending rest angle.
 
@@ -2215,6 +2289,7 @@ class Object:
         self._bend_rest_vert_anim = verts
         return self
 
+    # [feature] frontend:Object.set_rest_vert_anim
     def set_rest_vert_anim(self, times, verts) -> "Object":
         """Animate this object's rest shape.
 
@@ -2278,6 +2353,7 @@ class Object:
         self._rest_vert_anim = verts
         return self
 
+    # [feature] frontend:Object.direction
     def direction(self, _ex: list[float], _ey: list[float]) -> "Object":
         """Set two orthogonal directions of a shell required for Baraff-Witkin model.
 

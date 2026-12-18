@@ -77,6 +77,7 @@ Each script starts with `solver.clear()`. This resets the add-on's state and
 removes the solver's caches and the vertex keyframes of keyframed pins. Other
 animation stays (see [Reset](integrations/python_api.md#reset)).
 
+<!-- [feature] panel:EXAMPLES_PT_Examples -->
 More scripts are in
 [`examples/blender`](https://github.com/st-tech/ppf-contact-solver/tree/main/examples/blender).
 The add-on's **Examples** panel builds all but `character-anim.py` (it needs

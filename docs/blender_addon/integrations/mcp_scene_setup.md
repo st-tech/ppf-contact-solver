@@ -20,6 +20,7 @@ Call everything below with `tools/call`. Schemas are in the
 
 ## Reading the Scene First
 
+<!-- [feature] tool:get_scene_info -->
 For a scene you did not build, start with `get_scene_info`. The
 `blender://scene/current` resource returns the same JSON:
 
@@ -35,8 +36,8 @@ Then read the details:
   hinge, bending reference, intersection allowances and tetrahedralizer
   settings. It also counts static operations, velocity keyframes and collision
   windows.
-- `list_pins(group_uuid)`: a group's pins.
-- `get_scene_parameters`: the scene settings.
+- `list_pins(group_uuid)`: a group's pins. <!-- [feature] tool:list_pins -->
+- `get_scene_parameters`: the scene settings. <!-- [feature] tool:get_scene_parameters -->
 
 `clear_solver` is `solver.clear()`: use it only to start over. It resets the
 active scene's add-on state. It removes the vertex keyframes of keyframed pins
@@ -47,7 +48,7 @@ holds is kept ([Reset](python_api.md#reset)).
 
 A value the panel hides or greys out is refused. Examples:
 
-- a strain limit while **Strain Limit** is off
+- a strain limit while **Strain Limit** is off <!-- [feature] prop:ObjectGroup.strain_limit_percent -->
 - a contact gap while the bounding-box ratio is used
 - a lock axis while the lock is off
 - a setting of the unselected tetrahedralizer backend
@@ -62,22 +63,22 @@ Use `run_python_script` only for what no dedicated tool covers:
 
 | Task | Tools |
 | --- | --- |
-| Create, delete, type a group | `create_group`, `delete_group`, `set_group_type` |
-| Assign objects | `add_objects_to_group` |
-| Material parameters | `get_group_material_properties`, `set_group_material_properties` |
-| Padlocks, material keyframes | `set_group_material_locks`, `set_group_material_keyframe`, `remove_group_material_keyframe`, `list_group_material_keyframes` |
+| Create, delete, type a group | `create_group`, `delete_group`, `set_group_type` | <!-- [feature] tool:delete_group --> <!-- [feature] tool:set_group_type -->
+| Assign objects | `add_objects_to_group` | <!-- [feature] tool:add_objects_to_group -->
+| Material parameters | `get_group_material_properties`, `set_group_material_properties` | <!-- [feature] tool:get_group_material_properties --> <!-- [feature] tool:set_group_material_properties -->
+| Padlocks, material keyframes | `set_group_material_locks`, `set_group_material_keyframe`, `remove_group_material_keyframe`, `list_group_material_keyframes` | <!-- [feature] tool:set_group_material_locks --> <!-- [feature] tool:list_group_material_keyframes --> <!-- [feature] tool:set_group_material_keyframe --> <!-- [feature] tool:remove_group_material_keyframe -->
 | Presets | see [Material Parameters](#material-parameters-dont-invent-defaults) |
-| Scene parameters | `set_scene_parameters`, `set_scene_keyframe`, `list_scene_keyframes`, `remove_scene_keyframe` ([Keyframing](#keyframing-scene-settings)) |
+| Scene parameters | `set_scene_parameters`, `set_scene_keyframe`, `list_scene_keyframes`, `remove_scene_keyframe` ([Keyframing](#keyframing-scene-settings)) | <!-- [feature] tool:list_scene_keyframes --> <!-- [feature] tool:set_scene_keyframe --> <!-- [feature] tool:remove_scene_keyframe -->
 | Connection settings (including **Compute Device**, **Stop Idle Server After**, **Ping Interval**) | `get_connection_settings`, `set_connection_settings` |
-| Viewport drawing (**Visualization** panel, gravity and wind previews) | `get_visualization_settings`, `set_visualization_settings` |
-| Eye icons and Show checkboxes (velocity, locks, pins, operations, colliders) | `get_viewport_previews`, `set_viewport_preview` |
-| Force fields | `set_force_field_settings`, `get_force_field_settings`, `set_force_field_targets`, `check_force_field_script` |
-| Pins | `create_vertex_group`, `add_pin_vertex_group`, `add_pin_operation` |
-| Colliders | `add_static_op` (moving static), `add_invisible_wall`, `add_invisible_sphere` |
-| Merges | `snap_to_vertices`, `add_merge_pair`, `resnap_merge_pair`, `list_merge_pairs`, `set_merge_pair_properties`, `remove_merge_pair` |
-| Rods | `create_curve`, `add_curve_spline`, `set_curve_material`, `finalize_curve` ([Rods](#building-a-rod-from-control-points)) |
+| Viewport drawing (**Visualization** panel, gravity and wind previews) | `get_visualization_settings`, `set_visualization_settings` | <!-- [feature] tool:get_visualization_settings --> <!-- [feature] tool:set_visualization_settings -->
+| Eye icons and Show checkboxes (velocity, locks, pins, operations, colliders) | `get_viewport_previews`, `set_viewport_preview` | <!-- [feature] tool:get_viewport_previews -->
+| Force fields | `set_force_field_settings`, `get_force_field_settings`, `set_force_field_targets`, `check_force_field_script` | <!-- [feature] tool:get_force_field_settings --> <!-- [feature] tool:set_force_field_settings --> <!-- [feature] tool:check_force_field_script --> <!-- [feature] tool:set_force_field_targets -->
+| Pins | `create_vertex_group`, `add_pin_vertex_group`, `add_pin_operation` | <!-- [feature] tool:create_vertex_group --> <!-- [feature] tool:add_pin_vertex_group --> <!-- [feature] tool:add_pin_operation -->
+| Colliders | `add_static_op` (moving static), `add_invisible_wall`, `add_invisible_sphere` | <!-- [feature] tool:add_invisible_sphere -->
+| Merges | `snap_to_vertices`, `add_merge_pair`, `resnap_merge_pair`, `list_merge_pairs`, `set_merge_pair_properties`, `remove_merge_pair` | <!-- [feature] tool:add_merge_pair --> <!-- [feature] tool:remove_merge_pair --> <!-- [feature] tool:snap_to_vertices --> <!-- [feature] tool:set_merge_pair_properties --> <!-- [feature] tool:resnap_merge_pair -->
+| Rods | `create_curve`, `add_curve_spline`, `set_curve_material`, `finalize_curve` ([Rods](#building-a-rod-from-control-points)) | <!-- [feature] tool:create_curve --> <!-- [feature] tool:add_curve_spline --> <!-- [feature] tool:set_curve_material --> <!-- [feature] tool:finalize_curve -->
 | Profiles | `list_profiles`, `load_profile`, `save_profile`, `clear_profile_path` ([Profiles](#profiles)) |
-| Sand grains | `convert_to_particle_mesh` |
+| Sand grains | `convert_to_particle_mesh` | <!-- [feature] tool:convert_to_particle_mesh -->
 
 - `snap_to_vertices` is **Snap A to B**: it moves A next to B, records stitch
   points and registers the pair. If A is in a **Static** group, B moves.
@@ -119,11 +120,12 @@ can cover a pair. Before creating groups:
    [Contact Gap and Contact Offset](../workflow/params/material.md#contact-gap-and-contact-offset)).
    In ratio mode the gap is a fraction of each object's bounding-box diagonal.
 
+<!-- [feature] tool:get_object_bounding_box_diagonal -->
 `get_object_bounding_box_diagonal(object_name)` returns two diagonals in Blender
 units:
 
 - `contact_length_diagonal`: the world-space box around the vertices. Ratio
-  mode multiplies it by **Contact Gap Ratio** and **Contact Offset Ratio**.
+  mode multiplies it by **Contact Gap Ratio** and **Contact Offset Ratio**. <!-- [feature] prop:ObjectGroup.contact_gap_rat --> <!-- [feature] prop:ObjectGroup.contact_offset_rat -->
 - `largest_diagonal_distance`: the box around the local bounding box's corners.
   It is at least as large, and grows with rotation.
 
@@ -132,10 +134,10 @@ Prefer separating geometry. To let pieces pass through each other, use these
 
 | Key | Checkbox |
 | --- | --- |
-| `allow_self_intersection` | **Allow Self-Intersections** |
-| `allow_inter_object_intersection` | **Allow Inter-Object Intersections** |
-| `allow_inter_group_intersection` | **Allow Inter-Group Intersections** |
-| `allow_existing_intersection` | **Allow Existing Intersections** |
+| `allow_self_intersection` | **Allow Self-Intersections** | <!-- [feature] prop:ObjectGroup.allow_self_intersection -->
+| `allow_inter_object_intersection` | **Allow Inter-Object Intersections** | <!-- [feature] prop:ObjectGroup.allow_inter_object_intersection -->
+| `allow_inter_group_intersection` | **Allow Inter-Group Intersections** | <!-- [feature] prop:ObjectGroup.allow_inter_group_intersection -->
+| `allow_existing_intersection` | **Allow Existing Intersections** | <!-- [feature] prop:ObjectGroup.allow_existing_intersection -->
 
 - A **Sand** group does not take `allow_existing_intersection`.
 - An allowed pair has no contact at all. No allowance separates an overlap.
@@ -145,11 +147,14 @@ Prefer separating geometry. To let pieces pass through each other, use these
   and
   [Only One Side Has to Allow It](../workflow/params/material.md#only-one-side-has-to-allow-it).
 
+<!-- [feature] tool:set_intersection_allowance_objects -->
 By default, an allowance covers all the group's objects (`..._all_objects`).
 `set_intersection_allowance_objects` narrows one to named objects. Its
 `allowance` is `self`, `inter_object`, `inter_group` or `existing`. See
 [Allow Existing Intersections](../workflow/params/material.md#allow-existing-intersections).
 
+<!-- [feature] prop:ObjectGroup.allow_rest_proximity -->
+<!-- [feature] prop:ObjectGroup.rest_proximity_distance -->
 `allow_rest_proximity` (**Allow Rest Proximity**) lets close pairs pass through
 for the whole run. Pairs starting closer than `rest_proximity_distance`
 (**Distance**, scaled by **World Scaling**) qualify. Both apply to the whole
@@ -189,6 +194,7 @@ A **Rod** group simulates curve objects:
    `indices` for a mesh is refused. See
    [Pins on a Curve Rod](../workflow/constraints/pins.md#pins-on-a-curve-rod).
 
+<!-- [feature] tool:get_average_edge_length -->
 `get_average_edge_length` refuses curves.
 
 A **Rod** group also takes a Hair Curves object (type `CURVES`, as made by
@@ -199,9 +205,9 @@ A **Rod** group also takes a Hair Curves object (type `CURVES`, as made by
 - `indices` writes and pins a set of points.
 - `weights` (one per index, above 0 and at most 1) makes a weighted pin. Its
   pull fades along the strand once `set_pin_settings` turns `use_pull` on.
-  `list_pins` reports `weighted`.
+  `list_pins` reports `weighted`. <!-- [feature] tool:set_pin_settings -->
 - A lower pin in the list wins shared points. To hold roots exactly, move that
-  pin below a weighted pin with `move_pin_vertex_group`.
+  pin below a weighted pin with `move_pin_vertex_group`. <!-- [feature] tool:move_pin_vertex_group -->
 
 See [Hair Curves](../workflow/scene/hair_curves.md).
 
@@ -234,6 +240,7 @@ edges, so `get_average_edge_length` returns `0.0`.
 For a coarse mesh, prefer **subdivision** over remeshing. Pins and vertex
 groups survive it.
 
+<!-- [feature] tool:get_object_vertices -->
 A pin can grow: new vertices near a pinned one join its vertex group with
 partial weight. A pin holds every vertex in the group, at any weight. Check with
 `get_object_vertices`, and rewrite the group with `create_vertex_group` and
@@ -268,7 +275,7 @@ primitives (ico sphere, cylinder, torus, grid), usually **delete and recreate**:
 1. Record the name, transform, groups and everything naming the object: pin
    vertex groups, pin operations, allowance lists, merge pairs.
    - `remove_object_from_group` and `remove_all_objects_from_group` act as
-     **Remove Object**.
+     **Remove Object**. <!-- [feature] tool:remove_all_objects_from_group -->
    - They remove its pins, allowance entries, merge pairs, fetched animation
      and tint.
    - An object held by another scene's group (Linked Copy) keeps animation and
@@ -302,9 +309,9 @@ primitives (ico sphere, cylinder, torus, grid), usually **delete and recreate**:
    - a padlocked parameter (`locked`)
    - a keyframed parameter (`animated`), whose keyframes drive the solve
 3. For requests like "make this cloth stiffer", prefer a preset:
-   - `list_material_presets` lists **Shell** fabrics and **Solid** soft solids.
+   - `list_material_presets` lists **Shell** fabrics and **Solid** soft solids. <!-- [feature] tool:list_material_presets -->
    - `apply_material_preset(group_uuid, preset_name)` applies one to a group of
-     that type ([Fabric Presets](../workflow/params/fabric_presets.md)).
+     that type ([Fabric Presets](../workflow/params/fabric_presets.md)). <!-- [feature] tool:apply_material_preset -->
    - Saved material profiles load with `list_profiles` and `load_profile`
      ([Profiles](#profiles),
      [Material Profiles](../workflow/params/material.md#material-profiles)).
@@ -315,6 +322,7 @@ primitives (ico sphere, cylinder, torus, grid), usually **delete and recreate**:
 
 ### Padlocks and Keyframes
 
+<!-- [feature] tool:paste_material_parameters -->
 `set_group_material_locks(group_uuid, locks)` closes or opens padlocks, as
 `{"friction": true}`. Only rows with a padlock on the group's type are
 accepted. A closed padlock keeps its value through `apply_material_preset`,
@@ -332,7 +340,7 @@ ROD. The first three report it under `kept_locked`. See
 - `remove_group_material_keyframe(group_uuid, property_name, frame)` removes a
   key.
 - A keyed **Shrink** is refused beside a strain limit or plasticity
-  ([Keyframes](../workflow/params/material.md#keyframes)).
+  ([Keyframes](../workflow/params/material.md#keyframes)). <!-- [feature] prop:ObjectGroup.shrink --> <!-- [feature] prop:ObjectGroup.length_factor -->
 
 ## Keyframing Scene Settings
 
@@ -388,7 +396,7 @@ and [Connection Profiles](../connections/profiles.md).
 - `clear_profile_path(kind, group_uuid)` unbinds the file, like the row's X
   icon (**Clear Scene Profile**, **Clear Material Profile**,
   **Clear Pin Profile** or **Clear Profile**). The file and applied settings
-  stay. No tool removes a file entry.
+  stay. No tool removes a file entry. <!-- [feature] op:scene.clear_scene_profile --> <!-- [feature] op:object.clear_material_profile --> <!-- [feature] op:object.clear_pin_profile --> <!-- [feature] prop:ObjectGroup.material_profile_path --> <!-- [feature] prop:ObjectGroup.material_profile_selection --> <!-- [feature] prop:ObjectGroup.pin_profile_path --> <!-- [feature] prop:ObjectGroup.pin_profile_selection --> <!-- [feature] prop:State.scene_profile_path --> <!-- [feature] prop:State.scene_profile_selection -->
 
 While connected or connecting, the load, save and clear tools refuse
 `CONNECTION`. `path` is absolute, or `//` relative to the saved `.blend`.
@@ -460,7 +468,7 @@ preconditions refuse with an error naming the action.
    `connect_mac_native`. Poll `get_connection_info` until
    `connection_status.connected` is `true`.
 2. If `is_remote_server_running` returns `server_running: false`, call
-   `start_remote_server`. Poll until `server_running` is `true`.
+   `start_remote_server`. Poll until `server_running` is `true`. <!-- [feature] tool:is_remote_server_running -->
 3. Call `transfer_data`; poll `get_remote_status` until `current_status` is
    `Ready to Run`. Otherwise read `error`.
 4. Call `run_simulation`; poll `get_remote_status` for progress.
@@ -491,7 +499,7 @@ preconditions refuse with an error naming the action.
 - Pick the GPU with `set_solver_gpu`; use the profile tools for profiles.
 - `get_connection_info`'s `jupyter` gives the port, last exported notebook,
   **Open URL** address and `last_export_server`. `delete_jupyter_notebook` is
-  refused over another connection.
+  refused over another connection. <!-- [feature] tool:delete_jupyter_notebook -->
 
 ## See Also
 

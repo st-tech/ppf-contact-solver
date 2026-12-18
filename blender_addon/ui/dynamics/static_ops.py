@@ -26,6 +26,7 @@ def _get_selected_assigned(group):
     return None
 
 
+# [feature] op:object.add_static_op
 class OBJECT_OT_AddStaticOp(Operator):
     """Add a move/spin/scale op to the selected static object"""
 
@@ -33,7 +34,9 @@ class OBJECT_OT_AddStaticOp(Operator):
     bl_label = "Add Static Op"
     bl_options = {"REGISTER", "UNDO"}
 
+    # [feature] prop:OBJECT_OT_AddStaticOp.group_index
     group_index: bpy.props.IntProperty(options={"HIDDEN"})  # pyright: ignore
+    # [feature] prop:OBJECT_OT_AddStaticOp.op_type
     op_type: EnumProperty(
         items=[
             ("MOVE_BY", "Move By", "Translate by a delta over a time range"),
@@ -77,6 +80,7 @@ class OBJECT_OT_AddStaticOp(Operator):
         return {"FINISHED"}
 
 
+# [feature] op:object.remove_static_op
 class OBJECT_OT_RemoveStaticOp(Operator):
     """Remove the selected static op"""
 
@@ -84,6 +88,7 @@ class OBJECT_OT_RemoveStaticOp(Operator):
     bl_label = "Remove Static Op"
     bl_options = {"REGISTER", "UNDO"}
 
+    # [feature] prop:OBJECT_OT_RemoveStaticOp.group_index
     group_index: bpy.props.IntProperty(options={"HIDDEN"})  # pyright: ignore
 
     def execute(self, context):
@@ -103,6 +108,7 @@ class OBJECT_OT_RemoveStaticOp(Operator):
         return {"FINISHED"}
 
 
+# [feature] op:object.move_static_op
 class OBJECT_OT_MoveStaticOp(Operator):
     """Reorder the selected static op"""
 
@@ -110,7 +116,9 @@ class OBJECT_OT_MoveStaticOp(Operator):
     bl_label = "Move Static Op"
     bl_options = {"REGISTER", "UNDO"}
 
+    # [feature] prop:OBJECT_OT_MoveStaticOp.group_index
     group_index: bpy.props.IntProperty(options={"HIDDEN"})  # pyright: ignore
+    # [feature] prop:OBJECT_OT_MoveStaticOp.direction
     direction: bpy.props.IntProperty()  # pyright: ignore  # -1 up, +1 down
 
     def execute(self, context):

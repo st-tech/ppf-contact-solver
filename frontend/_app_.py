@@ -53,6 +53,7 @@ def _suppress_stale_widget_errors():
 _suppress_stale_widget_errors()
 
 
+# [feature] frontend:App
 class App:
     """High-level entry point for the simulation frontend.
 
@@ -76,6 +77,7 @@ class App:
             session.start(blocking=True)
     """
 
+    # [feature] frontend:App.create
     @staticmethod
     def create(name: str, cache_dir: str = "") -> "App":
         """Start a new application.
@@ -111,6 +113,7 @@ class App:
         cache_dir = _disk_.output(cache_dir)
         return App(name, True, cache_dir)
 
+    # [feature] frontend:App.load
     @staticmethod
     def load(name: str, cache_dir: str = "") -> "App":
         """Load the saved state of the application if it exists.
@@ -136,6 +139,7 @@ class App:
         cache_dir = _disk_.output(cache_dir)
         return App(name, False, cache_dir)
 
+    # [feature] frontend:App.get_proj_root
     @staticmethod
     def get_proj_root() -> str:
         """Find the root directory of the project.
@@ -155,6 +159,7 @@ class App:
         """
         return _rust.scene_project_root_from_frontend_file(os.path.abspath(__file__))
 
+    # [feature] frontend:App.get_default_param
     @staticmethod
     def get_default_param() -> ParamManager:
         """Get default parameters for the application.
@@ -173,6 +178,7 @@ class App:
         """
         return ParamManager()
 
+    # [feature] frontend:App.busy
     @staticmethod
     def busy() -> bool:
         """Return whether a simulation is currently running.
@@ -193,6 +199,7 @@ class App:
         """
         return Utils.busy()
 
+    # [feature] frontend:App.is_fast_check
     @staticmethod
     def is_fast_check() -> bool:
         """Check if fast check mode is enabled.
@@ -213,6 +220,7 @@ class App:
         """
         return Utils.is_fast_check()
 
+    # [feature] frontend:App.set_fast_check
     @staticmethod
     def set_fast_check(enabled: bool = True):
         """Set fast check mode.
@@ -234,6 +242,7 @@ class App:
         """
         Utils.set_fast_check(enabled)
 
+    # [feature] frontend:App.terminate
     @staticmethod
     def terminate():
         """Terminate the running simulation if one is busy.
@@ -248,6 +257,7 @@ class App:
         """
         Utils.terminate()
 
+    # [feature] frontend:App.list_backends
     @staticmethod
     def list_backends() -> dict[str, str]:
         """List the solver backends built into this tree or distribution.
@@ -273,6 +283,7 @@ class App:
 
         return list_backends()
 
+    # [feature] frontend:App.probe_backend
     @staticmethod
     def probe_backend(name: str):
         """Ask backend ``name``'s own solver whether it can run on this machine.
@@ -305,6 +316,7 @@ class App:
 
         return probe_backend(name)
 
+    # [feature] frontend:App.get_backend
     @staticmethod
     def get_backend() -> str:
         """Return the backend the next run in this process uses.
@@ -332,6 +344,7 @@ class App:
 
         return get_backend()
 
+    # [feature] frontend:App.set_backend
     @staticmethod
     def set_backend(name: Optional[str]):
         """Choose the backend this process's runs use.
@@ -367,6 +380,7 @@ class App:
 
         set_backend(name)
 
+    # [feature] frontend:App.recover
     @staticmethod
     def recover(name: str) -> FixedSession:
         """Recover the fixed session previously saved under ``name``.
@@ -399,8 +413,13 @@ class App:
         pickle_path = _rust.recover_session_path(name, data_dir)
         return _cbor.load_pickle_payload(pickle_path, _cbor.KIND_FIXED_SESSION)
 
+    # [feature] frontend:App.get_data_dirpath
     @staticmethod
     def get_data_dirpath():
+        """The folder this source tree keeps its sessions in, named for its git branch.
+
+        The name is ``unknown`` when no branch is found.
+        """
         return _rust.get_data_dirpath(
             os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         )
@@ -458,6 +477,7 @@ class App:
             self._scene = SceneManager(self._plot, self.asset)
             self._mesh = MeshManager(self._cache_dir)
 
+    # [feature] frontend:App.name
     @property
     def name(self) -> str:
         """Get the name of the application.
@@ -473,6 +493,7 @@ class App:
         """
         return self._name
 
+    # [feature] frontend:App.mesh
     @property
     def mesh(self) -> MeshManager:
         """Get the mesh manager.
@@ -489,6 +510,7 @@ class App:
         """
         return self._mesh
 
+    # [feature] frontend:App.plot
     @property
     def plot(self) -> PlotManager:
         """Get the plot manager.
@@ -505,6 +527,7 @@ class App:
         """
         return self._plot
 
+    # [feature] frontend:App.scene
     @property
     def scene(self) -> SceneManager:
         """Get the scene manager.
@@ -520,6 +543,7 @@ class App:
         """
         return self._scene
 
+    # [feature] frontend:App.asset
     @property
     def asset(self) -> AssetManager:
         """Get the asset manager.
@@ -537,6 +561,7 @@ class App:
         """
         return self._asset
 
+    # [feature] frontend:App.extra
     @property
     def extra(self) -> Extra:
         """Get the extra manager.
@@ -553,6 +578,7 @@ class App:
         """
         return self._extra
 
+    # [feature] frontend:App.session
     @property
     def session(self) -> SessionManager:
         """Get the session manager.
@@ -571,6 +597,7 @@ class App:
         """
         return self._session
 
+    # [feature] frontend:App.ci
     @property
     def ci(self) -> bool:
         """Check if the code is running in a CI environment.
@@ -588,6 +615,7 @@ class App:
         ci_name = Utils.ci_name()
         return ci_name is not None
 
+    # [feature] frontend:App.cache_dir
     @property
     def cache_dir(self) -> str:
         """Get the path to the cache directory.
@@ -604,6 +632,7 @@ class App:
         """
         return self._cache_dir
 
+    # [feature] frontend:App.ci_dir
     @property
     def ci_dir(self) -> Optional[str]:
         """Get the path to the CI directory, if running under CI.
@@ -624,6 +653,7 @@ class App:
         else:
             return None
 
+    # [feature] frontend:App.clear
     def clear(self) -> "App":
         """Clear the application state and return a fresh App instance.
 
@@ -640,6 +670,7 @@ class App:
         self._session.clear()
         return App(self._name, True, self._cache_dir)
 
+    # [feature] frontend:App.save
     def save(self) -> "App":
         """Save the application state to disk and return self.
 
@@ -685,6 +716,7 @@ class App:
             _cbor.chunk_pickle_blob(pickle_blob),
         )
 
+    # [feature] frontend:App.clear_cache
     def clear_cache(self) -> "App":
         """Remove all files and subdirectories under the cache directory.
 
@@ -700,6 +732,7 @@ class App:
         _rust.clear_cache_dir(self._cache_dir)
         return self
 
+    # [feature] frontend:App.run_tests
     @staticmethod
     def run_tests() -> bool:
         """Run all frontend tests.

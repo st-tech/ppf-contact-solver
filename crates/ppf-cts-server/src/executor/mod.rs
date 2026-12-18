@@ -712,6 +712,25 @@ mod tests {
         assert!(engine.state().error.contains("no run"), "{:?}", engine.state().error);
     }
 
+    // A Save and Quit that reaches a run already told to stop (its Terminate
+    // wrote terminate_request) writes nothing: the dying solver never reads
+    // the sentinel, which would stay for a run started outside to find.
+    #[tokio::test]
+    async fn a_save_request_after_a_terminate_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path();
+        ppf_cts_disk::create_dir_all(project.join("session")).unwrap();
+        let out = ppf_cts_formats::files::session_output_dir(project);
+        ppf_cts_disk::create_dir_all(&out).unwrap();
+        let _held = ppf_cts_formats::status::lock::acquire(&out).unwrap();
+        ppf_cts_disk::File::create(out.join(ppf_cts_formats::files::TERMINATE_REQUEST)).unwrap();
+        let engine = ServerEngine::new(EngineConfig::default());
+        let exec = DefaultExecutor::new();
+        let root = project.to_string_lossy().to_string();
+        exec.execute(Effect::DoRequestSaveAndQuit { root }, &engine).await;
+        assert!(!out.join(ppf_cts_formats::files::SAVE_AND_QUIT).disk_exists(), "a save after a terminate left its sentinel");
+    }
+
     // A save of project p is requested, and before it is carried out another
     // client's request selects project q. The request goes to p's session:
     // in q's, it would end a run of q started outside the server.

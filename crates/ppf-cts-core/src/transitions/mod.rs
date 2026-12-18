@@ -22,6 +22,18 @@ use crate::effects::Effect;
 use crate::events::Event;
 use crate::state::{Build, Data, ServerState, Solver};
 
+/// Whether the state holds no build of its project: none, or a refused
+/// build's verdict once dismissed (Failed with no error), which leaves the
+/// earlier build's marker on disk. A status poll takes that build up, and a
+/// request's read of the project's files reads its exemptions by this.
+pub fn reads_unbuilt(state: &ServerState) -> bool {
+    match state.build {
+        Build::None => true,
+        Build::Failed => state.error.is_empty(),
+        _ => false,
+    }
+}
+
 /// Single entry point (formerly the Python
 /// `server.transitions.server_transition`, now removed).
 ///
@@ -80,11 +92,7 @@ pub fn transition(state: ServerState, event: Event) -> (ServerState, Vec<Effect>
                 // the refusal left the project answering NO_BUILD over it. A
                 // build that fails after it began has removed its marker, and
                 // a verdict still shown is held until something replaces it.
-                let unbuilt = match state.build {
-                    Build::None => true,
-                    Build::Failed => state.error.is_empty(),
-                    _ => false,
-                };
+                let unbuilt = reads_unbuilt(&state);
                 let built_outside = unbuilt && has_app && data == Data::Uploaded;
                 let mut new = ServerState {
                     root,

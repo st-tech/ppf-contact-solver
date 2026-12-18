@@ -241,6 +241,7 @@ def report_refusal(message: str) -> None:
     once(start)
 
 
+# [feature] op:ppf.report_refusal
 class PPF_OT_ReportRefusal(Operator):
     """Report a refusal to the Info log (internal)."""
 
@@ -248,6 +249,7 @@ class PPF_OT_ReportRefusal(Operator):
     bl_label = "Report Refusal (internal)"
     bl_options = {"INTERNAL"}
 
+    # [feature] prop:PPF_OT_ReportRefusal.message
     message: StringProperty(options={"SKIP_SAVE"})  # pyright: ignore
 
     _timer = None

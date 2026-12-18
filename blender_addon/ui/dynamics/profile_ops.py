@@ -122,6 +122,7 @@ def profile_enum_items(path: str, tip_template: str) -> list:
     return [(n, n, tip_template.format(name=n)) for n in names]
 
 
+# [feature] op:scene.open_scene_profile
 class SCENE_OT_OpenSceneProfile(Operator):
     """Open a TOML scene parameter profile file."""
 
@@ -129,7 +130,9 @@ class SCENE_OT_OpenSceneProfile(Operator):
     bl_label = "Open Scene Profile"
     bl_options = {"REGISTER", "UNDO"}
 
+    # [feature] prop:SCENE_OT_OpenSceneProfile.filepath
     filepath: StringProperty(subtype="FILE_PATH")  # pyright: ignore
+    # [feature] prop:SCENE_OT_OpenSceneProfile.filter_glob
     filter_glob: StringProperty(default="*.toml", options={"HIDDEN"})  # pyright: ignore
 
     def invoke(self, context, event):
@@ -150,6 +153,7 @@ class SCENE_OT_OpenSceneProfile(Operator):
         return {"FINISHED"}
 
 
+# [feature] op:scene.clear_scene_profile
 class SCENE_OT_ClearSceneProfile(Operator):
     """Clear the loaded scene parameter profile."""
 
@@ -163,6 +167,7 @@ class SCENE_OT_ClearSceneProfile(Operator):
         return {"FINISHED"}
 
 
+# [feature] op:object.open_material_profile
 class OBJECT_OT_OpenMaterialProfile(Operator):
     """Open a TOML material parameter profile file."""
 
@@ -170,8 +175,11 @@ class OBJECT_OT_OpenMaterialProfile(Operator):
     bl_label = "Open Material Profile"
     bl_options = {"REGISTER", "UNDO"}
 
+    # [feature] prop:OBJECT_OT_OpenMaterialProfile.filepath
     filepath: StringProperty(subtype="FILE_PATH")  # pyright: ignore
+    # [feature] prop:OBJECT_OT_OpenMaterialProfile.filter_glob
     filter_glob: StringProperty(default="*.toml", options={"HIDDEN"})  # pyright: ignore
+    # [feature] prop:OBJECT_OT_OpenMaterialProfile.group_index
     group_index: IntProperty(options={"HIDDEN"})  # pyright: ignore
 
     def invoke(self, context, event):
@@ -195,6 +203,7 @@ class OBJECT_OT_OpenMaterialProfile(Operator):
         return {"FINISHED"}
 
 
+# [feature] op:object.clear_material_profile
 class OBJECT_OT_ClearMaterialProfile(Operator):
     """Clear the loaded material parameter profile."""
 
@@ -202,6 +211,7 @@ class OBJECT_OT_ClearMaterialProfile(Operator):
     bl_label = "Clear Material Profile"
     bl_options = {"REGISTER", "UNDO"}
 
+    # [feature] prop:OBJECT_OT_ClearMaterialProfile.group_index
     group_index: IntProperty(options={"HIDDEN"})  # pyright: ignore
 
     def execute(self, context):
@@ -214,6 +224,7 @@ class OBJECT_OT_ClearMaterialProfile(Operator):
         return {"FINISHED"}
 
 
+# [feature] op:scene.reload_scene_profile
 class SCENE_OT_ReloadSceneProfile(Operator):
     """Re-apply the currently selected scene profile."""
 
@@ -226,14 +237,18 @@ class SCENE_OT_ReloadSceneProfile(Operator):
         return reload_selected(self, context, state, "scene_profile_selection")
 
 
+# [feature] op:scene.save_scene_profile
 class SCENE_OT_SaveSceneProfile(Operator):
     """Save current scene parameters to a profile."""
 
     bl_idname = "scene.save_scene_profile"
     bl_label = "Save Scene Profile"
 
+    # [feature] prop:SCENE_OT_SaveSceneProfile.filepath
     filepath: StringProperty(subtype="FILE_PATH")  # pyright: ignore
+    # [feature] prop:SCENE_OT_SaveSceneProfile.filter_glob
     filter_glob: StringProperty(default="*.toml", options={"HIDDEN"})  # pyright: ignore
+    # [feature] prop:SCENE_OT_SaveSceneProfile.entry_name
     entry_name: StringProperty(name="Entry Name", default="Default")  # pyright: ignore
 
     def invoke(self, context, event):
@@ -269,6 +284,7 @@ class SCENE_OT_SaveSceneProfile(Operator):
         return {"FINISHED"}
 
 
+# [feature] op:object.reload_material_profile
 class OBJECT_OT_ReloadMaterialProfile(Operator):
     """Re-apply the currently selected material profile."""
 
@@ -276,6 +292,7 @@ class OBJECT_OT_ReloadMaterialProfile(Operator):
     bl_label = "Reload Material Profile"
     bl_options = {"REGISTER", "UNDO"}
 
+    # [feature] prop:OBJECT_OT_ReloadMaterialProfile.group_index
     group_index: IntProperty(options={"HIDDEN"})  # pyright: ignore
 
     def execute(self, context):
@@ -285,15 +302,20 @@ class OBJECT_OT_ReloadMaterialProfile(Operator):
         return reload_selected(self, context, group, "material_profile_selection")
 
 
+# [feature] op:object.save_material_profile
 class OBJECT_OT_SaveMaterialProfile(Operator):
     """Save current material parameters to a profile."""
 
     bl_idname = "object.save_material_profile"
     bl_label = "Save Material Profile"
 
+    # [feature] prop:OBJECT_OT_SaveMaterialProfile.filepath
     filepath: StringProperty(subtype="FILE_PATH")  # pyright: ignore
+    # [feature] prop:OBJECT_OT_SaveMaterialProfile.filter_glob
     filter_glob: StringProperty(default="*.toml", options={"HIDDEN"})  # pyright: ignore
+    # [feature] prop:OBJECT_OT_SaveMaterialProfile.entry_name
     entry_name: StringProperty(name="Entry Name", default="Default")  # pyright: ignore
+    # [feature] prop:OBJECT_OT_SaveMaterialProfile.group_index
     group_index: IntProperty(options={"HIDDEN"})  # pyright: ignore
 
     def invoke(self, context, event):
@@ -349,12 +371,14 @@ def material_clipboard_names(clipboard, source_type: str) -> list[str]:
     ]
 
 
+# [feature] op:object.copy_material_params
 class OBJECT_OT_CopyMaterialParams(Operator):
     """Copy material parameters to clipboard."""
 
     bl_idname = "object.copy_material_params"
     bl_label = "Copy Material Params"
 
+    # [feature] prop:OBJECT_OT_CopyMaterialParams.group_index
     group_index: IntProperty(options={"HIDDEN"})  # pyright: ignore
 
     def execute(self, context):
@@ -369,6 +393,7 @@ class OBJECT_OT_CopyMaterialParams(Operator):
         return {"FINISHED"}
 
 
+# [feature] op:object.paste_material_params
 @refuse_when_unavailable
 class OBJECT_OT_PasteMaterialParams(Operator):
     """Paste material parameters from clipboard."""
@@ -377,6 +402,7 @@ class OBJECT_OT_PasteMaterialParams(Operator):
     bl_label = "Paste Material Params"
     bl_options = {"REGISTER", "UNDO"}
 
+    # [feature] prop:OBJECT_OT_PasteMaterialParams.group_index
     group_index: IntProperty(options={"HIDDEN"})  # pyright: ignore
 
     @classmethod
@@ -441,6 +467,7 @@ def _get_selected_pin(context, group_index):
     return group, group.pin_vertex_groups[idx]
 
 
+# [feature] op:object.open_pin_profile
 class OBJECT_OT_OpenPinProfile(Operator):
     """Open a TOML pin operations profile file."""
 
@@ -448,8 +475,11 @@ class OBJECT_OT_OpenPinProfile(Operator):
     bl_label = "Open Pin Operations Profile"
     bl_options = {"REGISTER", "UNDO"}
 
+    # [feature] prop:OBJECT_OT_OpenPinProfile.filepath
     filepath: StringProperty(subtype="FILE_PATH")  # pyright: ignore
+    # [feature] prop:OBJECT_OT_OpenPinProfile.filter_glob
     filter_glob: StringProperty(default="*.toml", options={"HIDDEN"})  # pyright: ignore
+    # [feature] prop:OBJECT_OT_OpenPinProfile.group_index
     group_index: IntProperty(options={"HIDDEN"})  # pyright: ignore
 
     def invoke(self, context, event):
@@ -473,6 +503,7 @@ class OBJECT_OT_OpenPinProfile(Operator):
         return {"FINISHED"}
 
 
+# [feature] op:object.clear_pin_profile
 class OBJECT_OT_ClearPinProfile(Operator):
     """Clear the loaded pin operations profile."""
 
@@ -480,6 +511,7 @@ class OBJECT_OT_ClearPinProfile(Operator):
     bl_label = "Clear Pin Profile"
     bl_options = {"REGISTER", "UNDO"}
 
+    # [feature] prop:OBJECT_OT_ClearPinProfile.group_index
     group_index: IntProperty(options={"HIDDEN"})  # pyright: ignore
 
     def execute(self, context):
@@ -492,6 +524,7 @@ class OBJECT_OT_ClearPinProfile(Operator):
         return {"FINISHED"}
 
 
+# [feature] op:object.reload_pin_profile
 class OBJECT_OT_ReloadPinProfile(Operator):
     """Re-apply the currently selected pin operations profile."""
 
@@ -499,6 +532,7 @@ class OBJECT_OT_ReloadPinProfile(Operator):
     bl_label = "Reload Pin Profile"
     bl_options = {"REGISTER", "UNDO"}
 
+    # [feature] prop:OBJECT_OT_ReloadPinProfile.group_index
     group_index: IntProperty(options={"HIDDEN"})  # pyright: ignore
 
     def execute(self, context):
@@ -508,15 +542,20 @@ class OBJECT_OT_ReloadPinProfile(Operator):
         return reload_selected(self, context, group, "pin_profile_selection")
 
 
+# [feature] op:object.save_pin_profile
 class OBJECT_OT_SavePinProfile(Operator):
     """Save current pin operations to a profile."""
 
     bl_idname = "object.save_pin_profile"
     bl_label = "Save Pin Operations Profile"
 
+    # [feature] prop:OBJECT_OT_SavePinProfile.filepath
     filepath: StringProperty(subtype="FILE_PATH")  # pyright: ignore
+    # [feature] prop:OBJECT_OT_SavePinProfile.filter_glob
     filter_glob: StringProperty(default="*.toml", options={"HIDDEN"})  # pyright: ignore
+    # [feature] prop:OBJECT_OT_SavePinProfile.entry_name
     entry_name: StringProperty(name="Entry Name", default="Default")  # pyright: ignore
+    # [feature] prop:OBJECT_OT_SavePinProfile.group_index
     group_index: IntProperty(options={"HIDDEN"})  # pyright: ignore
 
     def invoke(self, context, event):
@@ -587,12 +626,14 @@ def _copy_operations_collection(src_ops, dst_ops):
         copy_scalar_props(src_op, new_op, exclude=PIN_OP_CLIPBOARD_EXCLUDE)
 
 
+# [feature] op:object.copy_pin_ops
 class OBJECT_OT_CopyPinOps(Operator):
     """Copy pin operations to clipboard."""
 
     bl_idname = "object.copy_pin_ops"
     bl_label = "Copy Pin Operations"
 
+    # [feature] prop:OBJECT_OT_CopyPinOps.group_index
     group_index: IntProperty(options={"HIDDEN"})  # pyright: ignore
 
     def execute(self, context):
@@ -611,6 +652,7 @@ class OBJECT_OT_CopyPinOps(Operator):
         return {"FINISHED"}
 
 
+# [feature] op:object.paste_pin_ops
 @refuse_when_unavailable
 class OBJECT_OT_PastePinOps(Operator):
     """Paste pin operations from clipboard."""
@@ -619,6 +661,7 @@ class OBJECT_OT_PastePinOps(Operator):
     bl_label = "Paste Pin Operations"
     bl_options = {"REGISTER", "UNDO"}
 
+    # [feature] prop:OBJECT_OT_PastePinOps.group_index
     group_index: IntProperty(options={"HIDDEN"})  # pyright: ignore
 
     @classmethod

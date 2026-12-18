@@ -109,6 +109,7 @@ def work_pending() -> bool:
         return True
 
 
+# [feature] op:ppf.frame_pump
 class PPF_OT_FramePump(Operator):
     """Internal modal that applies simulation frames and heals broken
     MESH_CACHE modifiers.

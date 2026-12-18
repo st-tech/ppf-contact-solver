@@ -16,6 +16,7 @@ from ..core.availability import not_taken_up, refuse_when_unavailable
 from ..core.utils import redraw_all_windows
 
 
+# [feature] op:solver.show_console
 class SOLVER_OT_ShowConsole(Operator):
     """Show a console window with read-only text."""
 
@@ -27,6 +28,7 @@ class SOLVER_OT_ShowConsole(Operator):
         return {"FINISHED"}
 
 
+# [feature] op:solver.open_session_folder
 @refuse_when_unavailable
 class SOLVER_OT_OpenSessionFolder(Operator):
     """Open the folder holding the solver logs and status record for this run."""
@@ -96,6 +98,7 @@ def refusal_asks_for_terminate() -> bool:
     )
 
 
+# [feature] op:solver.terminate
 @refuse_when_unavailable
 class SOLVER_OT_Terminate(Operator):
     """Terminate the solver."""
@@ -117,6 +120,7 @@ class SOLVER_OT_Terminate(Operator):
         return {"FINISHED"}
 
 
+# [feature] op:solver.save_quit
 @refuse_when_unavailable
 class SOLVER_OT_SaveAndQuit(Operator):
     """Save the current state and quit the solver."""
@@ -143,6 +147,7 @@ class SOLVER_OT_SaveAndQuit(Operator):
         return {"FINISHED"}
 
 
+# [feature] op:solver.update_status
 @refuse_when_unavailable
 class SOLVER_OT_UpdateStatus(Operator):
     """Update server status."""
@@ -167,6 +172,7 @@ class SOLVER_OT_UpdateStatus(Operator):
         return {"FINISHED"}
 
 
+# [feature] op:solver.kill_other_solvers
 @refuse_when_unavailable
 class SOLVER_OT_KillOtherSolvers(Operator):
     """Stop the solvers on the server that are not this project's, such as a run left behind by an earlier session."""

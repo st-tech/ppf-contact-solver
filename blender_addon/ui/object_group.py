@@ -165,10 +165,12 @@ def _on_pin_profile_selected(self, context):
 
 class ObjectGroup(PropertyGroup):
     # Empty is the unnamed group, drawn as "Group N".
+    # [feature] prop:ObjectGroup.name
     name: display_name_property(  # pyright: ignore
         "The group name", allow_empty=True,
         description="Group name", options=NOT_ANIMATABLE,
     )
+    # [feature] prop:ObjectGroup.material_profile_path
     material_profile_path: StringProperty(
         name="Material Profile",
         subtype="FILE_PATH",
@@ -176,6 +178,7 @@ class ObjectGroup(PropertyGroup):
         description="Path to a TOML material parameter profile file",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:ObjectGroup.material_profile_selection
     material_profile_selection: EnumProperty(
         name="Material Profile",
         **kept_by_name("material_profile_selection", _get_material_profile_items,
@@ -186,6 +189,7 @@ class ObjectGroup(PropertyGroup):
     )  # pyright: ignore
     # Credit: Material presets were requested by logan683 (GitHub issue #71)
     # and KFIflex (GitHub discussion #87).
+    # [feature] prop:ObjectGroup.material_preset_selection
     material_preset_selection: EnumProperty(
         name="Material Preset",
         items=_get_material_preset_items,
@@ -194,6 +198,7 @@ class ObjectGroup(PropertyGroup):
         "(filtered by this group's Type; applying it never changes the Type)",
         options={"SKIP_SAVE"},
     )  # pyright: ignore
+    # [feature] prop:ObjectGroup.pin_profile_path
     pin_profile_path: StringProperty(
         name="Pin Profile",
         subtype="FILE_PATH",
@@ -201,6 +206,7 @@ class ObjectGroup(PropertyGroup):
         description="Path to a TOML pin configuration profile file",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:ObjectGroup.pin_profile_selection
     pin_profile_selection: EnumProperty(
         name="Pin Profile",
         **kept_by_name("pin_profile_selection", _get_pin_profile_items,
@@ -209,28 +215,38 @@ class ObjectGroup(PropertyGroup):
         description="Select a pin configuration profile",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:ObjectGroup.assigned_objects
     assigned_objects: CollectionProperty(type=AssignedObject, options=NOT_ANIMATABLE)  # pyright: ignore
+    # [feature] prop:ObjectGroup.assigned_objects_index
     assigned_objects_index: IntProperty(default=-1, options=NOT_ANIMATABLE)  # pyright: ignore  # Selected item in assigned objects list
+    # [feature] prop:ObjectGroup.index
     index: IntProperty(default=-1, options=NOT_ANIMATABLE)  # pyright: ignore  # Display index for UI
+    # [feature] prop:ObjectGroup.uuid
     uuid: StringProperty(default="", options=NOT_ANIMATABLE)  # pyright: ignore  # Unique identifier
+    # [feature] prop:ObjectGroup.pin_vertex_groups
     pin_vertex_groups: CollectionProperty(type=PinVertexGroupItem, options=NOT_ANIMATABLE)  # pyright: ignore
     # Spatial material maps: each varies one parameter across the surface from
     # this group's own slider toward a target, weighted per vertex. Empty for a
     # group whose materials are uniform, which is every group by default.
+    # [feature] prop:ObjectGroup.material_maps
     material_maps: CollectionProperty(type=MaterialMapItem, options=NOT_ANIMATABLE)  # pyright: ignore
+    # [feature] prop:ObjectGroup.material_maps_index
     material_maps_index: IntProperty(default=-1, options={"HIDDEN"})  # pyright: ignore
+    # [feature] prop:ObjectGroup.pin_vertex_groups_index
     pin_vertex_groups_index: IntProperty(default=-1, options=NOT_ANIMATABLE)  # pyright: ignore
 
     @dynamic_enum_items
     def _get_velocity_object_items(self, context):
         return _build_assigned_object_enum_items(self)
 
+    # [feature] prop:ObjectGroup.velocity_object_selection
     velocity_object_selection: EnumProperty(
         name="Object",
         **kept_by_name("velocity_object_selection", _get_velocity_object_items),
         description="Select object for velocity keyframes",
         options={"SKIP_SAVE"},
     )  # pyright: ignore
+    # [feature] prop:ObjectGroup.preview_velocity
     preview_velocity: BoolProperty(
         name="Preview Direction",
         default=OBJECT_GROUP_DEFAULTS["preview_velocity"],
@@ -239,6 +255,7 @@ class ObjectGroup(PropertyGroup):
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
 
+    # [feature] prop:ObjectGroup.use_collision_windows
     use_collision_windows: BoolProperty(
         name="Collision Active Duration Windows",
         default=OBJECT_GROUP_DEFAULTS["use_collision_windows"],
@@ -249,6 +266,7 @@ class ObjectGroup(PropertyGroup):
     def _get_collision_window_object_items(self, context):
         return _build_assigned_object_enum_items(self)
 
+    # [feature] prop:ObjectGroup.collision_window_object_selection
     collision_window_object_selection: EnumProperty(
         name="Object",
         **kept_by_name("collision_window_object_selection", _get_collision_window_object_items),
@@ -260,6 +278,7 @@ class ObjectGroup(PropertyGroup):
     def _get_tet_object_items(self, context):
         return _build_assigned_object_enum_items(self)
 
+    # [feature] prop:ObjectGroup.tet_object_selection
     tet_object_selection: EnumProperty(
         name="Object",
         **kept_by_name("tet_object_selection", _get_tet_object_items),
@@ -361,6 +380,7 @@ class ObjectGroup(PropertyGroup):
         from .dynamics.overlay import apply_object_overlays
         apply_object_overlays()
 
+    # [feature] prop:ObjectGroup.object_type
     object_type: EnumProperty(  # pyright: ignore
         name="Type",
         items=[
@@ -375,6 +395,7 @@ class ObjectGroup(PropertyGroup):
         update=update_object_type,
         options=NOT_ANIMATABLE,
     )
+    # [feature] prop:ObjectGroup.color
     color: FloatVectorProperty(  # pyright: ignore
         name="Color",
         subtype="COLOR",
@@ -386,6 +407,7 @@ class ObjectGroup(PropertyGroup):
         update=update_overlay_color,
         options=NOT_ANIMATABLE,
     )
+    # [feature] prop:ObjectGroup.solid_model
     solid_model: EnumProperty(  # pyright: ignore
         name="Model",
         items=[
@@ -395,6 +417,7 @@ class ObjectGroup(PropertyGroup):
         default=OBJECT_GROUP_DEFAULTS["solid_model"],
         options=NOT_ANIMATABLE,
     )
+    # [feature] prop:ObjectGroup.shell_model
     shell_model: EnumProperty(  # pyright: ignore
         name="Model",
         # Blender stores ``EnumProperty`` values as the integer ``number``
@@ -413,6 +436,7 @@ class ObjectGroup(PropertyGroup):
         default=OBJECT_GROUP_DEFAULTS["shell_model"],
         options=NOT_ANIMATABLE,
     )
+    # [feature] prop:ObjectGroup.rod_model
     rod_model: EnumProperty(  # pyright: ignore
         name="Model",
         items=[
@@ -421,6 +445,7 @@ class ObjectGroup(PropertyGroup):
         default=OBJECT_GROUP_DEFAULTS["rod_model"],
         options=NOT_ANIMATABLE,
     )
+    # [feature] prop:ObjectGroup.rod_density
     rod_density: FloatProperty(
         name="Density (kg/m)",
         default=OBJECT_GROUP_DEFAULTS["rod_density"],
@@ -430,6 +455,7 @@ class ObjectGroup(PropertyGroup):
         description="Linear density of the rod material",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:ObjectGroup.shell_density
     shell_density: FloatProperty(
         name="Density (kg/m\u00b2)",
         default=OBJECT_GROUP_DEFAULTS["shell_density"],
@@ -439,6 +465,7 @@ class ObjectGroup(PropertyGroup):
         description="Area density of the shell material",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:ObjectGroup.solid_density
     solid_density: FloatProperty(
         name="Density (kg/m\u00b3)",
         default=OBJECT_GROUP_DEFAULTS["solid_density"],
@@ -448,6 +475,7 @@ class ObjectGroup(PropertyGroup):
         description="Volume density of the solid material",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:ObjectGroup.pdrd_density
     pdrd_density: FloatProperty(
         name="Density (kg/m³)",
         default=OBJECT_GROUP_DEFAULTS["pdrd_density"],
@@ -459,6 +487,7 @@ class ObjectGroup(PropertyGroup):
     )  # pyright: ignore
     # Credit: Bouncy rigid bodies were requested by 11334464 (GitHub issue
     # #161).
+    # [feature] prop:ObjectGroup.pdrd_restitution
     pdrd_restitution: FloatProperty(
         name="Restitution",
         default=OBJECT_GROUP_DEFAULTS["pdrd_restitution"],
@@ -474,6 +503,7 @@ class ObjectGroup(PropertyGroup):
             "Keyframe it down to 0 to let a bouncing body come to rest"
         ),
     )  # pyright: ignore
+    # [feature] prop:ObjectGroup.sand_grain_radius
     sand_grain_radius: FloatProperty(
         name="Grain Radius (m)",
         default=OBJECT_GROUP_DEFAULTS["sand_grain_radius"],
@@ -482,6 +512,7 @@ class ObjectGroup(PropertyGroup):
         description="Per-grain radius of the granular (sand) particles",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:ObjectGroup.sand_particle_mass
     sand_particle_mass: FloatProperty(
         name="Particle Mass (g)",
         default=OBJECT_GROUP_DEFAULTS["sand_particle_mass"],
@@ -491,6 +522,7 @@ class ObjectGroup(PropertyGroup):
         description="Mass of a single sand particle, in grams (sent to the solver in kilograms)",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:ObjectGroup.sand_friction
     sand_friction: FloatProperty(
         name="Friction",
         default=OBJECT_GROUP_DEFAULTS["sand_friction"],
@@ -501,6 +533,7 @@ class ObjectGroup(PropertyGroup):
     )  # pyright: ignore
     # Credit: a-gostynski reported the crash that motivated spring-held
     # colliders (GitHub issue #129).
+    # [feature] prop:ObjectGroup.enable_soft_constraint
     enable_soft_constraint: BoolProperty(
         name="Apply Soft Constraints",
         default=OBJECT_GROUP_DEFAULTS["enable_soft_constraint"],
@@ -512,6 +545,7 @@ class ObjectGroup(PropertyGroup):
     # hard fix, so a zero here would silently reinstate the exact constraint
     # this checkbox exists to remove. The encoder rejects it rather than
     # relying on this minimum, which the MCP and profile paths bypass.
+    # [feature] prop:ObjectGroup.soft_constraint_stiffness
     soft_constraint_stiffness: FloatProperty(
         name="Stiffness",
         default=OBJECT_GROUP_DEFAULTS["soft_constraint_stiffness"],
@@ -529,12 +563,14 @@ class ObjectGroup(PropertyGroup):
     def _get_pdrd_hinge_object_items(self, context):
         return _build_assigned_object_enum_items(self)
 
+    # [feature] prop:ObjectGroup.pdrd_hinge_object_selection
     pdrd_hinge_object_selection: EnumProperty(
         name="Object",
         **kept_by_name("pdrd_hinge_object_selection", _get_pdrd_hinge_object_items),
         description="Select which PDRD body's hinge to edit",
         options={"SKIP_SAVE"},
     )  # pyright: ignore
+    # [feature] prop:ObjectGroup.pdrd_hinge_visualize
     pdrd_hinge_visualize: BoolProperty(
         name="Visualize",
         default=OBJECT_GROUP_DEFAULTS["pdrd_hinge_visualize"],
@@ -547,12 +583,14 @@ class ObjectGroup(PropertyGroup):
     def _get_lock_translation_object_items(self, context):
         return _build_assigned_object_enum_items(self)
 
+    # [feature] prop:ObjectGroup.lock_translation_object_selection
     lock_translation_object_selection: EnumProperty(
         name="Object",
         **kept_by_name("lock_translation_object_selection", _get_lock_translation_object_items),
         description="Select which object's Lock Translation / Lock Rotation to edit",
         options={"SKIP_SAVE"},
     )  # pyright: ignore
+    # [feature] prop:ObjectGroup.preview_lock_translation
     preview_lock_translation: BoolProperty(
         name="Preview Axis",
         default=OBJECT_GROUP_DEFAULTS["preview_lock_translation"],
@@ -568,6 +606,7 @@ class ObjectGroup(PropertyGroup):
     def _get_bend_ref_object_items(self, context):
         return _build_assigned_object_enum_items(self)
 
+    # [feature] prop:ObjectGroup.bend_ref_object_selection
     bend_ref_object_selection: EnumProperty(
         name="Object",
         **kept_by_name("bend_ref_object_selection", _get_bend_ref_object_items),
@@ -578,12 +617,14 @@ class ObjectGroup(PropertyGroup):
     def _get_rest_shape_object_items(self, context):
         return _build_assigned_object_enum_items(self)
 
+    # [feature] prop:ObjectGroup.rest_shape_object_selection
     rest_shape_object_selection: EnumProperty(
         name="Object",
         **kept_by_name("rest_shape_object_selection", _get_rest_shape_object_items),
         description="Select which object's rest shape to edit",
         options={"SKIP_SAVE"},
     )  # pyright: ignore
+    # [feature] prop:ObjectGroup.rod_young_modulus
     rod_young_modulus: FloatProperty(
         name="Young's Modulus (Pa/\u03c1)",
         default=OBJECT_GROUP_DEFAULTS["rod_young_modulus"],
@@ -593,6 +634,7 @@ class ObjectGroup(PropertyGroup):
         precision=2,
         description="Young's modulus for the rod material",
     )  # pyright: ignore
+    # [feature] prop:ObjectGroup.shell_young_modulus
     shell_young_modulus: FloatProperty(
         name="Young's Modulus (Pa/\u03c1)",
         default=OBJECT_GROUP_DEFAULTS["shell_young_modulus"],
@@ -602,6 +644,7 @@ class ObjectGroup(PropertyGroup):
         precision=2,
         description="Young's modulus for the shell material",
     )  # pyright: ignore
+    # [feature] prop:ObjectGroup.solid_young_modulus
     solid_young_modulus: FloatProperty(
         name="Young's Modulus (Pa/\u03c1)",
         default=OBJECT_GROUP_DEFAULTS["solid_young_modulus"],
@@ -613,6 +656,7 @@ class ObjectGroup(PropertyGroup):
     )  # pyright: ignore
     # Credit: A Young's modulus in true pascals was requested by Geetaur
     # (GitHub discussion #53, issue #60).
+    # [feature] prop:ObjectGroup.young_mod_density_normalized
     young_mod_density_normalized: BoolProperty(
         name="Density-Normalized (Pa/\u03c1)",
         default=OBJECT_GROUP_DEFAULTS["young_mod_density_normalized"],
@@ -628,6 +672,7 @@ class ObjectGroup(PropertyGroup):
         ),
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:ObjectGroup.shell_poisson_ratio
     shell_poisson_ratio: FloatProperty(
         name="Poisson's Ratio",
         default=OBJECT_GROUP_DEFAULTS["shell_poisson_ratio"],
@@ -636,6 +681,7 @@ class ObjectGroup(PropertyGroup):
         precision=4,
         description="Poisson's ratio for the shell material",
     )  # pyright: ignore
+    # [feature] prop:ObjectGroup.solid_poisson_ratio
     solid_poisson_ratio: FloatProperty(
         name="Poisson's Ratio",
         default=OBJECT_GROUP_DEFAULTS["solid_poisson_ratio"],
@@ -644,6 +690,7 @@ class ObjectGroup(PropertyGroup):
         precision=4,
         description="Poisson's ratio for the solid material",
     )  # pyright: ignore
+    # [feature] prop:ObjectGroup.friction
     friction: FloatProperty(
         name="Friction",
         default=OBJECT_GROUP_DEFAULTS["friction"],
@@ -652,6 +699,7 @@ class ObjectGroup(PropertyGroup):
         precision=2,
         description="Friction coefficient",
     )  # pyright: ignore
+    # [feature] prop:ObjectGroup.contact_gap
     contact_gap: FloatProperty(
         name="Contact Gap",
         default=OBJECT_GROUP_DEFAULTS["contact_gap"],
@@ -660,6 +708,7 @@ class ObjectGroup(PropertyGroup):
         precision=3,
         description="Contact gap (scaled by World Scaling before use)",
     )  # pyright: ignore
+    # [feature] prop:ObjectGroup.use_group_bounding_box_diagonal
     use_group_bounding_box_diagonal: BoolProperty(
         name="Use Object Bounding Box Diagonal",
         default=OBJECT_GROUP_DEFAULTS["use_group_bounding_box_diagonal"],
@@ -669,6 +718,7 @@ class ObjectGroup(PropertyGroup):
         ),
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:ObjectGroup.contact_gap_rat
     contact_gap_rat: FloatProperty(
         name="Contact Gap Ratio",
         default=OBJECT_GROUP_DEFAULTS["contact_gap_rat"],
@@ -682,6 +732,7 @@ class ObjectGroup(PropertyGroup):
     # boundary. Read once per transfer, so it offers no keyframe. The rule it
     # sets follows Gomez-Nogales et al., "Unlocking Thickness Modeling for
     # Codimensional Contact Simulation" (arXiv:2510.10256).
+    # [feature] prop:ObjectGroup.contact_gap_limit_percent
     contact_gap_limit_percent: FloatProperty(
         name="Local Gap Limit",
         default=OBJECT_GROUP_DEFAULTS["contact_gap_limit_percent"],
@@ -698,6 +749,7 @@ class ObjectGroup(PropertyGroup):
         ),
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:ObjectGroup.contact_offset
     contact_offset: FloatProperty(
         name="Contact Offset",
         default=OBJECT_GROUP_DEFAULTS["contact_offset"],
@@ -706,6 +758,7 @@ class ObjectGroup(PropertyGroup):
         precision=3,
         description="Contact offset (scaled by World Scaling before use)",
     )  # pyright: ignore
+    # [feature] prop:ObjectGroup.contact_offset_rat
     contact_offset_rat: FloatProperty(
         name="Contact Offset Ratio",
         default=OBJECT_GROUP_DEFAULTS["contact_offset_rat"],
@@ -714,6 +767,7 @@ class ObjectGroup(PropertyGroup):
         precision=5,
         description="Contact offset as ratio of each object's own bounding box diagonal",
     )  # pyright: ignore
+    # [feature] prop:ObjectGroup.enable_strain_limit
     enable_strain_limit: BoolProperty(
         name="Enable Strain Limit",
         default=OBJECT_GROUP_DEFAULTS["enable_strain_limit"],
@@ -724,6 +778,7 @@ class ObjectGroup(PropertyGroup):
     # converts to the wire fraction (value / 100) at the solver boundary. Named
     # distinctly from the old fractional `strain_limit` so pre-existing .blend
     # files fall back to the default here instead of reading a misscaled value.
+    # [feature] prop:ObjectGroup.strain_limit_percent
     strain_limit_percent: FloatProperty(
         name="Strain Limit",
         default=OBJECT_GROUP_DEFAULTS["strain_limit_percent"],
@@ -734,6 +789,7 @@ class ObjectGroup(PropertyGroup):
         description="Maximum stretch beyond rest length, as a percentage "
         "(1% allows 1% stretch)",
     )  # pyright: ignore
+    # [feature] prop:ObjectGroup.force_field_weight
     force_field_weight: FloatProperty(
         name="Force Field Weight",
         default=OBJECT_GROUP_DEFAULTS["force_field_weight"],
@@ -746,12 +802,14 @@ class ObjectGroup(PropertyGroup):
         ),
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:ObjectGroup.enable_inflate
     enable_inflate: BoolProperty(
         name="Inflate",
         default=OBJECT_GROUP_DEFAULTS["enable_inflate"],
         description="Enable inflation pressure for the shell surface",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:ObjectGroup.inflate_pressure
     inflate_pressure: FloatProperty(
         name="Pressure (Pa)",
         default=OBJECT_GROUP_DEFAULTS["inflate_pressure"],
@@ -760,6 +818,7 @@ class ObjectGroup(PropertyGroup):
         precision=3,
         description="Inflation pressure applied uniformly along face normals (Pa)",
     )  # pyright: ignore
+    # [feature] prop:ObjectGroup.enable_skin
     enable_skin: BoolProperty(
         name="Skin",
         default=OBJECT_GROUP_DEFAULTS["enable_skin"],
@@ -769,6 +828,7 @@ class ObjectGroup(PropertyGroup):
         ),
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:ObjectGroup.skin_young_modulus
     skin_young_modulus: FloatProperty(
         name="Skin Young's Modulus (Pa)",
         default=OBJECT_GROUP_DEFAULTS["skin_young_modulus"],
@@ -782,6 +842,7 @@ class ObjectGroup(PropertyGroup):
         ),
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:ObjectGroup.skin_poisson_ratio
     skin_poisson_ratio: FloatProperty(
         name="Skin Poisson's Ratio",
         default=OBJECT_GROUP_DEFAULTS["skin_poisson_ratio"],
@@ -791,12 +852,35 @@ class ObjectGroup(PropertyGroup):
         description="Poisson's ratio of the surface's skin",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:ObjectGroup.enable_skin_strain_limit
+    enable_skin_strain_limit: BoolProperty(
+        name="Skin Strain Limit",
+        default=OBJECT_GROUP_DEFAULTS["enable_skin_strain_limit"],
+        description="Limit how far the solid's skin can stretch",
+        options=NOT_ANIMATABLE,
+    )  # pyright: ignore
+    # Stored and displayed as a percentage, like `strain_limit_percent`; the
+    # encoder converts it to the wire fraction at the solver boundary.
+    # [feature] prop:ObjectGroup.skin_strain_limit_percent
+    skin_strain_limit_percent: FloatProperty(
+        name="Skin Strain Limit (%)",
+        default=OBJECT_GROUP_DEFAULTS["skin_strain_limit_percent"],
+        min=0.0,
+        max=100.0,
+        precision=2,
+        subtype="PERCENTAGE",
+        description="Maximum stretch of the skin beyond its rest length, as a "
+        "percentage (1% allows 1% stretch)",
+        options=NOT_ANIMATABLE,
+    )  # pyright: ignore
+    # [feature] prop:ObjectGroup.enable_plasticity
     enable_plasticity: BoolProperty(
         name="Plasticity",
         default=OBJECT_GROUP_DEFAULTS["enable_plasticity"],
         description="Enable plasticity (permanent deformation)",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:ObjectGroup.plasticity
     plasticity: FloatProperty(
         name="Theta",
         default=OBJECT_GROUP_DEFAULTS["plasticity"],
@@ -805,6 +889,7 @@ class ObjectGroup(PropertyGroup):
         precision=2,
         description="Plasticity rate constant (0=elastic, 1=63%/s, 5=99%/s)",
     )  # pyright: ignore
+    # [feature] prop:ObjectGroup.plasticity_threshold
     plasticity_threshold: FloatProperty(
         name="Threshold",
         default=OBJECT_GROUP_DEFAULTS["plasticity_threshold"],
@@ -813,12 +898,14 @@ class ObjectGroup(PropertyGroup):
         precision=3,
         description="Dead zone around S=1. Plasticity only activates when |S-1| > threshold",
     )  # pyright: ignore
+    # [feature] prop:ObjectGroup.enable_bend_plasticity
     enable_bend_plasticity: BoolProperty(
         name="Bend Plasticity",
         default=OBJECT_GROUP_DEFAULTS["enable_bend_plasticity"],
         description="Enable bending plasticity (hinge / rod-joint rest angle drifts)",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:ObjectGroup.bend_plasticity
     bend_plasticity: FloatProperty(
         name="Bend Theta",
         default=OBJECT_GROUP_DEFAULTS["bend_plasticity"],
@@ -827,6 +914,7 @@ class ObjectGroup(PropertyGroup):
         precision=2,
         description="Bending plasticity rate constant (0=elastic, higher=faster creep)",
     )  # pyright: ignore
+    # [feature] prop:ObjectGroup.bend_plasticity_threshold
     bend_plasticity_threshold: FloatProperty(
         name="Bend Threshold",
         default=OBJECT_GROUP_DEFAULTS["bend_plasticity_threshold"],
@@ -837,6 +925,7 @@ class ObjectGroup(PropertyGroup):
         unit="ROTATION",
         description="Dead zone around rest angle. Plasticity activates when |θ-θ_rest| > threshold",
     )  # pyright: ignore
+    # [feature] prop:ObjectGroup.bend_rest_angle_source
     bend_rest_angle_source: EnumProperty(
         name="Rest Angle",
         # Explicit numbers: FLAT and FROM_GEOMETRY were saved as 0 and 1 when
@@ -861,6 +950,7 @@ class ObjectGroup(PropertyGroup):
         description="How the initial bending rest angle is populated",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:ObjectGroup.bend
     bend: FloatProperty(
         name="Bend Stiffness",
         default=OBJECT_GROUP_DEFAULTS["bend"],
@@ -871,6 +961,7 @@ class ObjectGroup(PropertyGroup):
     )  # pyright: ignore
     # Credit: Material damping was requested by Geetaur (GitHub discussion
     # #61, issue #63).
+    # [feature] prop:ObjectGroup.deformation_damping
     deformation_damping: FloatProperty(
         name="Deformation Damping",
         default=OBJECT_GROUP_DEFAULTS["deformation_damping"],
@@ -882,6 +973,7 @@ class ObjectGroup(PropertyGroup):
             "deformation (seconds). Damps high-frequency deformation; 0 disables it"
         ),
     )  # pyright: ignore
+    # [feature] prop:ObjectGroup.bending_damping
     bending_damping: FloatProperty(
         name="Bending Damping",
         default=OBJECT_GROUP_DEFAULTS["bending_damping"],
@@ -895,6 +987,7 @@ class ObjectGroup(PropertyGroup):
     )  # pyright: ignore
     # Credit: The intersection allowances were requested by kivig2 (GitHub
     # issue #138).
+    # [feature] prop:ObjectGroup.allow_self_intersection
     allow_self_intersection: BoolProperty(
         name="Allow Self-Intersections",
         default=OBJECT_GROUP_DEFAULTS["allow_self_intersection"],
@@ -917,6 +1010,7 @@ class ObjectGroup(PropertyGroup):
     # The default is True so a group that never opens this list behaves
     # exactly as it did before the list existed, which is also what a `.blend`
     # saved before it reads back.
+    # [feature] prop:ObjectGroup.allow_self_intersection_all_objects
     allow_self_intersection_all_objects: BoolProperty(
         name="Apply to All Objects",
         default=OBJECT_GROUP_DEFAULTS["allow_self_intersection_all_objects"],
@@ -928,12 +1022,15 @@ class ObjectGroup(PropertyGroup):
         ),
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:ObjectGroup.allow_self_intersection_objects
     allow_self_intersection_objects: CollectionProperty(
         type=IntersectionAllowanceObject, options=NOT_ANIMATABLE
     )  # pyright: ignore
+    # [feature] prop:ObjectGroup.allow_self_intersection_objects_index
     allow_self_intersection_objects_index: IntProperty(
         default=-1, options=NOT_ANIMATABLE
     )  # pyright: ignore
+    # [feature] prop:ObjectGroup.allow_inter_object_intersection
     allow_inter_object_intersection: BoolProperty(
         name="Allow Inter-Object Intersections",
         default=OBJECT_GROUP_DEFAULTS["allow_inter_object_intersection"],
@@ -947,6 +1044,7 @@ class ObjectGroup(PropertyGroup):
         ),
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:ObjectGroup.allow_inter_object_intersection_all_objects
     allow_inter_object_intersection_all_objects: BoolProperty(
         name="Apply to All Objects",
         default=OBJECT_GROUP_DEFAULTS[
@@ -959,9 +1057,11 @@ class ObjectGroup(PropertyGroup):
         ),
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:ObjectGroup.allow_inter_object_intersection_objects
     allow_inter_object_intersection_objects: CollectionProperty(
         type=IntersectionAllowanceObject, options=NOT_ANIMATABLE
     )  # pyright: ignore
+    # [feature] prop:ObjectGroup.allow_inter_object_intersection_objects_index
     allow_inter_object_intersection_objects_index: IntProperty(
         default=-1, options=NOT_ANIMATABLE
     )  # pyright: ignore
@@ -971,6 +1071,7 @@ class ObjectGroup(PropertyGroup):
     # of the scene. A group holds one type, so a STATIC collider never shares
     # a group with a dynamic object and is always part of that rest. Which of
     # this group's objects carry it is per object, exactly like the other two.
+    # [feature] prop:ObjectGroup.allow_inter_group_intersection
     allow_inter_group_intersection: BoolProperty(
         name="Allow Inter-Group Intersections",
         default=OBJECT_GROUP_DEFAULTS["allow_inter_group_intersection"],
@@ -983,6 +1084,7 @@ class ObjectGroup(PropertyGroup):
         ),
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:ObjectGroup.allow_inter_group_intersection_all_objects
     allow_inter_group_intersection_all_objects: BoolProperty(
         name="Apply to All Objects",
         default=OBJECT_GROUP_DEFAULTS[
@@ -996,9 +1098,11 @@ class ObjectGroup(PropertyGroup):
         ),
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:ObjectGroup.allow_inter_group_intersection_objects
     allow_inter_group_intersection_objects: CollectionProperty(
         type=IntersectionAllowanceObject, options=NOT_ANIMATABLE
     )  # pyright: ignore
+    # [feature] prop:ObjectGroup.allow_inter_group_intersection_objects_index
     allow_inter_group_intersection_objects_index: IntProperty(
         default=-1, options=NOT_ANIMATABLE
     )  # pyright: ignore
@@ -1007,6 +1111,7 @@ class ObjectGroup(PropertyGroup):
     # whole run, and every other pair keeps full contact. For a garment posed
     # by a rig, whose fold (an armpit) crosses itself or the body at the start
     # frame. Per object like the other three, and either side is enough.
+    # [feature] prop:ObjectGroup.allow_existing_intersection
     allow_existing_intersection: BoolProperty(
         name="Allow Existing Intersections",
         default=OBJECT_GROUP_DEFAULTS["allow_existing_intersection"],
@@ -1021,6 +1126,7 @@ class ObjectGroup(PropertyGroup):
         ),
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:ObjectGroup.allow_existing_intersection_all_objects
     allow_existing_intersection_all_objects: BoolProperty(
         name="Apply to All Objects",
         default=OBJECT_GROUP_DEFAULTS[
@@ -1034,9 +1140,11 @@ class ObjectGroup(PropertyGroup):
         ),
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:ObjectGroup.allow_existing_intersection_objects
     allow_existing_intersection_objects: CollectionProperty(
         type=IntersectionAllowanceObject, options=NOT_ANIMATABLE
     )  # pyright: ignore
+    # [feature] prop:ObjectGroup.allow_existing_intersection_objects_index
     allow_existing_intersection_objects_index: IntProperty(
         default=-1, options=NOT_ANIMATABLE
     )  # pyright: ignore
@@ -1048,6 +1156,7 @@ class ObjectGroup(PropertyGroup):
     # touching. One value for the whole group; between two groups the mean of
     # the two is the distance. Scaled by World Scaling like the contact gap. Not
     # on SAND. Off ships 0, and keeps the distance for when it is turned on.
+    # [feature] prop:ObjectGroup.allow_rest_proximity
     allow_rest_proximity: BoolProperty(
         name="Allow Rest Proximity",
         default=OBJECT_GROUP_DEFAULTS["allow_rest_proximity"],
@@ -1059,6 +1168,7 @@ class ObjectGroup(PropertyGroup):
         ),
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:ObjectGroup.rest_proximity_distance
     rest_proximity_distance: FloatProperty(
         name="Distance",
         default=OBJECT_GROUP_DEFAULTS["rest_proximity_distance"],
@@ -1073,6 +1183,7 @@ class ObjectGroup(PropertyGroup):
         ),
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:ObjectGroup.bend_warp
     bend_warp: FloatProperty(
         name="Bending Stiffness (Warp)",
         default=OBJECT_GROUP_DEFAULTS["bend_warp"],
@@ -1090,6 +1201,7 @@ class ObjectGroup(PropertyGroup):
             "direction. Needs a UV map"
         ),
     )  # pyright: ignore
+    # [feature] prop:ObjectGroup.bend_weft
     bend_weft: FloatProperty(
         name="Bending Stiffness (Weft)",
         default=OBJECT_GROUP_DEFAULTS["bend_weft"],
@@ -1107,6 +1219,7 @@ class ObjectGroup(PropertyGroup):
             "direction. Needs a UV map"
         ),
     )  # pyright: ignore
+    # [feature] prop:ObjectGroup.shrink_x
     shrink_x: FloatProperty(
         name="Shrink X",
         default=OBJECT_GROUP_DEFAULTS["shrink_x"],
@@ -1120,6 +1233,7 @@ class ObjectGroup(PropertyGroup):
             "anywhere in the scene"
         ),
     )  # pyright: ignore
+    # [feature] prop:ObjectGroup.shrink_y
     shrink_y: FloatProperty(
         name="Shrink Y",
         default=OBJECT_GROUP_DEFAULTS["shrink_y"],
@@ -1133,6 +1247,7 @@ class ObjectGroup(PropertyGroup):
             "anywhere in the scene"
         ),
     )  # pyright: ignore
+    # [feature] prop:ObjectGroup.shrink
     shrink: FloatProperty(
         name="Shrink",
         default=OBJECT_GROUP_DEFAULTS["shrink"],
@@ -1145,6 +1260,7 @@ class ObjectGroup(PropertyGroup):
             "cannot be combined with plasticity anywhere in the scene"
         ),
     )  # pyright: ignore
+    # [feature] prop:ObjectGroup.length_factor
     length_factor: FloatProperty(
         name="Shrink",
         default=OBJECT_GROUP_DEFAULTS["length_factor"],
@@ -1164,6 +1280,7 @@ class ObjectGroup(PropertyGroup):
     # only keeps tet_object_selection above to choose which object to edit,
     # mirroring Velocity Overwrite.
 
+    # [feature] prop:ObjectGroup.stitch_stiffness
     stitch_stiffness: FloatProperty(
         name="Stitch Stiffness",
         default=OBJECT_GROUP_DEFAULTS["stitch_stiffness"],
@@ -1173,18 +1290,21 @@ class ObjectGroup(PropertyGroup):
         description="Stiffness factor for stitch constraints",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:ObjectGroup.show_parameters
     show_parameters: BoolProperty(
         name="Material Params",
         default=OBJECT_GROUP_DEFAULTS["show_parameters"],
         description="Toggle visibility of group parameters",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:ObjectGroup.active
     active: BoolProperty(
         name="Active",
         default=OBJECT_GROUP_DEFAULTS["active"],
         description="Indicates if the group is active",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:ObjectGroup.show_overlay_color
     show_overlay_color: BoolProperty(  # pyright: ignore
         name="Overlay Color",
         default=OBJECT_GROUP_DEFAULTS["show_overlay_color"],
@@ -1192,24 +1312,28 @@ class ObjectGroup(PropertyGroup):
         update=update_overlay_color,
         options=NOT_ANIMATABLE,
     )
+    # [feature] prop:ObjectGroup.show_stats
     show_stats: BoolProperty(
         name="Stats",
         default=OBJECT_GROUP_DEFAULTS["show_stats"],
         description="Toggle visibility of object information",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:ObjectGroup.show_pin
     show_pin: BoolProperty(
         name="Pins",
         default=OBJECT_GROUP_DEFAULTS["show_pin"],
         description="Toggle visibility of pinned vertex group",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:ObjectGroup.show_pdrd_hinge
     show_pdrd_hinge: BoolProperty(
         name="Hinge",
         default=OBJECT_GROUP_DEFAULTS["show_pdrd_hinge"],
         description="Expand the per-object PDRD hinge controls",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:ObjectGroup.pin_overlay_size
     pin_overlay_size: FloatProperty(
         name="Pin Size",
         default=OBJECT_GROUP_DEFAULTS["pin_overlay_size"],
@@ -1219,12 +1343,14 @@ class ObjectGroup(PropertyGroup):
         update=_invalidate_overlay,
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:ObjectGroup.show_group
     show_group: BoolProperty(
         name="Show Group",
         default=OBJECT_GROUP_DEFAULTS["show_group"],
         description="Toggle visibility of group contents",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:ObjectGroup.pin_vertex_group_items
     pin_vertex_group_items: EnumProperty(
         name="Vertex Groups",
         **kept_by_name("pin_vertex_group_items", get_vertex_group_items),
@@ -1240,6 +1366,7 @@ class ObjectGroup(PropertyGroup):
 # material), following Blender's own lock_location. It does not mute an
 # F-curve: a locked Transform channel still animates, and so does this one.
 for _lockable in LOCKABLE_MATERIAL_PROPS:
+    # [feature] prop:ObjectGroup.lock_*
     ObjectGroup.__annotations__[lock_name(_lockable)] = BoolProperty(
         name="Lock",
         default=False,

@@ -113,6 +113,7 @@ def _set_refused(owner, key: str, converted) -> str | None:
     return row_refusal(owner, key)
 
 
+# [feature] op:zozo_contact_solver.set
 class ZOZO_CTS_OT_Set(bpy.types.Operator):
     """Set a scene/SSH/group property by key name with auto type conversion."""
 
@@ -120,8 +121,11 @@ class ZOZO_CTS_OT_Set(bpy.types.Operator):
     bl_label = "Set Property"
     bl_options = {"REGISTER", "UNDO"}
 
+    # [feature] prop:ZOZO_CTS_OT_Set.key
     key: StringProperty(name="Key", description="Property name to set")  # pyright: ignore
+    # [feature] prop:ZOZO_CTS_OT_Set.value
     value: StringProperty(name="Value", description="Value as string (auto-converted)")  # pyright: ignore
+    # [feature] prop:ZOZO_CTS_OT_Set.group_uuid
     group_uuid: StringProperty(
         name="Group UUID",
         default="",

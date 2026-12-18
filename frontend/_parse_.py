@@ -6,6 +6,7 @@
 from . import _rust  # type: ignore[attr-defined]
 
 
+# [feature] frontend:CppRustDocStringParser
 class CppRustDocStringParser:
     """Parser for logging-related docstrings in the C++/Rust sources.
 

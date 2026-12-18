@@ -29,6 +29,7 @@ _PARAM_PROPS = {
     "enable_strain_limit", "strain_limit_percent",
     "enable_inflate", "inflate_pressure",
     "enable_skin", "skin_young_modulus", "skin_poisson_ratio",
+    "enable_skin_strain_limit", "skin_strain_limit_percent",
     "force_field_weight",
     "enable_plasticity", "plasticity", "plasticity_threshold",
     "enable_bend_plasticity", "bend_plasticity", "bend_plasticity_threshold",
@@ -96,6 +97,7 @@ def _refuse_unwritable(group, group_uuid: str, key: str, value) -> None:
         )
 
 
+# [feature] api:_ParamProxy
 @blender_api
 class _ParamProxy:
     """Proxy for material and simulation parameters on a group.
@@ -128,7 +130,9 @@ class _ParamProxy:
     - **Strain limit**: ``enable_strain_limit``, ``strain_limit_percent``
     - **Inflation**: ``enable_inflate``, ``inflate_pressure``
     - **Skin** (Solid): ``enable_skin``, ``skin_young_modulus`` (Pa, not
-      density-normalized), ``skin_poisson_ratio``: surface stretch stiffness
+      density-normalized), ``skin_poisson_ratio``: surface stretch stiffness.
+      ``enable_skin_strain_limit``, ``skin_strain_limit_percent``: an upper
+      bound on the skin's stretch. It works with a stiffness of 0.
     - **Force fields**: ``force_field_weight`` (not Static): scales force
       fields and script; 1.0 as authored, 0.0 off
     - **Plasticity**: ``enable_plasticity``, ``plasticity``,
@@ -243,6 +247,7 @@ class _ParamProxy:
         group = gp._get_group()
         return getattr(group, key)
 
+# [feature] api:_Group
 @blender_api
 class _Group:
     """A dynamics group proxy.
@@ -263,6 +268,7 @@ class _Group:
         object.__setattr__(self, "_uuid", uuid)
         object.__setattr__(self, "_param", _ParamProxy(self))
 
+    # [feature] api:_Group.uuid
     @property
     @blender_api
     def uuid(self) -> str:
@@ -275,6 +281,7 @@ class _Group:
         """
         return object.__getattribute__(self, "_uuid")
 
+    # [feature] api:_Group.name
     @property
     @blender_api
     def name(self) -> str:
@@ -290,6 +297,7 @@ class _Group:
         """
         return self._get_group().name
 
+    # [feature] api:_Group.slot
     @property
     @blender_api
     def slot(self) -> int:
@@ -318,6 +326,7 @@ class _Group:
             raise ValueError(f"Group '{self._uuid}' not found")
         return slot
 
+    # [feature] api:_Group.type
     @property
     @blender_api
     def type(self) -> str:
@@ -333,6 +342,7 @@ class _Group:
         """
         return self._get_group().object_type
 
+    # [feature] api:_Group.param
     @property
     @blender_api
     def param(self) -> _ParamProxy:
@@ -355,6 +365,7 @@ class _Group:
 
     # -- Overlay -------------------------------------------------------------
 
+    # [feature] api:_Group.set_overlay_color
     @blender_api
     def set_overlay_color(self, r: float, g: float, b: float, a: float = 1.0) -> "_Group":
         """Set the viewport overlay color for this group and enable it.
@@ -386,6 +397,7 @@ class _Group:
 
     # -- Object assignment ---------------------------------------------------
 
+    # [feature] api:_Group.add
     @blender_api
     def add(self, *object_names: str) -> "_Group":
         """Add objects to this group by name.
@@ -420,6 +432,7 @@ class _Group:
         )
         return self
 
+    # [feature] api:_Group.remove
     @blender_api
     def remove(self, object_name: str) -> "_Group":
         """Remove an object from this group.
@@ -450,6 +463,7 @@ class _Group:
 
     # -- Initial velocity ----------------------------------------------------
 
+    # [feature] api:_Group.set_velocity
     @blender_api
     def set_velocity(self, object_name: str,
                      direction: tuple[float, float, float],
@@ -521,6 +535,7 @@ class _Group:
         )
         return self
 
+    # [feature] api:_Group.set_hinge
     @blender_api
     def set_hinge(self, object_name: str, pca_axis: int | None = None,
                   enable: bool = True) -> "_Group":
@@ -564,6 +579,7 @@ class _Group:
 
     # -- Pin management ------------------------------------------------------
 
+    # [feature] api:_Group.create_pin
     @blender_api
     def create_pin(self, object_name: str, vertex_group_name: str,
                    indices: list[int] | None = None,
@@ -632,6 +648,7 @@ class _Group:
         )
         return _Pin(self._uuid, object_name, vertex_group_name)
 
+    # [feature] api:_Group.get_pins
     @blender_api
     def get_pins(self) -> list[_Pin]:
         """Return all pins in this group as :class:`Pin` proxies.
@@ -655,6 +672,7 @@ class _Group:
 
     # -- Lifecycle -----------------------------------------------------------
 
+    # [feature] api:_Group.delete
     @blender_api
     def delete(self) -> None:
         """Delete this group and every pin it owns.

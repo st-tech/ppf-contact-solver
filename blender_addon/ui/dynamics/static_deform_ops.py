@@ -881,9 +881,14 @@ class _ModalCaptureBase:
                 return {"FINISHED"}
             return {"RUNNING_MODAL"}
         except Exception as exc:  # noqa: BLE001 - must restore state
-            self._teardown(context)
-            redraw_all_areas(context)
-            report_outcome(self, STATIC_CAPTURE, "ERROR", iface_("Capture failed: {error}").format(error=exc))
+            # The teardown can raise too (its frame restore fails where the
+            # tick did): the outcome is recorded all the same, and the
+            # teardown's own error then propagates.
+            try:
+                self._teardown(context)
+            finally:
+                redraw_all_areas(context)
+                report_outcome(self, STATIC_CAPTURE, "ERROR", iface_("Capture failed: {error}").format(error=exc))
             return {"CANCELLED"}
 
     def cancel(self, context):
@@ -907,6 +912,7 @@ class _ModalCaptureBase:
 
 # Credit: Animated character colliders were requested by poomnatt and
 # carlosedubarreto, who supplied a test animation (GitHub discussion #15).
+# [feature] op:object.capture_static_deformation
 @refuse_when_unavailable
 class OBJECT_OT_CaptureStaticDeformation(_ModalCaptureBase, Operator):
     """Sample this object's depsgraph-evaluated mesh per frame and
@@ -917,6 +923,7 @@ class OBJECT_OT_CaptureStaticDeformation(_ModalCaptureBase, Operator):
     bl_label = "Capture Deformation"
     bl_options = {"UNDO"}
 
+    # [feature] prop:OBJECT_OT_CaptureStaticDeformation.group_index
     group_index: bpy.props.IntProperty(options={'HIDDEN'})  # pyright: ignore
 
     @classmethod
@@ -950,6 +957,7 @@ class OBJECT_OT_CaptureStaticDeformation(_ModalCaptureBase, Operator):
 # ---------------------------------------------------------------------------
 
 
+# [feature] op:object.clear_static_deformation
 @refuse_when_unavailable
 class OBJECT_OT_ClearStaticDeformation(Operator):
     """Delete this object's static-deform cache (PC2 file + in-memory copy)"""
@@ -958,6 +966,7 @@ class OBJECT_OT_ClearStaticDeformation(Operator):
     bl_label = "Clear Deformation Cache"
     bl_options = {"UNDO"}
 
+    # [feature] prop:OBJECT_OT_ClearStaticDeformation.group_index
     group_index: bpy.props.IntProperty(options={'HIDDEN'})  # pyright: ignore
 
     @classmethod
@@ -1004,6 +1013,7 @@ class OBJECT_OT_ClearStaticDeformation(Operator):
 # ---------------------------------------------------------------------------
 
 
+# [feature] op:solver.capture_abort
 @refuse_when_unavailable
 class SOLVER_OT_CaptureAbort(Operator):
     """Abort the running Capture Deformation job"""
@@ -1146,6 +1156,23 @@ def collect_capturable_static_objects(context, *, allow_eval: bool = False) -> l
 
 
 def scene_has_capturable_static(context) -> bool:
+    """The answer of :func:`_scene_has_capturable_static`, asked once per
+    ``object_index`` block.
+
+    A panel draw and an MCP status read ask every operator's poll, and the
+    Re-capture All poll walks every object (22 ms for 2400); the same read
+    asked it twice. Inside the block no object, modifier, animation or group
+    is edited, so the answer holds until the block closes.
+    """
+    from ...core.uuid_registry import index_memo
+
+    return index_memo(
+        ("capturable_static", context.scene.as_pointer()),
+        lambda: _scene_has_capturable_static(context),
+    )
+
+
+def _scene_has_capturable_static(context) -> bool:
     """Fast, stateless poll signal for "Re-capture All Deformations": True as
     soon as one active STATIC-group MESH object needs a deformation capture.
 

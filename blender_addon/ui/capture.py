@@ -267,8 +267,8 @@ def stub_panel_draw(panel_idname: str, draw_fn: Callable):
     if orig is None:
         raise ValueError(f"{panel_idname} has no own draw method to stub")
     panel_cls.draw = draw_fn
-    force_redraw(iterations=3)
     try:
+        force_redraw(iterations=3)
         yield
     finally:
         panel_cls.draw = orig
@@ -639,8 +639,8 @@ def swap_property_value(obj, attr: str, new_value):
     else:
         old = getattr(obj, attr)
         setattr(obj, attr, new_value)
-    force_redraw(iterations=2)
     try:
+        force_redraw(iterations=2)
         yield
     finally:
         if is_array:
@@ -683,8 +683,8 @@ def _install_patched_draw(panel_idname: str, transform):
         raise RuntimeError("failed to compile patched draw")
 
     panel_cls.draw = patched_fn
-    force_redraw(iterations=3)
     try:
+        force_redraw(iterations=3)
         yield
     finally:
         panel_cls.draw = orig
@@ -787,12 +787,15 @@ def swap_operator_label(op_idname: str, marker_label: str):
     )
 
     bpy.utils.unregister_class(orig)
-    bpy.utils.register_class(Replacement)
-    force_redraw(iterations=2)
+    replaced = False
     try:
+        bpy.utils.register_class(Replacement)
+        replaced = True
+        force_redraw(iterations=2)
         yield
     finally:
-        bpy.utils.unregister_class(Replacement)
+        if replaced:
+            bpy.utils.unregister_class(Replacement)
         bpy.utils.register_class(orig)
         force_redraw(iterations=1)
 
@@ -1132,21 +1135,22 @@ class WidgetLocator:
                 if isinstance(sub, list):
                     walk(sub)
 
-        for root in tree:
-            if root.get("type") == "LAYOUT_ROOT":
-                walk(root.get("items", []))
-
-        # Re-introspect with sections expanded, refresh baseline
-        self._introspect.pop(panel_idname, None)
-        force_redraw(iterations=3)
-        introspect_panel(panel_idname)  # prime
-        force_redraw(iterations=3)
-        screenshot(self.baseline_png)
-        self._introspect[panel_idname] = introspect_panel(panel_idname)
-        force_redraw(iterations=2)
-        screenshot(self.baseline_png)
-
+        # Everything from the first section opened sits under the try: a setup
+        # that raises still puts the sections back.
         try:
+            for root in tree:
+                if root.get("type") == "LAYOUT_ROOT":
+                    walk(root.get("items", []))
+
+            # Re-introspect with sections expanded, refresh baseline
+            self._introspect.pop(panel_idname, None)
+            force_redraw(iterations=3)
+            introspect_panel(panel_idname)  # prime
+            force_redraw(iterations=3)
+            screenshot(self.baseline_png)
+            self._introspect[panel_idname] = introspect_panel(panel_idname)
+            force_redraw(iterations=2)
+            screenshot(self.baseline_png)
             yield
         finally:
             for owner, attr, old in restores:

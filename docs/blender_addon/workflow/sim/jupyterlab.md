@@ -38,6 +38,7 @@ Use JupyterLab to drive, preview or inspect the run from Python.
 
 ## Prerequisites
 
+<!-- [feature] op:solver.jupyter_delete -->
 - **JupyterLab on the solver host.** The solver's launcher or install script
   starts it and prints its URL; see the
   [solver README](https://github.com/st-tech/ppf-contact-solver).

@@ -199,6 +199,7 @@ def _check_rest_pose_tracking(group, pin, vertex_group_identifier: str):
         )
 
 
+# [feature] tool:set_pin_settings
 @group_handler
 def set_pin_settings(
     group_uuid: str,
@@ -321,6 +322,7 @@ def set_pin_settings(
     }
 
 
+# [feature] tool:refresh_full_pin_state
 @group_handler
 def refresh_full_pin_state(group_uuid: str, vertex_group_identifier: str):
     """Check whether a pin covers every mesh vertex, like the Refresh button.
@@ -560,6 +562,7 @@ def _apply_pin_op_fields(op, op_type: str, kwargs: dict):
         setattr(op, k, v)
 
 
+# [feature] tool:add_pin_operation
 @group_handler
 def add_pin_operation(
     group_uuid: str,
@@ -757,6 +760,7 @@ def _refuse_captured_row(pin, removed_types) -> None:
         raise MCPError(f"{refusal} (clear_pin_deformation)")
 
 
+# [feature] tool:remove_pin_operation
 @group_handler
 def remove_pin_operation(
     group_uuid: str, vertex_group_identifier: str, index: int
@@ -789,6 +793,7 @@ def remove_pin_operation(
     }
 
 
+# [feature] tool:set_pin_operation
 @group_handler
 def set_pin_operation(
     group_uuid: str,
@@ -942,6 +947,7 @@ def set_pin_operation(
     }
 
 
+# [feature] tool:move_pin_operation
 @group_handler
 def move_pin_operation(
     group_uuid: str,
@@ -982,6 +988,7 @@ def move_pin_operation(
     }
 
 
+# [feature] tool:list_pin_operations
 @group_handler
 def list_pin_operations(group_uuid: str, vertex_group_identifier: str):
     """List operations attached to a pin.
@@ -1035,6 +1042,7 @@ def list_pin_operations(group_uuid: str, vertex_group_identifier: str):
     }
 
 
+# [feature] tool:clear_pin_operations
 @group_handler
 def clear_pin_operations(group_uuid: str, vertex_group_identifier: str):
     """Remove every operation from a pin.
@@ -1093,6 +1101,7 @@ def _resolve_keyframable_pin(group, vertex_group_identifier: str):
     return pin_item, obj, vg_name
 
 
+# [feature] tool:add_pin_keyframe
 @group_handler
 def add_pin_keyframe(group_uuid: str, vertex_group_identifier: str):
     """Key the current positions of a pin's vertices at the current frame.
@@ -1192,6 +1201,7 @@ def add_pin_keyframe(group_uuid: str, vertex_group_identifier: str):
     }
 
 
+# [feature] tool:delete_pin_keyframes
 @group_handler
 def delete_pin_keyframes(group_uuid: str, vertex_group_identifier: str):
     """Remove all of a pin's keyframed motion, at every keyed frame.
@@ -1309,6 +1319,7 @@ def _apply_static_op_fields(op, op_type: str, kwargs: dict):
         setattr(op, k, v)
 
 
+# [feature] tool:add_static_op
 @group_handler
 def add_static_op(
     group_uuid: str,
@@ -1401,6 +1412,7 @@ def add_static_op(
     }
 
 
+# [feature] tool:remove_static_op
 @group_handler
 def remove_static_op(group_uuid: str, object_name: str, index: int):
     """Remove a static op by index.
@@ -1428,6 +1440,7 @@ def remove_static_op(group_uuid: str, object_name: str, index: int):
     }
 
 
+# [feature] tool:set_static_op
 @group_handler
 def set_static_op(
     group_uuid: str,
@@ -1512,6 +1525,7 @@ def set_static_op(
     }
 
 
+# [feature] tool:move_static_op
 @group_handler
 def move_static_op(
     group_uuid: str,
@@ -1553,6 +1567,7 @@ def move_static_op(
     }
 
 
+# [feature] tool:list_static_ops
 @group_handler
 def list_static_ops(group_uuid: str, object_name: str):
     """List static ops attached to an assigned object.
@@ -1587,6 +1602,7 @@ def list_static_ops(group_uuid: str, object_name: str):
     }
 
 
+# [feature] tool:clear_static_ops
 @group_handler
 def clear_static_ops(group_uuid: str, object_name: str):
     """Remove all static ops from an assigned object.
@@ -1614,6 +1630,7 @@ def clear_static_ops(group_uuid: str, object_name: str):
 # ---------------------------------------------------------------------------
 
 
+# [feature] tool:set_pdrd_hinge
 @group_handler
 def set_pdrd_hinge(
     group_uuid: str,
@@ -1715,6 +1732,7 @@ def _check_lock_axis(label: str, axis_param: str, all_param: str, axis) -> None:
         )
 
 
+# [feature] tool:set_object_locks
 @group_handler
 def set_object_locks(
     group_uuid: str,
@@ -1889,6 +1907,7 @@ def _require_reference_group(group, group_uuid, object_name, what):
         )
 
 
+# [feature] tool:set_bend_reference
 @group_handler
 def set_bend_reference(
     group_uuid: str,
@@ -1968,6 +1987,7 @@ def set_bend_reference(
     }
 
 
+# [feature] tool:set_bend_reference_shape_key
 @group_handler
 def set_bend_reference_shape_key(
     group_uuid: str,
@@ -2028,6 +2048,7 @@ def set_bend_reference_shape_key(
     }
 
 
+# [feature] tool:set_bend_reference_shape_key_mix
 @group_handler
 def set_bend_reference_shape_key_mix(
     group_uuid: str,
@@ -2069,6 +2090,7 @@ def set_bend_reference_shape_key_mix(
 _REST_SHAPE_SOURCES = ("INITIAL", "SHAPE_KEY_MIX")
 
 
+# [feature] tool:set_rest_shape_source
 @group_handler
 def set_rest_shape_source(
     group_uuid: str,
@@ -2253,6 +2275,7 @@ def _restore_frame_order(keyframes, index: int) -> int:
     return position
 
 
+# [feature] tool:add_velocity_keyframe
 @group_handler
 def add_velocity_keyframe(
     group_uuid: str,
@@ -2348,6 +2371,7 @@ def add_velocity_keyframe(
     }
 
 
+# [feature] tool:remove_velocity_keyframe
 @group_handler
 def remove_velocity_keyframe(group_uuid: str, object_name: str, frame: int):
     """Remove the velocity keyframe at the given frame.
@@ -2375,6 +2399,7 @@ def remove_velocity_keyframe(group_uuid: str, object_name: str, frame: int):
     raise MCPError(f"No velocity keyframe at frame {frame} for '{object_name}'")
 
 
+# [feature] tool:set_velocity_keyframe
 @group_handler
 def set_velocity_keyframe(
     group_uuid: str,
@@ -2519,6 +2544,7 @@ def set_velocity_keyframe(
     }
 
 
+# [feature] tool:list_velocity_keyframes
 @group_handler
 def list_velocity_keyframes(group_uuid: str, object_name: str):
     """List velocity keyframes for an assigned object.
@@ -2550,6 +2576,7 @@ def list_velocity_keyframes(group_uuid: str, object_name: str):
     }
 
 
+# [feature] tool:clear_velocity_keyframes
 @group_handler
 def clear_velocity_keyframes(group_uuid: str, object_name: str):
     """Clear all velocity keyframes on an assigned object.
@@ -2578,6 +2605,7 @@ def clear_velocity_keyframes(group_uuid: str, object_name: str):
 # ---------------------------------------------------------------------------
 
 
+# [feature] tool:set_use_collision_windows
 @group_handler
 def set_use_collision_windows(group_uuid: str, enable: bool):
     """Toggle the per-object collision-window feature for a group.
@@ -2599,6 +2627,7 @@ def set_use_collision_windows(group_uuid: str, enable: bool):
     }
 
 
+# [feature] tool:add_collision_window
 @group_handler
 def add_collision_window(
     group_uuid: str, object_name: str, frame_start: int, frame_end: int
@@ -2645,6 +2674,7 @@ def add_collision_window(
     }
 
 
+# [feature] tool:remove_collision_window
 @group_handler
 def remove_collision_window(group_uuid: str, object_name: str, index: int):
     """Remove a collision window by index.
@@ -2671,6 +2701,7 @@ def remove_collision_window(group_uuid: str, object_name: str, index: int):
     }
 
 
+# [feature] tool:set_collision_window
 @group_handler
 def set_collision_window(
     group_uuid: str,
@@ -2735,6 +2766,7 @@ def set_collision_window(
     }
 
 
+# [feature] tool:list_collision_windows
 @group_handler
 def list_collision_windows(group_uuid: str, object_name: str):
     """List collision windows on an assigned object.
@@ -2756,6 +2788,7 @@ def list_collision_windows(group_uuid: str, object_name: str):
     }
 
 
+# [feature] tool:clear_collision_windows
 @group_handler
 def clear_collision_windows(group_uuid: str, object_name: str):
     """Clear every collision window on an assigned object.
@@ -2788,6 +2821,7 @@ def clear_collision_windows(group_uuid: str, object_name: str):
 # ---------------------------------------------------------------------------
 
 
+# [feature] tool:capture_static_deformation
 @group_handler
 def capture_static_deformation(group_uuid: str, object_name: str):
     """Record the per-frame shape of an animated STATIC mesh onto the collider.
@@ -2855,6 +2889,7 @@ def capture_static_deformation(group_uuid: str, object_name: str):
     }
 
 
+# [feature] tool:clear_static_deformation
 @group_handler
 def clear_static_deformation(group_uuid: str, object_name: str):
     """Discard one STATIC object's deformation cache.
@@ -2901,6 +2936,7 @@ def clear_static_deformation(group_uuid: str, object_name: str):
     }
 
 
+# [feature] tool:get_static_deformation_status
 @group_handler
 def get_static_deformation_status(group_uuid: str, object_name: str):
     """Report the deformation-capture state of one STATIC object.
@@ -2982,6 +3018,7 @@ def _resolve_pin_index(group, pin_item) -> int:
     )
 
 
+# [feature] tool:capture_pin_deformation
 @group_handler
 def capture_pin_deformation(group_uuid: str, vertex_group_identifier: str):
     """Record the per-frame shape of a deformable pin onto the cloth mesh.
@@ -3063,6 +3100,7 @@ def capture_pin_deformation(group_uuid: str, vertex_group_identifier: str):
     }
 
 
+# [feature] tool:clear_pin_deformation
 @group_handler
 def clear_pin_deformation(group_uuid: str, vertex_group_identifier: str):
     """Discard the captured deformation cache for one pin.
@@ -3117,6 +3155,7 @@ def clear_pin_deformation(group_uuid: str, vertex_group_identifier: str):
     }
 
 
+# [feature] tool:get_pin_deformation_status
 @group_handler
 def get_pin_deformation_status(
     group_uuid: str, vertex_group_identifier: str,
@@ -3215,6 +3254,7 @@ def _tet_value_held(assigned, field: str, value) -> bool:
     return math.isclose(float(held), float(value), rel_tol=1e-6, abs_tol=1e-12)
 
 
+# [feature] tool:set_object_tet_settings
 @group_handler
 def set_object_tet_settings(
     group_uuid: str,
@@ -3371,6 +3411,7 @@ def set_object_tet_settings(
 # ---------------------------------------------------------------------------
 
 
+# [feature] tool:detect_isolated_static_vertices
 @mcp_handler
 def detect_isolated_static_vertices():
     """Report faceless vertices on active STATIC colliders that block Transfer.
@@ -3400,6 +3441,7 @@ def detect_isolated_static_vertices():
     }
 
 
+# [feature] tool:remove_isolated_static_vertices
 @mcp_handler
 def remove_isolated_static_vertices():
     """Delete faceless vertices from active STATIC colliders so the scene transfers.
@@ -3444,6 +3486,7 @@ def remove_isolated_static_vertices():
     }
 
 
+# [feature] tool:convert_to_particle_mesh
 @mcp_handler
 def convert_to_particle_mesh(
     object_name: str,
@@ -3542,6 +3585,7 @@ def convert_to_particle_mesh(
     }
 
 
+# [feature] tool:recapture_all_deformations
 @mcp_handler
 def recapture_all_deformations():
     """Re-capture every deforming STATIC collider and every animated pin.
@@ -3580,6 +3624,7 @@ def recapture_all_deformations():
     }
 
 
+# [feature] tool:clear_all_deformations
 @mcp_handler
 def clear_all_deformations():
     """Delete every captured deformation cache in the scene.
@@ -3600,10 +3645,17 @@ def clear_all_deformations():
         raise MCPError(refusal)
     if not SOLVER_OT_ClearAllDeformations.poll(bpy.context):
         raise MCPError("No captured deformation cache to clear.")
-    bpy.ops.solver.clear_all_deformations()
+    try:
+        bpy.ops.solver.clear_all_deformations()
+    except RuntimeError:
+        # The other caches were cleared before the one that could not be.
+        from ..undo_steps import mark_written
+        mark_written()
+        raise
     return {"message": "Cleared every captured deformation cache in the scene"}
 
 
+# [feature] tool:set_pin_animation
 @mcp_handler
 def set_pin_animation(
     group_uuid: str,

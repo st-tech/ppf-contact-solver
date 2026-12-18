@@ -31,6 +31,7 @@ from ...core.selection import selected_objects
 from ...core.stepped_op import SteppedOperator
 
 
+# [feature] op:object.create_group
 class OBJECT_OT_CreateGroup(Operator):
     """Create a new dynamics group"""
 
@@ -68,6 +69,7 @@ class OBJECT_OT_CreateGroup(Operator):
         return {"FINISHED"}
 
 
+# [feature] op:object.delete_group
 class OBJECT_OT_DeleteGroup(Operator):
     """Delete the active group"""
 
@@ -75,6 +77,7 @@ class OBJECT_OT_DeleteGroup(Operator):
     bl_label = "Delete Group"
     bl_options = {"REGISTER", "UNDO"}
 
+    # [feature] prop:OBJECT_OT_DeleteGroup.group_index
     group_index: bpy.props.IntProperty(options={'HIDDEN'})  # pyright: ignore
 
     def invoke(self, context, event):
@@ -94,12 +97,14 @@ class OBJECT_OT_DeleteGroup(Operator):
 
         # Reset object display properties, except an object another group
         # (of another scene) still holds
-        from ...core.pc2 import group_pointers, held_outside
+        from ...core.pc2 import group_pointers, held_outside, uuids_held_outside
         from ...core.uuid_registry import resolve_assigned
+        mine = group_pointers([group])
+        held = uuids_held_outside(mine)
         for obj_ref in group.assigned_objects:
             # A record with no UUID names nothing that can be looked up.
             obj = resolve_assigned(obj_ref) if obj_ref.uuid else None
-            if obj and not held_outside(obj_ref.uuid, group_pointers([group])):
+            if obj and not held_outside(obj_ref.uuid, mine, held):
                 reset_object_display(obj)
 
         # Delete the group by resetting to defaults (which now sets active=False)
@@ -110,6 +115,7 @@ class OBJECT_OT_DeleteGroup(Operator):
         return {"FINISHED"}
 
 
+# [feature] op:object.duplicate_group
 class OBJECT_OT_DuplicateGroup(Operator):
     """Duplicate a dynamics group (material params only, no objects or pins)"""
 
@@ -117,6 +123,7 @@ class OBJECT_OT_DuplicateGroup(Operator):
     bl_label = "Duplicate Group"
     bl_options = {"REGISTER", "UNDO"}
 
+    # [feature] prop:OBJECT_OT_DuplicateGroup.group_index
     group_index: bpy.props.IntProperty(options={'HIDDEN'})  # pyright: ignore
 
     @staticmethod
@@ -160,6 +167,7 @@ class OBJECT_OT_DuplicateGroup(Operator):
         return {"FINISHED"}
 
 
+# [feature] op:object.delete_all_groups
 @refuse_when_unavailable
 class OBJECT_OT_DeleteAllGroups(Operator):
     """Delete all groups"""
@@ -182,10 +190,11 @@ class OBJECT_OT_DeleteAllGroups(Operator):
 
         scene = context.scene
 
-        from ...core.pc2 import group_pointers, held_outside
+        from ...core.pc2 import group_pointers, held_outside, uuids_held_outside
         from ...core.uuid_registry import resolve_assigned
         from ...models.groups import iterate_object_groups
         mine = group_pointers(iterate_object_groups(scene))
+        held = uuids_held_outside(mine)
         for i in range(N_MAX_GROUPS):
             prop_name = f"object_group_{i}"
             group: ObjectGroup | None = getattr(get_addon_data(scene), prop_name, None)
@@ -193,7 +202,7 @@ class OBJECT_OT_DeleteAllGroups(Operator):
                 for obj_ref in group.assigned_objects:
                     obj = resolve_assigned(obj_ref) if obj_ref.uuid else None
                     # Not an object a group of another scene still holds
-                    if obj and not held_outside(obj_ref.uuid, mine):
+                    if obj and not held_outside(obj_ref.uuid, mine, held):
                         reset_object_display(obj)
 
                 group.reset_to_defaults()
@@ -269,6 +278,7 @@ def _apply_hair_curves_defaults(group, obj, obj_uuid, is_first_object) -> list:
     return made
 
 
+# [feature] op:object.add_objects_to_group
 @refuse_when_unavailable
 class OBJECT_OT_AddObjectsToGroup(SteppedOperator, Operator):
     """Add selected objects to the active group"""
@@ -277,6 +287,7 @@ class OBJECT_OT_AddObjectsToGroup(SteppedOperator, Operator):
     bl_label = "Add Selected Objects"
     bl_options = {"REGISTER", "UNDO"}
 
+    # [feature] prop:OBJECT_OT_AddObjectsToGroup.group_index
     group_index: bpy.props.IntProperty(options={'HIDDEN'})  # pyright: ignore
 
     @classmethod
@@ -442,8 +453,11 @@ def group_removal_refusal() -> str:
     return ""
 
 
-def remove_assigned_object(group, index: int) -> None:
+def remove_assigned_object(group, index: int, held=None) -> None:
     """Take the object at *index* of *group*'s list out of the group.
+
+    *held* is ``uuids_held_outside(group_pointers([group]))`` when the caller
+    removes many objects of one group and has read it once.
 
     The Remove button and the MCP removal tools both run this, so an object
     leaves with the same state either way: its tint and playback cache are
@@ -461,7 +475,7 @@ def remove_assigned_object(group, index: int) -> None:
 
     # A group of another scene (a Linked Copy shares its objects) may still
     # hold the object: its cache and tint are that group's to keep playing.
-    if obj and not held_outside(obj_uuid, group_pointers([group])):
+    if obj and not held_outside(obj_uuid, group_pointers([group]), held):
         # First, so a cache file that cannot be deleted leaves the object
         # untouched in its group.
         cleanup_mesh_cache(obj)
@@ -477,6 +491,7 @@ def remove_assigned_object(group, index: int) -> None:
     )
 
 
+# [feature] op:object.remove_object_from_group
 @refuse_when_unavailable
 class OBJECT_OT_RemoveObjectFromGroup(Operator):
     """Remove the selected object from the group"""
@@ -485,6 +500,7 @@ class OBJECT_OT_RemoveObjectFromGroup(Operator):
     bl_label = "Remove Object"
     bl_options = {"REGISTER", "UNDO"}
 
+    # [feature] prop:OBJECT_OT_RemoveObjectFromGroup.group_index
     group_index: bpy.props.IntProperty(options={'HIDDEN'})  # pyright: ignore
 
     @classmethod

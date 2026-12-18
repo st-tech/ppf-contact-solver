@@ -596,8 +596,11 @@ impl ShrinkRest {
 
 /// How many faces carry a membrane rest matrix: the shell prefix, or every
 /// face when a solid's surface face takes an elastic membrane of its own (a
-/// skin, `mu > 0` on a face past the prefix). The skin faces follow the shell
-/// prefix in `mesh.face`, so either way the membrane walks a prefix.
+/// skin, `mu > 0` on a face past the prefix) or a strain limit of its own
+/// (`strainlimit > 0` on a face past the prefix: the limiter measures the
+/// face against its rest matrix, and the membrane skips a face with `mu == 0`).
+/// The skin faces follow the shell prefix in `mesh.face`, so either way the
+/// membrane walks a prefix.
 pub(crate) fn membrane_face_count(
     mesh: &MeshSet,
     face_props: &[FaceProp],
@@ -607,7 +610,10 @@ pub(crate) fn membrane_face_count(
     let skin = face_props
         .iter()
         .skip(n_shell)
-        .any(|prop| face_params[prop.param_index as usize].mu > 0.0);
+        .any(|prop| {
+            let param = &face_params[prop.param_index as usize];
+            param.mu > 0.0 || param.strainlimit > 0.0
+        });
     if skin {
         mesh.mesh.mesh.face.ncols()
     } else {

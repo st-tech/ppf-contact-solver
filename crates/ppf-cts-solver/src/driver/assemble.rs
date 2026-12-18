@@ -1767,7 +1767,7 @@ pub unsafe fn shell_strain<D: Device>(
     reference: &mut FixedCsr<'_>,
     fixed: &mut FixedCsr<'_>,
 ) -> FatalResult<()> {
-    let faces = state.sizes.shell_faces;
+    let faces = state.sizes.limited_faces;
     if faces == 0 {
         return Ok(());
     }
@@ -2090,7 +2090,7 @@ unsafe fn gather_face_strain_gate(
     params: &[FaceParam],
     state: &mut SolverState,
 ) -> FatalResult<bool> {
-    let faces = state.sizes.shell_faces;
+    let faces = state.sizes.limited_faces;
     let vertices = state.sizes.vertices;
     let s = &mut state.face_strain;
     s.candidate.clear();
@@ -2210,7 +2210,7 @@ pub unsafe fn shell_strain_toi<D: Device>(
     state: &mut SolverState,
     max_t: f32,
 ) -> FatalResult<()> {
-    let faces = state.sizes.shell_faces;
+    let faces = state.sizes.limited_faces;
     if faces == 0 {
         return Ok(());
     }
@@ -2370,7 +2370,7 @@ pub unsafe fn stretch_indicator<D: Device>(
     data: &DataSet,
     state: &mut SolverState,
 ) -> FatalResult<()> {
-    let faces = state.sizes.shell_faces;
+    let faces = state.sizes.limited_faces;
     let rods = state.sizes.rods;
     let curr = state.positions.handle();
     if faces > 0 {

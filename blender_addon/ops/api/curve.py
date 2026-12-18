@@ -41,6 +41,7 @@ def _remove_if_exists(name: str) -> None:
         bpy.data.curves.remove(data)
 
 
+# [feature] api:_CurveBuilder
 @blender_api
 class _CurveBuilder:
     """Builder for a multi-spline Bezier curve object.
@@ -104,6 +105,7 @@ class _CurveBuilder:
         object.__setattr__(self, "_curve_uid", curve.session_uid)
         object.__setattr__(self, "_finalized", False)
 
+    # [feature] api:_CurveBuilder.name
     @property
     @blender_api
     def name(self) -> str:
@@ -113,6 +115,7 @@ class _CurveBuilder:
         """
         return object.__getattribute__(self, "_name")
 
+    # [feature] api:_CurveBuilder.add_spline
     @blender_api
     def add_spline(self, points, *, closed: bool = False) -> int:
         """Append a Bezier spline with AUTO handles.
@@ -196,6 +199,7 @@ class _CurveBuilder:
                 f"(curve has {len(curve.splines)} splines)"
             )
 
+    # [feature] api:_CurveBuilder.set_material
     @blender_api
     def set_material(self, spline_index: int,
                      material: "bpy.types.Material") -> "_CurveBuilder":
@@ -224,6 +228,7 @@ class _CurveBuilder:
         curve.splines[spline_index].material_index = slot
         return self
 
+    # [feature] api:_CurveBuilder.finalize
     @blender_api
     def finalize(self) -> "bpy.types.Object":
         """Create the object, link it to the scene, and return it.

@@ -89,13 +89,16 @@ def _invalidate_overlay(self=None, ctx=None):
 
 
 class FetchedFrameItem(PropertyGroup):
+    # [feature] prop:FetchedFrameItem.value
     value: IntProperty(name="Frame", default=0, options=NOT_ANIMATABLE)  # pyright: ignore
     # The project the frame was fetched from. Every entry of a scene's record
     # names the same one; empty in a record saved before it was kept.
+    # [feature] prop:FetchedFrameItem.project
     project: StringProperty(name="Project Name", default="", options=NOT_ANIMATABLE)  # pyright: ignore
     # The run (the server's ``run_id``) the add-on knew the frames to be of
     # when the record last took a frame. Every entry names the same one;
     # empty when no run was named.
+    # [feature] prop:FetchedFrameItem.run
     run: StringProperty(name="Run", default="", options=NOT_ANIMATABLE)  # pyright: ignore
 
 
@@ -103,6 +106,7 @@ class CheckpointFrameItem(PropertyGroup):
     """A single saved checkpoint for the Resume-From dialog UIList, as the
     Blender frame it saved."""
 
+    # [feature] prop:CheckpointFrameItem.frame
     frame: IntProperty(name="Frame", default=0, options=NOT_ANIMATABLE)  # pyright: ignore
 
 
@@ -114,20 +118,27 @@ class SaveCheckpointFrameItem(PropertyGroup):
     frame index before it ships to the backend.
     """
 
+    # [feature] prop:SaveCheckpointFrameItem.frame
     frame: IntProperty(name="Frame", default=1, min=1, max=MAX_TIMELINE_FRAME, options=NOT_ANIMATABLE)  # pyright: ignore
 
 
 class MergePairItem(PropertyGroup):
+    # [feature] prop:MergePairItem.object_a
     object_a: StringProperty(name="Object A", default="")  # pyright: ignore
+    # [feature] prop:MergePairItem.object_b
     object_b: StringProperty(name="Object B", default="")  # pyright: ignore
+    # [feature] prop:MergePairItem.object_a_uuid
     object_a_uuid: StringProperty()  # pyright: ignore
+    # [feature] prop:MergePairItem.object_b_uuid
     object_b_uuid: StringProperty()  # pyright: ignore
+    # [feature] prop:MergePairItem.cross_stitch_json
     cross_stitch_json: StringProperty(
         name="Cross Stitch JSON",
         default="",
         description="Explicit cross-object stitch data captured at snap time",
         options={"HIDDEN"},
     )  # pyright: ignore
+    # [feature] prop:MergePairItem.stitch_stiffness
     stitch_stiffness: FloatProperty(
         name="Stitch Stiffness",
         # Direct stiffness factor for the cross-object stitch force: the solver
@@ -140,6 +151,7 @@ class MergePairItem(PropertyGroup):
         description="Stiffness for generated cross-object stitch constraints",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:MergePairItem.show_stitch
     show_stitch: BoolProperty(
         name="Show Stitch",
         default=True,
@@ -152,6 +164,7 @@ class MergePairItem(PropertyGroup):
 class DynParamKeyframe(PropertyGroup):
     """A single keyframe for a dynamic scene parameter."""
 
+    # [feature] prop:DynParamKeyframe.frame
     frame: IntProperty(
         name="Frame",
         default=1,
@@ -161,6 +174,7 @@ class DynParamKeyframe(PropertyGroup):
         update=_invalidate_overlay,
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:DynParamKeyframe.gravity_value
     gravity_value: FloatVectorProperty(
         name="Gravity (m/s\u00b2)",
         subtype="XYZ",
@@ -171,6 +185,7 @@ class DynParamKeyframe(PropertyGroup):
         update=_invalidate_overlay,
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:DynParamKeyframe.wind_direction_value
     wind_direction_value: FloatVectorProperty(
         name="Direction",
         subtype="XYZ",
@@ -180,6 +195,7 @@ class DynParamKeyframe(PropertyGroup):
         update=_invalidate_overlay,
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:DynParamKeyframe.wind_strength_value
     wind_strength_value: FloatProperty(
         name="Strength (m/s)",
         default=0.0,
@@ -190,6 +206,7 @@ class DynParamKeyframe(PropertyGroup):
         update=_invalidate_overlay,
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:DynParamKeyframe.scalar_value
     scalar_value: FloatProperty(
         name="Value",
         default=0.0,
@@ -199,6 +216,7 @@ class DynParamKeyframe(PropertyGroup):
         update=_invalidate_overlay,
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:DynParamKeyframe.use_hold
     use_hold: BoolProperty(
         name="Hold",
         default=False,
@@ -211,6 +229,7 @@ class DynParamKeyframe(PropertyGroup):
 class DynParamItem(PropertyGroup):
     """A dynamic parameter entry with its keyframes."""
 
+    # [feature] prop:DynParamItem.param_type
     param_type: EnumProperty(
         name="Parameter",
         items=[
@@ -223,13 +242,16 @@ class DynParamItem(PropertyGroup):
         update=_invalidate_overlay,
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:DynParamItem.keyframes
     keyframes: CollectionProperty(type=DynParamKeyframe)  # pyright: ignore
+    # [feature] prop:DynParamItem.keyframes_index
     keyframes_index: IntProperty(default=0, options=NOT_ANIMATABLE)  # pyright: ignore
 
 
 class InvisibleColliderKeyframe(PropertyGroup):
     """A single keyframe for an invisible collider."""
 
+    # [feature] prop:InvisibleColliderKeyframe.frame
     frame: IntProperty(
         name="Frame",
         default=1,
@@ -239,6 +261,7 @@ class InvisibleColliderKeyframe(PropertyGroup):
         update=lambda self, ctx: _invalidate_collider_overlay(),
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:InvisibleColliderKeyframe.position
     position: FloatVectorProperty(
         name="Position",
         subtype="XYZ",
@@ -249,6 +272,7 @@ class InvisibleColliderKeyframe(PropertyGroup):
         update=lambda self, ctx: _invalidate_collider_overlay(),
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:InvisibleColliderKeyframe.radius
     radius: FloatProperty(
         name="Radius",
         default=1.0,
@@ -258,6 +282,7 @@ class InvisibleColliderKeyframe(PropertyGroup):
         update=lambda self, ctx: _invalidate_collider_overlay(),
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:InvisibleColliderKeyframe.use_hold
     use_hold: BoolProperty(
         name="Hold",
         default=False,
@@ -281,6 +306,7 @@ def _invalidate_collider_overlay():
 class InvisibleColliderItem(PropertyGroup):
     """An invisible collider (wall or sphere) with optional keyframes."""
 
+    # [feature] prop:InvisibleColliderItem.collider_type
     collider_type: EnumProperty(
         name="Type",
         items=[
@@ -290,11 +316,13 @@ class InvisibleColliderItem(PropertyGroup):
         update=lambda self, ctx: _invalidate_collider_overlay(),
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:InvisibleColliderItem.name
     name: display_name_property(
         "The collider name", allow_empty=False,
         name="Name",
         description="Display name for this collider",
     )  # pyright: ignore
+    # [feature] prop:InvisibleColliderItem.position
     position: FloatVectorProperty(
         name="Position",
         subtype="XYZ",
@@ -305,6 +333,7 @@ class InvisibleColliderItem(PropertyGroup):
         update=lambda self, ctx: _invalidate_collider_overlay(),
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:InvisibleColliderItem.normal
     normal: FloatVectorProperty(
         name="Normal",
         subtype="XYZ",
@@ -315,6 +344,7 @@ class InvisibleColliderItem(PropertyGroup):
         update=lambda self, ctx: _invalidate_collider_overlay(),
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:InvisibleColliderItem.radius
     radius: FloatProperty(
         name="Radius",
         default=1.0,
@@ -324,6 +354,7 @@ class InvisibleColliderItem(PropertyGroup):
         update=lambda self, ctx: _invalidate_collider_overlay(),
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:InvisibleColliderItem.hemisphere
     hemisphere: BoolProperty(
         name="Hemisphere",
         default=False,
@@ -331,6 +362,7 @@ class InvisibleColliderItem(PropertyGroup):
         update=lambda self, ctx: _invalidate_collider_overlay(),
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:InvisibleColliderItem.invert
     invert: BoolProperty(
         name="Invert",
         default=False,
@@ -338,6 +370,7 @@ class InvisibleColliderItem(PropertyGroup):
         update=lambda self, ctx: _invalidate_collider_overlay(),
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:InvisibleColliderItem.contact_gap
     contact_gap: FloatProperty(
         name="Contact Gap",
         default=0.001,
@@ -346,6 +379,7 @@ class InvisibleColliderItem(PropertyGroup):
         description="Contact gap tolerance (scaled by World Scaling before use)",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:InvisibleColliderItem.friction
     friction: FloatProperty(
         name="Friction",
         default=0.0,
@@ -355,6 +389,7 @@ class InvisibleColliderItem(PropertyGroup):
         description="Friction coefficient",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:InvisibleColliderItem.thickness
     thickness: FloatProperty(
         name="Thickness",
         default=1.0,
@@ -369,6 +404,7 @@ class InvisibleColliderItem(PropertyGroup):
         ),
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:InvisibleColliderItem.enable_active_duration
     enable_active_duration: BoolProperty(
         name="Active Duration",
         default=False,
@@ -376,6 +412,7 @@ class InvisibleColliderItem(PropertyGroup):
         update=lambda self, ctx: _invalidate_collider_overlay(),
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:InvisibleColliderItem.active_duration
     active_duration: IntProperty(
         name="Active Until (frame)",
         default=60,
@@ -385,6 +422,7 @@ class InvisibleColliderItem(PropertyGroup):
         update=lambda self, ctx: _invalidate_collider_overlay(),
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:InvisibleColliderItem.show_preview
     show_preview: BoolProperty(
         name="Preview",
         default=False,
@@ -392,11 +430,14 @@ class InvisibleColliderItem(PropertyGroup):
         update=lambda self, ctx: _invalidate_collider_overlay(),
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:InvisibleColliderItem.keyframes
     keyframes: CollectionProperty(type=InvisibleColliderKeyframe)  # pyright: ignore
+    # [feature] prop:InvisibleColliderItem.keyframes_index
     keyframes_index: IntProperty(default=0, options=NOT_ANIMATABLE)  # pyright: ignore
 
 
 class VelocityKeyframe(PropertyGroup):
+    # [feature] prop:VelocityKeyframe.frame
     frame: IntProperty(
         name="Frame", default=1, min=1, max=MAX_TIMELINE_FRAME,
         description="Frame at which this velocity is applied",
@@ -408,6 +449,7 @@ class VelocityKeyframe(PropertyGroup):
     # only when enable_angular is on (either or both). This decouples the two:
     # a pure-spin keyframe (angular only) no longer zeros the translation, and
     # a pure-translation keyframe (linear only) does not emit a spin.
+    # [feature] prop:VelocityKeyframe.enable_translational
     enable_translational: BoolProperty(
         name="Enable Translational Velocity Overwrite",
         default=True,
@@ -415,6 +457,7 @@ class VelocityKeyframe(PropertyGroup):
         update=_invalidate_overlay,
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:VelocityKeyframe.direction
     direction: FloatVectorProperty(
         name="Direction", subtype="XYZ", size=3,
         default=(0.0, 0.0, 0.0),
@@ -422,6 +465,7 @@ class VelocityKeyframe(PropertyGroup):
         update=_invalidate_overlay,
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:VelocityKeyframe.speed
     speed: FloatProperty(
         name="Speed (m/s)", default=0.0, min=0.0, precision=2,
         description="Velocity magnitude",
@@ -432,6 +476,7 @@ class VelocityKeyframe(PropertyGroup):
     # is one of the body's principal axes (like the PDRD hinge axle); the
     # solver resolves the world axis from the live geometry each firing, so it
     # tracks the simulated pose. Speed is signed (right-hand rule).
+    # [feature] prop:VelocityKeyframe.enable_angular
     enable_angular: BoolProperty(
         name="Enable Angular Velocity Overwrite",
         default=False,
@@ -439,6 +484,7 @@ class VelocityKeyframe(PropertyGroup):
         update=_invalidate_overlay,
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:VelocityKeyframe.angular_axis
     angular_axis: EnumProperty(
         name="Spin Axis",
         items=[
@@ -458,6 +504,7 @@ class VelocityKeyframe(PropertyGroup):
         update=_invalidate_overlay,
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:VelocityKeyframe.angular_axis_custom
     angular_axis_custom: FloatVectorProperty(
         name="Custom Axis", subtype="XYZ", size=3,
         default=(0.0, 0.0, 1.0),
@@ -465,12 +512,14 @@ class VelocityKeyframe(PropertyGroup):
         update=_invalidate_overlay,
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:VelocityKeyframe.angular_speed
     angular_speed: FloatProperty(
         name="Angular Speed (°/s)", default=0.0, precision=2,
         description="Signed spin speed in degrees per second about the chosen axis (0 = no spin)",
         update=_invalidate_overlay,
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:VelocityKeyframe.preview
     preview: BoolProperty(
         name="Preview Direction",
         default=False,
@@ -481,11 +530,13 @@ class VelocityKeyframe(PropertyGroup):
 
 
 class CollisionWindowEntry(PropertyGroup):
+    # [feature] prop:CollisionWindowEntry.frame_start
     frame_start: IntProperty(
         name="Start Frame", default=1, min=1, max=MAX_TIMELINE_FRAME,
         description="Frame when collision becomes active",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:CollisionWindowEntry.frame_end
     frame_end: IntProperty(
         name="End Frame", default=60, min=1, max=MAX_TIMELINE_FRAME,
         description="Frame when collision becomes inactive",
@@ -505,6 +556,7 @@ class StaticOpItem(PropertyGroup):
         from ..models.groups import invalidate_overlays
         invalidate_overlays()
 
+    # [feature] prop:StaticOpItem.show_overlay
     show_overlay: BoolProperty(
         name="Show Overlay",
         default=False,
@@ -512,6 +564,7 @@ class StaticOpItem(PropertyGroup):
         update=_on_overlay_changed,
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:StaticOpItem.op_type
     op_type: EnumProperty(
         name="Type",
         items=[
@@ -524,17 +577,20 @@ class StaticOpItem(PropertyGroup):
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
     # Move By
+    # [feature] prop:StaticOpItem.delta
     delta: FloatVectorProperty(
         name="Delta (m)", subtype="XYZ", default=(0.0, 0.0, 0.0),
         update=_on_overlay_changed,
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
     # Spin, always around the object origin
+    # [feature] prop:StaticOpItem.spin_axis
     spin_axis: FloatVectorProperty(
         name="Axis", subtype="XYZ", default=(0.0, 0.0, 1.0),
         update=_on_overlay_changed,
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:StaticOpItem.spin_angular_velocity
     spin_angular_velocity: FloatProperty(
         name="Angular Velocity (\u00b0/s)",
         default=360.0,
@@ -546,10 +602,14 @@ class StaticOpItem(PropertyGroup):
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
     # Scale, always around the object origin
+    # [feature] prop:StaticOpItem.scale_factor
     scale_factor: FloatProperty(name="Factor", default=1.0, min=0.01, update=_on_overlay_changed, options=NOT_ANIMATABLE)  # pyright: ignore
     # Common time range (in frames; converted to seconds at encode time)
+    # [feature] prop:StaticOpItem.frame_start
     frame_start: IntProperty(name="Start", default=1, min=1, max=MAX_TIMELINE_FRAME, options=NOT_ANIMATABLE)  # pyright: ignore
+    # [feature] prop:StaticOpItem.frame_end
     frame_end: IntProperty(name="End", default=60, min=1, max=MAX_TIMELINE_FRAME, options=NOT_ANIMATABLE)  # pyright: ignore
+    # [feature] prop:StaticOpItem.transition
     transition: EnumProperty(
         name="Transition",
         items=[
@@ -580,7 +640,9 @@ class IntersectionAllowanceObject(PropertyGroup):
     object the user has excluded from the simulation behaves.
     """
 
+    # [feature] prop:IntersectionAllowanceObject.name
     name: StringProperty()  # pyright: ignore
+    # [feature] prop:IntersectionAllowanceObject.uuid
     uuid: StringProperty()  # pyright: ignore
 
 
@@ -592,7 +654,9 @@ class ForceFieldGroupRef(PropertyGroup):
     silently: the panel marks it and Transfer refuses it by name.
     """
 
+    # [feature] prop:ForceFieldGroupRef.name
     name: StringProperty()  # pyright: ignore
+    # [feature] prop:ForceFieldGroupRef.uuid
     uuid: StringProperty()  # pyright: ignore
 
 
@@ -605,20 +669,27 @@ class ForceFieldTarget(PropertyGroup):
     off again restores the choice.
     """
 
+    # [feature] prop:ForceFieldTarget.source_uuid
     source_uuid: StringProperty()  # pyright: ignore
+    # [feature] prop:ForceFieldTarget.source_name
     source_name: StringProperty()  # pyright: ignore
+    # [feature] prop:ForceFieldTarget.apply_all
     apply_all: BoolProperty(
         name="Apply to All Groups",
         default=True,
         description="Push every simulated group; turn off to choose the groups",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:ForceFieldTarget.groups
     groups: CollectionProperty(type=ForceFieldGroupRef, options=NOT_ANIMATABLE)  # pyright: ignore
+    # [feature] prop:ForceFieldTarget.groups_index
     groups_index: IntProperty(default=-1, options=NOT_ANIMATABLE)  # pyright: ignore
 
 
 class AssignedObject(PropertyGroup):
+    # [feature] prop:AssignedObject.name
     name: StringProperty()  # pyright: ignore
+    # [feature] prop:AssignedObject.uuid
     uuid: StringProperty()  # pyright: ignore
 
     def update_included(self, context):
@@ -627,6 +698,7 @@ class AssignedObject(PropertyGroup):
 
         apply_object_overlays()
 
+    # [feature] prop:AssignedObject.included
     included: BoolProperty(
         name="Include",
         default=True,
@@ -634,13 +706,18 @@ class AssignedObject(PropertyGroup):
         update=update_included,
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:AssignedObject.velocity_keyframes
     velocity_keyframes: CollectionProperty(type=VelocityKeyframe)  # pyright: ignore
+    # [feature] prop:AssignedObject.velocity_keyframes_index
     velocity_keyframes_index: IntProperty(default=0, options=NOT_ANIMATABLE)  # pyright: ignore
+    # [feature] prop:AssignedObject.collision_windows
     collision_windows: CollectionProperty(type=CollisionWindowEntry)  # pyright: ignore
+    # [feature] prop:AssignedObject.collision_windows_index
     collision_windows_index: IntProperty(default=0, options=NOT_ANIMATABLE)  # pyright: ignore
     # PDRD hinge joint (per object): pin the body and lock its rotation to a
     # single principal (PCA) axis. Per-object because one PDRD group can hold
     # several bodies (e.g. a gear train), each on its own axle.
+    # [feature] prop:AssignedObject.pdrd_hinge_enable
     pdrd_hinge_enable: BoolProperty(
         name="Hinge",
         default=False,
@@ -652,6 +729,7 @@ class AssignedObject(PropertyGroup):
         update=_invalidate_overlay,
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:AssignedObject.pdrd_hinge_axis
     pdrd_hinge_axis: EnumProperty(
         name="Axle",
         items=[
@@ -674,6 +752,7 @@ class AssignedObject(PropertyGroup):
     # scene never reaches build time with a silently-disabled lock.
     #
     # Credit: Axis locks were requested by SuvrangshuBarua (GitHub issue #74).
+    # [feature] prop:AssignedObject.lock_translation_enable
     lock_translation_enable: BoolProperty(
         name="Lock Translation",
         default=False,
@@ -693,6 +772,7 @@ class AssignedObject(PropertyGroup):
     # the enable bit, and scene build asserts that an all-axes record carries
     # an exactly zero axis. Unchecked (the default) is the line lock, so a
     # scene authored without this flag is unchanged.
+    # [feature] prop:AssignedObject.lock_translation_all
     lock_translation_all: BoolProperty(
         name="Lock All Translations",
         default=False,
@@ -705,6 +785,7 @@ class AssignedObject(PropertyGroup):
         update=_invalidate_overlay,
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:AssignedObject.lock_translation_axis
     lock_translation_axis: FloatVectorProperty(
         name="Translation Axis",
         subtype="XYZ",
@@ -726,6 +807,7 @@ class AssignedObject(PropertyGroup):
     # Translation. The encoder rejects a zero axis when enabled (see
     # `_encode_lock_rotation_axis`); the UI also warns inline so a scene
     # never reaches build time with a silently-disabled lock.
+    # [feature] prop:AssignedObject.lock_rotation_enable
     lock_rotation_enable: BoolProperty(
         name="Lock Rotation",
         default=False,
@@ -748,6 +830,7 @@ class AssignedObject(PropertyGroup):
     #
     # Credit: SuvrangshuBarua asked to disallow rotation entirely (GitHub
     # issue #139).
+    # [feature] prop:AssignedObject.lock_rotation_all
     lock_rotation_all: BoolProperty(
         name="Lock All Rotations",
         default=False,
@@ -760,6 +843,7 @@ class AssignedObject(PropertyGroup):
         update=_invalidate_overlay,
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:AssignedObject.lock_rotation_axis
     lock_rotation_axis: FloatVectorProperty(
         name="Rotation Axis",
         subtype="XYZ",
@@ -783,6 +867,7 @@ class AssignedObject(PropertyGroup):
     # still writes it whenever Lock Rotation is enabled, independent of
     # this flag's value, so a scene can flip modes without touching the
     # axis.
+    # [feature] prop:AssignedObject.lock_rotation_prohibit_axis
     lock_rotation_prohibit_axis: BoolProperty(
         name="Prohibit Rotation on Axis",
         default=False,
@@ -806,6 +891,7 @@ class AssignedObject(PropertyGroup):
     # reference object is stored by UUID so it survives renames;
     # ``bend_ref_name`` is kept only as a fallback display label. A shape key
     # is stored by name, as Blender's own shape-key references are.
+    # [feature] prop:AssignedObject.bend_ref_source
     bend_ref_source: EnumProperty(
         name="Reference Source",
         items=[
@@ -834,8 +920,11 @@ class AssignedObject(PropertyGroup):
         default="OBJECT",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:AssignedObject.bend_ref_uuid
     bend_ref_uuid: StringProperty(default="")  # pyright: ignore
+    # [feature] prop:AssignedObject.bend_ref_name
     bend_ref_name: StringProperty(default="")  # pyright: ignore
+    # [feature] prop:AssignedObject.bend_ref_shape_key
     bend_ref_shape_key: StringProperty(
         name="Shape Key",
         default="",
@@ -851,6 +940,7 @@ class AssignedObject(PropertyGroup):
     # dynamic and settles toward the mix. The bending rest angle is separate
     # (``bend_ref_source``). Numeric IDs are explicit so a later item cannot
     # remap a saved file.
+    # [feature] prop:AssignedObject.rest_shape_source
     rest_shape_source: EnumProperty(
         name="Rest Shape",
         items=[
@@ -871,7 +961,9 @@ class AssignedObject(PropertyGroup):
         default="INITIAL",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:AssignedObject.static_ops
     static_ops: CollectionProperty(type=StaticOpItem)  # pyright: ignore
+    # [feature] prop:AssignedObject.static_ops_index
     static_ops_index: IntProperty(default=-1, options={"HIDDEN"})  # pyright: ignore
 
     # Per-object tetrahedralizer config (SOLID only; ignored otherwise).
@@ -882,6 +974,7 @@ class AssignedObject(PropertyGroup):
     # Numeric IDs are explicit: Blender stores EnumProperty values as the
     # item's integer when none is given, so renaming/reordering items
     # would silently remap the backend on existing .blend files.
+    # [feature] prop:AssignedObject.tet_backend
     tet_backend: EnumProperty(
         name="Tetrahedralizer",
         items=[
@@ -905,47 +998,61 @@ class AssignedObject(PropertyGroup):
     # fTetWild per-field overrides. Each value is forwarded to pytetwild
     # only when its override flag is on; with none set, fTetWild defaults
     # apply.
+    # [feature] prop:AssignedObject.ftetwild_override_edge_length_fac
     ftetwild_override_edge_length_fac: BoolProperty(name="Override", default=False, options=NOT_ANIMATABLE)  # pyright: ignore
+    # [feature] prop:AssignedObject.ftetwild_edge_length_fac
     ftetwild_edge_length_fac: FloatProperty(
         name="Edge Length Factor",
         default=0.05, min=1e-4, max=1.0, precision=4,
         description="Ideal tet edge length as fraction of bbox diagonal (fTetWild -l)",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:AssignedObject.ftetwild_override_epsilon
     ftetwild_override_epsilon: BoolProperty(name="Override", default=False, options=NOT_ANIMATABLE)  # pyright: ignore
+    # [feature] prop:AssignedObject.ftetwild_epsilon
     ftetwild_epsilon: FloatProperty(
         name="Epsilon",
         default=1e-3, min=1e-6, max=1.0, precision=6,
         description="Envelope size as fraction of bbox diagonal (fTetWild -e)",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:AssignedObject.ftetwild_override_stop_energy
     ftetwild_override_stop_energy: BoolProperty(name="Override", default=False, options=NOT_ANIMATABLE)  # pyright: ignore
+    # [feature] prop:AssignedObject.ftetwild_stop_energy
     ftetwild_stop_energy: FloatProperty(
         name="Stop Energy",
         default=10.0, min=3.0, max=1000.0,
         description="AMIPS energy threshold; larger = faster, lower quality",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:AssignedObject.ftetwild_override_num_opt_iter
     ftetwild_override_num_opt_iter: BoolProperty(name="Override", default=False, options=NOT_ANIMATABLE)  # pyright: ignore
+    # [feature] prop:AssignedObject.ftetwild_num_opt_iter
     ftetwild_num_opt_iter: IntProperty(
         name="Max Opt Iterations",
         default=80, min=1, max=1000,
         description="Maximum fTetWild optimization passes",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:AssignedObject.ftetwild_override_optimize
     ftetwild_override_optimize: BoolProperty(name="Override", default=False, options=NOT_ANIMATABLE)  # pyright: ignore
+    # [feature] prop:AssignedObject.ftetwild_optimize
     ftetwild_optimize: BoolProperty(
         name="Optimize", default=True,
         description="Improve cell quality (slower)",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:AssignedObject.ftetwild_override_simplify
     ftetwild_override_simplify: BoolProperty(name="Override", default=False, options=NOT_ANIMATABLE)  # pyright: ignore
+    # [feature] prop:AssignedObject.ftetwild_simplify
     ftetwild_simplify: BoolProperty(
         name="Simplify Input", default=True,
         description="Simplify the input surface before tetrahedralization",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:AssignedObject.ftetwild_override_coarsen
     ftetwild_override_coarsen: BoolProperty(name="Override", default=False, options=NOT_ANIMATABLE)  # pyright: ignore
+    # [feature] prop:AssignedObject.ftetwild_coarsen
     ftetwild_coarsen: BoolProperty(
         name="Coarsen Output", default=False,
         description="Coarsen output while preserving quality",
@@ -953,7 +1060,9 @@ class AssignedObject(PropertyGroup):
     )  # pyright: ignore
     # TetGen per-field overrides. The surface is always preserved (nobisect
     # / -Y); these only tune the interior refinement.
+    # [feature] prop:AssignedObject.tetgen_override_min_ratio
     tetgen_override_min_ratio: BoolProperty(name="Override", default=False, options=NOT_ANIMATABLE)  # pyright: ignore
+    # [feature] prop:AssignedObject.tetgen_min_ratio
     tetgen_min_ratio: FloatProperty(
         name="Min Radius-Edge Ratio",
         default=2.0, min=1.0, soft_max=5.0, precision=2,
@@ -965,7 +1074,9 @@ class AssignedObject(PropertyGroup):
         ),
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:AssignedObject.tetgen_override_max_volume
     tetgen_override_max_volume: BoolProperty(name="Override", default=False, options=NOT_ANIMATABLE)  # pyright: ignore
+    # [feature] prop:AssignedObject.tetgen_max_volume
     tetgen_max_volume: FloatProperty(
         name="Max Tet Volume",
         default=0.0, min=0.0, precision=6,
@@ -985,6 +1096,7 @@ class PinOperation(PropertyGroup):
         from ..models.groups import invalidate_overlays
         invalidate_overlays()
 
+    # [feature] prop:PinOperation.show_overlay
     show_overlay: BoolProperty(
         name="Show Overlay",
         default=False,
@@ -999,6 +1111,7 @@ class PinOperation(PropertyGroup):
     # op so files saved before that variant was retired keep decoding their
     # remaining ops to the right identifier. Filter `EMBEDDED_MOVE` out at
     # the encoder; never offer it from the Add menu.
+    # [feature] prop:PinOperation.op_type
     op_type: EnumProperty(
         name="Type",
         items=[
@@ -1013,11 +1126,16 @@ class PinOperation(PropertyGroup):
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
     # Move By params
+    # [feature] prop:PinOperation.delta
     delta: FloatVectorProperty(name="Delta (m)", subtype="XYZ", default=(0, 0, 0), update=_on_overlay_changed, options=NOT_ANIMATABLE)  # pyright: ignore
     # Spin params
+    # [feature] prop:PinOperation.spin_axis
     spin_axis: FloatVectorProperty(name="Axis", subtype="XYZ", default=(1, 0, 0), update=_on_overlay_changed, options=NOT_ANIMATABLE)  # pyright: ignore
+    # [feature] prop:PinOperation.spin_angular_velocity
     spin_angular_velocity: FloatProperty(name="Angular Velocity (\u00b0/s)", default=360.0, description="Degrees per second", update=_on_overlay_changed, options=NOT_ANIMATABLE)  # pyright: ignore
+    # [feature] prop:PinOperation.spin_flip
     spin_flip: BoolProperty(name="Flip Direction", default=False, description="Reverse the spin rotation direction", update=_on_overlay_changed, options=NOT_ANIMATABLE)  # pyright: ignore
+    # [feature] prop:PinOperation.spin_center
     spin_center: FloatVectorProperty(
         name="Center", subtype="XYZ", default=(0, 0, 0),
         description=(
@@ -1028,6 +1146,7 @@ class PinOperation(PropertyGroup):
         update=_on_overlay_changed,
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:PinOperation.spin_center_mode
     spin_center_mode: EnumProperty(
         name="Center",
         items=[
@@ -1040,7 +1159,9 @@ class PinOperation(PropertyGroup):
         update=_on_overlay_changed,
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:PinOperation.spin_center_vertex
     spin_center_vertex: IntProperty(name="Vertex Index", default=-1, description="Vertex index for center", update=_on_overlay_changed, options=NOT_ANIMATABLE)  # pyright: ignore
+    # [feature] prop:PinOperation.show_vertex_spin
     show_vertex_spin: BoolProperty(
         name="Show Vertex",
         default=False,
@@ -1048,12 +1169,14 @@ class PinOperation(PropertyGroup):
         update=_on_overlay_changed,
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:PinOperation.spin_center_direction
     spin_center_direction: FloatVectorProperty(
         name="Direction", subtype="XYZ", default=(0, 0, -1),
         description="Direction to select vertices furthest towards",
         update=_on_overlay_changed,
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:PinOperation.show_max_towards_spin
     show_max_towards_spin: BoolProperty(
         name="Show Max Towards",
         default=False,
@@ -1062,7 +1185,9 @@ class PinOperation(PropertyGroup):
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
     # Scale params
+    # [feature] prop:PinOperation.scale_factor
     scale_factor: FloatProperty(name="Factor", default=1.0, min=0.01, update=_on_overlay_changed, options=NOT_ANIMATABLE)  # pyright: ignore
+    # [feature] prop:PinOperation.scale_center
     scale_center: FloatVectorProperty(
         name="Center", subtype="XYZ", default=(0, 0, 0),
         description=(
@@ -1073,6 +1198,7 @@ class PinOperation(PropertyGroup):
         update=_on_overlay_changed,
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:PinOperation.scale_center_mode
     scale_center_mode: EnumProperty(
         name="Center",
         items=[
@@ -1085,7 +1211,9 @@ class PinOperation(PropertyGroup):
         update=_on_overlay_changed,
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:PinOperation.scale_center_vertex
     scale_center_vertex: IntProperty(name="Vertex Index", default=-1, description="Vertex index for center", update=_on_overlay_changed, options=NOT_ANIMATABLE)  # pyright: ignore
+    # [feature] prop:PinOperation.show_vertex_scale
     show_vertex_scale: BoolProperty(
         name="Show Vertex",
         default=False,
@@ -1093,12 +1221,14 @@ class PinOperation(PropertyGroup):
         update=_on_overlay_changed,
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:PinOperation.scale_center_direction
     scale_center_direction: FloatVectorProperty(
         name="Direction", subtype="XYZ", default=(0, 0, -1),
         description="Direction to select vertices furthest towards",
         update=_on_overlay_changed,
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:PinOperation.show_max_towards_scale
     show_max_towards_scale: BoolProperty(
         name="Show Max Towards",
         default=False,
@@ -1107,6 +1237,7 @@ class PinOperation(PropertyGroup):
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
     # Torque params
+    # [feature] prop:PinOperation.torque_axis_component
     torque_axis_component: EnumProperty(
         name="Axis",
         items=[
@@ -1118,11 +1249,16 @@ class PinOperation(PropertyGroup):
         update=_on_overlay_changed,
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:PinOperation.torque_magnitude
     torque_magnitude: FloatProperty(name="Magnitude (N\u00b7m)", default=1.0, description="Torque in Newton-metres", update=_on_overlay_changed, options=NOT_ANIMATABLE)  # pyright: ignore
+    # [feature] prop:PinOperation.torque_flip
     torque_flip: BoolProperty(name="Flip Direction", default=False, description="Reverse the torque rotation direction", update=_on_overlay_changed, options=NOT_ANIMATABLE)  # pyright: ignore
     # Common time range (in frames)
+    # [feature] prop:PinOperation.frame_start
     frame_start: IntProperty(name="Start", default=1, min=1, max=MAX_TIMELINE_FRAME, options=NOT_ANIMATABLE)  # pyright: ignore
+    # [feature] prop:PinOperation.frame_end
     frame_end: IntProperty(name="End", default=60, min=1, max=MAX_TIMELINE_FRAME, options=NOT_ANIMATABLE)  # pyright: ignore
+    # [feature] prop:PinOperation.transition
     transition: EnumProperty(
         name="Transition",
         items=[
@@ -1143,6 +1279,7 @@ class MaterialMapSample(PropertyGroup):
     hold is two samples naming one source.
     """
 
+    # [feature] prop:MaterialMapSample.frame
     frame: IntProperty(
         name="Frame",
         default=1,
@@ -1151,6 +1288,7 @@ class MaterialMapSample(PropertyGroup):
         description="Frame at which the weights are exactly this source",
         options=set(),
     )  # pyright: ignore
+    # [feature] prop:MaterialMapSample.source_type
     source_type: EnumProperty(
         name="Source",
         items=SOURCE_TYPE_ITEMS,
@@ -1160,6 +1298,7 @@ class MaterialMapSample(PropertyGroup):
     )  # pyright: ignore
     # Empty until a source is named; a source the panel could not show is
     # refused, as the MCP tools refuse it.
+    # [feature] prop:MaterialMapSample.source_name
     source_name: display_name_property(  # pyright: ignore
         "The source name", allow_empty=True, key="source_name",
         name="Name",
@@ -1186,12 +1325,14 @@ class MaterialMapItem(PropertyGroup):
     # this PropertyGroup is SAVED, and Blender stores an enum's number rather
     # than its identifier, so an implicit ordering would repoint every saved map
     # the moment an entry is inserted.
+    # [feature] prop:MaterialMapItem.parameter
     parameter: EnumProperty(
         name="Parameter",
         items=_material_map_items(),
         description="Material parameter this map varies across the surface",
         options=set(),
     )  # pyright: ignore
+    # [feature] prop:MaterialMapItem.source_type
     source_type: EnumProperty(
         name="Source",
         items=SOURCE_TYPE_ITEMS,
@@ -1206,12 +1347,14 @@ class MaterialMapItem(PropertyGroup):
     )  # pyright: ignore
     # Empty until a source is named; a source the panel could not show is
     # refused, as the MCP tools refuse it.
+    # [feature] prop:MaterialMapItem.source_name
     source_name: display_name_property(  # pyright: ignore
         "The source name", allow_empty=True, key="source_name",
         name="Name",
         description="Vertex group or attribute holding the weights",
         options=set(),
     )
+    # [feature] prop:MaterialMapItem.target_value
     target_value: FloatProperty(
         name="Target",
         default=0.0,
@@ -1222,16 +1365,19 @@ class MaterialMapItem(PropertyGroup):
         description="Value reached where the weight is 1. The group's own slider is the value at weight 0",
         options=set(),
     )  # pyright: ignore
+    # [feature] prop:MaterialMapItem.enabled
     enabled: BoolProperty(
         name="Enable",
         default=True,
         description="Include this map in the simulation",
         options=set(),
     )  # pyright: ignore
+    # [feature] prop:MaterialMapItem.samples
     samples: CollectionProperty(
         type=MaterialMapSample,
         options=set(),
     )  # pyright: ignore
+    # [feature] prop:MaterialMapItem.samples_index
     samples_index: IntProperty(default=0, options={"HIDDEN"})  # pyright: ignore
 
 
@@ -1241,9 +1387,13 @@ class PinVertexGroupItem(PropertyGroup):
         from ..models.groups import invalidate_overlays
         invalidate_overlays()
 
+    # [feature] prop:PinVertexGroupItem.name
     name: StringProperty()  # pyright: ignore  # [ObjectName][VertexGroupName]
+    # [feature] prop:PinVertexGroupItem.object_uuid
     object_uuid: StringProperty()  # pyright: ignore
+    # [feature] prop:PinVertexGroupItem.vg_hash
     vg_hash: StringProperty()  # pyright: ignore  # 64-bit content hash of VG vertex indices
+    # [feature] prop:PinVertexGroupItem.show_overlay
     show_overlay: BoolProperty(
         name="Show",
         default=True,
@@ -1251,6 +1401,7 @@ class PinVertexGroupItem(PropertyGroup):
         update=_invalidate_pin_overlay,
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:PinVertexGroupItem.use_pin_duration
     use_pin_duration: BoolProperty(
         name="Duration",
         default=False,
@@ -1258,6 +1409,7 @@ class PinVertexGroupItem(PropertyGroup):
         update=_invalidate_pin_overlay,
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:PinVertexGroupItem.pin_duration
     pin_duration: IntProperty(
         name="Active For",
         default=60,
@@ -1266,6 +1418,7 @@ class PinVertexGroupItem(PropertyGroup):
         update=_invalidate_pin_overlay,
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:PinVertexGroupItem.use_pull
     use_pull: BoolProperty(
         name="Pull",
         default=False,
@@ -1274,6 +1427,7 @@ class PinVertexGroupItem(PropertyGroup):
     )  # pyright: ignore
     # Credit: Armature-driven soft bodies that stay soft were requested by
     # ilisho (GitHub issue #55).
+    # [feature] prop:PinVertexGroupItem.pull_strength
     pull_strength: FloatProperty(
         name="Strength",
         default=1.0,
@@ -1287,6 +1441,7 @@ class PinVertexGroupItem(PropertyGroup):
         ),
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:PinVertexGroupItem.fix_weight_threshold
     fix_weight_threshold: FloatProperty(
         name="Fix Weight Threshold",
         default=0.5,
@@ -1306,13 +1461,16 @@ class PinVertexGroupItem(PropertyGroup):
         ),
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:PinVertexGroupItem.operations
     operations: CollectionProperty(type=PinOperation)  # pyright: ignore
+    # [feature] prop:PinVertexGroupItem.operations_index
     operations_index: IntProperty(default=-1, options=NOT_ANIMATABLE)  # pyright: ignore
     # True after Capture Deformation has written a ``_pindeform.pc2``
     # cache for this pin. Source of truth for the UIList label
     # ("(Captured)" suffix), the Capture/Clear button enabled state,
     # and the encoder's PC2-wins branch. Reconciled against on-disk
     # cache presence on file load via a load_post handler.
+    # [feature] prop:PinVertexGroupItem.has_captured_anim
     has_captured_anim: BoolProperty(default=False, options=NOT_ANIMATABLE)  # pyright: ignore
     # Cached result of the O(N) full-pin coverage check
     # (``pin_covers_all_vertices``), refreshed on demand by the Refresh button
@@ -1323,7 +1481,9 @@ class PinVertexGroupItem(PropertyGroup):
     # edited afterward (re-click Refresh to update it); the encoder
     # independently re-verifies coverage at encode time, so a stale UI cache
     # only gates the toggle's editability and never changes sim behavior.
+    # [feature] prop:PinVertexGroupItem.full_pin_checked
     full_pin_checked: BoolProperty(default=False, options=NOT_ANIMATABLE)  # pyright: ignore
+    # [feature] prop:PinVertexGroupItem.full_pin_cached
     full_pin_cached: BoolProperty(default=False, options=NOT_ANIMATABLE)  # pyright: ignore
     # User opt-in, drawn under "Capture Deformation" for SOLID pins. When
     # checked, a captured deformation also drives a time-varying rest pose (the
@@ -1333,6 +1493,7 @@ class PinVertexGroupItem(PropertyGroup):
     # disabled for a partial pin. Off by default: the capture then only
     # pulls/fixes the pinned vertices and the rest pose stays the undeformed
     # shape.
+    # [feature] prop:PinVertexGroupItem.track_rest_pose_deformation
     track_rest_pose_deformation: BoolProperty(
         name="Track Rest-Pose Deformation",
         default=False,
@@ -1356,6 +1517,7 @@ class PinVertexGroupItem(PropertyGroup):
     # A new BoolProperty is new RNA, so Blender must be RESTARTED for it to
     # register; the addon's soft reload (the ``reload`` debug command) does not
     # pick it up.
+    # [feature] prop:PinVertexGroupItem.allow_intersection
     allow_intersection: BoolProperty(
         name="Allow Intersections Here",
         default=False,

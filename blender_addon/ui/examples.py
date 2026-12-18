@@ -98,27 +98,38 @@ class EXAMPLES_PG_Param(PropertyGroup):
     """One editable `build()` parameter. Only the value field of its kind is
     shown; the others stay at their defaults."""
 
+    # [feature] prop:EXAMPLES_PG_Param.kind
     kind: StringProperty(options={"HIDDEN"})
+    # [feature] prop:EXAMPLES_PG_Param.label
     label: StringProperty(options={"HIDDEN"})
+    # [feature] prop:EXAMPLES_PG_Param.optional
     optional: BoolProperty(options={"HIDDEN"})
+    # [feature] prop:EXAMPLES_PG_Param.use_value
     use_value: BoolProperty(
         name="Set",
         description="Pass this value. Off leaves the parameter to the script, which picks its own",
     )
+    # [feature] prop:EXAMPLES_PG_Param.int_value
     int_value: IntProperty()
+    # [feature] prop:EXAMPLES_PG_Param.float_value
     float_value: FloatProperty(precision=4)
+    # [feature] prop:EXAMPLES_PG_Param.bool_value
     bool_value: BoolProperty()
+    # [feature] prop:EXAMPLES_PG_Param.str_value
     str_value: StringProperty()
+    # [feature] prop:EXAMPLES_PG_Param.vec_value
     vec_value: FloatVectorProperty(size=3)
 
 
 class EXAMPLES_PG_State(PropertyGroup):
+    # [feature] prop:EXAMPLES_PG_State.example
     example: EnumProperty(
         name="Example",
         description="Example scene to populate",
         items=_example_items,
         update=_on_example_changed,
     )
+    # [feature] prop:EXAMPLES_PG_State.target
     target: EnumProperty(
         name="Target",
         description="Which Blender scene receives the example",
@@ -131,8 +142,10 @@ class EXAMPLES_PG_State(PropertyGroup):
         ),
         default="NEW",
     )
+    # [feature] prop:EXAMPLES_PG_State.params
     params: CollectionProperty(type=EXAMPLES_PG_Param)
     # Which example `params` was filled for.
+    # [feature] prop:EXAMPLES_PG_State.loaded
     loaded: StringProperty(options={"HIDDEN"})
 
 
@@ -318,6 +331,7 @@ def populate_example(context, example: catalog.Example, kwargs: dict,
     return scene
 
 
+# [feature] op:examples.populate
 @refuse_when_unavailable
 class EXAMPLES_OT_Populate(Operator):
     """Populate a scene with the selected example and the parameters shown"""
@@ -390,6 +404,7 @@ class EXAMPLES_OT_Populate(Operator):
         return {"FINISHED"}
 
 
+# [feature] op:examples.refresh
 class EXAMPLES_OT_Refresh(Operator):
     """Read the example scripts again, picking up added or edited ones"""
 
@@ -405,6 +420,7 @@ class EXAMPLES_OT_Refresh(Operator):
         return {"FINISHED"}
 
 
+# [feature] op:examples.reset_params
 class EXAMPLES_OT_ResetParams(Operator):
     """Set every parameter back to the script's own default"""
 
@@ -455,6 +471,7 @@ def _draw_param(layout, item) -> None:
         row.prop(item, field, text=item.label, translate=False)
 
 
+# [feature] panel:EXAMPLES_PT_Examples
 class EXAMPLES_PT_Examples(Panel):
     bl_label = "Examples"
     bl_idname = "EXAMPLES_PT_Examples"

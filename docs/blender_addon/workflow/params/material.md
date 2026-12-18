@@ -16,7 +16,7 @@ The group type dropdown, next to the group's **Name** field. Picking a
 The collapsible **Material Params** box sits at the bottom of each group card in the **Dynamics Groups** panel. Its header has:
 
 - an arrow at the left that shows and hides the value rows
-- the **Copy Material Params** and **Paste Material Params** icons at the right
+- the **Copy Material Params** and **Paste Material Params** icons at the right <!-- [feature] op:object.copy_material_params --> <!-- [feature] op:object.paste_material_params -->
 
 Below the header are the **Preset** row (**Solid** and **Shell** only) and the profile row. Both stay visible while the box is collapsed.
 
@@ -28,36 +28,37 @@ Changing a group's **Type** changes the rows at once:
 
 ### Rows by Group Type
 
+<!-- [feature] prop:ObjectGroup.contact_gap_limit_percent -->
 A type draws only the rows it reads. The *contact box* is the unlabeled box with the contact gap and offset rows. **Local Gap Limit** is its last row.
 
 | Row | Drawn on | Details |
 | --- | --- | --- |
 | **Model** | Solid, Shell | Solid: **Stable NeoHookean** or **ARAP**. Shell: **Baraff-Witkin** or **ARAP**. A Rod always uses ARAP and has no **Model** row. |
 | **Density** | Solid, Shell, Rod, PDRD | kg/m³ on Solid and PDRD, kg/m² on Shell, kg/m on Rod. |
-| **Restitution** | PDRD | 0 – 1. See [Restitution](#restitution). |
+| **Restitution** | PDRD | 0 – 1. See [Restitution](#restitution). | <!-- [feature] prop:ObjectGroup.pdrd_restitution -->
 | **Young's Modulus** and **Density-Normalized (Pa/ρ)** | Solid, Shell, Rod | The field label reads **(Pa/ρ)** while the checkbox is on and **(Pa)** while it is off. See [Density-Normalized (Pa/ρ)](#density-normalized-paρ). |
-| **Poisson's Ratio** | Solid, Shell | The slider stops at 0.4999. The value must be above 0 and below 0.5. At `0` the solver stops with *Poisson's ratio must be positive*. |
+| **Poisson's Ratio** | Solid, Shell | The slider stops at 0.4999. The value must be above 0 and below 0.5. At `0` the solver stops with *Poisson's ratio must be positive*. | <!-- [feature] prop:ObjectGroup.shell_poisson_ratio --> <!-- [feature] prop:ObjectGroup.solid_poisson_ratio -->
 | **Friction** | Solid, Shell, Rod, PDRD, Static, Sand | See [Shared Parameters](#shared-parameters). |
 | **Contact Gap** and **Contact Offset**, or their ratios | All types | See [Contact Gap and Contact Offset](#contact-gap-and-contact-offset). |
 | **Local Gap Limit** | Solid, Shell, Rod, PDRD, Static | See [Local Gap Limit](#local-gap-limit). |
-| **Collision Active Duration Windows** | Solid, Shell, Rod, PDRD | Off by default. See [Active collision windows](../scene/object_groups.md#active-collision-windows). |
-| **Bend Stiffness** | Shell, Rod | A Shell draws **Bending Stiffness (Warp)** and **Bending Stiffness (Weft)** below it. A Rod draws it in a **Bend** box below the contact rows; see [Bend Stiffness on a Rod](#bend-stiffness-on-a-rod). |
+| **Collision Active Duration Windows** | Solid, Shell, Rod, PDRD | Off by default. See [Active collision windows](../scene/object_groups.md#active-collision-windows). | <!-- [feature] prop:ObjectGroup.use_collision_windows -->
+| **Bend Stiffness** | Shell, Rod | A Shell draws **Bending Stiffness (Warp)** and **Bending Stiffness (Weft)** below it. A Rod draws it in a **Bend** box below the contact rows; see [Bend Stiffness on a Rod](#bend-stiffness-on-a-rod). | <!-- [feature] prop:ObjectGroup.bend_warp --> <!-- [feature] prop:ObjectGroup.bend_weft -->
 | **Shrink** | Solid, Shell, Rod | Solid: one **Shrink** field. Shell: **Shrink X** and **Shrink Y**. Rod: **Shrink** just under **Friction**. |
 | **Enable Strain Limit** and **Strain Limit** | Shell, Rod | See [Strain Limit](#strain-limit). |
-| **Inflate** and **Pressure (Pa)** | Shell | See [Inflate](#inflate). |
+| **Inflate** and **Pressure (Pa)** | Shell | See [Inflate](#inflate). | <!-- [feature] prop:ObjectGroup.enable_inflate --> <!-- [feature] prop:ObjectGroup.inflate_pressure -->
 | **Spatial Material Maps** | Solid, Shell, Rod | See [Spatial Material Maps](#spatial-material-maps). |
 | **Plasticity** | Solid, Shell | See [Plasticity](#plasticity). |
-| **Skin** | Solid | See [Skin](#skin). |
-| **Rest Angle** and **Bend Plasticity** | Shell, Rod | See [Rest Angle and Bend Plasticity](#rest-angle-and-bend-plasticity). |
-| **Rest Shape (per object)** | Solid, Shell | See [Rest Shape (per object)](#rest-shape-per-object). |
+| **Skin** | Solid | See [Skin](#skin). | <!-- [feature] prop:ObjectGroup.enable_skin -->
+| **Rest Angle** and **Bend Plasticity** | Shell, Rod | See [Rest Angle and Bend Plasticity](#rest-angle-and-bend-plasticity). | <!-- [feature] prop:ObjectGroup.bend_rest_angle_source -->
+| **Rest Shape (per object)** | Solid, Shell | See [Rest Shape (per object)](#rest-shape-per-object). | <!-- [feature] prop:AssignedObject.rest_shape_source -->
 | **Velocity Overwrite** | Solid, Shell, Rod, PDRD | Titled **Velocity (free launch)** on PDRD. Rod has no spin controls. See [Velocity Overwrite](#velocity-overwrite). |
-| **Lock Translation** box | Solid, Shell, Rod, PDRD, Sand | See [Lock Translation and Lock Rotation](#lock-translation-and-lock-rotation). |
-| **Tetrahedralizer** | Solid | See [Tetrahedralizer (per object)](#tetrahedralizer-per-object). |
+| **Lock Translation** box | Solid, Shell, Rod, PDRD, Sand | See [Lock Translation and Lock Rotation](#lock-translation-and-lock-rotation). | <!-- [feature] prop:AssignedObject.lock_translation_enable -->
+| **Tetrahedralizer** | Solid | See [Tetrahedralizer (per object)](#tetrahedralizer-per-object). | <!-- [feature] prop:AssignedObject.tet_backend -->
 | **Rayleigh Damping** | Solid, Shell, Rod | See [Rayleigh Damping](#rayleigh-damping). |
 | **Stitch Stiffness** | Solid, Shell | See [Shell-Specific](#shell-specific) and [Solid-Specific](#solid-specific). |
-| **Hinge** | PDRD | See [Hinge Joints](#hinge-joints). |
-| **Grain Radius (m)** and **Particle Mass (g)** | Sand | See [Sand-Specific](#sand-specific). |
-| **Apply Soft Constraints** | Static | See [Apply Soft Constraints](#apply-soft-constraints). |
+| **Hinge** | PDRD | See [Hinge Joints](#hinge-joints). | <!-- [feature] prop:ObjectGroup.show_pdrd_hinge --> <!-- [feature] prop:AssignedObject.pdrd_hinge_enable -->
+| **Grain Radius (m)** and **Particle Mass (g)** | Sand | See [Sand-Specific](#sand-specific). | <!-- [feature] prop:ObjectGroup.sand_grain_radius --> <!-- [feature] prop:ObjectGroup.sand_particle_mass -->
+| **Apply Soft Constraints** | Static | See [Apply Soft Constraints](#apply-soft-constraints). | <!-- [feature] prop:ObjectGroup.enable_soft_constraint -->
 | **Allow Intersections** box | All types | Sand has no **Allow Existing Intersections** or **Allow Rest Proximity** checkbox. See [Allow Intersections](#allow-intersections). |
 | **Force Field Weight** | All types except Static | See [Per-Group Weight](force_fields.md#per-group-weight). |
 
@@ -72,6 +73,7 @@ Strain Limit**, **Inflate**, **Plasticity** and **Bend Plasticity** switched
 on to show their fields. Other types draw fewer rows; see
 [Rows by Group Type](#rows-by-group-type).
 ```
+<!-- [feature] prop:ObjectGroup.enable_bend_plasticity -->
 
 ### Preset
 
@@ -89,6 +91,7 @@ Most numeric rows carry a padlock at their right end. A closed padlock keeps the
 
 The value field is grayed out, but the padlock and keyframe control stay usable. A padlock does not mute animation: a locked row with keyframes still follows its curve.
 
+<!-- [feature] prop:ObjectGroup.soft_constraint_stiffness -->
 No padlock exists on toggles, dropdowns, **Local Gap Limit**, **Force Field Weight** or the soft-constraint **Stiffness**. The fields inside map, lock, velocity and hinge boxes have none either.
 
 Over [MCP](../../integrations/mcp.md):
@@ -104,11 +107,11 @@ These rows offer Blender's keyframe control (the dot or diamond at the right end
 
 - **Young's Modulus**, **Poisson's Ratio** and **Friction**.
 - **Bend Stiffness**, **Bending Stiffness (Warp)** and **Bending Stiffness (Weft)**.
-- **Deformation Damping** and **Bending Damping**.
+- **Deformation Damping** and **Bending Damping**. <!-- [feature] prop:ObjectGroup.bending_damping -->
 - **Contact Gap** and **Contact Offset**, and their ratio rows.
 - **Strain Limit** and **Pressure (Pa)**.
 - **Shrink X** and **Shrink Y** on a **Shell**, and **Shrink** on a **Solid**.
-- **Theta** and **Threshold** in the **Plasticity** box, and **Bend Theta** and **Bend Threshold** in **Bend Plasticity**.
+- **Theta** and **Threshold** in the **Plasticity** box, and **Bend Theta** and **Bend Threshold** in **Bend Plasticity**. <!-- [feature] prop:ObjectGroup.plasticity --> <!-- [feature] prop:ObjectGroup.plasticity_threshold --> <!-- [feature] prop:ObjectGroup.bend_plasticity --> <!-- [feature] prop:ObjectGroup.bend_plasticity_threshold -->
 - **Restitution** (**PDRD** only).
 
 **Transfer** accepts only these keyframes and refuses any other, naming the property:
@@ -116,7 +119,7 @@ These rows offer Blender's keyframe control (the dot or diamond at the right end
 | **Type** | Accepted keyframes |
 | --- | --- |
 | **Shell** | Every row in the list above. |
-| **Solid** | **Friction**, **Contact Gap** and **Contact Offset** (or ratios), and **Shrink**. Keys on **Young's Modulus**, **Poisson's Ratio**, **Theta**, **Threshold** or **Deformation Damping** are refused. |
+| **Solid** | **Friction**, **Contact Gap** and **Contact Offset** (or ratios), and **Shrink**. Keys on **Young's Modulus**, **Poisson's Ratio**, **Theta**, **Threshold** or **Deformation Damping** are refused. | <!-- [feature] prop:ObjectGroup.deformation_damping -->
 | **PDRD** | **Friction**, **Restitution**, **Contact Gap**, **Contact Offset**. |
 | **Static** | **Contact Gap** and **Contact Offset**, only on a collider in the solved scene: animated, soft-constrained or cross-stitched (see [Only One Side Has to Allow It](#only-one-side-has-to-allow-it)). On a collider that never moves, the scene build stops and names the key. |
 | **Rod**, **Sand** | None. |
@@ -140,6 +143,7 @@ Over MCP:
 
 A **material profile** is a TOML file of named entries, each holding a group's material values. Use it to reuse a tuned material across groups and scenes. The profile row sits under the **Material Params** header (below **Preset**, if drawn). It works like the [connection profile row](../../connections/profiles.md#the-profile-row).
 
+<!-- [feature] op:object.save_material_profile -->
 Without a loaded profile, the row shows **Open Profile** and the **Save Material Profile** icon. With one, it shows the **Profile** dropdown and four icon buttons. Hover over an icon to read its name.
 
 ```{figure} ../../images/material_params/profile_copy_paste_row.png
@@ -163,9 +167,9 @@ right are the buttons in the table below, left to right.
 
 | Icon | Button | Effect |
 | --- | --- | --- |
-| Folder | **Open Material Profile** | Pick a `.toml` file. **Profile** lists its entries by name. The first is applied at once, except to padlocked rows. Choosing another entry applies it. |
+| Folder | **Open Material Profile** | Pick a `.toml` file. **Profile** lists its entries by name. The first is applied at once, except to padlocked rows. Choosing another entry applies it. | <!-- [feature] op:object.open_material_profile -->
 | X | **Clear Material Profile** | Forgets the file and returns to **Open Profile**. The group keeps its values. |
-| Circular arrows | **Reload Material Profile** | Rereads the file and applies the selected entry. Use it after editing the file. |
+| Circular arrows | **Reload Material Profile** | Rereads the file and applies the selected entry. Use it after editing the file. | <!-- [feature] op:object.reload_material_profile -->
 | Floppy disk | **Save Material Profile** | With a profile loaded, overwrites the selected entry without asking. Otherwise opens a file picker with an **Entry Name** field (default `Default`). It creates or extends the file and loads it. Other entries stay; a same-named entry is replaced. |
 
 An entry that cannot be applied changes nothing. The dropdown stays on the last applied entry. The reason shows in red under the row and in the status bar.
@@ -184,7 +188,7 @@ Applying a profile also restores the group's **Type** and overlay color. An entr
 A profile stores every group-level material value, whatever the **Type**. It does not store:
 
 - padlocks
-- **Apply to All Objects** switches and their object lists
+- **Apply to All Objects** switches and their object lists <!-- [feature] prop:ObjectGroup.allow_self_intersection_all_objects --> <!-- [feature] prop:ObjectGroup.allow_inter_object_intersection_all_objects --> <!-- [feature] prop:ObjectGroup.allow_inter_group_intersection_all_objects --> <!-- [feature] prop:ObjectGroup.allow_existing_intersection_all_objects -->
 - **Spatial Material Maps** rows
 - a **Sand** group's **Grain Radius**
 - per-object settings (velocity keyframes, locks, hinge, tetrahedralizer overrides, collision window ranges)
@@ -202,6 +206,7 @@ The **Copy Material Params** and **Paste Material Params** icons move material v
 - **Paste** is disabled until you have copied.
 - The clipboard is emptied when you open another file or quit Blender.
 
+<!-- [feature] tool:copy_material_parameters -->
 Over MCP, use `copy_material_parameters(group_uuid)` and `paste_material_parameters(group_uuid)`. A paste with an empty clipboard is refused. Its result lists padlocked rows under `kept_locked`.
 
 ### Per-Object Pulldowns
@@ -216,6 +221,7 @@ These boxes edit one object at a time through a pulldown:
 - **Rest Shape (per object)**
 - **Tetrahedralizer**
 
+<!-- [feature] prop:AssignedObject.included -->
 A pulldown lists only objects whose **Include** checkbox is on, at the left of the object's row in the [group's object list](../scene/object_groups.md). It reads **None** while no object is included.
 
 ## Shared Parameters
@@ -241,6 +247,7 @@ The keys are the add-on's property names. A material profile stores every key he
 
 ### Friction at a Contact
 
+<!-- [feature] prop:State.friction_mode -->
 When two objects touch, the solver combines their **Friction** values. The scene-wide **Friction Mode** (`friction_mode`), in **Advanced Params** of **Scene Configuration**, sets the rule:
 
 | Mode | Result | Effect |
@@ -250,6 +257,7 @@ When two objects touch, the solver combines their **Friction** values. The scene
 | **Mean** (`MEAN`) | `0.5 * (friction_A + friction_B)` | The average. |
 
 ## Spatial Material Maps
+<!-- [feature] list:OBJECT_UL_MaterialMapsList -->
 
 A **Spatial Material Maps** box lists maps. Each map varies one material parameter across a surface or along a strand. Examples are a stiffer collar, a creasing region or hair with a stiff root. The list is empty by default, giving one value over the whole group.
 
@@ -294,11 +302,13 @@ Changing **Type** keeps the map rows. A **Type** that can use none still draws t
 
 1. Paint a vertex group, or write a float attribute, on each object of the group.
 2. Expand **Material Params** and find **Spatial Material Maps**.
-3. Click **+** (**Add Material Map**) to add and select a row.
+3. Click **+** (**Add Material Map**) to add and select a row. <!-- [feature] op:object.ppf_add_material_map -->
 4. Pick the parameter in the row's dropdown.
 5. Type the vertex group or attribute name in **Name**. An unnamed row is drawn in alert color and stops **Transfer**.
 6. Set **Target**. A **Young's Modulus** row left at `0` is refused.
 
+<!-- [feature] prop:DynParamItem.param_type --> <!-- [feature] prop:MaterialMapItem.parameter --> <!-- [feature] prop:MaterialMapItem.enabled -->
+<!-- [feature] op:object.ppf_remove_material_map -->
 A new row has **Parameter** **Young's Modulus**, **Source** **Vertex Group**, empty **Name**, **Target** `0` and **Enable** ticked. On a group of only Hair Curves objects, **Source** starts on **Attribute**. Click **-** (**Remove Material Map**) to remove the selected row.
 
 A list row shows **Enable**, the parameter, the source name, a `+N` badge for map samples and **Target**. The selected row expands into **Source**, **Name** and **Target**.
@@ -315,13 +325,14 @@ Weights outside `0`–`1` are clamped. A non-finite weight is refused, naming th
 A map row takes no keyframe: one on its fields stops **Transfer**, which points you to map samples. Copy/Paste and material profiles do not carry map rows.
 
 ### Map Samples
+<!-- [feature] list:OBJECT_UL_MaterialMapSamplesList -->
 
 A map can change over the solve. The row's source applies at the start frame. Each *map sample* names another source that applies at its own frame. Weights interpolate linearly between consecutive entries, and the last one holds. To hold one source over an interval, name it in both bounding entries.
 
 The sample list sits under *The source above is the map at the start frame*. Each row reads **Frame N** beside a source name. The selected sample shows **Frame**, **Source** and **Name**.
 
-- **+** (**Add Map Sample**) adds one at the playhead with the row's **Source** type, sorted by frame. At or before the start frame, it goes to the next frame, with a message.
-- **-** (**Remove Map Sample**) removes the selected sample.
+- **+** (**Add Map Sample**) adds one at the playhead with the row's **Source** type, sorted by frame. At or before the start frame, it goes to the next frame, with a message. <!-- [feature] op:object.ppf_add_material_map_sample -->
+- **-** (**Remove Map Sample**) removes the selected sample. <!-- [feature] op:object.ppf_remove_material_map_sample -->
 - A second sample on one frame is refused with a warning.
 
 Only **Shell** groups take samples. **Transfer** refuses a keyed map on **Solid** or **Rod**.
@@ -370,12 +381,12 @@ Maps have no fluent Python method or `group.param` attribute. Six MCP tools edit
 
 | Tool | Effect |
 | --- | --- |
-| `add_material_map(group_uuid, parameter, source_type, source_name, target_value, enabled)` | Adds a row. |
-| `set_material_map(group_uuid, index, ...)` | Changes fields; omitted ones keep their value. The whole row is checked, so change `parameter` and `target_value` together. |
-| `remove_material_map(group_uuid, index)` | Removes a row and its samples. |
-| `list_material_maps(group_uuid)` | Reports rows, mappable parameters, each row's `base_property` and any `gate_closed_reason` (parameter switched off). |
-| `add_material_map_sample(group_uuid, index, frame, source_name, source_type)` | Adds a **Shell** sample; `source_type` defaults to the row's. |
-| `remove_material_map_sample(group_uuid, index, frame)` | Removes a sample. |
+| `add_material_map(group_uuid, parameter, source_type, source_name, target_value, enabled)` | Adds a row. | <!-- [feature] tool:add_material_map -->
+| `set_material_map(group_uuid, index, ...)` | Changes fields; omitted ones keep their value. The whole row is checked, so change `parameter` and `target_value` together. | <!-- [feature] tool:set_material_map -->
+| `remove_material_map(group_uuid, index)` | Removes a row and its samples. | <!-- [feature] tool:remove_material_map -->
+| `list_material_maps(group_uuid)` | Reports rows, mappable parameters, each row's `base_property` and any `gate_closed_reason` (parameter switched off). | <!-- [feature] tool:list_material_maps -->
+| `add_material_map_sample(group_uuid, index, frame, source_name, source_type)` | Adds a **Shell** sample; `source_type` defaults to the row's. | <!-- [feature] tool:add_material_map_sample -->
+| `remove_material_map_sample(group_uuid, index, frame)` | Removes a sample. | <!-- [feature] tool:remove_material_map_sample -->
 
 `index` counts from zero and renumbers after a removal. `parameter` is the key in [Which Parameters Can Be Mapped](#which-parameters-can-be-mapped). `source_type` is `VERTEX_GROUP` (**Vertex Group**) or `ATTRIBUTE` (**Attribute**). `source_name`, `target_value` and `enabled` are **Name**, **Target** and **Enable**.
 
@@ -393,10 +404,12 @@ The vertex group or attribute is only checked at **Transfer**, so you can create
 Every dynamic group (**Solid**, **Shell**, **Rod**, **PDRD**, **Sand**) draws a **Lock Translation** box. It sits below **Velocity Overwrite**, or below the contact box on **Sand**. It holds two independent per-object locks:
 
 - **Lock Translation** keeps the center of mass on a fixed world-space line through its start position. Rotation and deformation stay free.
-- **Lock Rotation** restricts the best-fit rigid rotation to a fixed world-space axis. Translation and deformation stay free.
+- **Lock Rotation** restricts the best-fit rigid rotation to a fixed world-space axis. Translation and deformation stay free. <!-- [feature] prop:AssignedObject.lock_rotation_enable -->
 
+<!-- [feature] prop:ObjectGroup.preview_lock_translation -->
 The header has an object pulldown and an eye icon (**Preview Axis**) showing every enabled lock in the group. Over MCP, `set_viewport_preview(group_uuid, lock_translation=true)` is the eye.
 
+<!-- [feature] prop:AssignedObject.lock_translation_all --> <!-- [feature] prop:AssignedObject.lock_translation_axis --> <!-- [feature] prop:AssignedObject.lock_rotation_all --> <!-- [feature] prop:AssignedObject.lock_rotation_axis --> <!-- [feature] prop:AssignedObject.lock_rotation_prohibit_axis -->
 **Lock Translation** reveals **Lock All Translations** and **Translation Axis**. **Lock Rotation** reveals **Lock All Rotations**, **Prohibit Rotation on Axis** and **Rotation Axis**. Both axes default to `(1, 0, 0)`.
 
 | Field | Effect |
@@ -410,6 +423,7 @@ While a **Lock All** box is on, its axis row (and **Prohibit Rotation on Axis**)
 
 Use locks for a body sliding on a rail or a wheel turning on an axle. A lock reaches the solver only for objects with **Include** on.
 
+<!-- [feature] tool:set_object_locks -->
 `group.param` has no lock attributes. Over MCP, `set_object_locks(group_uuid, object_name, ...)` sets them, and `get_group_objects` reports them under `locks`.
 
 | Argument | Panel |
@@ -455,7 +469,7 @@ Damping adds a `(beta/dt) * K` term, where `K` is the element tangent stiffness 
 
 | Checkbox | Field label | Value | Changing **Density** |
 | --- | --- | --- | --- |
-| On | **Young's Modulus (Pa/ρ)** | Density-normalized, the unit the solver reads. | Leaves the motion unchanged. |
+| On | **Young's Modulus (Pa/ρ)** | Density-normalized, the unit the solver reads. | Leaves the motion unchanged. | <!-- [feature] prop:ObjectGroup.rod_young_modulus --> <!-- [feature] prop:ObjectGroup.shell_young_modulus --> <!-- [feature] prop:ObjectGroup.solid_young_modulus -->
 | Off | **Young's Modulus (Pa)** | A true modulus, such as from a material table. The add-on divides it by density. | Changes the motion. |
 
 Set it in the panel, through `group.param`, a [material profile](#material-profiles) or `set_group_material_properties`. While it is on, `group.param` moduli are in Pa/ρ. [Presets](fabric_presets.md) turn it on.
@@ -514,8 +528,8 @@ Under **From Reference Geometry**, every object in the group needs a reference. 
 1. Set **Rest Angle** to **From Reference Geometry**.
 2. In **Reference (per object)**, pick an object.
 3. Pick its **Source**:
-   - **Reference Object** (default): a topological copy with moved vertices (by modifier, geometry nodes or hand). Make it active and click the eyedropper (**Pick Reference Object**). The eyedropper is gray unless a mesh or curve is active. **X** (**Clear Reference Object**) clears it.
-   - **Shape Key**: the stored shape of one key, picked in the search field. **Value** sliders, other keys and modifiers have no effect. **Basis** qualifies. Only meshes work; a curve or **Hair Curves** row says so.
+   - **Reference Object** (default): a topological copy with moved vertices (by modifier, geometry nodes or hand). Make it active and click the eyedropper (**Pick Reference Object**). The eyedropper is gray unless a mesh or curve is active. **X** (**Clear Reference Object**) clears it. <!-- [feature] op:object.pick_bend_reference --> <!-- [feature] op:object.clear_bend_reference -->
+   - **Shape Key**: the stored shape of one key, picked in the search field. **Value** sliders, other keys and modifiers have no effect. **Basis** qualifies. Only meshes work; a curve or **Hair Curves** row says so. <!-- [feature] prop:ZOZO_CTS_OT_Set.value --> <!-- [feature] prop:SOLVER_OT_ExportStatisticsCSV.channel --> <!-- [feature] prop:DynParamKeyframe.scalar_value --> <!-- [feature] prop:AssignedObject.bend_ref_shape_key -->
    - **Shape Key Mix (Animated)**: the object's whole shape-key mix, before modifiers. Animated values (keyframes, drivers, NLA) make the rest angle follow. Absolute shape keys (**Relative** off) are refused.
 
 The **Reference Object** row shows the name, *No reference set: Transfer refuses this object*, or *Missing:* and the name.
@@ -528,9 +542,9 @@ An older scene that used the former **From Reference Geometry** checkbox opens w
 
 Over MCP, first set `bend_rest_angle_source` to `FROM_REFERENCE` with `set_group_material_properties`. Then use:
 
-- `set_bend_reference(group_uuid, object_name, reference_object_name)`: the reference needs the same vertex count and connectivity (faces for **Shell**, edges for **Rod**). Modifiers and geometry nodes are evaluated first. A curve rod is compared at its control points. A mismatch is refused and named.
-- `set_bend_reference_shape_key(group_uuid, object_name, shape_key_name)`
-- `set_bend_reference_shape_key_mix(group_uuid, object_name)`
+- `set_bend_reference(group_uuid, object_name, reference_object_name)`: the reference needs the same vertex count and connectivity (faces for **Shell**, edges for **Rod**). Modifiers and geometry nodes are evaluated first. A curve rod is compared at its control points. A mismatch is refused and named. <!-- [feature] tool:set_bend_reference -->
+- `set_bend_reference_shape_key(group_uuid, object_name, shape_key_name)` <!-- [feature] tool:set_bend_reference_shape_key -->
+- `set_bend_reference_shape_key_mix(group_uuid, object_name)` <!-- [feature] tool:set_bend_reference_shape_key_mix -->
 
 Each call sets the object's **Source**. An empty `reference_object_name` or `shape_key_name` clears the reference and is always accepted. Other calls need **From Reference Geometry**. `get_group_objects` reports `bend_reference`, with `source` `OBJECT`, `SHAPE_KEY` or `SHAPE_KEY_MIX`.
 
@@ -559,9 +573,11 @@ On a **Solid**, the mix moves the surface and **Transfer** carries it into the t
 
 A few flat or inverted tetrahedra in a **Solid** are allowed. The solver holds them at a minimum thickness, and the build log gives their count.
 
+<!-- [feature] tool:set_rest_shape_source -->
 Over MCP, `set_rest_shape_source(group_uuid, object_name, source)` takes `INITIAL` or `SHAPE_KEY_MIX`. `get_group_objects` reports `rest_shape_source`.
 
 ### Velocity Overwrite
+<!-- [feature] list:OBJECT_UL_VelocityKeyframesList -->
 
 **Velocity Overwrite** sets an object's velocity at chosen frames, to launch or push it. An empty list leaves the object passive.
 
@@ -575,8 +591,8 @@ The box is on **Solid**, **Shell**, **Rod** and **PDRD** groups, above **Lock Tr
 
 The header also has:
 
-- **Copy Velocity Keyframes**: stores the object's list; grayed out while empty.
-- **Paste Velocity Keyframes**: replaces the object's list; grayed out until you copy. Opening another file or quitting Blender empties the clipboard.
+- **Copy Velocity Keyframes**: stores the object's list; grayed out while empty. <!-- [feature] op:object.copy_velocity_keyframes -->
+- **Paste Velocity Keyframes**: replaces the object's list; grayed out until you copy. Opening another file or quitting Blender empties the clipboard. <!-- [feature] op:object.paste_velocity_keyframes -->
 - **Preview Direction** (eye): shows velocity directions in the viewport.
 
 A list row reads `Frame N (summary)`: `speed m/s [x, y, z]` for translation, `ω=…°/s axis` for spin, such as `ω=90°/s PC3`. The axis is `PC1`, `PC2`, `PC3`, `X`, `Y`, `Z` or `CUSTOM`. With both overwrites, a semicolon joins the two summaries. With neither, the row shows *No Op*.
@@ -584,8 +600,8 @@ A list row reads `Frame N (summary)`: `speed m/s [x, y, z]` for translation, `ω
 | Field | Meaning |
 | --- | --- |
 | **Frame** | 1 or later. |
-| **Enable Translational Velocity Overwrite** | On by default. Reveals **Direction** (X, Y, Z) and **Speed (m/s)**. |
-| **Enable Angular Velocity Overwrite** | Off by default, not on **Rod**. Reveals **Spin Axis**, signed **Angular Speed (°/s)** and, for that axis choice, **Custom Axis**. |
+| **Enable Translational Velocity Overwrite** | On by default. Reveals **Direction** (X, Y, Z) and **Speed (m/s)**. | <!-- [feature] prop:VelocityKeyframe.enable_translational -->
+| **Enable Angular Velocity Overwrite** | Off by default, not on **Rod**. Reveals **Spin Axis**, signed **Angular Speed (°/s)** and, for that axis choice, **Custom Axis**. | <!-- [feature] prop:VelocityKeyframe.enable_angular --> <!-- [feature] prop:VelocityKeyframe.angular_axis --> <!-- [feature] prop:VelocityKeyframe.angular_axis_custom --> <!-- [feature] prop:VelocityKeyframe.angular_speed -->
 | **Spin Axis** | **Principal Axis 1**, **Principal Axis 2**, **Principal Axis 3** (default), **World X**, **World Y**, **World Z**, **Custom Axis**. |
 
 Fields under an unticked checkbox are hidden. Only the direction of **Direction** and **Custom Axis** matters. With its box ticked, a `(0, 0, 0)` **Direction** with nonzero **Speed** is refused at **Transfer**. So is a `(0, 0, 0)` **Custom Axis** with nonzero **Angular Speed**. The message names object and frame.
@@ -609,13 +625,13 @@ From Python, `Group.set_velocity(object_name, direction, speed, frame=1, ...)` a
 
 | Tool | Effect |
 | --- | --- |
-| `add_velocity_keyframe(group_uuid, object_name, frame, direction, speed, ...)` | Adds a keyframe. |
-| `set_velocity_keyframe(group_uuid, object_name, index, ...)` | Edits by position in the frame-ordered list. A new `frame` retimes it and returns `new_index`. |
-| `remove_velocity_keyframe` | Removes the keyframe at a `frame`. |
-| `list_velocity_keyframes` | Lists frame, direction and speed. |
-| `clear_velocity_keyframes` | Empties the list. |
-| `copy_velocity_keyframes(group_uuid, object_name)`, `paste_velocity_keyframes(group_uuid, object_name)` | The clipboard icons. |
-| `set_viewport_preview(group_uuid, velocity=true)` | The eye. |
+| `add_velocity_keyframe(group_uuid, object_name, frame, direction, speed, ...)` | Adds a keyframe. | <!-- [feature] tool:add_velocity_keyframe -->
+| `set_velocity_keyframe(group_uuid, object_name, index, ...)` | Edits by position in the frame-ordered list. A new `frame` retimes it and returns `new_index`. | <!-- [feature] tool:set_velocity_keyframe -->
+| `remove_velocity_keyframe` | Removes the keyframe at a `frame`. | <!-- [feature] tool:remove_velocity_keyframe -->
+| `list_velocity_keyframes` | Lists frame, direction and speed. | <!-- [feature] tool:list_velocity_keyframes -->
+| `clear_velocity_keyframes` | Empties the list. | <!-- [feature] tool:clear_velocity_keyframes -->
+| `copy_velocity_keyframes(group_uuid, object_name)`, `paste_velocity_keyframes(group_uuid, object_name)` | The clipboard icons. | <!-- [feature] tool:copy_velocity_keyframes --> <!-- [feature] tool:paste_velocity_keyframes -->
+| `set_viewport_preview(group_uuid, velocity=true)` | The eye. | <!-- [feature] tool:set_viewport_preview -->
 
 | Argument | Panel |
 | --- | --- |
@@ -634,7 +650,7 @@ A **Shell** group (cloth) draws these rows, plus the [shared rows](#rows-by-grou
 | UI label | Property key | Default | Description |
 | --- | --- | --- | --- |
 | **Model** | `shell_model` | `BARAFF_WITKIN` | **Baraff-Witkin** (`BARAFF_WITKIN`) or **ARAP** (`ARAP`). |
-| **Density (kg/m²)** | `shell_density` | 1.0 | Areal density. Range 0.01 – 10000. |
+| **Density (kg/m²)** | `shell_density` | 1.0 | Areal density. Range 0.01 – 10000. | <!-- [feature] prop:ObjectGroup.shell_density -->
 | **Young's Modulus (Pa/ρ)** | `shell_young_modulus` | 1000.0 | Membrane stiffness, 0.01 – 1e9 (slider stops at 1e7). See [Density-Normalized (Pa/ρ)](#density-normalized-paρ). |
 | **Poisson's Ratio** | `shell_poisson_ratio` | 0.35 | Slider covers 0 – 0.4999. Must be above 0 and below 0.5; `0` stops the solver with *Poisson's ratio must be positive*. |
 | **Bend Stiffness** | `bend` | 10.0 | Hinge stiffness between faces, 0 and up (slider stops at 100). **Rod** uses the same key on [its own scale](#bend-stiffness-on-a-rod). |
@@ -676,14 +692,16 @@ A **Solid** group draws these rows and the [Tetrahedralizer](#tetrahedralizer-pe
 | UI label | Property key | Default | Description |
 | --- | --- | --- | --- |
 | **Model** | `solid_model` | `ARAP` | **Stable NeoHookean** (`STABLE_NEOHOOKEAN`) or **ARAP** (`ARAP`). |
-| **Density (kg/m³)** | `solid_density` | 100.0 | Range 0.01 – 10000. |
+| **Density (kg/m³)** | `solid_density` | 100.0 | Range 0.01 – 10000. | <!-- [feature] prop:ObjectGroup.solid_density --> <!-- [feature] prop:ObjectGroup.pdrd_density -->
 | **Young's Modulus (Pa/ρ)** | `solid_young_modulus` | 500.0 | Stiffness, 0.01 – 1e9 (slider stops at 1e7). See [Density-Normalized (Pa/ρ)](#density-normalized-paρ). |
 | **Poisson's Ratio** | `solid_poisson_ratio` | 0.35 | Slider covers 0 – 0.4999. Must be above 0 and below 0.5; `0` stops the solver with *Poisson's ratio must be positive*. |
 | **Shrink** | `shrink` | 1.0 | Uniform rest-shape scale, 0.1 and up (slider stops at 2). Below `1` shrinks, above extends. |
 | **Stitch Stiffness** | `stitch_stiffness` | 1.0 | Stiffness of loose-edge stitches, 0 and up (slider stops at 10000). |
 | **Skin** | `enable_skin` | `False` | Gives the surface its own stretch stiffness. See [Skin](#skin). |
-| **Skin Young's Modulus (Pa)** | `skin_young_modulus` | 1000.0 | In pascals, not density-normalized, 0 and up (slider stops at 1e6). Shown while **Skin** is on. |
-| **Skin Poisson's Ratio** | `skin_poisson_ratio` | 0.35 | Range 0.0001 – 0.4999. Shown while **Skin** is on. |
+| **Skin Young's Modulus (Pa)** | `skin_young_modulus` | 1000.0 | In pascals, not density-normalized, 0 and up (slider stops at 1e6). Shown while **Skin** is on. | <!-- [feature] prop:ObjectGroup.skin_young_modulus -->
+| **Skin Poisson's Ratio** | `skin_poisson_ratio` | 0.35 | Range 0.0001 – 0.4999. Shown while **Skin** is on. | <!-- [feature] prop:ObjectGroup.skin_poisson_ratio -->
+| **Skin Strain Limit** | `enable_skin_strain_limit` | `False` | Caps how far the skin can stretch. Shown while **Skin** is on. | <!-- [feature] prop:ObjectGroup.enable_skin_strain_limit -->
+| **Skin Strain Limit (%)** | `skin_strain_limit_percent` | 5.0 | Range 0 – 100. `1` allows 1% stretch. Shown while **Skin Strain Limit** is on. | <!-- [feature] prop:ObjectGroup.skin_strain_limit_percent -->
 
 Every key works in the panel, `group.param`, material profiles and `set_group_material_properties`.
 
@@ -705,7 +723,9 @@ For a soft body in a taut surface, use **Stable NeoHookean** with **Poisson's Ra
 
 The skin's rest shape follows **Shrink** and a [shape-key rest shape](#rest-shape-per-object). **Transfer** refuses a keyframed **Shrink** with **Skin**.
 
-Over MCP, `set_group_material_properties` takes `enable_skin`, `skin_young_modulus` and `skin_poisson_ratio`.
+**Skin Strain Limit** caps the skin's stretch, as **Strain Limit** does for a **Shell**. It works with **Skin Young's Modulus** at `0`, so a very soft solid can have a skin that only limits. **Transfer** refuses it beside any **Shrink** other than `1`, and beside an animated shape-key rest shape.
+
+Over MCP, `set_group_material_properties` takes `enable_skin`, `skin_young_modulus`, `skin_poisson_ratio`, `enable_skin_strain_limit` and `skin_strain_limit_percent`.
 
 ### Tetrahedralizer (per object)
 
@@ -722,21 +742,23 @@ If TetGen refuses a mesh, repair it, move it to a **Shell** group or use **fTetW
 
 Windows on ARM ships no fTetWild, so choose **TetGen** there. With **fTetWild** selected, the build stops, saying it is not available on Windows on ARM. It does not switch to **TetGen**, whose meshes differ.
 
+<!-- [feature] tool:set_object_tet_settings -->
 Overrides are per-object properties. Material profiles and `group.param` do not reach them. Use the MCP tool `set_object_tet_settings`.
 
 #### fTetWild Overrides
 
+<!-- [feature] prop:AssignedObject.ftetwild_override_edge_length_fac --> <!-- [feature] prop:AssignedObject.ftetwild_override_epsilon --> <!-- [feature] prop:AssignedObject.ftetwild_override_stop_energy --> <!-- [feature] prop:AssignedObject.ftetwild_override_num_opt_iter --> <!-- [feature] prop:AssignedObject.ftetwild_override_optimize --> <!-- [feature] prop:AssignedObject.ftetwild_override_simplify --> <!-- [feature] prop:AssignedObject.ftetwild_override_coarsen --> <!-- [feature] prop:AssignedObject.tetgen_override_min_ratio --> <!-- [feature] prop:AssignedObject.tetgen_override_max_volume -->
 Each of the seven rows has an **Override** checkbox. The value is grayed out and unused until it is on; otherwise fTetWild's default applies. Use them for coarse, feature-missing or slow meshes.
 
 | UI label | Property key | Default | Range | Description |
 | --- | --- | --- | --- | --- |
-| **Edge Length Factor** | `ftetwild_edge_length_fac` | 0.05 | 0.0001 – 1 | Target edge length as a fraction of the bounding-box diagonal (`-l`). |
-| **Epsilon** | `ftetwild_epsilon` | 0.001 | 0.000001 – 1 | Envelope size as a fraction of that diagonal (`-e`). |
-| **Stop Energy** | `ftetwild_stop_energy` | 10.0 | 3 – 1000 | AMIPS energy threshold. Larger is faster, lower quality. |
-| **Max Opt Iterations** | `ftetwild_num_opt_iter` | 80 | 1 – 1000 | Maximum optimization passes. |
-| **Optimize** | `ftetwild_optimize` | `True` | | Better cells, slower. |
-| **Simplify Input** | `ftetwild_simplify` | `True` | | Simplifies the surface first. |
-| **Coarsen Output** | `ftetwild_coarsen` | `False` | | Coarsens output while preserving quality. |
+| **Edge Length Factor** | `ftetwild_edge_length_fac` | 0.05 | 0.0001 – 1 | Target edge length as a fraction of the bounding-box diagonal (`-l`). | <!-- [feature] prop:AssignedObject.ftetwild_edge_length_fac -->
+| **Epsilon** | `ftetwild_epsilon` | 0.001 | 0.000001 – 1 | Envelope size as a fraction of that diagonal (`-e`). | <!-- [feature] prop:AssignedObject.ftetwild_epsilon -->
+| **Stop Energy** | `ftetwild_stop_energy` | 10.0 | 3 – 1000 | AMIPS energy threshold. Larger is faster, lower quality. | <!-- [feature] prop:AssignedObject.ftetwild_stop_energy -->
+| **Max Opt Iterations** | `ftetwild_num_opt_iter` | 80 | 1 – 1000 | Maximum optimization passes. | <!-- [feature] prop:AssignedObject.ftetwild_num_opt_iter -->
+| **Optimize** | `ftetwild_optimize` | `True` | | Better cells, slower. | <!-- [feature] prop:AssignedObject.ftetwild_optimize -->
+| **Simplify Input** | `ftetwild_simplify` | `True` | | Simplifies the surface first. | <!-- [feature] prop:AssignedObject.ftetwild_simplify -->
+| **Coarsen Output** | `ftetwild_coarsen` | `False` | | Coarsens output while preserving quality. | <!-- [feature] prop:AssignedObject.ftetwild_coarsen -->
 
 Each checkbox property is `ftetwild_override_<field>` (the key without `ftetwild_`), default off. An example is `ftetwild_override_epsilon`.
 
@@ -756,8 +778,8 @@ These tune only the interior refinement, using the same checkbox pattern.
 
 | UI label | Property key | Default | Range | Description |
 | --- | --- | --- | --- | --- |
-| **Min Radius-Edge Ratio** | `tetgen_min_ratio` | 2.0 | 1 and up (slider stops at 5) | Quality bound (`-q`). Smaller gives rounder cells. |
-| **Max Tet Volume** | `tetgen_max_volume` | 0.0 | 0 and up | Caps cell volume in object units (`-a`). `0` is uncapped. |
+| **Min Radius-Edge Ratio** | `tetgen_min_ratio` | 2.0 | 1 and up (slider stops at 5) | Quality bound (`-q`). Smaller gives rounder cells. | <!-- [feature] prop:AssignedObject.tetgen_min_ratio -->
+| **Max Tet Volume** | `tetgen_max_volume` | 0.0 | 0 and up | Caps cell volume in object units (`-a`). `0` is uncapped. | <!-- [feature] prop:AssignedObject.tetgen_max_volume -->
 
 The checkbox properties are `tetgen_override_min_ratio` and `tetgen_override_max_volume`.
 
@@ -768,7 +790,7 @@ A **Rod** group (a strand) draws these rows, the **Bend** box and the [shared ro
 | UI label | Property key | Default | Description |
 | --- | --- | --- | --- |
 | *(no Model row)* | `rod_model` | `ARAP` | Always ARAP, the only accepted value. |
-| **Density (kg/m)** | `rod_density` | 1.0 | Line density, 0.01 – 10000. |
+| **Density (kg/m)** | `rod_density` | 1.0 | Line density, 0.01 – 10000. | <!-- [feature] prop:ObjectGroup.rod_density -->
 | **Young's Modulus (Pa/ρ)** | `rod_young_modulus` | 10000.0 | Stiffness, 0.01 – 1e9 (slider stops at 1e7). See [Density-Normalized (Pa/ρ)](#density-normalized-paρ). |
 | **Shrink** | `length_factor` | 1.0 | Rest-length scale of every segment, 0.1 and up (slider stops at 2). |
 | **Bend Stiffness** | `bend` | 1.0 | Resistance to curving, 0 and up (slider stops at 100). |
@@ -877,6 +899,7 @@ The grain count follows from radius and spacing; the report line gives it. Grain
 **The conversion is destructive.** Faces are replaced by loose vertices and a render-only **Particle Mesh** modifier. Keep a copy of the source mesh.
 :::
 
+<!-- [feature] prop:State.precond -->
 :::{note}
 Leave **Preconditioner** on **Block Jacobi** for scenes with a **Sand** group. See [Preconditioner](scene.md#preconditioner).
 :::
@@ -954,13 +977,14 @@ A **PDRD** body can be a **hinge**: its position is pinned and it spins only on 
 1. Expand the **Hinge** box in **Material Params**.
 2. Pick the body in the unlabeled pulldown.
 3. Tick **Hinge** (off by default).
-4. Pick the axle in **Axle**, grayed out until **Hinge** is ticked.
+4. Pick the axle in **Axle**, grayed out until **Hinge** is ticked. <!-- [feature] prop:AssignedObject.pdrd_hinge_axis -->
 
 **Visualize** (on by default) draws the axle gizmo for hinged bodies. Over MCP, use `set_viewport_preview(group_uuid, pdrd_hinge)`.
 
 :::{admonition} Under the hood
 :class: toggle
 
+<!-- [feature] tool:set_pdrd_hinge -->
 A script uses `Group.set_hinge(object_name, pca_axis=None, enable=True)`. `pca_axis` `0`, `1`, `2` are **Principal Axis 1**, **2**, **3**. Omitted, the current axle stays (**3** until chosen). `enable=False` frees the body. The MCP tool `set_pdrd_hinge` does the same. Both refuse a different `pca_axis` with `enable=False`.
 
 The import below needs the add-on in the **User Default** repository. For a remote repository, see [Blender Python API: Import](../../integrations/python_api.md#import).
@@ -1159,12 +1183,12 @@ A ticked checkbox, except **Allow Rest Proximity**, opens an **Apply to All Obje
 
 1. Select objects in the viewport.
 2. Click **+** (**Add Selected Objects**). Only this group's objects are accepted. Messages include *Not in group 'Cloth': Body* and *Already listed*.
-3. Remove entries with **-** (**Remove**), or all with the trash button (**Remove All**).
+3. Remove entries with **-** (**Remove**), or all with the trash button (**Remove All**). <!-- [feature] op:object.clear_intersection_allowance_objects -->
 
 Then only listed objects get the setting. Entries with **Include** off, for example, do not reach the solver:
 
 - If some do, the box counts them: *2 of 3 entries reach the solver*.
-- If the list is empty, it shows *No objects listed; this allowance covers none*.
+- If the list is empty, it shows *No objects listed; this allowance covers none*. <!-- [feature] list:OBJECT_UL_IntersectionAllowanceObjectsList -->
 - If every listed object has **Include** off, it shows *Listed objects have Include off; this allowance covers none*.
 - If none reach the solver for another reason, it shows *No listed entry reaches the solver; this allowance covers none*.
 

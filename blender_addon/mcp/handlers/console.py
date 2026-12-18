@@ -10,6 +10,7 @@ from ..decorators import (
 )
 
 
+# [feature] tool:get_console_lines
 @mcp_handler
 def get_console_lines():
     """Get current console text lines."""
@@ -25,6 +26,7 @@ def get_console_lines():
     return {"console_lines": lines, "line_count": len(lines)}
 
 
+# [feature] tool:get_latest_error
 @mcp_handler
 def get_latest_error():
     """Get latest error from both local and remote.
@@ -44,6 +46,7 @@ def get_latest_error():
     }
 
 
+# [feature] tool:show_console
 @mcp_handler
 def show_console():
     """Show the add-on console in a Blender window, as the panel's Show Console
@@ -57,6 +60,7 @@ def show_console():
     return "Console window shown"
 
 
+# [feature] tool:set_console_log_path
 @mcp_handler
 def set_console_log_path(log_file_path: str):
     """Set the file the add-on console is also written to, as Console Log
@@ -91,6 +95,7 @@ def set_console_log_path(log_file_path: str):
     }
 
 
+# [feature] tool:set_console_max_lines
 @mcp_handler
 def set_console_max_lines(max_console_lines: int):
     """Set how many lines the add-on console keeps, as Max Console Lines does.

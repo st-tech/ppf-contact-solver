@@ -1202,6 +1202,7 @@ class _CountChangingRepair(_RepairBase):
 
     changes_vertex_count = True
 
+    # [feature] prop:_CountChangingRepair.acknowledge
     acknowledge: bpy.props.BoolProperty(
         name="I understand, apply anyway",
         description=(
@@ -1212,6 +1213,7 @@ class _CountChangingRepair(_RepairBase):
         options={"SKIP_SAVE"},
     )  # pyright: ignore
 
+    # [feature] prop:_CountChangingRepair.clear_stale_caches
     clear_stale_caches: bpy.props.BoolProperty(
         name="Clear invalidated caches",
         description=(
@@ -1231,6 +1233,7 @@ class _CountChangingRepair(_RepairBase):
 # ---------------------------------------------------------------------------
 
 
+# [feature] op:object.scan_mesh_defects
 @refuse_when_unavailable
 class MESH_OT_PPFScanMeshes(SteppedOperator, Operator):
     """Scan the selected mesh objects for geometry the solver rejects or
@@ -1241,6 +1244,7 @@ class MESH_OT_PPFScanMeshes(SteppedOperator, Operator):
     bl_label = "Scan Selected Meshes"
     bl_options = {"REGISTER"}
 
+    # [feature] prop:MESH_OT_PPFScanMeshes.merge_threshold
     merge_threshold: bpy.props.FloatProperty(
         name="Merge Distance",
         description=(
@@ -1254,6 +1258,7 @@ class MESH_OT_PPFScanMeshes(SteppedOperator, Operator):
         precision=6,
     )  # pyright: ignore
 
+    # [feature] prop:MESH_OT_PPFScanMeshes.area_eps
     area_eps: bpy.props.FloatProperty(
         name="Degenerate Area",
         description=(
@@ -1325,6 +1330,7 @@ class MESH_OT_PPFScanMeshes(SteppedOperator, Operator):
         return {"FINISHED"}
 
 
+# [feature] op:object.merge_by_distance
 class MESH_OT_PPFMergeByDistance(_CountChangingRepair):
     """Weld vertices closer together than the merge distance. Removes the
     near-coincident pairs whose tiny gap makes the contact barrier's
@@ -1335,6 +1341,7 @@ class MESH_OT_PPFMergeByDistance(_CountChangingRepair):
     bl_label = "Merge by Distance"
     report_verb = "Merged"
 
+    # [feature] prop:MESH_OT_PPFMergeByDistance.merge_threshold
     merge_threshold: bpy.props.FloatProperty(
         name="Merge Distance",
         description=(
@@ -1360,6 +1367,7 @@ class MESH_OT_PPFMergeByDistance(_CountChangingRepair):
         return before - len(obj.data.vertices)
 
 
+# [feature] op:object.remove_loose_vertices
 class MESH_OT_PPFRemoveLooseVertices(_CountChangingRepair):
     """Delete vertices that belong to no face, together with their loose
     edges. The solver averages a vertex's contact parameters over its
@@ -1397,6 +1405,7 @@ class MESH_OT_PPFRemoveLooseVertices(_CountChangingRepair):
         return len(doomed)
 
 
+# [feature] op:object.dissolve_degenerate
 class MESH_OT_PPFDissolveDegenerate(_CountChangingRepair):
     """Collapse zero-area faces and zero-length edges. A face with no area
     has no defined normal, so the contact normal and the bending hinge built
@@ -1406,6 +1415,7 @@ class MESH_OT_PPFDissolveDegenerate(_CountChangingRepair):
     bl_label = "Dissolve Degenerate"
     report_verb = "Dissolved"
 
+    # [feature] prop:MESH_OT_PPFDissolveDegenerate.merge_threshold
     merge_threshold: bpy.props.FloatProperty(
         name="Collapse Distance",
         description=(
@@ -1437,6 +1447,7 @@ class MESH_OT_PPFDissolveDegenerate(_CountChangingRepair):
         )
 
 
+# [feature] op:object.delete_duplicate_faces
 class MESH_OT_PPFDeleteDuplicateFaces(_RepairBase):
     """Delete faces that share their full vertex set with another face. The
     solver builds a degenerate bending element from coincident faces and
@@ -1468,6 +1479,7 @@ class MESH_OT_PPFDeleteDuplicateFaces(_RepairBase):
         return found
 
 
+# [feature] op:object.triangulate_for_solver
 class MESH_OT_PPFTriangulate(_RepairBase):
     """Triangulate every face with more than three corners, so Blender has no
     split diagonal left to re-pick from the deformed shape. Removes the drift
@@ -1495,6 +1507,7 @@ class MESH_OT_PPFTriangulate(_RepairBase):
         return found
 
 
+# [feature] op:object.recalc_normals_outside
 class MESH_OT_PPFRecalcNormals(_RepairBase):
     """Make face winding consistent and outward. Tetrahedralization needs a
     consistently wound surface to tell inside from outside. Leaves the vertex

@@ -23,6 +23,7 @@ DYN_PARAM_ITEMS = [
 ]
 
 
+# [feature] op:scene.add_dyn_param
 class SCENE_OT_AddDynParam(Operator):
     """Add a dynamic scene parameter"""
 
@@ -30,6 +31,7 @@ class SCENE_OT_AddDynParam(Operator):
     bl_label = "Add Dynamic Parameter"
     bl_options = {"REGISTER", "UNDO"}
 
+    # [feature] prop:SCENE_OT_AddDynParam.param_type
     param_type: EnumProperty(items=DYN_PARAM_ITEMS)  # pyright: ignore
 
     def execute(self, context):
@@ -50,6 +52,7 @@ class SCENE_OT_AddDynParam(Operator):
         return {"FINISHED"}
 
 
+# [feature] op:scene.remove_dyn_param
 class SCENE_OT_RemoveDynParam(Operator):
     """Remove the selected dynamic scene parameter"""
 
@@ -69,6 +72,7 @@ class SCENE_OT_RemoveDynParam(Operator):
         return {"FINISHED"}
 
 
+# [feature] op:scene.add_dyn_param_keyframe
 @refuse_when_unavailable
 class SCENE_OT_AddDynParamKeyframe(Operator):
     """Add a keyframe to the selected dynamic parameter at the current frame"""
@@ -119,6 +123,7 @@ class SCENE_OT_AddDynParamKeyframe(Operator):
         return {"FINISHED"}
 
 
+# [feature] op:scene.remove_dyn_param_keyframe
 class SCENE_OT_RemoveDynParamKeyframe(Operator):
     """Remove the selected keyframe (cannot remove the initial keyframe)"""
 

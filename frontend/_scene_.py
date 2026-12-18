@@ -227,6 +227,7 @@ _INTERSECT_ALLOW_INTER_OBJECT = 1 << 1
 _INTERSECT_ALLOW_INTER_GROUP = 1 << 2
 
 
+# [feature] frontend:FixedScene
 class FixedScene:
     """A fixed scene class.
 
@@ -766,6 +767,7 @@ class FixedScene:
             np.asarray(ftvw, dtype=np.float64) if ftvw is not None else None
         )
 
+    # [feature] frontend:FixedScene.start_links
     @property
     def start_links(self) -> np.ndarray:
         """The vertex links Allow Existing Intersections made at build.
@@ -786,6 +788,7 @@ class FixedScene:
         """
         return self._start_links
 
+    # [feature] frontend:FixedScene.start_link_exemptions
     def start_link_exemptions(self) -> list[dict[str, Any]]:
         """The pairs Allow Existing Intersections exempted, for display.
 
@@ -812,6 +815,7 @@ class FixedScene:
             "pairs": self._start_link_pairs,
         }]
 
+    # [feature] frontend:FixedScene.contact_gap_participants
     @property
     def contact_gap_participants(self) -> tuple:
         """Everything a contact pair can be formed with, and the gap it brings.
@@ -829,6 +833,7 @@ class FixedScene:
         """
         return self._contact_gap_participants
 
+    # [feature] frontend:FixedScene.tri_param
     @property
     def tri_param(self) -> dict[str, list[Any]]:
         """Get the triangle parameters.
@@ -842,6 +847,7 @@ class FixedScene:
         """
         return self._tri_param
 
+    # [feature] frontend:FixedScene.has_violations
     @property
     def has_violations(self) -> bool:
         """Check if the scene has any violations that prevent simulation.
@@ -860,6 +866,7 @@ class FixedScene:
             bool(self._has_sphere_violation),
         ])
 
+    # [feature] frontend:FixedScene.get_violation_messages
     def get_violation_messages(self) -> list[str]:
         """Get a list of violation messages for the scene.
 
@@ -876,6 +883,7 @@ class FixedScene:
             bool(self._has_sphere_violation),
         ))
 
+    # [feature] frontend:FixedScene.report
     def report(self) -> "FixedScene":
         """Print a summary of the scene.
 
@@ -915,6 +923,7 @@ class FixedScene:
             print(data)
         return self
 
+    # [feature] frontend:FixedScene.color
     def color(self, vert: np.ndarray, hint: Optional[dict] = None) -> np.ndarray:
         """Compute the per-vertex color for the scene given a vertex array.
 
@@ -962,6 +971,7 @@ class FixedScene:
         else:
             return self._color
 
+    # [feature] frontend:FixedScene.vertex
     def vertex(self, transform: bool = True) -> np.ndarray:
         """Get the vertices of the scene.
 
@@ -982,6 +992,7 @@ class FixedScene:
         else:
             return self._vert[1]
 
+    # [feature] frontend:FixedScene.export
     def export(
         self,
         vert: np.ndarray,
@@ -1099,6 +1110,7 @@ class FixedScene:
         return self._force_field is not None and _fluid_copies_under(
             self._force_field["fields"], path)
 
+    # [feature] frontend:FixedScene.export_fixed
     def export_fixed(
         self, path: str, delete_exist: bool, preserve_output: bool = False
     ) -> "FixedScene":
@@ -1766,6 +1778,7 @@ class FixedScene:
         pbar.close()
         return self
 
+    # [feature] frontend:FixedScene.bbox
     def bbox(self) -> tuple[np.ndarray, np.ndarray]:
         """Compute the bounding box of the scene.
 
@@ -1784,6 +1797,7 @@ class FixedScene:
         hi, lo = _rust.scene_bbox_displaced(lv, idx, disp)
         return (hi, lo)
 
+    # [feature] frontend:FixedScene.center
     def center(self) -> np.ndarray:
         """Compute the area-weighted center of the scene.
 
@@ -1812,6 +1826,7 @@ class FixedScene:
             np.ascontiguousarray(self._area, dtype=np.float64)
         )
 
+    # [feature] frontend:FixedScene.set_pin
     def set_pin(self, pin: list[PinData]):
         """Set the pinning data of all the objects.
 
@@ -1827,6 +1842,7 @@ class FixedScene:
         """
         self._pin = pin
 
+    # [feature] frontend:FixedScene.set_display_pin
     def set_display_pin(self, display_pin: list[dict]):
         """Set the display pins: the Blender vertices exact SOLID pins hold,
         whose scripted positions the solver writes out every frame
@@ -1848,6 +1864,7 @@ class FixedScene:
         """
         self._display_pin = display_pin
 
+    # [feature] frontend:FixedScene.set_static
     def set_static(
         self,
         vert: tuple[np.ndarray, np.ndarray],
@@ -1888,6 +1905,7 @@ class FixedScene:
             )
             self._invisible_static_vert = invisible
 
+    # [feature] frontend:FixedScene.set_tie
     def set_tie(self, vertex, ind, w) -> "FixedScene":
         """Set the tie constraints in solver vertex indices.
 
@@ -1910,6 +1928,7 @@ class FixedScene:
         self._tie_vertex, self._tie_ind, self._tie_w = vertex, ind, w
         return self
 
+    # [feature] frontend:FixedScene.set_stitch
     def set_stitch(
         self,
         ind: np.ndarray,
@@ -2013,6 +2032,7 @@ class FixedScene:
         self._stitch_rest_length = np.ascontiguousarray(lengths, dtype=np.float32)
         self._stitch_has_rest_length = np.ascontiguousarray(given, dtype=bool)
 
+    # [feature] frontend:FixedScene.time
     def time(self, time: float) -> np.ndarray:
         """Compute the vertex positions at a specific time.
 
@@ -2042,6 +2062,7 @@ class FixedScene:
         vert += self._displacement[self._vert[0]]
         return vert
 
+    # [feature] frontend:FixedScene.static_time
     def static_time(self, time: float) -> np.ndarray:
         """Compute animated static vertex positions at a specific time.
 
@@ -2154,6 +2175,7 @@ class FixedScene:
             _renumber(tri, renumber),
         )
 
+    # [feature] frontend:FixedScene.preview
     def preview(
         self,
         vert: Optional[np.ndarray] = None,
@@ -2325,6 +2347,7 @@ class FixedScene:
 from ._scene_object_ import Object
 
 
+# [feature] frontend:SceneManager
 class SceneManager:
     """SceneManager class. Use this to manage scenes.
 
@@ -2343,6 +2366,7 @@ class SceneManager:
         self._asset = asset
         self._scene: dict[str, Scene] = {}
 
+    # [feature] frontend:SceneManager.create
     def create(self, name: str = "") -> "Scene":
         """Create a new scene.
 
@@ -2370,6 +2394,7 @@ class SceneManager:
         self._scene[name] = scene
         return scene
 
+    # [feature] frontend:SceneManager.select
     def select(self, name: str, create: bool = True) -> "Scene":
         """Select a scene.
 
@@ -2393,6 +2418,7 @@ class SceneManager:
         else:
             return self._scene[name]
 
+    # [feature] frontend:SceneManager.remove
     def remove(self, name: str):
         """Remove a scene from the manager.
 
@@ -2407,6 +2433,7 @@ class SceneManager:
         if name in self._scene:
             del self._scene[name]
 
+    # [feature] frontend:SceneManager.clear
     def clear(self):
         """Clear all the scenes in the manager.
 
@@ -2418,6 +2445,7 @@ class SceneManager:
         """
         self._scene = {}
 
+    # [feature] frontend:SceneManager.list
     def list(self) -> list[str]:
         """List all the scenes in the manager.
 
@@ -2433,6 +2461,7 @@ class SceneManager:
         return list(self._scene.keys())
 
 
+# [feature] frontend:SceneInfo
 class SceneInfo:
     """Lightweight metadata handle carrying the scene name.
 
@@ -2447,6 +2476,7 @@ class SceneInfo:
         self.name = name
 
 
+# [feature] frontend:InvisibleAdder
 class InvisibleAdder:
     """Helper for attaching invisible colliders (walls and spheres) to a scene.
 
@@ -2462,6 +2492,7 @@ class InvisibleAdder:
     def __init__(self, scene: "Scene"):
         self._scene = scene
 
+    # [feature] frontend:InvisibleAdder.sphere
     def sphere(self, position: list[float], radius: float) -> Sphere:
         """Add an invisible sphere to the scene.
 
@@ -2480,6 +2511,7 @@ class InvisibleAdder:
         self._scene.sphere_list.append(sphere)
         return sphere
 
+    # [feature] frontend:InvisibleAdder.wall
     def wall(self, position: list[float], normal: list[float]) -> Wall:
         """Add an invisible wall to the scene.
 
@@ -2502,6 +2534,7 @@ class InvisibleAdder:
         return wall
 
 
+# [feature] frontend:ObjectAdder
 class ObjectAdder:
     """Factory for introducing meshes into a :class:`Scene`.
 
@@ -2574,6 +2607,7 @@ class ObjectAdder:
             return obj
 
 
+# [feature] frontend:Scene
 class Scene:
     """A scene class.
 
@@ -2610,6 +2644,7 @@ class Scene:
         self.add = ObjectAdder(self)  #: ObjectAdder: The object adder.
         self.info = SceneInfo(name, self)  #: SceneInfo: The scene information.
 
+    # [feature] frontend:Scene.clear
     def clear(self) -> "Scene":
         """Clear all objects from the scene.
 
@@ -2625,6 +2660,7 @@ class Scene:
         self._object.clear()
         return self
 
+    # [feature] frontend:Scene.set_surface_map
     def set_surface_map(
         self,
         name: str,
@@ -2650,6 +2686,7 @@ class Scene:
         _rust.scene_validate_surface_map_key(name)
         self._surface_map_by_name[name] = (tri_indices, coefs, surf_tri)
 
+    # [feature] frontend:Scene.select
     def select(self, name: str) -> "Object":
         """Select an object from the scene by its name.
 
@@ -2697,6 +2734,7 @@ class Scene:
             is_min,
         )
 
+    # [feature] frontend:Scene.min
     def min(self, axis: str) -> float:
         """Get the minimum value of the scene along a specific axis.
 
@@ -2714,6 +2752,7 @@ class Scene:
         """
         return self._axis_bound(axis, True)
 
+    # [feature] frontend:Scene.max
     def max(self, axis: str) -> float:
         """Get the maximum value of the scene along a specific axis.
 
@@ -2731,6 +2770,7 @@ class Scene:
         """
         return self._axis_bound(axis, False)
 
+    # [feature] frontend:Scene.sphere_list
     @property
     def sphere_list(self) -> list[Sphere]:
         """Get the list of spheres.
@@ -2743,6 +2783,7 @@ class Scene:
         """
         return self._sphere
 
+    # [feature] frontend:Scene.wall_list
     @property
     def wall_list(self) -> list[Wall]:
         """Get the list of walls.
@@ -2755,6 +2796,7 @@ class Scene:
         """
         return self._wall
 
+    # [feature] frontend:Scene.object_dict
     @property
     def object_dict(self) -> dict[str, "Object"]:
         """Get the object dictionary.
@@ -2767,6 +2809,7 @@ class Scene:
         """
         return self._object
 
+    # [feature] frontend:Scene.asset_manager
     @property
     def asset_manager(self) -> AssetManager:
         """Get the asset manager.
@@ -2779,6 +2822,7 @@ class Scene:
         """
         return self._asset
 
+    # [feature] frontend:Scene.set_param_anim_times
     def set_param_anim_times(self, times: list[float]) -> "Scene":
         """Set the keyframe times shared by every animated material in the scene.
 
@@ -2795,6 +2839,7 @@ class Scene:
         self._param_anim_times = t
         return self
 
+    # [feature] frontend:Scene.cross_stitch
     def cross_stitch(
         self,
         source: str,
@@ -2949,6 +2994,7 @@ class Scene:
         )
         return self
 
+    # [feature] frontend:Scene.tie
     def tie(
         self,
         source: str,
@@ -3362,12 +3408,55 @@ class Scene:
     @staticmethod
     def _has_skin(obj: "Object") -> bool:
         """Whether `obj` gives its surface a membrane of its own: a positive
-        `skin-young-mod`, a map of it, or keyframes of it."""
+        `skin-young-mod`, a map of it, or keyframes of it, or a positive
+        `skin-strain-limit` (a limit works on a skin with no stiffness)."""
         return (
             float(obj.param.get("skin-young-mod")) != 0.0
             or "skin-young-mod" in obj.param_spatial
             or "skin-young-mod" in obj.param_anim
+            or float(obj.param.get("skin-strain-limit")) != 0.0
+            or "skin-strain-limit" in obj.param_spatial
+            or "skin-strain-limit" in obj.param_anim
         )
+
+    @staticmethod
+    def _carry_strain_limit_onto_skin(
+        name: str, obj: "Object", concat_tri_param: dict, count: int
+    ) -> None:
+        """Give a solid's skin faces the skin's strain limit.
+
+        The limiter is the shell's: it reads each triangle's `strain-limit`,
+        and a solid's surface triangle carries the solid's own, which is 0. So
+        the `count` surface triangles (the last ones appended) take
+        `skin-strain-limit` there. A per-tetrahedron map or keyframes of it
+        have no single value to give a triangle, so either is refused. A
+        shrink other than 1.0 is refused beside it for the shell's reason: the
+        limit is measured against the unshrunk rest shape.
+        """
+        for source in (obj.param_spatial, obj.param_anim):
+            if "skin-strain-limit" in source:
+                raise ValueError(
+                    f"solid '{name}' has a map or keyframes of "
+                    "'skin-strain-limit'. The skin's limit is one value for "
+                    "the whole surface. Use a single value."
+                )
+        limit = float(obj.param.get("skin-strain-limit"))
+        if limit < 0.0:
+            raise ValueError(
+                f"solid '{name}': 'skin-strain-limit' must be non-negative, "
+                f"got {limit}"
+            )
+        if limit == 0.0:
+            return
+        shrink = float(obj.param.get("shrink"))
+        if shrink != 1.0:
+            raise ValueError(
+                f"solid '{name}' has a skin strain limit ({limit}) and a "
+                f"shrink ({shrink}). A strain limit is measured against the "
+                "unshrunk rest shape, so the two cannot be set together. Set "
+                "the skin strain limit to 0 or keep shrink at 1.0."
+            )
+        concat_tri_param["strain-limit"][-count:] = [limit] * count
 
     @staticmethod
     def _carry_shrink_onto_skin(
@@ -3477,6 +3566,14 @@ class Scene:
             )
 
         for name, obj in shrinking:
+            if obj.obj_type == "tet" and carries(obj, "skin-strain-limit"):
+                raise ValueError(
+                    f"'{self._label(name, obj)}': its shrink is keyframed and "
+                    "it carries a skin strain limit; a strain limit is "
+                    "measured against the unshrunk rest shape, so the two "
+                    "cannot be set together. Set the skin strain limit to 0 "
+                    "or stop keyframing the shrink"
+                )
             if obj.obj_type == "tri" and carries(obj, "strain-limit"):
                 raise ValueError(
                     f"'{self._label(name, obj)}': its shrink is keyframed and "
@@ -3596,6 +3693,13 @@ class Scene:
                 or key in obj.param_spatial
             )
 
+        if obj.obj_type == "tet" and carries("skin-strain-limit"):
+            raise ValueError(
+                f"'{label}': its rest shape is animated and it carries a "
+                "skin strain limit; a rest shape that shrinks leaves the skin "
+                "stretched past the limit before it can follow, so set the "
+                "skin strain limit to 0 or stop animating the rest shape"
+            )
         if obj.obj_type == "tri" and carries("strain-limit"):
             raise ValueError(
                 f"'{label}': its rest shape is animated and it carries a "
@@ -3671,6 +3775,7 @@ class Scene:
             "holds each at a minimum thickness while it does"
         )
 
+    # [feature] frontend:Scene.build
     def build(self, progress_callback=None, quiet: bool = False) -> FixedScene:
         """Build the fixed scene from the current scene.
 
@@ -4464,6 +4569,9 @@ class Scene:
                     self._carry_shrink_onto_skin(
                         name, obj, concat_tri_param, tri_added
                     )
+                    self._carry_strain_limit_onto_skin(
+                        name, obj, concat_tri_param, tri_added
+                    )
 
         # One line per object whose gap the limit lowered, since the solve
         # then runs at a gap the object's `contact-gap` does not state.
@@ -4755,8 +4863,9 @@ class Scene:
         for name, obj in dyn_objects:
             if obj.obj_type != "tet" and self._has_skin(obj):
                 raise ValueError(
-                    f"object '{name}' sets 'skin-young-mod', which only a "
-                    "solid supports: a skin is the stretch stiffness of a "
+                    f"object '{name}' sets a skin ('skin-young-mod' or "
+                    "'skin-strain-limit'), which only a solid supports: a "
+                    "skin is the stretch stiffness and strain limit of a "
                     "solid's surface. Clear it on this object."
                 )
 
@@ -5332,7 +5441,7 @@ class Scene:
         # them in trips the rod loop's "Unknown rod parameter" panic
         # (scene.rs) and the tet loop's equivalent.
         for key in ["shrink-x", "shrink-y", "bend-warp", "bend-weft",
-                    "skin-young-mod", "skin-poiss-rat"]:
+                    "skin-young-mod", "skin-poiss-rat", "skin-strain-limit"]:
             concat_rod_param[key] = []
             concat_tet_param[key] = []
             concat_static_param[key] = []
@@ -5368,6 +5477,10 @@ class Scene:
             concat_static_param[key] = []
         for key in ["young-mod", "poiss-rat", "bend", "density"]:
             concat_static_param[key] = []
+        # The skin's strain limit has already been moved onto the skin faces'
+        # `strain-limit` (`_carry_strain_limit_onto_skin`), so no element
+        # carries the key itself.
+        concat_tri_param["skin-strain-limit"] = []
         for key in ["length-factor"]:
             concat_tri_param[key] = []
             concat_tet_param[key] = []

@@ -115,6 +115,7 @@ class ObjectInfo:
         return d
 
 
+# [feature] frontend:BlenderApp
 class BlenderApp:
     """Attach to a project exported by the Blender addon and build a runnable session.
 
@@ -175,6 +176,7 @@ class BlenderApp:
         if self._progress_callback is not None:
             self._progress_callback(progress, info)
 
+    # [feature] frontend:BlenderApp.open
     @classmethod
     def open(
         cls,
@@ -234,6 +236,7 @@ class BlenderApp:
         return app
 
 
+    # [feature] frontend:BlenderApp.populate
     def populate(self) -> "BlenderApp":
         """Populate the scene with objects decoded from ``data.pickle``.
 
@@ -353,6 +356,7 @@ class BlenderApp:
         )
         return self
 
+    # [feature] frontend:BlenderApp.make
     def make(
         self,
         preserve_output: bool = False,
@@ -510,6 +514,7 @@ class BlenderApp:
             pickle.dump(self, f)
         _disk_.replace(paths["tmp_path"], paths["final_path"])
 
+    # [feature] frontend:BlenderApp.scene
     @property
     def scene(self) -> FixedScene:
         """The built fixed scene. Use this for ``.report()``,
@@ -531,6 +536,7 @@ class BlenderApp:
         )
         return self._fixed_scene
 
+    # [feature] frontend:BlenderApp.session
     @property
     def session(self) -> FixedSession:
         """The built fixed session. Use this for ``.run()``,

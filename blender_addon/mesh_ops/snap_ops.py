@@ -743,6 +743,7 @@ def _frame_job_running(cls) -> bool:
     return bool(refusal)
 
 
+# [feature] op:object.snap_to_vertices
 @refuse_when_unavailable
 class OBJECT_OT_SnapToVertices(SteppedOperator, Operator):
     """Snap object A to object B based on nearest vertices"""
@@ -772,6 +773,7 @@ class OBJECT_OT_SnapToVertices(SteppedOperator, Operator):
         return (yield from _snap_pair_steps(self, context, obj_a, obj_b, job))
 
 
+# [feature] op:object.resnap_merge_pair
 @refuse_when_unavailable
 class OBJECT_OT_ResnapMergePair(SteppedOperator, Operator):
     """Re-run snap on the active merge pair to rebuild its stitch
@@ -807,6 +809,7 @@ class OBJECT_OT_ResnapMergePair(SteppedOperator, Operator):
         return (yield from _snap_pair_steps(self, context, obj_a, obj_b, job))
 
 
+# [feature] op:object.pick_snap_object
 @refuse_when_unavailable
 class OBJECT_OT_PickSnapObject(Operator):
     """Set snap object from the active selection"""
@@ -815,6 +818,7 @@ class OBJECT_OT_PickSnapObject(Operator):
     bl_label = "Pick from Selection"
     bl_options = {"UNDO"}
 
+    # [feature] prop:OBJECT_OT_PickSnapObject.target
     target: bpy.props.StringProperty(options={'HIDDEN'})  # pyright: ignore  # "A" or "B"
 
     @classmethod

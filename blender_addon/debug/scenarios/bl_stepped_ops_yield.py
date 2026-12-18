@@ -66,6 +66,8 @@ dh = DriverHelpers(pkg, result)
 mod = lambda name: __import__(pkg + "." + name, fromlist=["_"])
 ci = mod("mesh_ops.cleaning_ops")
 so = mod("mesh_ops.snap_ops")
+io = mod("mesh_ops.intersection_ops")
+icorr = mod("core.intersection_correction")
 utils = mod("core.utils")
 enc = mod("core.encoder.mesh")
 pins = mod("ui.dynamics.pin_ops")
@@ -204,6 +206,8 @@ def inject():
                       "_stitch_json_steps"):
         patch(so, attribute, generator=True)
     patch(mod("core.stitch_cache"), "facts_steps", generator=True)
+    for attribute in ("_prepare", "_pair_contacts", "_least_motion"):
+        patch(icorr, attribute)
     patch(pins, "_linear_fcurve_steps", generator=True)
     patch(pins, "_remove_pin_vertex_co_fcurve_steps", generator=True)
     patch(pins, "_drop_unkeyed_markers")
@@ -457,6 +461,38 @@ class Resnap(Snap):
         return bpy.ops.object.resnap_merge_pair(how)
 
 
+class Resolve:
+    name = "resolve_intersections"
+
+    def build(self):
+        clear()
+        io.clear_last_report()
+        import bmesh as _bmesh
+        self.objects = []
+        for i, name in enumerate("ABC"):
+            mesh = bpy.data.meshes.new(name)
+            bm = _bmesh.new()
+            _bmesh.ops.create_cube(bm, size=1.0)
+            bm.to_mesh(mesh)
+            bm.free()
+            obj = bpy.data.objects.new(name, mesh)
+            obj.location = (0.8 * i, 0.0, 0.0)
+            bpy.context.scene.collection.objects.link(obj)
+            self.objects.append(obj)
+        make_group("SOLID", self.objects)
+        select(self.objects)
+
+    def call(self, how):
+        return bpy.ops.object.resolve_intersections(how)
+
+    def state(self):
+        report = io.get_last_report()
+        return [[[round(c, 6) for c in o.matrix_world.translation] for o in self.objects],
+                None if report is None else
+                [report["iterations"], sorted(report["moved"]),
+                 report["initial_pairs"], report["remaining_pairs"]]]
+
+
 class Keyframe:
     name = "make_pin_keyframe"
 
@@ -496,7 +532,7 @@ class Unkey(Keyframe):
 
 
 CASES = ([Scan(), Assign(), Snap(), Resnap(), Keyframe(), Unkey()]
-         + [Repair(name) for name in REPAIRS])
+         + [Repair(name) for name in REPAIRS] + [Resolve()])
 # This scenario's share of the operators: every <<SHARD_N>>-th one from
 # <<SHARD_I>> (subtests A to E run per operator).
 CASES = [case for j, case in enumerate(CASES) if j % <<SHARD_N>> == <<SHARD_I>>]

@@ -7,10 +7,11 @@ They have no mesh or modifier and ignore render and viewport visibility. They ar
 saved with the `.blend` file.
 
 ## Adding a Collider
+<!-- [feature] list:SCENE_UL_InvisibleCollidersList -->
 
 1. Open the sidebar (<kbd>N</kbd>) in the 3D viewport and select the add-on tab.
 2. In **Scene Configuration**, expand the **Invisible Colliders** box.
-3. Click **Add** (plus icon, **Add Invisible Collider**) and choose **Wall** or
+3. Click **Add** (plus icon, **Add Invisible Collider**) and choose **Wall** or <!-- [feature] op:scene.add_invisible_collider -->
    **Sphere**.
 4. It appears above the **Add** / **Remove** row, as `Wall 1`, `Sphere 1`, and so
    on (lowest unused number).
@@ -20,14 +21,15 @@ saved with the `.blend` file.
 Selecting a collider opens a **properties box**:
 
 - **Wall**: **Name**, **Position**, **Normal**, **Contact Gap**, **Friction**,
-  **Thickness**, **Active Duration**.
+  **Thickness**, **Active Duration**. <!-- [feature] prop:InvisibleColliderKeyframe.position --> <!-- [feature] prop:InvisibleColliderItem.position --> <!-- [feature] prop:InvisibleColliderItem.normal -->
 - **Sphere**: **Name**, **Position**, **Radius**, **Invert**, **Hemisphere**,
-  **Contact Gap**, **Friction**, **Thickness**, **Active Duration**.
+  **Contact Gap**, **Friction**, **Thickness**, **Active Duration**. <!-- [feature] prop:InvisibleColliderItem.hemisphere --> <!-- [feature] prop:InvisibleColliderItem.invert -->
 
 Turning **Active Duration** on adds **Active Until (frame)**. See
 [Types and Options](#types-and-options). Sphere rows show `(Inv)`, `(Hemi)` or
 `(Inv, Hemi)` while those options are on.
 
+<!-- [feature] op:scene.remove_invisible_collider -->
 To remove one, select it and click **Remove** (**Remove Invisible Collider**). It
 is grayed out with no selection.
 
@@ -103,17 +105,18 @@ Previews get distinct colors (first wall blue, first sphere green). Hiding one
 can change another's color.
 
 ## Keyframe Animation
+<!-- [feature] list:SCENE_UL_ColliderKeyframesList -->
 
 Colliders use their own keyframe list, not Blender's Graph Editor or Action. A
 keyframe stores a frame, **Position**, and (spheres) **Radius**. Values change
 linearly between keyframes.
 
 1. Select the collider and scrub to a frame.
-2. Click **Add Keyframe**. The new keyframe, in frame order, takes the base
+2. Click **Add Keyframe**. The new keyframe, in frame order, takes the base <!-- [feature] op:scene.add_dyn_param_keyframe --> <!-- [feature] op:scene.add_collider_keyframe -->
    **Position** (and **Radius**) and is selected.
 3. In the details box, check **Frame**, **Hold** and, with **Hold** off, the
-   values.
-4. To delete one, select it and click **Remove** (**Remove Keyframe**).
+   values. <!-- [feature] prop:DynParamKeyframe.use_hold --> <!-- [feature] prop:InvisibleColliderKeyframe.use_hold -->
+4. To delete one, select it and click **Remove** (**Remove Keyframe**). <!-- [feature] op:scene.remove_dyn_param_keyframe --> <!-- [feature] op:scene.remove_collider_keyframe -->
 
 **Add Keyframe** rules:
 
@@ -232,6 +235,7 @@ at the **Starting Frame** yourself.
 
 ## Saving with a Scene Profile
 
+<!-- [feature] op:scene.save_scene_profile -->
 To reuse colliders elsewhere, save the scene profile with **Save Scene Profile**
 in **Scene Configuration**. Opening a profile with colliders replaces the
 scene's, with preview eyes closed. See
@@ -292,6 +296,7 @@ frames, strictly increasing). `hold()` adds a hold keyframe.
 `active_duration` (first frame where it stops). These set base values without
 keyframing.
 
+<!-- [feature] tool:set_collider_properties --> <!-- [feature] tool:add_collider_keyframe --> <!-- [feature] tool:remove_collider_keyframe --> <!-- [feature] tool:list_collider_keyframes --> <!-- [feature] tool:list_invisible_colliders --> <!-- [feature] tool:remove_invisible_collider --> <!-- [feature] tool:clear_invisible_colliders -->
 MCP tools: `add_invisible_wall`, `add_invisible_sphere`,
 `list_invisible_colliders`, `remove_invisible_collider`,
 `clear_invisible_colliders`, `set_collider_properties`, `add_collider_keyframe`,

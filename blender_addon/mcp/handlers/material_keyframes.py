@@ -75,6 +75,7 @@ def _keys_of(group) -> dict:
     return out
 
 
+# [feature] tool:list_group_material_keyframes
 @group_handler
 def list_group_material_keyframes(group_uuid: str):
     """List a group's keyframed material sliders and the ones it can keyframe.
@@ -265,6 +266,7 @@ def _check_frame(frame: int) -> None:
         raise MCPError(refusal)
 
 
+# [feature] tool:set_group_material_keyframe
 @group_handler
 def set_group_material_keyframe(
     group_uuid: str, property_name: str, frame: int, value: float,
@@ -329,6 +331,7 @@ def set_group_material_keyframe(
     }
 
 
+# [feature] tool:remove_group_material_keyframe
 @group_handler
 def remove_group_material_keyframe(group_uuid: str, property_name: str, frame: int):
     """Remove one keyframe from a group's material slider.
@@ -502,6 +505,7 @@ def _scene_property(name: str) -> str:
     return KEYABLE_SCENE_SETTINGS[name]
 
 
+# [feature] tool:list_scene_keyframes
 @mcp_handler
 def list_scene_keyframes():
     """List the keyframed scene settings and the ones that can be keyframed.
@@ -514,6 +518,7 @@ def list_scene_keyframes():
     }
 
 
+# [feature] tool:set_scene_keyframe
 @mcp_handler
 def set_scene_keyframe(
     setting: str,
@@ -593,6 +598,7 @@ def set_scene_keyframe(
     }
 
 
+# [feature] tool:remove_scene_keyframe
 @mcp_handler
 def remove_scene_keyframe(setting: str, frame: int):
     """Remove one keyframe from a scene setting.

@@ -57,9 +57,9 @@ Hover over an icon to read its name.
 
 | Icon            | Button                    | Effect                                                                                                         |
 | --------------- | ------------------------- | -------------------------------------------------------------------------------------------------------------- |
-| Folder          | **Open Scene Profile**    | Pick a `.toml` file. Entries are sorted by name; the first is applied.                                         |
+| Folder          | **Open Scene Profile**    | Pick a `.toml` file. Entries are sorted by name; the first is applied.                                         | <!-- [feature] op:scene.open_scene_profile -->
 | X               | **Clear Scene Profile**   | Stop using the file. Settings keep their values.                                                               |
-| Circular arrows | **Reload Scene Profile**  | Re-read the file and apply the selected entry again.                                                           |
+| Circular arrows | **Reload Scene Profile**  | Re-read the file and apply the selected entry again.                                                           | <!-- [feature] op:scene.reload_scene_profile -->
 | Floppy disk     | **Save Scene Profile**    | Overwrite the selected entry. With no file open, ask for a file and **Entry Name**.                            |
 
 Choosing an entry applies it at once. An entry that cannot be applied (such as a
@@ -88,7 +88,7 @@ A profile stores, under property names (**Gravity** as `gravity`):
   [Linear System Solver](#linear-system-solver), and
   [Advanced Params](#advanced-params) settings;
 - **Auto Save**, **Auto Save Interval**, **Keep Saved States**, **Save State on
-  Finish**, [Post Snap Exactly](../constraints/snap_merge.md#post-snap-exactly);
+  Finish**, [Post Snap Exactly](../constraints/snap_merge.md#post-snap-exactly); <!-- [feature] prop:State.show_auto_save --> <!-- [feature] prop:State.auto_save --> <!-- [feature] prop:State.auto_save_interval --> <!-- [feature] prop:State.keep_states -->
 - invisible colliders.
 
 It does not store:
@@ -229,7 +229,7 @@ gravity.
 | Pin moves and centers | Material parameters, **Air Density** |
 | Velocities (initial and keyframed) | A pin's **Torque** |
 | **Contact Gap**, **Contact Offset** (absolute or ratio, keyframed too) | Angular velocity, **Friction**, time |
-| Wall and sphere **Contact Gap**, **Constraint Gap** | |
+| Wall and sphere **Contact Gap**, **Constraint Gap** | | <!-- [feature] prop:State.constraint_ghat -->
 
 A contact that just touches at `1.0` does so at any setting.
 
@@ -238,11 +238,12 @@ scaling). At `1.0` that is 1 cm in Blender. See
 [Material Parameters](material.md).
 
 ## Save and Checkpoints
+<!-- [feature] list:SOLVER_UL_CheckpointFrames --> <!-- [feature] list:SCENE_UL_SaveCheckpointFrames -->
 
 Save states to resume long simulations.
 
 1. Expand **Save and Checkpoints**.
-2. Tick **Save State on Finish** for the final frame.
+2. Tick **Save State on Finish** for the final frame. <!-- [feature] prop:State.save_state_on_finish -->
 3. Tick **Auto Save** for periodic saves. Its row's triangle shows **Auto Save
    Interval** and **Keep Saved States** (gray until **Auto Save** is on).
 4. For chosen frames, expand **Save Checkpoints**. Set the playhead and click
@@ -310,10 +311,10 @@ Settings of the PCG linear solve.
 
 | UI label               | Python property  | Default        | Description                                                                                                    |
 | ---------------------- | ---------------- | -------------- | -------------------------------------------------------------------------------------------------------------- |
-| **PCG Max Iterations** | `cg_max_iter`    | 10 000         | Iterations per solve, 100 – 100 000.                                                                           |
+| **PCG Max Iterations** | `cg_max_iter`    | 10 000         | Iterations per solve, 100 – 100 000.                                                                           | <!-- [feature] prop:State.cg_max_iter -->
 | **PCG Tolerance**      | `cg_tol`         | 0.001          | Relative stopping tolerance, 0.00001 – 0.1.                                                                    |
 | **Preconditioner**     | `precond`        | `BLOCK_JACOBI` | **Block Jacobi** (`BLOCK_JACOBI`), **Schwarz** (`SCHWARZ`), **Multigrid** (`MULTIGRID`). See [Preconditioner](#preconditioner). |
-| **Schwarz Levels**     | `schwarz_levels` | `LEVEL_2`      | Shown only for **Schwarz**: **Level 1** (`LEVEL_1`), **Level 2** (`LEVEL_2`).                                  |
+| **Schwarz Levels**     | `schwarz_levels` | `LEVEL_2`      | Shown only for **Schwarz**: **Level 1** (`LEVEL_1`), **Level 2** (`LEVEL_2`).                                  | <!-- [feature] prop:State.schwarz_levels -->
 
 ### Preconditioner
 
@@ -348,9 +349,9 @@ Jacobi** or **Schwarz**, delete the group, or uncheck **Include**.
 | **Vertex Air Damping** | `vertex_air_damp`   | 0.0         | Per-vertex isotropic damping, 0 – 1.                                                                    |
 | **Line Search Max T**  | `line_search_max_t` | 1.25        | Extends the collision time of impact, to avoid possible divergence. 0.1 – 10.                           |
 | **Constraint Gap**     | `constraint_ghat`   | 0.001       | Gap where boundary-condition barriers activate; scene units, scaled by **World Scaling**. 0.0001 – 0.1. |
-| **Include Face Mass**  | `include_face_mass` | `False`     | Include shell surface mass of **Solid** groups.                                                         |
+| **Include Face Mass**  | `include_face_mass` | `False`     | Include shell surface mass of **Solid** groups.                                                         | <!-- [feature] prop:State.include_face_mass -->
 | **Friction Mode**      | `friction_mode`     | `MIN`       | Combine friction: **Minimum** (`MIN`), **Maximum** (`MAX`), **Mean** (`MEAN`). See [Friction at a Contact](material.md#friction-at-a-contact). |
-| **Disable Contact**    | `disable_contact`   | `False`     | Turn off all contact detection.                                                                         |
+| **Disable Contact**    | `disable_contact`   | `False`     | Turn off all contact detection.                                                                         | <!-- [feature] prop:State.disable_contact -->
 
 ```{figure} ../../images/scene_params/advanced_expanded.png
 :alt: Scene Configuration panel with the Advanced Params box expanded, showing Vertex Air Damping, Line Search Max T, Constraint Gap, Include Face Mass, Friction Mode and Disable Contact
@@ -362,6 +363,7 @@ Checkpoints** are separate boxes.
 
 ## Fix XZ Above Height
 
+<!-- [feature] prop:State.fix_xz -->
 **Fix XZ Above Height** (`fix_xz`) has no panel row. Set it with
 `solver.param.fix_xz` or MCP `set_scene_parameters`.
 
@@ -416,7 +418,7 @@ solver.update_params()
   - a new **Project Name** while work is in progress.
 - One call may set a switch and its field together.
 - Checkpoints use `set_save_checkpoint_frames`, `list_save_checkpoint_frames`,
-  and `clear_save_checkpoint_frames`; `solver.param` cannot set them.
+  and `clear_save_checkpoint_frames`; `solver.param` cannot set them. <!-- [feature] tool:set_save_checkpoint_frames --> <!-- [feature] tool:clear_save_checkpoint_frames --> <!-- [feature] tool:list_save_checkpoint_frames -->
 - `precond` is `BLOCK_JACOBI`, `SCHWARZ`, or `MULTIGRID` (either case); others
   are refused.
 - `schwarz_levels` is `1` or `2`; Python and profiles use `LEVEL_1`, `LEVEL_2`.

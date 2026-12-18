@@ -9,6 +9,7 @@
 from . import _rust  # type: ignore[attr-defined]
 
 
+# [feature] frontend:Extra
 class Extra:
     """Collection of auxiliary helpers that do not belong to any manager.
 

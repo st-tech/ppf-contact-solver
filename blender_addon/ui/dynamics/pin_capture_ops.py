@@ -610,6 +610,7 @@ def _cleanup_after_job(context) -> None:
 
 # Credit: Armature-driven pins were requested by ZZtj12 (GitHub issue #35);
 # capture on solids by EricW-cg and RathalosArt (GitHub issue #67).
+# [feature] op:object.capture_pin_deformation
 @refuse_when_unavailable
 class OBJECT_OT_CapturePinDeformation(Operator):
     """Sample the pin's vertices from the depsgraph each frame and
@@ -620,7 +621,9 @@ class OBJECT_OT_CapturePinDeformation(Operator):
     bl_label = "Capture Deformation"
     bl_options = {"UNDO"}
 
+    # [feature] prop:OBJECT_OT_CapturePinDeformation.group_index
     group_index: bpy.props.IntProperty(options={'HIDDEN'})  # pyright: ignore
+    # [feature] prop:OBJECT_OT_CapturePinDeformation.pin_index
     pin_index: bpy.props.IntProperty(options={'HIDDEN'})  # pyright: ignore
 
     @classmethod
@@ -728,9 +731,14 @@ class OBJECT_OT_CapturePinDeformation(Operator):
                 return {"FINISHED"}
             return {"RUNNING_MODAL"}
         except Exception as exc:  # noqa: BLE001 — must restore state
-            self._teardown(context)
-            redraw_all_areas(context)
-            report_outcome(self, PIN_CAPTURE, "ERROR", iface_("Pin capture failed: {error}").format(error=exc))
+            # The teardown can raise too (its frame restore fails where the
+            # tick did): the outcome is recorded all the same, and the
+            # teardown's own error then propagates.
+            try:
+                self._teardown(context)
+            finally:
+                redraw_all_areas(context)
+                report_outcome(self, PIN_CAPTURE, "ERROR", iface_("Pin capture failed: {error}").format(error=exc))
             return {"CANCELLED"}
 
     def cancel(self, context):
@@ -777,6 +785,7 @@ def _pin_has_vertex_co_fcurves(pin_item) -> bool:
     return bool(frames)
 
 
+# [feature] op:object.clear_pin_deformation
 @refuse_when_unavailable
 class OBJECT_OT_ClearPinDeformation(Operator):
     """Delete this pin's captured-deformation cache. If the pin has no
@@ -786,7 +795,9 @@ class OBJECT_OT_ClearPinDeformation(Operator):
     bl_label = "Clear Deformation Cache"
     bl_options = {"UNDO"}
 
+    # [feature] prop:OBJECT_OT_ClearPinDeformation.group_index
     group_index: bpy.props.IntProperty(options={'HIDDEN'})  # pyright: ignore
+    # [feature] prop:OBJECT_OT_ClearPinDeformation.pin_index
     pin_index: bpy.props.IntProperty(options={'HIDDEN'})  # pyright: ignore
 
     @classmethod
@@ -858,6 +869,7 @@ class OBJECT_OT_ClearPinDeformation(Operator):
 # ---------------------------------------------------------------------------
 
 
+# [feature] op:solver.pin_capture_abort
 @refuse_when_unavailable
 class SOLVER_OT_PinCaptureAbort(Operator):
     """Abort the running Capture Pin Deformation job"""
@@ -938,6 +950,7 @@ def pin_captured_frame_count(pin_item) -> int:
 # ---------------------------------------------------------------------------
 
 
+# [feature] op:object.refresh_full_pin_state
 class OBJECT_OT_RefreshFullPinState(Operator):
     """Check whether this pin's vertex group covers every vertex of the mesh
     (a full pin) and cache the result on the pin. "Track Rest-Pose
@@ -950,7 +963,9 @@ class OBJECT_OT_RefreshFullPinState(Operator):
     bl_label = "Refresh"
     bl_options = {"REGISTER", "UNDO"}
 
+    # [feature] prop:OBJECT_OT_RefreshFullPinState.group_index
     group_index: bpy.props.IntProperty(options={'HIDDEN'})  # pyright: ignore
+    # [feature] prop:OBJECT_OT_RefreshFullPinState.pin_index
     pin_index: bpy.props.IntProperty(options={'HIDDEN'})  # pyright: ignore
 
     def execute(self, context):

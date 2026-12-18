@@ -43,7 +43,7 @@ From top to bottom:
    connected. On native types it can end any program on the server port, so
    read the line under it. See
    [Port Already in Use](../connections/index.md#port-already-in-use).
-5. A line naming other projects' server work, with **Stop Other Solvers** for a
+5. A line naming other projects' server work, with **Stop Other Solvers** for a <!-- [feature] op:solver.kill_other_solvers -->
    leftover run (see [Running the Simulation](../workflow/sim/simulating.md)).
 6. **Update Stat**, **Show Console**, and **Debug Options**.
    - **Update Stat** refreshes server status. It needs a connection, a running
@@ -54,11 +54,11 @@ From top to bottom:
      Console Lines** lines (see
      [Console](../troubleshooting.md#console-max-console-lines-and-console-log-export)).
    - **Debug Options** unlocks [Debug Tools](#debug-tools).
-   - After a solver failure, **Open Session Folder** appears below (see
+   - After a solver failure, **Open Session Folder** appears below (see <!-- [feature] op:solver.open_session_folder -->
      [Simulation Failed](../troubleshooting.md#status-simulation-failed)).
 7. As available: **Remote Hardware**, a progress bar, **Realtime Statistics**
    (**Average Statistics** after a run) and **Scene Info**. The bar has
-   **Abort** where the operation can stop. Runs add **Save and Quit** and **Terminate**.
+   **Abort** where the operation can stop. Runs add **Save and Quit** and **Terminate**. <!-- [feature] prop:State.show_scene_info -->
 
 The device controls are the **GPU** / **CPU** toggle (**Compute Device**),
 **GPU Backend** and the **GPU** picker. What shows depends on type and builds.
@@ -69,10 +69,10 @@ See {ref}`Choosing the Build <choosing-the-build>` and
 
 Buttons:
 
-- **Transfer**, **Update Params on Remote**
-- **Run**, **Resume**
-- **Fetch All Animation**, **Delete Remote Data**
-- **Bake Animation**, **Bake Single Frame**
+- **Transfer**, **Update Params on Remote** <!-- [feature] op:solver.update_params -->
+- **Run**, **Resume** <!-- [feature] op:solver.resume --> <!-- [feature] op:solver.resume_from -->
+- **Fetch All Animation**, **Delete Remote Data** <!-- [feature] op:solver.delete_remote_data -->
+- **Bake Animation**, **Bake Single Frame** <!-- [feature] op:object.bake_animation --> <!-- [feature] op:object.bake_single_frame --> <!-- [feature] op:solver.bake_all_animation --> <!-- [feature] op:solver.bake_all_single_frame -->
 - **Clear Local Animation**
 
 A line below names the next step, such as *Click "Transfer" to upload data*.
@@ -81,13 +81,15 @@ See [Running the Simulation](../workflow/sim/simulating.md) and
 
 Two always-visible boxes follow:
 
-- **Deformations**: **Re-capture All Deformations** re-records every deforming
+<!-- [feature] op:solver.clear_all_deformations -->
+- **Deformations**: **Re-capture All Deformations** re-records every deforming <!-- [feature] op:solver.recapture_all_deformations -->
   Static collider and animated pin. **Clear All Deformations** deletes all
   recordings, including orphaned ones.
-- **Export**: **Export USD** and **Export Alembic (ABC)** write point caches for
+- **Export**: **Export USD** and **Export Alembic (ABC)** write point caches for <!-- [feature] op:solver.export_usd --> <!-- [feature] op:solver.export_alembic --> <!-- [feature] op:solver.jupyter_export -->
   other applications, once every frame is fetched. See
   [Exporting USD and Alembic Caches](../workflow/sim/exporting.md).
 
+<!-- [feature] prop:State.show_jupyter -->
 The collapsible **JupyterLab** and **MCP Server** sections are here too; see
 [JupyterLab](../workflow/sim/jupyterlab.md) and
 [MCP](../integrations/mcp.md).
@@ -105,19 +107,21 @@ Scene-wide solver inputs:
 
 - A profile row for [scene presets](../workflow/params/scene.md).
 - **Time Scale**, and toggles that use the scene's value: **Take FPS from
-  Scene** (**FPS**), **Take Starting Frame from Scene** (**Starting Frame**).
+  Scene** (**FPS**), **Take Starting Frame from Scene** (**Starting Frame**). <!-- [feature] prop:State.frame_start --> <!-- [feature] prop:State.use_scene_frame_start --> <!-- [feature] prop:State.frame_rate --> <!-- [feature] prop:State.time_scale -->
 - **Frame Count**, **Step Size**, **Min Newton Steps**, **Air Density
-  (kg/m³)**, and **Air Friction**.
+  (kg/m³)**, and **Air Friction**. <!-- [feature] prop:State.step_size --> <!-- [feature] prop:State.min_newton_steps --> <!-- [feature] prop:State.air_friction --> <!-- [feature] prop:State.frame_count -->
 - **Take Unit Scale from Scene** (**World Scaling**) and **Take Gravity from
-  Scene** (**Gravity (m/s²)**).
+  Scene** (**Gravity (m/s²)**). <!-- [feature] prop:State.gravity_3d --> <!-- [feature] prop:State.scene_gravity_display --> <!-- [feature] prop:State.world_scaling --> <!-- [feature] prop:State.use_scene_unit_scale --> <!-- [feature] prop:DynParamKeyframe.gravity_value -->
 - **Preview Direction**, and **Inactive Momentum Frames** (needs a Shell
-  group).
+  group). <!-- [feature] prop:ObjectGroup.preview_velocity --> <!-- [feature] prop:State.preview_gravity_direction --> <!-- [feature] prop:State.preview_wind_direction --> <!-- [feature] prop:State.inactive_momentum_frames --> <!-- [feature] prop:VelocityKeyframe.preview -->
 
+<!-- [feature] prop:State.show_wind --> <!-- [feature] prop:State.show_save_and_checkpoints --> <!-- [feature] prop:State.show_linear_system_solver -->
 Six collapsible boxes follow: **Save and Checkpoints**, **Wind**, **Force
 Fields** ([details](../workflow/params/force_fields.md)), **Invisible
 Colliders** (walls and spheres), **Linear System Solver**, and **Advanced
 Params**.
 
+<!-- [feature] prop:ObjectGroup.show_parameters --> <!-- [feature] prop:State.show_advanced_parameters --> <!-- [feature] prop:State.vertex_air_damp --> <!-- [feature] prop:State.show_dyn_params -->
 Six settings can be keyframed: **Gravity**, the **Wind** fields, **Air
 Density**, **Air Friction**, **Vertex Air Damping** (in **Advanced Params**)
 and **Step Size**. Hover and press <kbd>I</kbd>, or right-click and choose
@@ -133,18 +137,19 @@ The Scene Configuration panel.
 
 ## Dynamics Groups
 
+<!-- [feature] op:object.delete_all_groups -->
 Up to 32 groups, with **Create Group** and **Delete All Groups**. Each group box
 has a duplicate button in its header, and:
 
 - **Name**, type (**Solid**, **Shell**, **Rod**, **Static**, **PDRD**, or
-  **Sand**), and **Overlay Color**.
-- Object list, with **Add Selected Objects** and **Remove Object**.
+  **Sand**), and **Overlay Color**. <!-- [feature] prop:ObjectGroup.show_overlay_color -->
+- Object list, with **Add Selected Objects** and **Remove Object**. <!-- [feature] op:object.remove_object_from_group -->
 - **Bake Animation** and **Bake Single Frame** for the selected object, and
   **Delete Group**. **Static** adds **Capture Deformation** and **Clear
-  Deformation Cache**, for deforming colliders.
+  Deformation Cache**, for deforming colliders. <!-- [feature] op:object.delete_group --> <!-- [feature] op:object.capture_pin_deformation --> <!-- [feature] op:object.capture_static_deformation -->
 - Collapsible **Pins** (**Transform** on Static, **Pins & Motion** on PDRD),
   **Stats**, and **Material Params**. Pin operations are **Move By**, **Spin**,
-  **Scale**, and **Torque**.
+  **Scale**, and **Torque**. <!-- [feature] prop:ObjectGroup.show_stats --> <!-- [feature] prop:ObjectGroup.show_pin -->
 
 See [Object Groups](../workflow/scene/object_groups.md),
 [Pins and Operations](../workflow/constraints/pins.md), and
@@ -157,6 +162,7 @@ See [Object Groups](../workflow/scene/object_groups.md),
 The empty Dynamics Groups panel.
 ```
 
+<!-- [feature] prop:OBJECT_OT_ConvertToParticleMesh.grain_radius -->
 A **Sand** group simulates grain centers. Its **Convert To Solid Particle
 Mesh** button fills the active solid mesh with grains and discards the faces.
 You set **Grain Radius** in the dialog. It is then fixed and shown grayed out.
@@ -167,14 +173,16 @@ See [Sand-Specific](../workflow/params/material.md#sand-specific).
 Moves one object next to another; **Transfer** then stitches them. Collapsed by
 default.
 
+<!-- [feature] prop:State.snap_object_a --> <!-- [feature] prop:State.snap_object_b --> <!-- [feature] prop:MergePairItem.object_a --> <!-- [feature] prop:MergePairItem.object_b -->
+<!-- [feature] op:object.snap_to_vertices -->
 In **Snap To Nearby Vertices**, pick **Object A (moves)** and **Object B
 (target)**, then press **Snap A to B**.
 
 - **Snap A to B** moves A (or B, if A is a Static collider), undeformed, until a
   small contact gap remains.
-- **Merge Pairs** lists pairs, with **Re-snap**, **Remove**, and a stitch
+- **Merge Pairs** lists pairs, with **Re-snap**, **Remove**, and a stitch <!-- [feature] op:object.remove_merge_pair --> <!-- [feature] op:object.resnap_merge_pair --> <!-- [feature] op:object.remove_collision_window --> <!-- [feature] op:object.remove_intersection_allowance_object --> <!-- [feature] op:object.remove_pin_vertex_group --> <!-- [feature] op:scene.remove_save_checkpoint --> <!-- [feature] op:object.remove_velocity_keyframe -->
   stiffness field where applicable.
-- **Post Snap Exactly** applies to all pairs.
+- **Post Snap Exactly** applies to all pairs. <!-- [feature] prop:State.post_snap_exactly -->
 
 See [Snap and Merge](../workflow/constraints/snap_merge.md).
 
@@ -191,16 +199,16 @@ Collapsed by default.
 
 - **Mesh Cleaning** scans selected meshes for rejected geometry and offers safe
   repairs:
-  - **Merge by Distance**, **Remove Loose Vertices**, **Dissolve Degenerate**
-  - **Delete Duplicate Faces**, **Triangulate**, **Recalculate Outside**
+  - **Merge by Distance**, **Remove Loose Vertices**, **Dissolve Degenerate** <!-- [feature] op:object.merge_by_distance --> <!-- [feature] op:object.remove_loose_vertices --> <!-- [feature] op:object.dissolve_degenerate -->
+  - **Delete Duplicate Faces**, **Triangulate**, **Recalculate Outside** <!-- [feature] op:object.delete_duplicate_faces --> <!-- [feature] op:object.triangulate_for_solver --> <!-- [feature] op:object.recalc_normals_outside -->
 
   The first three change vertex count, so they confirm and offer to
   clear caches.
-- **Symmetric Triangulate** fans each face so symmetric meshes fold
+- **Symmetric Triangulate** fans each face so symmetric meshes fold <!-- [feature] op:object.symmetric_triangulate -->
   symmetrically. It adds a vertex per face without asking.
 - **Intersection Correction** separates overlapping **Solid** and **PDRD**
   objects, so **Transfer** accepts them.
-- **Resolve All Intersections** also reshapes intersecting **Shell** cloth.
+- **Resolve All Intersections** also reshapes intersecting **Shell** cloth. <!-- [feature] op:object.resolve_all_intersections -->
 
 See [Mesh Cleaning](../workflow/scene/mesh_cleaning.md).
 
@@ -213,6 +221,7 @@ The Mesh Repair panel before a scan.
 
 ## Examples
 
+<!-- [feature] op:examples.refresh -->
 Collapsed by default. Builds [Gallery](../gallery.md#scenes-built-by-a-python-script)
 example scenes, with no download. Pick one by name from the menu; a sentence
 below describes it. **Refresh Examples**
@@ -226,13 +235,13 @@ reads the scripts again.
 ```
 
 - **Parameters** shows the script's settings and defaults. **Reset to
-  Defaults** restores them. An unticked checkbox lets the script choose.
-- **Target**:
+  Defaults** restores them. An unticked checkbox lets the script choose. <!-- [feature] op:examples.reset_params -->
+- **Target**: <!-- [feature] prop:EXAMPLES_PG_State.target --> <!-- [feature] prop:MaterialMapItem.target_value -->
   - **New Scene** (default): builds in a new scene; the current one is
     unchanged.
   - **Current Scene**: [resets](../integrations/python_api.md#reset) its add-on
     setup, then builds there.
-- **Populate** confirms, then builds. Same-named objects and meshes are
+- **Populate** confirms, then builds. Same-named objects and meshes are <!-- [feature] op:examples.populate -->
   replaced in every scene, so the dialog offers **Save As...**.
 
 ```{figure} ../images/tour/examples_populate.png
@@ -245,16 +254,18 @@ The **Populate** confirmation.
 - Before building, values are refused with a reason if out of range, unbuildable, or over the
   example's vertex or curve point limit.
 - **Populate** is grayed out during a bake, deformation capture, scene encode,
-  **Render Animation**, **Resolve Intersections**, or frame application.
+  **Render Animation**, **Resolve Intersections**, or frame application. <!-- [feature] op:object.resolve_intersections --> <!-- [feature] op:debug.render_animation -->
 - Nothing runs. Then connect, **Transfer**, **Run**, and **Fetch All
   Animation**.
 
+<!-- [feature] tool:list_examples -->
 Over MCP, `list_examples` returns examples with parameters and limits.
 `populate_example` builds one, taking `target` (default `"NEW"`) and
 `parameters`, without confirmation.
 
 ## Visualization
 
+<!-- [feature] prop:State.hide_pins --> <!-- [feature] prop:State.hide_overlay_colors --> <!-- [feature] prop:State.hide_snaps -->
 Viewport-only checkboxes, in a collapsed panel: **Hide all pins**, **Hide all
 directional arrows**, **Hide all overlaid colors**, **Hide all snaps**, **Hide
 all pin operations**.
@@ -275,15 +286,16 @@ The Visualization panel.
 Object Statistics after a fetched run.
 ```
 
+<!-- [feature] prop:SCENE_OT_SelectStatisticsObject.object_uuid --> <!-- [feature] prop:ObjectGroup.velocity_object_selection --> <!-- [feature] prop:ObjectGroup.collision_window_object_selection --> <!-- [feature] prop:ObjectGroup.tet_object_selection --> <!-- [feature] prop:ObjectGroup.pdrd_hinge_object_selection --> <!-- [feature] prop:ObjectGroup.lock_translation_object_selection --> <!-- [feature] prop:ObjectGroup.bend_ref_object_selection --> <!-- [feature] prop:ObjectGroup.rest_shape_object_selection -->
 Collapsed by default. Shows solver measurements for the current frame. The
 **Object** menu lists objects in active groups, including Static colliders.
 
 | Rows | Contents |
 | ---- | -------- |
-| **Frame**, **Time (s)** | Playhead frame and simulated time. |
+| **Frame**, **Time (s)** | Playhead frame and simulated time. | <!-- [feature] prop:FetchedFrameItem.value --> <!-- [feature] prop:CheckpointFrameItem.frame --> <!-- [feature] prop:SaveCheckpointFrameItem.frame --> <!-- [feature] prop:DynParamKeyframe.frame --> <!-- [feature] prop:InvisibleColliderKeyframe.frame --> <!-- [feature] prop:VelocityKeyframe.frame --> <!-- [feature] prop:MaterialMapSample.frame -->
 | **Location (m)**, **Velocity (m/s)**, **Acceleration (m/s²)**, **Angular Velocity (rad/s)**, **Angular Axis** | Vectors, on every object. |
 | **Volume (m³)**, **Surface Area (m²)**, **Rod Length (m)** | As geometry allows (solid or closed shell, faces, rod), each with percent of the first frame. |
-| **Speed (m/s)**, **Acceleration Magnitude (m/s²)**, **Angular Speed (rad/s)** | Scalars. |
+| **Speed (m/s)**, **Acceleration Magnitude (m/s²)**, **Angular Speed (rad/s)** | Scalars. | <!-- [feature] prop:VelocityKeyframe.speed -->
 | **Contact Count** | Last in the list. |
 
 **Export CSV** writes one chosen value for every fetched frame to a `.csv` file. An object without

@@ -13,7 +13,10 @@
 #   * a solid's static shrink carried onto its skin faces along both axes, so
 #     the skin's rest shape is the surface of the shrunk solid;
 #   * refusals: a skin on anything but a solid, and a skin beside a keyframed
-#     or mapped shrink, which no single factor describes.
+#     or mapped shrink, which no single factor describes;
+#   * the skin's STRAIN LIMIT (`skin-strain-limit`) moved onto the skin faces'
+#     `strain-limit`, which the solver's shell limiter reads, with the skin
+#     key itself dropped everywhere and a limit working with a stiffness of 0.
 
 from __future__ import annotations
 
@@ -126,4 +129,71 @@ def test_refuses_a_skin_beside_a_keyframed_shrink():
         tet.param.set("skin-young-mod", 1e4)
         tet.set_param_anim("shrink", [1.0, 0.8])
         with pytest.raises(ValueError, match="keyframes of its 'shrink'"):
+            scene.build(quiet=True)
+
+
+def test_a_skin_strain_limit_reaches_the_skin_faces_only():
+    with Workspace() as ws:
+        scene = ws.scene("limit")
+        sheet = scene.add("sheet").at(0, 3, 0)
+        sheet.param.set("strain-limit", 0.1)
+        tet = scene.add("tet").at(0, 0, 0)
+        tet.param.set("skin-young-mod", 2.5e4)
+        tet.param.set("skin-strain-limit", 0.03)
+        fixed = scene.build(quiet=True)
+        limit = np.asarray(fixed._tri_param["strain-limit"], dtype=float)
+        n_sheet = ws.sheet_faces
+        assert len(limit) == n_sheet + len(TET_F)
+        np.testing.assert_allclose(limit[:n_sheet], 0.1)
+        np.testing.assert_allclose(limit[n_sheet:], 0.03)
+        # No element carries the skin key itself: the solver never reads it.
+        assert not fixed._tri_param.get("skin-strain-limit")
+        assert not fixed._tet_param.get("skin-strain-limit")
+
+
+def test_a_skin_strain_limit_works_with_no_skin_stiffness():
+    with Workspace() as ws:
+        scene = ws.scene("limit-only")
+        tet = scene.add("tet").at(0, 0, 0)
+        tet.param.set("skin-strain-limit", 0.05)
+        fixed = scene.build(quiet=True)
+        np.testing.assert_allclose(fixed._tri_param["strain-limit"], 0.05)
+        np.testing.assert_array_equal(fixed._tri_param["skin-young-mod"], 0.0)
+
+
+def test_no_skin_strain_limit_leaves_the_surface_unlimited():
+    with Workspace() as ws:
+        scene = ws.scene("unlimited")
+        tet = scene.add("tet").at(0, 0, 0)
+        tet.param.set("skin-young-mod", 1e4)
+        fixed = scene.build(quiet=True)
+        assert not any(fixed._tri_param.get("strain-limit", []))
+
+
+def test_refuses_a_skin_strain_limit_on_a_shell():
+    with Workspace() as ws:
+        scene = ws.scene("limit-shell")
+        sheet = scene.add("sheet").at(0, 3, 0)
+        sheet.param.set("skin-strain-limit", 0.05)
+        with pytest.raises(ValueError, match="only a solid supports"):
+            scene.build(quiet=True)
+
+
+def test_refuses_a_skin_strain_limit_beside_a_shrink():
+    with Workspace() as ws:
+        scene = ws.scene("limit-shrunk")
+        tet = scene.add("tet").at(0, 0, 0)
+        tet.param.set("skin-strain-limit", 0.05)
+        tet.param.set("shrink", 0.8)
+        with pytest.raises(ValueError, match="unshrunk rest shape"):
+            scene.build(quiet=True)
+
+
+def test_refuses_a_skin_strain_limit_beside_a_keyframed_shrink():
+    with Workspace() as ws:
+        scene = ws.scene("limit-keyed")
+        tet = scene.add("tet").at(0, 0, 0)
+        tet.param.set("skin-strain-limit", 0.05)
+        tet.set_param_anim("shrink", [1.0, 0.8])
+        with pytest.raises(ValueError, match="skin strain limit"):
             scene.build(quiet=True)

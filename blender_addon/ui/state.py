@@ -272,12 +272,14 @@ def _on_server_type(self, _context):
 
 
 class SSHState(PropertyGroup):
+    # [feature] prop:SSHState.profile_path
     profile_path: StringProperty(
         name="Profile",
         subtype="FILE_PATH",
         default="",
         description="Path to a TOML connection profile file",
     )  # pyright: ignore
+    # [feature] prop:SSHState.profile_selection
     profile_selection: EnumProperty(
         name="Profile",
         **kept_by_name("profile_selection", _get_profile_items,
@@ -286,19 +288,24 @@ class SSHState(PropertyGroup):
         description="Select a connection profile",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:SSHState.host
     host: StringProperty(name="Host", default="")  # pyright: ignore
+    # [feature] prop:SSHState.port
     port: IntProperty(  # pyright: ignore
         name="Port", default=22, min=1, max=65535, options=NOT_ANIMATABLE
     )
+    # [feature] prop:SSHState.username
     username: StringProperty(name="User", default="")  # pyright: ignore
     default_key_path = os.path.expanduser("~/.ssh/id_ed25519")
     if not os.path.exists(default_key_path):
         default_key_path = os.path.expanduser("~/.ssh/id_rsa")
+    # [feature] prop:SSHState.key_path
     key_path: StringProperty(
         name="SSH Key",
         subtype="FILE_PATH",
         default=default_key_path,
     )  # pyright: ignore
+    # [feature] prop:SSHState.server_idle_timeout
     server_idle_timeout: IntProperty(
         name="Stop Idle Server After (s)",
         default=DEFAULT_IDLE_STOP_S,
@@ -311,6 +318,7 @@ class SSHState(PropertyGroup):
         ),
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:SSHState.ping_interval
     ping_interval: IntProperty(
         name="Ping Interval (s)",
         default=DEFAULT_PING_INTERVAL_S,
@@ -324,6 +332,7 @@ class SSHState(PropertyGroup):
         ),
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:SSHState.proxy_jump
     proxy_jump: StringProperty(
         name="Proxy Jump",
         default="",
@@ -340,6 +349,7 @@ class SSHState(PropertyGroup):
     # docker run. It carries a default rather than a blank because the path
     # exists only inside the container: no public instruction prints it, and
     # from outside it can be read only by entering the running container.
+    # [feature] prop:SSHState.docker_path
     docker_path: StringProperty(
         name="Container Path",
         # Credit: tosroka proposed working Docker defaults (GitHub issue
@@ -373,6 +383,7 @@ class SSHState(PropertyGroup):
     #
     # THE DEFAULT IS THIS PLATFORM'S NATIVE TYPE (`_THIS_PLATFORM_NATIVE`),
     # chosen when the add-on loads.
+    # [feature] prop:SSHState.server_type
     server_type: EnumProperty(  # pyright: ignore
         name="Type",
         items=[
@@ -413,6 +424,7 @@ class SSHState(PropertyGroup):
         update=_on_server_type,
         options=NOT_ANIMATABLE,
     )
+    # [feature] prop:SSHState.command
     command: StringProperty(name="SSH Command", default="ssh -p xxx root@zzz")  # pyright: ignore
     # The default names the container the project's own public instructions
     # create (README's `docker run --name ppf-contact-solver`), so the field is
@@ -420,6 +432,7 @@ class SSHState(PropertyGroup):
     # `ppf-dev`, is the name of this project's internal development container
     # and appears in no public instruction, so it matched nothing a community
     # user had and every first connection failed on it.
+    # [feature] prop:SSHState.container
     container: StringProperty(
         name="Container",
         default="ppf-contact-solver",
@@ -429,21 +442,25 @@ class SSHState(PropertyGroup):
             "stopped one but does not create one"
         ),
     )  # pyright: ignore
+    # [feature] prop:SSHState.ssh_remote_path
     ssh_remote_path: StringProperty(
         name="Remote Path", default=""
     )  # pyright: ignore
+    # [feature] prop:SSHState.win_native_path
     win_native_path: StringProperty(
         name="Solver Path",
         subtype="DIR_PATH",
         default="",
         description="Root directory where ppf-cts-server.exe is located",
     )  # pyright: ignore
+    # [feature] prop:SSHState.mac_native_path
     mac_native_path: StringProperty(
         name="Solver Path",
         subtype="DIR_PATH",
         default="",
         description="Root directory where ppf-cts-server is located",
     )  # pyright: ignore
+    # [feature] prop:SSHState.linux_native_path
     linux_native_path: StringProperty(
         name="Solver Path",
         subtype="DIR_PATH",
@@ -466,6 +483,7 @@ class SSHState(PropertyGroup):
     # GPU IS SLOT 0 AND THE DEFAULT, so every `.blend` saved before this
     # property existed reads as GPU, which is what those files were built
     # against.
+    # [feature] prop:SSHState.native_device
     native_device: EnumProperty(
         name="Compute Device",
         description=(
@@ -513,6 +531,7 @@ class SSHState(PropertyGroup):
     #
     # EXPLICIT NUMERIC IDs, as every saved enum in this file must have, and a
     # retired value keeps its slot.
+    # [feature] prop:SSHState.native_gpu_backend
     native_gpu_backend: EnumProperty(
         name="GPU Backend",
         description=(
@@ -554,6 +573,7 @@ class SSHState(PropertyGroup):
     # The index is retained for display and backward compatibility. UUID is
     # the stable saved identity used for launch; ``solver_gpu`` is only the
     # dropdown view and carries no saved value of its own.
+    # [feature] prop:SSHState.solver_gpu_index
     solver_gpu_index: IntProperty(
         name="GPU Index",
         default=-1,
@@ -561,11 +581,13 @@ class SSHState(PropertyGroup):
         description="CUDA device index for the solver server, or -1 to set no CUDA_VISIBLE_DEVICES",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:SSHState.solver_gpu_uuid
     solver_gpu_uuid: StringProperty(
         name="GPU UUID",
         default="",
         description="Stable UUID of the selected solver GPU",
     )  # pyright: ignore
+    # [feature] prop:SSHState.solver_gpu
     solver_gpu: EnumProperty(
         name="GPU",
         items=_get_solver_gpu_items,
@@ -574,6 +596,7 @@ class SSHState(PropertyGroup):
         description="Which CUDA device on the solver host the server runs the solver on",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:SSHState.docker_port
     docker_port: IntProperty(
         name="Docker Port",
         default=DEFAULT_SERVER_PORT,
@@ -584,6 +607,10 @@ class SSHState(PropertyGroup):
     )  # pyright: ignore
 
 
+# The last listing ``get_snap_objects`` built and what it was built from.
+_snap_items_cache: dict = {}
+
+
 @dynamic_enum_items
 def get_snap_objects(self=None, context=None):
     """Get all objects supported by the snap tool.
@@ -592,26 +619,71 @@ def get_snap_objects(self=None, context=None):
     The *identifier* is the object's UUID so the selection survives
     renames within the session.  The display name is the human-visible
     object name.
-    """
-    from ..core.uuid_registry import get_object_uuid
 
-    items = [("NONE", iface_("None"), tip_("No object selected"))]
-    rod_curve_uuids = set()
-    if context is not None:
-        for group in iterate_active_object_groups(context.scene):
-            if group.object_type != "ROD":
-                continue
-            for assigned in group.assigned_objects:
-                if assigned.uuid:
-                    rod_curve_uuids.add(assigned.uuid)
+    A panel redraw reads the two dropdowns and the Snap button's poll about
+    ten times, and each read listed every object of the file with its
+    tooltip (4 ms for 600 objects). The listing is kept with the key it was
+    built from, and an unchanged key hands it back: the scene, each object's
+    name, UUID and type, the UUIDs of the rod groups' objects, and the
+    templates as translated (the only way a language or English mode changes
+    the text).
+    """
+    from ..core.uuid_registry import get_object_uuid, index_memo
+
+    scene = context.scene if context is not None else None
+    # Each template is translated once per read: formatted per object as
+    # messages, each tooltip cost two translations (11 ms for 1500 objects).
+    none_label = str(iface_("None"))
+    none_tip = str(tip_("No object selected"))
+    mesh_tip = str(tip_("Mesh object: {name}"))
+    curve_tip = str(tip_("Curve object: {name}"))
+
+    def build_objects_key():
+        rod_curve_uuids = set()
+        if scene is not None:
+            for group in iterate_active_object_groups(scene):
+                if group.object_type != "ROD":
+                    continue
+                for assigned in group.assigned_objects:
+                    if assigned.uuid:
+                        rod_curve_uuids.add(assigned.uuid)
+        return (
+            frozenset(rod_curve_uuids),
+            tuple((obj.name, get_object_uuid(obj), obj.type)
+                  for obj in bpy.data.objects),
+        )
+
+    # The object part of the key is the walk of every object (0.7 ms for 600,
+    # 3 ms for 2400), and a panel draw or an MCP read asks the listing a dozen
+    # times. Inside an ``object_index`` block no object is added, renamed or
+    # re-identified, so the walk is made once per block.
+    rod_uuids, objects_key = index_memo(
+        ("snap_items_key", scene.as_pointer() if scene is not None else None),
+        build_objects_key,
+    )
+    key = (
+        scene.as_pointer() if scene is not None else None,
+        none_label,
+        none_tip,
+        mesh_tip,
+        curve_tip,
+        rod_uuids,
+        objects_key,
+    )
+    if _snap_items_cache.get("key") == key:
+        return _snap_items_cache["items"]
+
+    items = [("NONE", none_label, none_tip)]
     for obj in bpy.data.objects:
         uid = get_object_uuid(obj)
         if not uid:
             continue
         if obj.type == "MESH":
-            items.append((uid, obj.name, tip_("Mesh object: {name}").format(name=obj.name)))
-        elif obj.type == "CURVE" and uid in rod_curve_uuids:
-            items.append((uid, obj.name, tip_("Curve object: {name}").format(name=obj.name)))
+            items.append((uid, obj.name, mesh_tip.format(name=obj.name)))
+        elif obj.type == "CURVE" and uid in rod_uuids:
+            items.append((uid, obj.name, curve_tip.format(name=obj.name)))
+    _snap_items_cache["key"] = key
+    _snap_items_cache["items"] = items
     return items
 
 
@@ -762,16 +834,19 @@ def blender_frame_to_checkpoint(frame: int, start: int) -> int:
 
 
 class State(PropertyGroup):
+    # [feature] prop:State.uuid_migration_result
     uuid_migration_result: StringProperty(
         name="UUID Migration Result",
         default="",
     )  # pyright: ignore
+    # [feature] prop:State.scene_profile_path
     scene_profile_path: StringProperty(
         name="Scene Profile",
         subtype="FILE_PATH",
         default="",
         description="Path to a TOML scene parameter profile file",
     )  # pyright: ignore
+    # [feature] prop:State.scene_profile_selection
     scene_profile_selection: EnumProperty(
         name="Scene Profile",
         **kept_by_name("scene_profile_selection", _get_scene_profile_items,
@@ -780,6 +855,7 @@ class State(PropertyGroup):
         description="Select a scene parameter profile",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:State.step_size
     step_size: FloatProperty(
         name="Step Size",
         default=0.01,
@@ -793,6 +869,7 @@ class State(PropertyGroup):
         soft_max=MAX_STEP_SIZE,
         description="Simulation step size",
     )  # pyright: ignore
+    # [feature] prop:State.min_newton_steps
     min_newton_steps: IntProperty(
         name="Min Newton Steps",
         default=1,
@@ -801,6 +878,7 @@ class State(PropertyGroup):
         description="Minimum number of Newton steps",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:State.air_density
     air_density: FloatProperty(
         name="Air Density (kg/m\u00b3)",
         default=0.001,
@@ -811,6 +889,7 @@ class State(PropertyGroup):
         soft_max=0.01,
         description="Air density for the simulation",
     )  # pyright: ignore
+    # [feature] prop:State.gravity_3d
     gravity_3d: FloatVectorProperty(
         name="Gravity (m/s\u00b2)",
         subtype="XYZ",
@@ -820,6 +899,7 @@ class State(PropertyGroup):
         description="Gravity acceleration vector (m/s\u00b2)",
         update=_on_direction_preview_changed,
     )  # pyright: ignore
+    # [feature] prop:State.use_scene_gravity
     use_scene_gravity: BoolProperty(  # pyright: ignore
         name="Take Gravity from Scene",
         default=False,
@@ -833,6 +913,7 @@ class State(PropertyGroup):
     # READ-ONLY: what Take Gravity from Scene uses, shown in place of the field
     # and read by the encoder (`encoder.resolve_gravity_3d`), so the panel and
     # the solve cannot disagree.
+    # [feature] prop:State.scene_gravity_display
     scene_gravity_display: FloatVectorProperty(  # pyright: ignore
         name="Gravity (m/s\u00b2)",
         subtype="XYZ",
@@ -844,6 +925,7 @@ class State(PropertyGroup):
         ),
         options=NOT_ANIMATABLE,
     )
+    # [feature] prop:State.preview_gravity_direction
     preview_gravity_direction: BoolProperty(
         name="Preview Direction",
         default=False,
@@ -851,12 +933,14 @@ class State(PropertyGroup):
         update=_on_direction_preview_changed,
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:State.show_wind
     show_wind: BoolProperty(
         name="Wind",
         default=False,
         description="Toggle visibility of wind parameters",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:State.wind_direction
     wind_direction: FloatVectorProperty(
         name="Direction",
         default=(0.0, 0.0, 0.0),
@@ -864,6 +948,7 @@ class State(PropertyGroup):
         description="Wind direction vector (XYZ)",
         update=_on_direction_preview_changed,
     )  # pyright: ignore
+    # [feature] prop:State.wind_strength
     wind_strength: FloatProperty(
         name="Strength (m/s)",
         default=0.0,
@@ -873,6 +958,7 @@ class State(PropertyGroup):
         description="Wind strength (m/s)",
         update=_on_direction_preview_changed,
     )  # pyright: ignore
+    # [feature] prop:State.preview_wind_direction
     preview_wind_direction: BoolProperty(
         name="Preview Direction",
         default=False,
@@ -885,12 +971,14 @@ class State(PropertyGroup):
     # Every one of these is read ONCE per Transfer and so NOT_ANIMATABLE: a
     # keyframe on one would be ignored by the solve. The fields themselves
     # animate through their own objects.
+    # [feature] prop:State.show_force_field
     show_force_field: BoolProperty(
         name="Force Fields",
         default=False,
         description="Toggle visibility of the force field settings",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:State.force_field_collection
     force_field_collection: PointerProperty(
         name="Collection",
         type=bpy.types.Collection,
@@ -900,6 +988,7 @@ class State(PropertyGroup):
         ),
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:State.force_field_script
     force_field_script: PointerProperty(
         name="Script",
         type=bpy.types.Text,
@@ -910,19 +999,24 @@ class State(PropertyGroup):
         ),
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:State.force_field_targets
     force_field_targets: CollectionProperty(
         type=ForceFieldTarget, options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:State.force_field_script_all
     force_field_script_all: BoolProperty(
         name="Apply to All Groups",
         default=True,
         description="The script pushes every simulated group; turn off to choose the groups",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:State.force_field_script_groups
     force_field_script_groups: CollectionProperty(
         type=ForceFieldGroupRef, options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:State.force_field_script_groups_index
     force_field_script_groups_index: IntProperty(default=-1, options=NOT_ANIMATABLE)  # pyright: ignore
+    # [feature] prop:State.force_field_visualize
     force_field_visualize: BoolProperty(
         name="Visualize",
         default=False,
@@ -930,6 +1024,7 @@ class State(PropertyGroup):
         update=_on_direction_preview_changed,
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:State.force_field_preview_resolution
     force_field_preview_resolution: IntVectorProperty(
         name="Preview Resolution",
         size=3,
@@ -943,6 +1038,7 @@ class State(PropertyGroup):
         update=_on_direction_preview_changed,
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:State.air_friction
     air_friction: FloatProperty(
         name="Air Friction",
         default=0.2,
@@ -951,6 +1047,7 @@ class State(PropertyGroup):
         precision=2,
         description="Ratio of tangential friction to normal friction for air drag/lift",
     )  # pyright: ignore
+    # [feature] prop:State.world_scaling
     world_scaling: FloatProperty(
         name="World Scaling",
         default=1.0,
@@ -969,6 +1066,7 @@ class State(PropertyGroup):
         ),
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:State.use_scene_unit_scale
     use_scene_unit_scale: BoolProperty(  # pyright: ignore
         name="Take Unit Scale from Scene",
         default=False,
@@ -979,6 +1077,7 @@ class State(PropertyGroup):
         ),
         options=NOT_ANIMATABLE,
     )
+    # [feature] prop:State.friction_mode
     friction_mode: EnumProperty(
         name="Friction Mode",
         items=[
@@ -990,6 +1089,7 @@ class State(PropertyGroup):
         description="How to combine friction coefficients of two contacting elements",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:State.precond
     precond: EnumProperty(
         name="Preconditioner",
         # Explicit numeric IDs (4th=icon, 5th=number) freeze each identifier to
@@ -1014,6 +1114,7 @@ class State(PropertyGroup):
         description="Preconditioner for the PCG linear solver",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:State.schwarz_levels
     schwarz_levels: EnumProperty(
         name="Schwarz Levels",
         # Explicit numeric IDs freeze each identifier to its slot so reordering
@@ -1034,6 +1135,7 @@ class State(PropertyGroup):
         ),
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:State.inactive_momentum_frames
     inactive_momentum_frames: IntProperty(
         name="Inactive Momentum Frames",
         default=0,
@@ -1044,6 +1146,7 @@ class State(PropertyGroup):
         # (see NOT_ANIMATABLE in state_types.py).
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:State.save_state_on_finish
     save_state_on_finish: BoolProperty(
         name="Save State on Finish",
         default=False,
@@ -1056,18 +1159,21 @@ class State(PropertyGroup):
     # "Save and Checkpoints" UI box: a collapsible group above Wind that
     # collects Save State on Finish, the Auto Save sub-box, and the
     # per-frame Save Checkpoints list.
+    # [feature] prop:State.show_save_and_checkpoints
     show_save_and_checkpoints: BoolProperty(
         name="Save and Checkpoints",
         default=False,
         description="Toggle visibility of the save and checkpoint settings",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:State.show_auto_save
     show_auto_save: BoolProperty(
         name="Auto Save",
         default=False,
         description="Toggle visibility of the auto-save interval settings",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:State.show_checkpoints
     show_checkpoints: BoolProperty(
         name="Save Checkpoints",
         default=False,
@@ -1079,7 +1185,9 @@ class State(PropertyGroup):
     # encoder converts these to solver 0-based indices. Distinct from
     # ``checkpoint_frames`` below, which lists states the solver has
     # already saved (the Resume-From dialog reads that one).
+    # [feature] prop:State.save_checkpoint_frames
     save_checkpoint_frames: CollectionProperty(type=SaveCheckpointFrameItem)  # pyright: ignore
+    # [feature] prop:State.save_checkpoint_frames_index
     save_checkpoint_frames_index: IntProperty(default=-1, options=NOT_ANIMATABLE)  # pyright: ignore
 
     def convert_save_checkpoint_frames_to_remote(self) -> list[int]:
@@ -1109,6 +1217,7 @@ class State(PropertyGroup):
             blender_frame_to_checkpoint(item.frame, start)
             for item in self.save_checkpoint_frames
         })
+    # [feature] prop:State.frame_start
     frame_start: IntProperty(
         name="Starting Frame",
         default=1,
@@ -1125,6 +1234,7 @@ class State(PropertyGroup):
         ),
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:State.use_scene_frame_start
     use_scene_frame_start: BoolProperty(  # pyright: ignore
         name="Take Starting Frame from Scene",
         default=False,
@@ -1135,6 +1245,7 @@ class State(PropertyGroup):
         ),
         options=NOT_ANIMATABLE,
     )
+    # [feature] prop:State.frame_count
     frame_count: IntProperty(
         name="Frame Count",
         default=180,
@@ -1147,6 +1258,7 @@ class State(PropertyGroup):
         description="Number of frames for simulation",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:State.frame_rate
     frame_rate: IntProperty(
         name="FPS",
         default=60,
@@ -1162,6 +1274,7 @@ class State(PropertyGroup):
         ),
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:State.use_scene_fps
     use_scene_fps: BoolProperty(  # pyright: ignore
         name="Take FPS from Scene",
         default=False,
@@ -1171,6 +1284,7 @@ class State(PropertyGroup):
         ),
         options=NOT_ANIMATABLE,
     )
+    # [feature] prop:State.time_scale
     time_scale: FloatProperty(  # pyright: ignore
         name="Time Scale",
         default=1.0,
@@ -1189,12 +1303,14 @@ class State(PropertyGroup):
         ),
         options=NOT_ANIMATABLE,
     )
+    # [feature] prop:State.show_advanced_parameters
     show_advanced_parameters: BoolProperty(
         name="Advanced Params",
         default=False,
         description="Toggle visibility of advanced parameters",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:State.line_search_max_t
     line_search_max_t: FloatProperty(
         name="Line Search Max T",
         default=1.25,
@@ -1204,6 +1320,7 @@ class State(PropertyGroup):
         description="Factor to extend TOI for CCD to avoid possible solver divergence",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:State.constraint_ghat
     constraint_ghat: FloatProperty(
         name="Constraint Gap",
         default=0.001,
@@ -1213,6 +1330,7 @@ class State(PropertyGroup):
         description="Gap distance to activate boundary condition barriers",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:State.cg_max_iter
     cg_max_iter: IntProperty(
         name="PCG Max Iterations",
         default=10000,
@@ -1221,6 +1339,7 @@ class State(PropertyGroup):
         description="Maximum number of PCG iterations before divergence",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:State.cg_tol
     cg_tol: FloatProperty(
         name="PCG Tolerance",
         default=0.001,
@@ -1230,24 +1349,28 @@ class State(PropertyGroup):
         description="Relative tolerance for PCG solver termination",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:State.include_face_mass
     include_face_mass: BoolProperty(
         name="Include Face Mass",
         default=False,
         description="Include shell mass for surface elements of volume solids",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:State.disable_contact
     disable_contact: BoolProperty(
         name="Disable Contact",
         default=False,
         description="Disable all contact detection in the simulation",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:State.auto_save
     auto_save: BoolProperty(  # pyright: ignore
         name="Auto Save",
         default=False,
         description="Enable auto-saving of the simulation state",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:State.auto_save_interval
     auto_save_interval: IntProperty(  # pyright: ignore
         name="Auto Save Interval",
         default=10,
@@ -1255,6 +1378,7 @@ class State(PropertyGroup):
         description="Interval for auto-saving the simulation state",
         options=NOT_ANIMATABLE,
     )
+    # [feature] prop:State.keep_states
     keep_states: IntProperty(  # pyright: ignore
         name="Keep Saved States",
         default=0,
@@ -1265,6 +1389,7 @@ class State(PropertyGroup):
         ),
         options=NOT_ANIMATABLE,
     )
+    # [feature] prop:State.vertex_air_damp
     vertex_air_damp: FloatProperty(  # pyright: ignore
         name="Vertex Air Damping",
         default=0.0,
@@ -1274,6 +1399,7 @@ class State(PropertyGroup):
         step=1,
         description="Damping factor for air resistance",
     )
+    # [feature] prop:State.fix_xz
     fix_xz: FloatProperty(  # pyright: ignore
         name="Fix XZ Above Height",
         default=0.0,
@@ -1286,40 +1412,47 @@ class State(PropertyGroup):
         ),
         options=NOT_ANIMATABLE,
     )
+    # [feature] prop:State.show_statistics
     show_statistics: BoolProperty(
         name="Statistics",
         default=True,
         description="Toggle visibility of simulation statistics",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:State.show_scene_info
     show_scene_info: BoolProperty(
         name="Scene Info",
         default=True,
         description="Toggle visibility of scene information",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:State.show_hardware
     show_hardware: BoolProperty(
         name="Remote Hardware",
         default=False,
         description="Toggle visibility of remote hardware info",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:State.debug_mode
     debug_mode: BoolProperty(
         name="Debug Options",
         default=False,
         description="Enable or disable debug mode",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:State.server_script
     server_script: StringProperty(
         name="Args",
         default="",
         description="Arguments to the ppf-cts-server binary",
     )  # pyright: ignore
+    # [feature] prop:State.shell_command
     shell_command: StringProperty(
         name="Command",
         default="",
         description="Shell command to execute",
     )  # pyright: ignore
+    # [feature] prop:State.mcp_port
     mcp_port: IntProperty(
         name="MCP Port",
         default=DEFAULT_MCP_PORT,
@@ -1328,6 +1461,7 @@ class State(PropertyGroup):
         description="Port number for MCP server communication",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:State.reload_port
     reload_port: IntProperty(
         name="Reload Port",
         default=DEFAULT_RELOAD_PORT,
@@ -1336,6 +1470,7 @@ class State(PropertyGroup):
         description="TCP port for addon reload server",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:State.jupyter_port
     jupyter_port: IntProperty(
         name="JupyterLab Port",
         default=8080,
@@ -1344,40 +1479,47 @@ class State(PropertyGroup):
         description="Port number for JupyterLab server",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:State.show_connection
     show_connection: BoolProperty(
         name="Connection",
         default=True,
         description="Toggle visibility of connection settings",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:State.show_connection_advanced
     show_connection_advanced: BoolProperty(
         name="Advanced",
         default=False,
         description="Toggle visibility of advanced connection settings",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:State.show_mcp
     show_mcp: BoolProperty(
         name="MCP Settings",
         default=False,
         description="Toggle visibility of MCP settings panel",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:State.show_jupyter
     show_jupyter: BoolProperty(
         name="JupyterLab",
         default=False,
         description="Toggle visibility of JupyterLab export panel",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:State.jupyter_last_export
     jupyter_last_export: StringProperty(
         name="Last Export Path",
         default="",
         description="Path of the last exported JupyterLab notebook",
     )  # pyright: ignore
+    # [feature] prop:State.jupyter_last_export_server
     jupyter_last_export_server: StringProperty(
         name="Last Export Server",
         default="",
         description="The server the last exported JupyterLab notebook was written through",
     )  # pyright: ignore
+    # [feature] prop:State.max_console_lines
     max_console_lines: IntProperty(
         name="Max Console Lines",
         default=60,
@@ -1386,12 +1528,14 @@ class State(PropertyGroup):
         description="Maximum number of lines to keep in the console",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:State.use_shell
     use_shell: BoolProperty(
         name="Run as Shell",
         default=True,
         description="Execute commands using a shell",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:State.data_size
     data_size: IntProperty(
         name="Data Size (MB)",
         default=1,
@@ -1400,6 +1544,7 @@ class State(PropertyGroup):
         description="Size of data to transfer in MB",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:State.log_file_path
     log_file_path: StringProperty(
         name="Log Path",
         default="",
@@ -1409,6 +1554,7 @@ class State(PropertyGroup):
             "enable it."
         ),
     )  # pyright: ignore
+    # [feature] prop:State.project_name
     project_name: StringProperty(
         name="Project Name",
         default="unnamed",
@@ -1418,6 +1564,7 @@ class State(PropertyGroup):
         ),
         update=_on_project_name_changed,
     )  # pyright: ignore
+    # [feature] prop:State.fetched_frame
     fetched_frame: CollectionProperty(
         type=FetchedFrameItem,
         name="Fetched Frame",
@@ -1447,6 +1594,7 @@ class State(PropertyGroup):
     # (a bake, a removal from its group, a mesh cleanup), as UUIDs. Their
     # frames are no longer on disk, so once one of them is assigned again the
     # record no longer describes the scene.
+    # [feature] prop:State.dropped_caches
     dropped_caches: StringProperty(default="", options={"HIDDEN"})  # pyright: ignore
 
     def note_dropped_cache(self, uuid: str) -> None:
@@ -1505,7 +1653,9 @@ class State(PropertyGroup):
     # frames. Populated on the operator's invoke from
     # ``com.saved_state_frames()`` and drawn through
     # ``SOLVER_UL_CheckpointFrames``.
+    # [feature] prop:State.checkpoint_frames
     checkpoint_frames: CollectionProperty(type=CheckpointFrameItem)  # pyright: ignore
+    # [feature] prop:State.checkpoint_frames_index
     checkpoint_frames_index: IntProperty(default=-1, options=NOT_ANIMATABLE)  # pyright: ignore
 
     def convert_checkpoint_frames_to_list(self) -> list[int]:
@@ -1513,18 +1663,21 @@ class State(PropertyGroup):
         return [item.frame for item in self.checkpoint_frames]
 
     # Group management
+    # [feature] prop:State.current_group_uuid
     current_group_uuid: StringProperty(
         name="Current Group UUID",
         default="",
         description="UUID of the currently selected group",
     )  # pyright: ignore
     # Snap to vertices properties
+    # [feature] prop:State.snap_object_a
     snap_object_a: EnumProperty(
         name="Object A",
         **kept_by_name("snap_object_a", get_snap_objects),
         description="Object to move (will snap to Object B)",
         options={"SKIP_SAVE"},
     )  # pyright: ignore
+    # [feature] prop:State.snap_object_b
     snap_object_b: EnumProperty(
         name="Object B",
         **kept_by_name("snap_object_b", get_snap_objects),
@@ -1533,12 +1686,15 @@ class State(PropertyGroup):
     )  # pyright: ignore
 
     # Merge pairs (auto-populated by Snap A to B)
+    # [feature] prop:State.merge_pairs
     merge_pairs: CollectionProperty(type=MergePairItem)  # pyright: ignore
+    # [feature] prop:State.merge_pairs_index
     merge_pairs_index: IntProperty(default=-1, options=NOT_ANIMATABLE)  # pyright: ignore
 
     # Global (not per-pair) toggle: when on, fetched frames snap every
     # stitched source vertex exactly onto its target so seams read as
     # joined; when off, the raw simulated soft-stitch gap is shown.
+    # [feature] prop:State.post_snap_exactly
     post_snap_exactly: BoolProperty(
         name="Post Snap Exactly",
         default=True,
@@ -1551,8 +1707,11 @@ class State(PropertyGroup):
     )  # pyright: ignore
 
     # Dynamic scene parameters
+    # [feature] prop:State.dyn_params
     dyn_params: CollectionProperty(type=DynParamItem)  # pyright: ignore
+    # [feature] prop:State.dyn_params_index
     dyn_params_index: IntProperty(default=-1, options=NOT_ANIMATABLE)  # pyright: ignore
+    # [feature] prop:State.show_dyn_params
     show_dyn_params: BoolProperty(
         name="Dynamic Parameters",
         default=False,
@@ -1561,8 +1720,11 @@ class State(PropertyGroup):
     )  # pyright: ignore
 
     # Invisible colliders
+    # [feature] prop:State.invisible_colliders
     invisible_colliders: CollectionProperty(type=InvisibleColliderItem)  # pyright: ignore
+    # [feature] prop:State.invisible_colliders_index
     invisible_colliders_index: IntProperty(default=-1, options=NOT_ANIMATABLE)  # pyright: ignore
+    # [feature] prop:State.show_invisible_colliders
     show_invisible_colliders: BoolProperty(
         name="Invisible Colliders",
         default=False,
@@ -1570,6 +1732,7 @@ class State(PropertyGroup):
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
 
+    # [feature] prop:State.show_linear_system_solver
     show_linear_system_solver: BoolProperty(
         name="Linear System Solver",
         default=False,
@@ -1579,6 +1742,7 @@ class State(PropertyGroup):
 
     # Mesh Repair > Intersection Correction. Settings of a tool, read when
     # its button is pressed; nothing here reaches the encoder.
+    # [feature] prop:State.intersection_fix_iterations
     intersection_fix_iterations: IntProperty(
         name="Max Iterations",
         default=50,
@@ -1591,6 +1755,7 @@ class State(PropertyGroup):
         ),
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:State.intersection_fix_clearance
     intersection_fix_clearance: FloatProperty(
         name="Clearance",
         default=1.0,
@@ -1604,6 +1769,7 @@ class State(PropertyGroup):
         ),
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:State.intersection_fix_selected_only
     intersection_fix_selected_only: BoolProperty(
         name="Selected Only",
         default=False,
@@ -1615,6 +1781,7 @@ class State(PropertyGroup):
     )  # pyright: ignore
 
     # Visualization master toggles
+    # [feature] prop:State.hide_pins
     hide_pins: BoolProperty(
         name="Hide all pins",
         default=False,
@@ -1622,6 +1789,7 @@ class State(PropertyGroup):
         update=_on_direction_preview_changed,
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:State.hide_arrows
     hide_arrows: BoolProperty(
         name="Hide all directional arrows",
         default=False,
@@ -1629,6 +1797,7 @@ class State(PropertyGroup):
         update=_on_direction_preview_changed,
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:State.hide_overlay_colors
     hide_overlay_colors: BoolProperty(
         name="Hide all overlaid colors",
         default=False,
@@ -1636,6 +1805,7 @@ class State(PropertyGroup):
         update=_on_hide_overlay_colors_changed,
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:State.hide_snaps
     hide_snaps: BoolProperty(
         name="Hide all snaps",
         default=False,
@@ -1643,6 +1813,7 @@ class State(PropertyGroup):
         update=_on_direction_preview_changed,
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:State.hide_pin_operations
     hide_pin_operations: BoolProperty(
         name="Hide all pin operations",
         default=False,
@@ -1650,18 +1821,21 @@ class State(PropertyGroup):
         update=_on_direction_preview_changed,
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:State.statistics_object_uuid
     statistics_object_uuid: StringProperty(
         name="Statistics Object",
         default="",
         description="UUID of the object selected in the Statistics panel",
         options={"HIDDEN"},
     )  # pyright: ignore
+    # [feature] prop:State.overlay_version
     overlay_version: IntProperty(default=0, options={"HIDDEN"})  # pyright: ignore
 
     # Last session id used by this .blend.  Written by the facade whenever
     # the engine's session_id changes; compared on reconnect to decide
     # whether a running remote sim belongs to this project or should be
     # flagged as orphan / adoptable.
+    # [feature] prop:State.last_session_id
     last_session_id: StringProperty(
         name="Last Session",
         default="",
@@ -1670,6 +1844,7 @@ class State(PropertyGroup):
     )  # pyright: ignore
 
     # Stored topology summary for validation across transfer/run/fetch.
+    # [feature] prop:State.mesh_hash_json
     mesh_hash_json: StringProperty(
         name="Mesh Hash JSON",
         default="{}",
@@ -1678,6 +1853,7 @@ class State(PropertyGroup):
     # Held from the geometry encode until the upload is accepted, so a
     # Transfer refused after that encode does not record its topology as
     # transferred and silence the stale-topology warning.
+    # [feature] prop:State.pending_mesh_hash_json
     pending_mesh_hash_json: StringProperty(
         name="Pending Mesh Hash JSON",
         default="",
@@ -1688,11 +1864,13 @@ class State(PropertyGroup):
     # solver returns world positions placed by THESE matrices, so a fetch
     # carries them along by however far each object has moved since: moving a
     # parent after a run then moves the fetched result with it (issue #167).
+    # [feature] prop:State.transfer_world_json
     transfer_world_json: StringProperty(
         name="Transfer World Matrices JSON",
         default="{}",
         options={"HIDDEN"},
     )  # pyright: ignore
+    # [feature] prop:State.pending_transfer_world_json
     pending_transfer_world_json: StringProperty(
         name="Pending Transfer World Matrices JSON",
         default="",
@@ -1786,11 +1964,14 @@ class State(PropertyGroup):
 
 
 class SceneRoot(PropertyGroup):
+    # [feature] prop:SceneRoot.state
     state: bpy.props.PointerProperty(type=State)  # pyright: ignore
+    # [feature] prop:SceneRoot.ssh_state
     ssh_state: bpy.props.PointerProperty(type=SSHState)  # pyright: ignore
 
 
 for _i in range(N_MAX_GROUPS):
+    # [feature] prop:SceneRoot.object_group_*
     SceneRoot.__annotations__[f"object_group_{_i}"] = bpy.props.PointerProperty(type=ObjectGroup)
 
 

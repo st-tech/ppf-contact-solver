@@ -9,6 +9,7 @@ import numpy as np
 from ._scene_ import TIE_SLOTS
 
 
+# [feature] frontend:tie_weights
 def tie_weights(points, candidates, k: int = TIE_SLOTS, max_weight: float = 4.0):
     """Affine weights that hold each point on its nearest candidate vertices.
 

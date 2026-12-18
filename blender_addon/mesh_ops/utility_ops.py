@@ -21,6 +21,7 @@ from ..core.availability import refuse_when_unavailable
 from ..core.selection import selected_objects, mode as context_mode
 
 
+# [feature] op:object.symmetric_triangulate
 @refuse_when_unavailable
 class OBJECT_OT_SymmetricTriangulate(Operator):
     """Symmetrically triangulate the selected mesh objects by poking each

@@ -38,15 +38,17 @@ reach is defined under [What a Snap Records](#what-a-snap-records).
 
 ## Snap and Merge Panel
 
+<!-- [feature] panel:SNAPMERGE_PT_SnapAndMerge -->
 In the 3D viewport sidebar (`N`), add-on tab, the **Snap and Merge** panel sits
 below **Scene Configuration** and **Dynamics Groups**. It is **collapsed by
 default** and holds:
 
 - **Snap To Nearby Vertices**: **Object A (moves):** and **Object B (target):**
   pickers and **Snap A to B**.
-- **Merge Pairs**, once a pair exists.
+- **Merge Pairs**, once a pair exists. <!-- [feature] list:OBJECT_UL_MergePairsList -->
 - The **Post Snap Exactly** checkbox.
 
+<!-- [feature] op:object.pick_snap_object -->
 Each picker's eyedropper (**Pick from Selection**) sets the active object. It is
 gray with none active. It accepts any mesh; an unlisted non-mesh is refused:
 *is not a snap-eligible object*.
@@ -124,12 +126,12 @@ The **Merge Pairs** box with one pair selected.
 ```
 
 - A list of pairs as *A ↔ B*. The eye (**Show Stitch**) toggles stitch lines. An
-  error icon means an object is missing from the file.
+  error icon means an object is missing from the file. <!-- [feature] prop:MergePairItem.show_stitch -->
 - **Re-snap** repeats the snap on the selected pair: it moves A (or the
   non-Static object) and records stitches. Position objects first. Use it after
   mesh edits or [reported problems](#pairs-that-cannot-stitch).
 - **Remove** deletes the selected pair and moves nothing.
-- **Stitch Stiffness** shows for supported type pairs.
+- **Stitch Stiffness** shows for supported type pairs. <!-- [feature] prop:ObjectGroup.stitch_stiffness --> <!-- [feature] prop:MergePairItem.stitch_stiffness -->
 - A pair that cannot stitch shows the same reason **Transfer** gives.
 
 **Re-snap** and **Remove** are disabled until a row is selected.
@@ -199,6 +201,7 @@ and ungrouped objects cannot be stitched.
 
 ### Gap Rules
 
+<!-- [feature] prop:ObjectGroup.contact_offset -->
 The applied gap is 1.1 × (both objects' **Contact Gap** + **Contact Offset**) +
 0.00001, in Blender units, for every pair type. So the closest pair starts just outside contact range,
 even if both values are 0.
@@ -210,7 +213,7 @@ The values are read from the groups when you click:
 
 - the absolute **Contact Gap** and **Contact Offset**; or
 - with **Use Object Bounding Box Diagonal** on, **Contact Gap Ratio** and
-  **Contact Offset Ratio** × the object's bounding-box diagonal.
+  **Contact Offset Ratio** × the object's bounding-box diagonal. <!-- [feature] prop:ObjectGroup.use_group_bounding_box_diagonal -->
 
 **World Scaling** and [Local Gap Limit](../params/material.md#local-gap-limit) do
 not change them.
@@ -299,7 +302,7 @@ MCP:
 - `snap_to_vertices(object_a, object_b)` is **Snap A to B**: same moves (B when A
   is **Static**), stitches, pair, and gap.
 - `add_merge_pair`, `remove_merge_pair`, `clear_merge_pairs` edit pairs without
-  moving anything.
+  moving anything. <!-- [feature] tool:clear_merge_pairs -->
 - `resnap_merge_pair`, `list_merge_pairs`, and `set_merge_pair_properties`
   (**Stitch Stiffness**, **Show Stitch**) cover the rest.
 - During a deformation capture or bake, **Snap A to B** and **Re-snap** are

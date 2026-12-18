@@ -113,6 +113,7 @@ def _apply_device(props, device: str, gpu_backend: str) -> None:
         props.native_gpu_backend = gpu_backend
 
 
+# [feature] tool:connect_ssh
 @mcp_handler
 def connect_ssh(
     host: str,
@@ -175,6 +176,7 @@ def connect_ssh(
     }
 
 
+# [feature] tool:connect_docker
 @mcp_handler
 def connect_docker(container: str, path: str, port: int = DEFAULT_SERVER_PORT):
     """Establish Docker connection for contact solver.
@@ -214,6 +216,7 @@ def connect_docker(container: str, path: str, port: int = DEFAULT_SERVER_PORT):
     }
 
 
+# [feature] tool:connect_linux_native
 @mcp_handler
 def connect_linux_native(
     path: str, port: int = DEFAULT_SERVER_PORT, gpu_backend: GpuBackend = "",
@@ -261,6 +264,7 @@ def connect_linux_native(
     }
 
 
+# [feature] tool:connect_win_native
 @mcp_handler
 def connect_win_native(
     path: str, port: int = DEFAULT_SERVER_PORT, gpu_backend: GpuBackend = "",
@@ -307,6 +311,7 @@ def connect_win_native(
     }
 
 
+# [feature] tool:connect_mac_native
 @mcp_handler
 def connect_mac_native(path: str, port: int = DEFAULT_SERVER_PORT, device: ComputeDevice = ""):
     """Establish macOS native connection for contact solver.
@@ -349,6 +354,7 @@ def connect_mac_native(path: str, port: int = DEFAULT_SERVER_PORT, device: Compu
     }
 
 
+# [feature] tool:disconnect
 @mcp_handler
 def disconnect():
     """Disconnect from the solver host, or cancel a connection still in progress."""
@@ -358,6 +364,7 @@ def disconnect():
     return "Disconnected from server"
 
 
+# [feature] tool:connect
 @mcp_handler
 def connect():
     """Connect using current connection settings, like the connect button.
@@ -382,6 +389,7 @@ def connect():
     }
 
 
+# [feature] tool:start_remote_server
 @connection_handler
 def start_remote_server(device: ComputeDevice = "", gpu_backend: GpuBackend = ""):
     """Start the remote server process.
@@ -431,6 +439,7 @@ def start_remote_server(device: ComputeDevice = "", gpu_backend: GpuBackend = ""
     return "Remote server start initiated"
 
 
+# [feature] tool:stop_remote_server
 @connection_handler
 def stop_remote_server():
     """Stop the remote server process, or cancel a start still in progress.
@@ -455,6 +464,7 @@ def stop_remote_server():
     return "Remote server stop initiated"
 
 
+# [feature] tool:is_remote_server_running
 @connection_handler
 def is_remote_server_running():
     """Report whether the solver server on the open connection is running.
@@ -490,6 +500,7 @@ def _error_as_panel_shows() -> tuple[str, str | None]:
     return error, None
 
 
+# [feature] tool:get_remote_status
 @connection_handler
 def get_remote_status():
     """Get detailed remote server status.
@@ -576,6 +587,7 @@ def get_remote_status():
     }
 
 
+# [feature] tool:update_remote_status
 @connection_handler
 def update_remote_status():
     """Update remote server status.
@@ -595,6 +607,7 @@ def update_remote_status():
     return "Status update initiated"
 
 
+# [feature] tool:get_connection_info
 @mcp_handler
 def get_connection_info():
     """Get detailed connection information.
@@ -769,6 +782,7 @@ def get_connection_info():
 # ---------------------------------------------------------------------------
 
 
+# [feature] tool:list_solver_gpus
 @mcp_handler
 def list_solver_gpus():
     """List the GPUs on the solver host, and which one is selected.
@@ -812,6 +826,7 @@ def list_solver_gpus():
     }
 
 
+# [feature] tool:refresh_solver_gpus
 @connection_handler
 def refresh_solver_gpus():
     """Re-read the GPU list from the solver host.
@@ -822,6 +837,7 @@ def refresh_solver_gpus():
     return "Solver GPU list refresh requested"
 
 
+# [feature] tool:set_solver_gpu
 @mcp_handler
 def set_solver_gpu(uuid: Optional[str] = None, index: Optional[int] = None):
     """Choose which GPU on the solver host runs the simulation.
@@ -1023,6 +1039,7 @@ def _setting_warnings(props) -> list[str]:
     return warnings
 
 
+# [feature] tool:get_connection_settings
 @mcp_handler
 def get_connection_settings():
     """Report every connection setting the panel holds, with its value.
@@ -1069,6 +1086,7 @@ def get_connection_settings():
     }
 
 
+# [feature] tool:set_connection_settings
 @mcp_handler
 def set_connection_settings(settings: dict):
     """Set connection settings, as the Backend Communicator panel does.
@@ -1189,6 +1207,7 @@ def _kill_report(report) -> dict | None:
     }
 
 
+# [feature] tool:list_solver_builds
 @mcp_handler
 def list_solver_builds():
     """List the solver builds the connection can run, per Compute Device.
@@ -1287,6 +1306,7 @@ def list_solver_builds():
     return answer
 
 
+# [feature] tool:force_terminate_server
 @mcp_handler
 def force_terminate_server():
     """End the ppf-cts-server process on the configured port, whether or not

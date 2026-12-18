@@ -198,7 +198,7 @@ case("add_pin_operation", lambda: {"group_uuid": CTX["rodc"], "vertex_group_iden
 case("set_group_material_properties", lambda: {"group_uuid": CTX["sand"], "properties": {"sand_friction": 0.25}},
      lambda m: near(GRP("sand").sand_friction, 0.25), ["/object_group_"], label="sand_material")
 case("convert_to_particle_mesh", lambda: {"object_name": "CubeX", "grain_radius": 0.15},
-     lambda m: len(bpy.data.objects["CubeX"].data.vertices) > 1 and not bpy.data.objects["CubeX"].data.polygons, ["/objects/CubeX", "/mesh", "/data/", "/props", "/keys", "/object_group_"], label="sand_convert")
+     lambda m: len(bpy.data.objects["CubeX"].data.vertices) > 1 and not bpy.data.objects["CubeX"].data.polygons, ["/objects/CubeX", "/mesh", "/data/", "/props", "/keys", "/object_group_", "/extra/ids/ng", "/extra/ids/mat"], label="sand_convert")
 case("add_objects_to_group", lambda: {"group_uuid": CTX["sand"], "object_names": ["CubeX"]},
      lambda m: [o.name for o in GRP("sand").assigned_objects] == ["Sand", "CubeX"], ["/object_group_", "/color"], prep=lambda: T("convert_to_particle_mesh", object_name="CubeX", grain_radius=0.15), label="sand_add_object")
 case("create_vertex_group", lambda: {"object_name": "Rod", "name": "newrp", "indices": [1, 2], "weight": 0.5},
@@ -407,7 +407,7 @@ case("set_viewport_preview", lambda: {"collider_index": 0, "show": False},
      lambda m: AD().state.invisible_colliders[0].show_preview is False, ["/invisible_colliders"], label="viewport_preview_collider")
 
 case("convert_to_particle_mesh", lambda: {"object_name": "CubeX", "grain_radius": 0.15, "extra_spacing": 0.2, "rng_seed": 7},
-     lambda m: len(bpy.data.objects["CubeX"].data.vertices) > 1 and len(bpy.data.objects["CubeX"].data.vertices) < m, ["/objects/CubeX", "/mesh", "/data/", "/props", "/keys", "/object_group_"], before=lambda: len(bpy.data.objects["CubeX"].data.vertices), label="sand_convert_spacing_seed")
+     lambda m: len(bpy.data.objects["CubeX"].data.vertices) > 1 and len(bpy.data.objects["CubeX"].data.vertices) < m, ["/objects/CubeX", "/mesh", "/data/", "/props", "/keys", "/object_group_", "/extra/ids/ng", "/extra/ids/mat"], before=lambda: len(bpy.data.objects["CubeX"].data.vertices), label="sand_convert_spacing_seed")
 
 case("set_scene_parameters", lambda: {"min_newton_steps": 2, "frame_start": 3, "use_scene_frame_start": False, "frame_rate": 30, "gravity": [0, 0, -5], "wind_direction": [1, 0, 0], "wind_strength": 1.5, "vertex_air_damp": 0.0002, "inactive_momentum_frames": 4,
                                       "line_search_max_t": 1.5, "constraint_ghat": 0.002, "cg_max_iter": 500, "cg_tol": 0.001, "include_face_mass": True, "disable_contact": True, "auto_save": True, "auto_save_interval": 30, "precond": "ssor" if False else AD().state.precond, "use_scene_fps": False, "use_scene_gravity": False, "time_scale": 0.5},

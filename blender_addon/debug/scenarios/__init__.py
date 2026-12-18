@@ -149,7 +149,10 @@ from . import bl_pin_compose_full
 from . import bl_pin_op_type_enum_stable
 from . import bl_pin_vgroup_enum_ref
 from . import bl_enum_items_survive_getter
+from . import bl_snap_items_cached
+from . import bl_object_index_block_memo
 from . import bl_snap_coincident_message
+from . import bl_feature_markers_live
 from . import bl_list_buttons_follow_poll
 from . import bl_transfer_missing_uuid
 from . import bl_server_type_drops_stale_error
@@ -263,6 +266,9 @@ from . import bl_mcp_accepted_without_a_window_part4
 from . import bl_mcp_reads_without_a_window
 from . import bl_mcp_reads_without_a_window_part2
 from . import bl_ambient_state_restored
+from . import bl_group_removal_scales
+from . import bl_pin_create_poll_counts_selection
+from . import bl_snap_dropdown_items_scale
 from . import bl_mcp_ambient_accepted
 from . import bl_mcp_ambient_accepted_part2
 from . import bl_mcp_ambient_refusals
@@ -475,6 +481,7 @@ from . import bl_bend_reference_shape_key
 from . import bl_bend_reference_shape_key_anim
 from . import bl_rest_shape_shape_key_anim
 from . import bl_solid_skin
+from . import bl_solid_skin_strain_limit
 from . import bl_shallow_copy
 from . import bl_shared_object_data
 from . import bl_transition_chains
@@ -550,6 +557,10 @@ from . import bl_static_transform_sampling
 from . import bl_encode_refusals
 from . import bl_encode_refusal_language
 from . import bl_geometry_bulk_reads
+from . import bl_object_lookups_grow_linearly
+from . import bl_pin_dots_one_product_per_object
+from . import bl_rod_start_pose_no_toggle
+from . import bl_resolve_all_setup_yields
 from . import bl_vertex_group_reads
 from . import bl_encode_pins_linear
 from . import bl_cbor_arrays
@@ -1125,7 +1136,10 @@ REGISTRY = {
     "bl_pin_op_type_enum_stable": bl_pin_op_type_enum_stable,
     "bl_pin_vgroup_enum_ref": bl_pin_vgroup_enum_ref,
     "bl_enum_items_survive_getter": bl_enum_items_survive_getter,
+    "bl_snap_items_cached": bl_snap_items_cached,
+    "bl_object_index_block_memo": bl_object_index_block_memo,
     "bl_snap_coincident_message": bl_snap_coincident_message,
+    "bl_feature_markers_live": bl_feature_markers_live,
     "bl_list_buttons_follow_poll": bl_list_buttons_follow_poll,
     "bl_transfer_missing_uuid": bl_transfer_missing_uuid,
     "bl_server_type_drops_stale_error": bl_server_type_drops_stale_error,
@@ -1239,6 +1253,9 @@ REGISTRY = {
     "bl_mcp_reads_without_a_window": bl_mcp_reads_without_a_window,
     "bl_mcp_reads_without_a_window_part2": bl_mcp_reads_without_a_window_part2,
     "bl_ambient_state_restored": bl_ambient_state_restored,
+    "bl_group_removal_scales": bl_group_removal_scales,
+    "bl_pin_create_poll_counts_selection": bl_pin_create_poll_counts_selection,
+    "bl_snap_dropdown_items_scale": bl_snap_dropdown_items_scale,
     "bl_mcp_ambient_accepted": bl_mcp_ambient_accepted,
     "bl_mcp_ambient_accepted_part2": bl_mcp_ambient_accepted_part2,
     "bl_mcp_ambient_refusals": bl_mcp_ambient_refusals,
@@ -1450,6 +1467,7 @@ REGISTRY = {
     "bl_bend_reference_shape_key_anim": bl_bend_reference_shape_key_anim,
     "bl_rest_shape_shape_key_anim": bl_rest_shape_shape_key_anim,
     "bl_solid_skin": bl_solid_skin,
+    "bl_solid_skin_strain_limit": bl_solid_skin_strain_limit,
     "bl_shallow_copy": bl_shallow_copy,
     "bl_shared_object_data": bl_shared_object_data,
     "bl_transition_chains": bl_transition_chains,
@@ -1535,6 +1553,10 @@ REGISTRY = {
     "bl_encode_refusals": bl_encode_refusals,
     "bl_encode_refusal_language": bl_encode_refusal_language,
     "bl_geometry_bulk_reads": bl_geometry_bulk_reads,
+    "bl_object_lookups_grow_linearly": bl_object_lookups_grow_linearly,
+    "bl_pin_dots_one_product_per_object": bl_pin_dots_one_product_per_object,
+    "bl_rod_start_pose_no_toggle": bl_rod_start_pose_no_toggle,
+    "bl_resolve_all_setup_yields": bl_resolve_all_setup_yields,
     "bl_vertex_group_reads": bl_vertex_group_reads,
     "bl_encode_pins_linear": bl_encode_pins_linear,
     "bl_cbor_arrays": bl_cbor_arrays,

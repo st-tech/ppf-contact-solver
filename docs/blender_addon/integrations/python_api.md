@@ -36,9 +36,10 @@ groups, so use it at the top of a script.
 
 ## Scene Parameters
 
+<!-- [feature] api:_SceneProxy --> <!-- [feature] api:_ParamProxy -->
 `solver.param` reads and writes settings by Python name:
 
-- **Scene Configuration** and **Force Fields**
+- **Scene Configuration** and **Force Fields** <!-- [feature] panel:SSH_PT_ObjectGroupsManager --> <!-- [feature] prop:State.show_force_field -->
 - the **Backend Communicator** **Project Name** and
   [connection settings](#connection-settings)
 - the **MCP Server** and **JupyterLab** **Port** fields
@@ -57,8 +58,8 @@ solver.param.air_density  = 0.001225
 
 | Property | Ignored while | Simulation uses |
 | --- | --- | --- |
-| `frame_rate` | **Take FPS from Scene** (`use_scene_fps`) | scene frame rate |
-| `gravity_3d` | **Take Gravity from Scene** (`use_scene_gravity`) | scene Gravity |
+| `frame_rate` | **Take FPS from Scene** (`use_scene_fps`) | scene frame rate | <!-- [feature] prop:State.use_scene_fps -->
+| `gravity_3d` | **Take Gravity from Scene** (`use_scene_gravity`) | scene Gravity | <!-- [feature] prop:State.use_scene_gravity -->
 | `world_scaling` | **Take Unit Scale from Scene** (`use_scene_unit_scale`) | scene Unit Scale |
 
 - An unknown name raises `AttributeError` on read, `RuntimeError` on write.
@@ -70,6 +71,7 @@ solver.param.air_density  = 0.001225
 See [Scene Parameters](../workflow/params/scene.md) for defaults and ranges.
 
 ### Dynamic Parameters
+<!-- [feature] api:_DynParamBuilder -->
 
 Gravity, wind, air density, air friction, vertex air damping and step size can
 change during the run. Keyframe the scene state property to see it on the
@@ -91,6 +93,7 @@ The data path is `gravity_3d`, not the alias. See
 [Dynamic Parameters](../workflow/params/dynamic.md) for supported properties,
 **Constant** interpolation and **Transfer** refusals.
 
+<!-- [feature] api:_SceneProxy.dyn -->
 `solver.param.dyn()` builds a list schedule instead, in **frames** (the
 [JupyterLab Python API](../../jupyterlab_api/index.rst)'s `session.param.dyn()`
 uses seconds). Use one method per property. The builder raises `ValueError` for
@@ -114,9 +117,10 @@ solver.param.dyn("gravity").clear()
   `"vertex_air_damp"`.
 - The cursor starts at frame 1, and each `time()` must be later. `time(1)` and
   `time(30).time(30)` raise.
-- `clear()` empties only the list. After a file reload converts it to curves,
+- `clear()` empties only the list. After a file reload converts it to curves, <!-- [feature] api:_DynParamBuilder.clear --> <!-- [feature] api:_Solver.clear -->
   delete the curve in the Graph Editor.
 
+<!-- [feature] api:_DynParamBuilder.change -->
 See [Dynamic Parameters](../workflow/params/dynamic.md) for `hold()` and
 `change()`.
 
@@ -196,7 +200,9 @@ cloth.set_overlay_color(0.0, 0.75, 0.0, 0.75)         # rgba in [0, 1]
 body = solver.create_group("Body", type="STATIC")
 body.add("Mannequin")
 ```
+<!-- [feature] api:_Solver.create_group -->
 
+<!-- [feature] api:_Solver.get_group -->
 `create_group` returns a group proxy. `solver.get_group(uuid)` finds one
 (`KeyError` if none), and `get_groups` lists them. `create_group` raises
 `ValueError` for an unknown type or when all 32 group slots are used:
@@ -205,22 +211,23 @@ body.add("Mannequin")
 for g in solver.get_groups():
     print(g.uuid, g.param.friction)
 ```
+<!-- [feature] api:_Solver.get_groups -->
 
 ### Group Surface
 
 | Member                                                       | Purpose                                                                  |
 | ------------------------------------------------------------ | ------------------------------------------------------------------------ |
-| `add(*object_names)`                                         | Add mesh objects by name, and curve and Hair Curves objects to a **Rod** group |
-| `remove(object_name)`                                        | Remove one object                                                        |
-| `set_overlay_color(r, g, b, a=1.0)`                          | Set and enable the viewport overlay color                                |
-| `set_velocity(object_name, direction, speed, frame=1, ...)`  | Add a velocity keyframe to an assigned object                            |
-| `set_hinge(object_name, pca_axis=None, enable=True)`          | Hinge a **PDRD** body on one principal axis (omitted keeps the axle it has, 2 until one is chosen) |
-| `create_pin(object_name, vertex_group_name, indices=None, weights=None)` | Pin a vertex group, the control points `indices` of a curve, or the points `indices` of a Hair Curves object, with `weights` for a weighted hair pin; returns a pin proxy. A pin the group already holds raises `ValueError`, unless `indices` rewrite its points |
-| `get_pins()`                                                 | List every pin in this group as pin proxies                              |
-| `delete()`                                                   | Delete this group and its pins; returns `None`                           |
-| `.param.<name>`                                              | Material and contact parameters                                          |
-| `.uuid`                                                      | UUID string, stable across renames                                       |
-| `.name`, `.type`, `.slot`                                    | The group's name, its type, and its slot number in the scene, which can differ from its position in the panel |
+| `add(*object_names)`                                         | Add mesh objects by name, and curve and Hair Curves objects to a **Rod** group | <!-- [feature] api:_Group.add -->
+| `remove(object_name)`                                        | Remove one object                                                        | <!-- [feature] api:_Group.remove -->
+| `set_overlay_color(r, g, b, a=1.0)`                          | Set and enable the viewport overlay color                                | <!-- [feature] api:_Group.set_overlay_color -->
+| `set_velocity(object_name, direction, speed, frame=1, ...)`  | Add a velocity keyframe to an assigned object                            | <!-- [feature] api:_Group.set_velocity -->
+| `set_hinge(object_name, pca_axis=None, enable=True)`          | Hinge a **PDRD** body on one principal axis (omitted keeps the axle it has, 2 until one is chosen) | <!-- [feature] api:_Group.set_hinge -->
+| `create_pin(object_name, vertex_group_name, indices=None, weights=None)` | Pin a vertex group, the control points `indices` of a curve, or the points `indices` of a Hair Curves object, with `weights` for a weighted hair pin; returns a pin proxy. A pin the group already holds raises `ValueError`, unless `indices` rewrite its points | <!-- [feature] api:_Group.create_pin -->
+| `get_pins()`                                                 | List every pin in this group as pin proxies                              | <!-- [feature] api:_Group.get_pins -->
+| `delete()`                                                   | Delete this group and its pins; returns `None`                           | <!-- [feature] api:_Group.delete -->
+| `.param.<name>`                                              | Material and contact parameters                                          | <!-- [feature] api:_Group.param -->
+| `.uuid`                                                      | UUID string, stable across renames                                       | <!-- [feature] api:_Group.uuid -->
+| `.name`, `.type`, `.slot`                                    | The group's name, its type, and its slot number in the scene, which can differ from its position in the panel | <!-- [feature] api:_Group.name --> <!-- [feature] api:_Group.slot --> <!-- [feature] api:_Group.type -->
 
 `add` is MCP's `add_objects_to_group`. It raises `RuntimeError`, adding
 nothing, for:
@@ -301,16 +308,19 @@ rod = solver.create_group("Rod", type="ROD")
 rod.add(obj.name)
 rod.create_pin(obj.name, "left", indices=[0, 7])   # pin control points 0 and 7
 ```
+<!-- [feature] api:_Solver.create_curve --> <!-- [feature] api:_CurveBuilder -->
+`curve.name` is the name asked for. Blender adds a suffix in `finalize()` if it is taken. <!-- [feature] api:_CurveBuilder.name -->
 
+<!-- [feature] api:_CurveBuilder.set_material -->
 - `create_curve` removes a same-named curve unless `clear_existing=False`. A
   grouped curve or a non-curve object raises `ValueError`.
 - Other arguments: `bevel_resolution` (tube subdivisions, default 2),
   `resolution_u` (spline resolution, default 4), `dimensions` (`"3D"` default,
   or `"2D"`).
 - `curve.name` is the requested name. Blender adds a suffix if it is taken.
-- `add_spline(points, *, closed=False)` returns the spline index for
+- `add_spline(points, *, closed=False)` returns the spline index for <!-- [feature] api:_CurveBuilder.add_spline -->
   `set_material(index, material)`.
-- After `finalize()`, another `finalize()`, `add_spline` or `set_material`
+- After `finalize()`, another `finalize()`, `add_spline` or `set_material` <!-- [feature] api:_CurveBuilder.finalize -->
   raises `RuntimeError`.
 - `ValueError`, adding nothing: an empty, unreadable or overlong name; a
   non-finite or non-3D point; fewer than two points.
@@ -338,11 +348,12 @@ weights or a length mismatch. See [Hair Curves](../workflow/scene/hair_curves.md
 solver.delete_all_groups()   # every active group and its pins
 solver.clear()               # the add-on's state in this file
 ```
+<!-- [feature] api:_Solver.delete_all_groups -->
 
 `solver.clear()` restores default settings. It:
 
 - deletes all groups and pins, merge pairs, invisible colliders, the
-  dynamic-parameter list, **Save Checkpoints** frames and fetched frames;
+  dynamic-parameter list, **Save Checkpoints** frames and fetched frames; <!-- [feature] prop:State.show_checkpoints -->
 - resets all scene and force field settings, and removes scene-setting and
   material keyframes;
 - keeps the connection and its settings, **Project Name**, and the
@@ -393,15 +404,16 @@ the spin). Call them in reverse, or reorder in the panel. See
 
 | Method                                                                  | Purpose                                                                   |
 | ----------------------------------------------------------------------- | ------------------------------------------------------------------------- |
-| `pull(strength=1.0)`                                                    | Switch to a soft pull force                                               |
-| `move_by(delta, frame_start=1, frame_end=60, transition="LINEAR")`      | Ramp a translation over a frame range                                     |
-| `spin(axis, angular_velocity, flip, center, center_mode, center_direction, center_vertex, frame_start=1, frame_end=60, transition)` | Rotate about a pivot, as in [Center-Mode Inference](#center-mode-inference-for-spin-and-scale) |
-| `scale(factor, center, center_mode, center_direction, center_vertex, frame_start=1, frame_end=60, transition)` | Scale from a pivot, as in [Center-Mode Inference](#center-mode-inference-for-spin-and-scale) |
-| `torque(magnitude, axis_component="PC3", flip, frame_start=1, frame_end=60)` | Torque about a principal axis of the pinned vertices                 |
-| `set_animation(positions)`                                              | Drive the pin through per-frame vertex positions, as **Capture Deformation** does |
-| `unpin(frame)`                                                          | Release the pin after `frame` frames, counted from the solve's **Starting Frame** (the argument is a frame count, not a frame number) |
-| `delete()`                                                              | Remove this pin from its group; returns `None`                            |
+| `pull(strength=1.0)`                                                    | Switch to a soft pull force                                               | <!-- [feature] api:_Pin.pull -->
+| `move_by(delta, frame_start=1, frame_end=60, transition="LINEAR")`      | Ramp a translation over a frame range                                     | <!-- [feature] api:_Pin.move_by -->
+| `spin(axis, angular_velocity, flip, center, center_mode, center_direction, center_vertex, frame_start=1, frame_end=60, transition)` | Rotate about a pivot, as in [Center-Mode Inference](#center-mode-inference-for-spin-and-scale) | <!-- [feature] api:_Pin.spin -->
+| `scale(factor, center, center_mode, center_direction, center_vertex, frame_start=1, frame_end=60, transition)` | Scale from a pivot, as in [Center-Mode Inference](#center-mode-inference-for-spin-and-scale) | <!-- [feature] api:_Pin.scale -->
+| `torque(magnitude, axis_component="PC3", flip, frame_start=1, frame_end=60)` | Torque about a principal axis of the pinned vertices                 | <!-- [feature] api:_Pin.torque -->
+| `set_animation(positions)`                                              | Drive the pin through per-frame vertex positions, as **Capture Deformation** does | <!-- [feature] api:_Pin.set_animation -->
+| `unpin(frame)`                                                          | Release the pin after `frame` frames, counted from the solve's **Starting Frame** (the argument is a frame count, not a frame number) | <!-- [feature] api:_Pin.unpin -->
+| `delete()`                                                              | Remove this pin from its group; returns `None`                            | <!-- [feature] api:_Pin.delete -->
 
+<!-- [feature] api:_Pin.object_name --> <!-- [feature] api:_Pin.vertex_group_name -->
 - `transition`: `"LINEAR"` or `"SMOOTH"`, for `move_by` and `scale`. `spin`
   ignores it (constant angular velocity).
 - `torque`'s `axis_component`: `"PC1"`, `"PC2"`, `"PC3"` (1st, 2nd, 3rd component).
@@ -432,7 +444,7 @@ pin.unpin(frame=40)   # release after the move finishes
 
 The pivot argument picks the mode:
 
-| Argument you pass    | Inferred `center_mode`        | Panel label of **Center** |
+| Argument you pass    | Inferred `center_mode`        | Panel label of **Center** | <!-- [feature] prop:PinOperation.spin_center --> <!-- [feature] prop:PinOperation.spin_center_mode --> <!-- [feature] prop:PinOperation.scale_center --> <!-- [feature] prop:PinOperation.scale_center_mode -->
 | -------------------- | ----------------------------- | ------------------------- |
 | `center=(x, y, z)`   | `ABSOLUTE` (a world position) | **Fixed**                 |
 | `center_direction=v` | `MAX_TOWARDS`                 | **Max Towards**           |
@@ -484,7 +496,9 @@ solver.remove_merge_pair("Shirt", "Mannequin")
 solver.get_merge_pairs()                          # returns [("Shirt", "Mannequin"), ...]
 solver.clear_merge_pairs()
 ```
+<!-- [feature] api:_Solver.add_merge_pair --> <!-- [feature] api:_Solver.remove_merge_pair --> <!-- [feature] api:_Solver.get_merge_pairs --> <!-- [feature] api:_Solver.clear_merge_pairs -->
 
+<!-- [feature] api:_Solver.snap -->
 `solver.snap(a, b)` prepares a pair for **Transfer**:
 
 - It moves `a` next to `b` with a small contact gap at the closest points
@@ -529,40 +543,45 @@ solver.add_wall(position=(0, 0, 0), normal=(0, 0, 1)).param.friction = 0.5
 solver.get_invisible_colliders()   # returns [("WALL", "Wall 1"), ("SPHERE", "Sphere 1"), ...]
 solver.clear_invisible_colliders()
 ```
+<!-- [feature] api:_Solver.add_wall --> <!-- [feature] api:_Solver.add_sphere --> <!-- [feature] api:_Solver.get_invisible_colliders --> <!-- [feature] api:_Solver.clear_invisible_colliders -->
 
+<!-- [feature] prop:InvisibleColliderItem.show_preview -->
+<!-- [feature] op:object.add_collision_window --> <!-- [feature] op:object.add_pin_vertex_group --> <!-- [feature] op:scene.add_save_checkpoint --> <!-- [feature] op:object.add_velocity_keyframe -->
 A scripted collider starts with **Preview** on, as with the panel's **Add**.
 
 ### Builder Surface
+<!-- [feature] api:_InvisibleWallBuilder --> <!-- [feature] api:_InvisibleSphereBuilder -->
 
 | Method             | Wall | Sphere | Purpose                                              |
 | ------------------ | :--: | :----: | ---------------------------------------------------- |
-| `.time(frame)`     |  yes |  yes   | Advance the keyframe cursor (must be increasing)     |
-| `.hold()`          |  yes |  yes   | Hold the previous value at the cursor                |
-| `.move_to(pos)`    |  yes |  yes   | Keyframe a new position                              |
-| `.move_by(delta)`  |  yes |        | Keyframe a position offset from the previous         |
-| `.radius(r)`       |      |  yes   | Keyframe a new radius                                |
-| `.transform_to(p, r)` |   |  yes   | Keyframe position and radius together                |
-| `.invert()`        |      |  yes   | Flip inside-out (contact on the inside)              |
-| `.hemisphere()`    |      |  yes   | Treat as a hemisphere                                |
-| `.param.*`         |  yes |  yes   | The five names below                                 |
-| `.delete()`        |  yes |  yes   | Remove this collider; returns `None`                 |
+| `.time(frame)`     |  yes |  yes   | Advance the keyframe cursor (must be increasing)     | <!-- [feature] api:_InvisibleWallBuilder.time --> <!-- [feature] api:_InvisibleSphereBuilder.time --> <!-- [feature] api:_DynParamBuilder.time -->
+| `.hold()`          |  yes |  yes   | Hold the previous value at the cursor                | <!-- [feature] api:_InvisibleWallBuilder.hold --> <!-- [feature] api:_InvisibleSphereBuilder.hold --> <!-- [feature] api:_DynParamBuilder.hold -->
+| `.move_to(pos)`    |  yes |  yes   | Keyframe a new position                              | <!-- [feature] api:_InvisibleWallBuilder.move_to --> <!-- [feature] api:_InvisibleSphereBuilder.move_to -->
+| `.move_by(delta)`  |  yes |        | Keyframe a position offset from the previous         | <!-- [feature] api:_InvisibleWallBuilder.move_by -->
+| `.radius(r)`       |      |  yes   | Keyframe a new radius                                | <!-- [feature] api:_InvisibleSphereBuilder.radius -->
+| `.transform_to(p, r)` |   |  yes   | Keyframe position and radius together                | <!-- [feature] api:_InvisibleSphereBuilder.transform_to -->
+| `.invert()`        |      |  yes   | Flip inside-out (contact on the inside)              | <!-- [feature] api:_InvisibleSphereBuilder.invert -->
+| `.hemisphere()`    |      |  yes   | Treat as a hemisphere                                | <!-- [feature] api:_InvisibleSphereBuilder.hemisphere -->
+| `.param.*`         |  yes |  yes   | The five names below                                 | <!-- [feature] api:_ColliderParamProxy --> <!-- [feature] api:_InvisibleWallBuilder.param --> <!-- [feature] api:_InvisibleSphereBuilder.param -->
+| `.delete()`        |  yes |  yes   | Remove this collider; returns `None`                 | <!-- [feature] api:_InvisibleWallBuilder.delete --> <!-- [feature] api:_InvisibleSphereBuilder.delete -->
 
 The cursor starts at frame 1, so `time(1)` raises. **Transfer** refuses a later
 key not after **Starting Frame**.
 
 | `.param` name            | Panel label              | Meaning                                                                         |
 | ------------------------ | ------------------------ | ------------------------------------------------------------------------------- |
-| `friction`               | **Friction**             | Friction coefficient, 0 to 1                                                    |
-| `contact_gap`            | **Contact Gap**          | The barrier gap kept between the collider and dynamic geometry                  |
-| `thickness`              | **Thickness**            | Maximum penetration depth. Geometry that sinks deeper passes through the collider |
-| `enable_active_duration` | **Active Duration**      | `True` to limit how long the collider acts                                      |
-| `active_duration`        | **Active Until (frame)** | The first Blender frame at which the collider stops acting: a frame number, not a frame count |
+| `friction`               | **Friction**             | Friction coefficient, 0 to 1                                                    | <!-- [feature] prop:ObjectGroup.sand_friction --> <!-- [feature] prop:ObjectGroup.friction --> <!-- [feature] prop:InvisibleColliderItem.friction -->
+| `contact_gap`            | **Contact Gap**          | The barrier gap kept between the collider and dynamic geometry                  | <!-- [feature] prop:ObjectGroup.contact_gap --> <!-- [feature] prop:InvisibleColliderItem.contact_gap -->
+| `thickness`              | **Thickness**            | Maximum penetration depth. Geometry that sinks deeper passes through the collider | <!-- [feature] prop:InvisibleColliderItem.thickness -->
+| `enable_active_duration` | **Active Duration**      | `True` to limit how long the collider acts                                      | <!-- [feature] prop:InvisibleColliderItem.enable_active_duration -->
+| `active_duration`        | **Active Until (frame)** | The first Blender frame at which the collider stops acting: a frame number, not a frame count | <!-- [feature] prop:InvisibleColliderItem.active_duration -->
 
 See [Invisible Colliders](../workflow/constraints/colliders.md) for the
 timeline.
 
 ## Force Fields
 
+<!-- [feature] prop:SCENE_OT_ForceFieldChooseGroups.is_script --> <!-- [feature] prop:SCENE_OT_ForceFieldAddGroup.is_script --> <!-- [feature] prop:SCENE_OT_ForceFieldRemoveGroup.is_script --> <!-- [feature] prop:State.force_field_collection --> <!-- [feature] prop:State.force_field_script -->
 **Force Fields** uses the same `solver.param`. Give the **Collection** and
 **Script** as datablocks or names; `None` clears them.
 
@@ -588,7 +607,9 @@ print([row["signature"] for row in solver.get_force_field_builtins()])
 print(solver.check_force_field_script())
 # {'ok': True, 'summary': '...'} or {'ok': False, 'error': ..., 'line': n}
 ```
+<!-- [feature] api:_Solver.get_force_field_builtins -->
 
+<!-- [feature] api:_Solver.check_force_field_script -->
 `check_force_field_script()` needs a running server. It raises `RuntimeError`
 with no script, no connection, or no answer within `timeout` seconds (default
 60).
@@ -597,6 +618,7 @@ Fields are evaluated exactly at every vertex. So assigning
 `force_field_padding`, `force_field_spacing`, `force_field_time_samples` or
 `force_field_max_mb` raises `AttributeError`.
 
+<!-- [feature] api:_Solver.get_force_fields -->
 `get_force_fields()` lists the fields **Transfer** considers, without changing
 anything:
 
@@ -623,6 +645,7 @@ solver.set_force_field_targets("Turbulence", [cloth])
 solver.set_force_field_targets("SCRIPT", None)
 print(solver.get_force_field_targets("Turbulence"))   # [cloth.uuid]
 ```
+<!-- [feature] api:_Solver.set_force_field_targets --> <!-- [feature] api:_Solver.get_force_field_targets -->
 
 `force_field_weight` scales fields per group:
 
@@ -635,6 +658,7 @@ scripts.
 
 ## Sand
 
+<!-- [feature] op:ppf.convert_to_particle_mesh -->
 `solver.convert_to_particle_mesh` (**Convert To Solid Particle Mesh**) replaces
 a solid mesh with grains for a **Sand** group. It returns the grain count:
 
@@ -644,9 +668,10 @@ sand = solver.create_group("Sand", type="SAND")
 sand.add("Pile")
 sand.param.sand_particle_mass = 10.0   # grams per grain
 ```
+<!-- [feature] api:_Solver.convert_to_particle_mesh -->
 
-- `extra_spacing` (default `0.0`, **Extra Spacing**): room between grains.
-- `rng_seed` (default `0`, **Random Seed**): a repeatable arrangement.
+- `extra_spacing` (default `0.0`, **Extra Spacing**): room between grains. <!-- [feature] prop:OBJECT_OT_ConvertToParticleMesh.extra_spacing -->
+- `rng_seed` (default `0`, **Random Seed**): a repeatable arrangement. <!-- [feature] prop:OBJECT_OT_ConvertToParticleMesh.rng -->
 - The grain radius locks on conversion.
 - `ValueError`: missing object, not a mesh, no faces, already particles,
   non-positive `grain_radius`, or no grain fits.
@@ -655,9 +680,11 @@ See [Sand-Specific](../workflow/params/material.md#sand-specific).
 
 ## Deformation Captures
 
+<!-- [feature] api:_Solver.recapture_all_deformations --> <!-- [feature] api:_Solver.clear_all_deformations -->
 `solver.recapture_all_deformations()` is **Re-capture All Deformations**;
 `solver.clear_all_deformations()` is **Clear All Deformations**.
 
+<!-- [feature] api:_Solver.is_capture_running -->
 Captures run on Blender's event loop, and the call returns after the first
 starts. A running script blocks the rest, and `--background` captures nothing.
 So schedule dependent work from a timer, gated on
@@ -700,6 +727,8 @@ solver.transfer_data()
 solver.set(key="project_name", value="hero_shot")
 ```
 
+<!-- [feature] prop:ZOZO_CTS_OT_Set.group_uuid -->
+<!-- [feature] op:zozo_contact_solver.set -->
 `solver.set` runs the buttonless **Set Property** operator. `value` is a string
 converted to the type of property `key`. A float that is `nan`, `inf` or past
 single precision is refused with a `RuntimeError`. With `group_uuid` (**Group UUID**) it
@@ -749,6 +778,8 @@ The fluent API is proxies that call operators and read scene state:
   stays, and **Transfer** refuses it by name.
 - Collider `.time()` frames are tracked per builder and must strictly increase.
 
+<!-- [feature] prop:SCENE_OT_ForceFieldAddGroup.group -->
+<!-- [feature] api:_Group --> <!-- [feature] api:_Pin --> <!-- [feature] api:_Solver -->
 For type hints, import from `ops.api`, for example (**User Default**)
 `from bl_ext.user_default.ppf_contact_solver.ops.api import Group, Pin`. Public
 names: `Solver`, `Group`, `Pin`, `Curve`, `SceneParam`, `GroupParam`,

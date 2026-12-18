@@ -57,6 +57,7 @@ def check_unavailable_reason(context) -> str:
     return ""
 
 
+# [feature] op:scene.force_field_new_script
 class SCENE_OT_ForceFieldNewScript(Operator):
     """Create a Text holding a force field script template and use it"""
 
@@ -72,6 +73,7 @@ class SCENE_OT_ForceFieldNewScript(Operator):
         return {"FINISHED"}
 
 
+# [feature] op:scene.force_field_builtins
 class SCENE_OT_ForceFieldBuiltins(Operator):
     """List every function, constant and construct a force field script may use"""
 
@@ -106,6 +108,7 @@ class SCENE_OT_ForceFieldBuiltins(Operator):
                     grid.label(text=what)
 
 
+# [feature] op:solver.force_field_check
 @refuse_when_unavailable
 class SOLVER_OT_ForceFieldCheck(AsyncOperator):
     """Compile the force field script on the connected server and report any
@@ -174,6 +177,7 @@ class SOLVER_OT_ForceFieldCheck(AsyncOperator):
 # --- group targets ---------------------------------------------------------
 
 
+# [feature] list:SCENE_UL_ForceFieldGroups
 class SCENE_UL_ForceFieldGroups(UIList):
     """The groups a force field source is narrowed to."""
 
@@ -195,6 +199,7 @@ def _source(context, op):
     return state, targets.resolve_source(state, op.source, script=op.is_script)
 
 
+# [feature] op:scene.force_field_choose_groups
 class SCENE_OT_ForceFieldChooseGroups(Operator):
     """Narrow this force field source to the groups you choose"""
 
@@ -202,7 +207,9 @@ class SCENE_OT_ForceFieldChooseGroups(Operator):
     bl_label = "Choose Groups"
     bl_options = {"REGISTER", "UNDO"}
 
+    # [feature] prop:SCENE_OT_ForceFieldChooseGroups.source
     source: StringProperty(name="Source", options={"HIDDEN"})  # pyright: ignore
+    # [feature] prop:SCENE_OT_ForceFieldChooseGroups.is_script
     is_script: BoolProperty(name="Script", options={"HIDDEN"})  # pyright: ignore
 
     def execute(self, context):
@@ -236,6 +243,7 @@ def _target_group_items(_self, context):
     return items
 
 
+# [feature] op:scene.force_field_add_group
 class SCENE_OT_ForceFieldAddGroup(Operator):
     """Add a group this force field source pushes"""
 
@@ -243,8 +251,11 @@ class SCENE_OT_ForceFieldAddGroup(Operator):
     bl_label = "Add Group"
     bl_options = {"REGISTER", "UNDO"}
 
+    # [feature] prop:SCENE_OT_ForceFieldAddGroup.source
     source: StringProperty(name="Source", options={"HIDDEN"})  # pyright: ignore
+    # [feature] prop:SCENE_OT_ForceFieldAddGroup.is_script
     is_script: BoolProperty(name="Script", options={"HIDDEN"})  # pyright: ignore
+    # [feature] prop:SCENE_OT_ForceFieldAddGroup.group
     group: EnumProperty(name="Group", items=_target_group_items)  # pyright: ignore
 
     def execute(self, context):
@@ -267,6 +278,7 @@ class SCENE_OT_ForceFieldAddGroup(Operator):
         return {"FINISHED"}
 
 
+# [feature] op:scene.force_field_remove_group
 class SCENE_OT_ForceFieldRemoveGroup(Operator):
     """Remove the highlighted group from this force field source"""
 
@@ -274,7 +286,9 @@ class SCENE_OT_ForceFieldRemoveGroup(Operator):
     bl_label = "Remove Group"
     bl_options = {"REGISTER", "UNDO"}
 
+    # [feature] prop:SCENE_OT_ForceFieldRemoveGroup.source
     source: StringProperty(name="Source", options={"HIDDEN"})  # pyright: ignore
+    # [feature] prop:SCENE_OT_ForceFieldRemoveGroup.is_script
     is_script: BoolProperty(name="Script", options={"HIDDEN"})  # pyright: ignore
 
     def execute(self, context):

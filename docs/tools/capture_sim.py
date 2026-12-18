@@ -15,6 +15,10 @@ and then puts it in the state ``PPF_CAPTURE_SIM`` names:
     name, so the Solver panel reports the missing data folder and offers
     to migrate it.
 
+``statistics``
+    The ``fetched`` state with a made-up statistics cache for the cloth, as
+    the solver writes it, so **Object Statistics** shows values.
+
 ``boxes``
     The **MCP Server** and **JupyterLab** boxes of the Solver panel are
     open, at their default values.
@@ -65,6 +69,37 @@ def _fetched() -> None:
     bpy.context.scene.frame_set(FRAMES)
 
 
+def _statistics() -> None:
+    """A manifest and one frame per fetched frame, in the solver's format."""
+    import cbor2
+    from bl_ext.user_default.ppf_contact_solver.core import statistics_cache as cache
+
+    # Every channel but the two a rod has.
+    mask = ((1 << len(cache.CHANNELS)) - 1) & ~((1 << 6) | (1 << 7))
+    manifest = cbor2.dumps({
+        "version": cache.STATISTICS_VERSION, "kind": cache.MANIFEST_KIND,
+        "payload": {"objects": [{"object_index": 0, "object_uuid": CLOTH_UID,
+                                 "supported_channels": mask}]}})
+    decoded = cache.install_manifest(manifest)
+    for i in range(FRAMES):
+        t = i / 24.0
+        record = {
+            "object_index": 0, "valid_channels": mask,
+            "location": [0.0, 0.0, -0.1 * i / (FRAMES - 1)],
+            "volume": 0.0, "surface_area": 1.26 + 0.01 * i,
+            "area_stretch": 1.0 + 0.004 * i, "rod_length": 0.0, "length_stretch": 0.0,
+            "velocity": [0.0, 0.0, -0.8 * t], "speed": 0.8 * t,
+            "acceleration": [0.0, 0.0, -9.8], "acceleration_magnitude": 9.8,
+            "angular_velocity": [0.0, 0.0, 0.0], "angular_speed": 0.0,
+            "angular_axis": [0.0, 0.0, 1.0], "volume_stretch": 1.0,
+            "contact_count": 0,
+        }
+        blob = cbor2.dumps({
+            "version": cache.STATISTICS_VERSION, "kind": cache.FRAME_KIND,
+            "payload": {"solver_frame": i, "time_seconds": t, "objects": [record]}})
+        cache.write_frame_blob(blob, decoded, max_solver_frame=FRAMES - 1)
+
+
 def _make_hideable(cls) -> None:
     """The capture hides the panels it is not shooting by replacing their
     ``poll``, which Blender calls only on a class registered with one."""
@@ -100,6 +135,8 @@ if STATE == "boxes":
     state.show_jupyter = True
 else:
     _fetched()
+    if STATE == "statistics":
+        _statistics()
     # Select the cloth in its group's list, which the per-group bake row
     # acts on.
     get_addon_data().object_group_0.assigned_objects_index = 0

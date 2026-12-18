@@ -877,6 +877,7 @@ def _draw_install_prompt(layout, *, operator_idname, module_label) -> None:
             layout.label(text=iface_("{module_label} needs to be installed.").format(module_label=module_label), icon="ERROR")
 
 
+# [feature] op:main.project_name_from_file
 class MAIN_OT_ProjectNameFromFile(bpy.types.Operator):
     """Copy the .blend filename into the Project Name field"""
 
@@ -891,6 +892,7 @@ class MAIN_OT_ProjectNameFromFile(bpy.types.Operator):
         return {"FINISHED"}
 
 
+# [feature] panel:MAIN_PT_RemotePanel
 class MAIN_PT_RemotePanel(Panel):
     """Backend Communicator panel: connection settings, server status, transfer, and statistics."""
 

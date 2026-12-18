@@ -348,7 +348,7 @@ where
                     | Event::KillOtherSolversRequested
             )
         );
-        let project = match reconcile_for_request(&name, &root, &s.name, s.build == ppf_cts_core::state::Build::None, superseded, leaves_build) {
+        let project = match reconcile_for_request(&name, &root, &s.name, ppf_cts_core::transitions::reads_unbuilt(&s), superseded, leaves_build) {
             Ok(project) => project,
             Err(e) => {
                 let why = format!("The session of project {name} cannot be examined: {e}");

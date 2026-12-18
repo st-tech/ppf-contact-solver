@@ -933,7 +933,21 @@ def _rotation(w: np.ndarray) -> np.ndarray:
 
 
 def resolve(bodies: list[Body], *, max_iterations: int, progress=None) -> dict:
+    """:func:`resolve_steps`, run to its end."""
+    from .stepped import drain
+
+    return drain(resolve_steps(
+        bodies, max_iterations=max_iterations, progress=progress,
+    ))
+
+
+def resolve_steps(bodies: list[Body], *, max_iterations: int, progress=None):
     """Move ``bodies`` rigidly until no two of their surfaces cross.
+
+    A generator that yields after each unit of work (an object prepared, a
+    pair of objects tested, the contacts of a pair gathered, a pass solved), so
+    that a button can run it in slices; its return value is the result below.
+    A run of 100 objects of 288 triangles blocked Blender for 0.9 s in one call.
 
     The clearance is fitted (see the header): when a run leaves a pair with
     a movable object, the run is repeated from the start with every
@@ -965,7 +979,7 @@ def resolve(bodies: list[Body], *, max_iterations: int, progress=None) -> dict:
     def run(scale):
         for body, clearance in zip(bodies, asked, strict=True):
             body.clearance = clearance * scale
-        outcome = _relax(
+        outcome = yield from _relax_steps(
             bodies, max_iterations=max_iterations, progress=progress
         )
         outcome["clearance_scale"] = scale
@@ -982,12 +996,12 @@ def resolve(bodies: list[Body], *, max_iterations: int, progress=None) -> dict:
             (b.rotation.copy(), b.translation.copy(), b.displaced) for b in bodies
         ]
 
-    outcome, left, floor = run(1.0)
+    outcome, left, floor = yield from run(1.0)
     best = left, outcome, pose()
     scale = 1.0
     while left and not floor:
         scale *= 0.5
-        outcome, left, floor = run(scale)
+        outcome, left, floor = yield from run(scale)
         if left < best[0]:
             best = left, outcome, pose()
     if left:
@@ -1007,10 +1021,12 @@ def resolve(bodies: list[Body], *, max_iterations: int, progress=None) -> dict:
     return outcome
 
 
-def _relax(bodies: list[Body], *, max_iterations: int, progress=None) -> dict:
-    """One run of `resolve` at the clearances the bodies carry."""
+def _relax_steps(bodies: list[Body], *, max_iterations: int, progress=None):
+    """One run of `resolve` at the clearances the bodies carry, a generator
+    that yields between units of work (see `resolve_steps`)."""
     for body in bodies:
         _prepare(body)
+        yield
     crossing: dict[tuple[int, int], tuple] = {}
     checked: set[tuple[int, int]] = set()
     initial = None
@@ -1019,6 +1035,7 @@ def _relax(bodies: list[Body], *, max_iterations: int, progress=None) -> dict:
         moved_now = {k for k, b in enumerate(bodies) if b.stale}
         for k in moved_now:
             _refresh(bodies[k])
+            yield
         candidates = _box_pairs(bodies)
         candidate_set = set(candidates)
         # A pair is tested again only when one of its objects moved since it
@@ -1040,6 +1057,7 @@ def _relax(bodies: list[Body], *, max_iterations: int, progress=None) -> dict:
                 pieces = _pair_contacts(bodies, i, j, pairs)
                 if pieces:
                     crossing[key] = pieces
+            yield
         names = sorted(
             tuple(sorted((bodies[i].name, bodies[j].name))) for i, j in crossing
         )
@@ -1053,6 +1071,7 @@ def _relax(bodies: list[Body], *, max_iterations: int, progress=None) -> dict:
         first, second, way, at_first, at_second, gap = [], [], [], [], [], []
         slack = np.inf
         for (i, j), pieces in crossing.items():
+            yield
             # Two held objects that cross are found and reported, since the
             # result must not call such a scene clear, and are left as they
             # are.
@@ -1119,10 +1138,12 @@ def _relax(bodies: list[Body], *, max_iterations: int, progress=None) -> dict:
                     gap.append(distance + clearance)
         if not first:
             break
+        yield
         shift, turn = _least_motion(
             bodies, np.array(first), np.array(second), np.array(way),
             np.array(at_first), np.array(at_second), np.array(gap), slack,
         )
+        yield
         # Scaled as a whole, the motions keep the proportions the contacts
         # asked for between objects.
         scale = 1.0
@@ -1144,6 +1165,7 @@ def _relax(bodies: list[Body], *, max_iterations: int, progress=None) -> dict:
             if closing * scale > limit:
                 scale = limit / closing
         shift, turn = _admitted(bodies, shift * scale, turn * scale)
+        yield
         for k, body in enumerate(bodies):
             # A motion below the resolution the tree holds this object's
             # positions at changes nothing the next pass could see. Contacts

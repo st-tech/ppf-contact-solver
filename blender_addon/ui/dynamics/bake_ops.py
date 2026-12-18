@@ -1410,6 +1410,10 @@ class _ModalBakeBase:
 
     def cancel(self, context):
         runner = _bake_job["finalize"]
+        # A bake the unregister already finished (finish_bake_finalize ran it to
+        # the end and recorded how it ended) has nothing left to cut short: its
+        # outcome stays the one it recorded.
+        live = runner is not None or _bake_job["active"]
         if runner is not None:
             # The file is being left or the window closed: the caches the
             # finalize has not reached are kept.
@@ -1418,7 +1422,8 @@ class _ModalBakeBase:
             runner.cancel()
         elif _bake_job["active"]:
             _abort_job()
-        record_canceled(BAKE)
+        if live:
+            record_canceled(BAKE)
         self._teardown(context)
         redraw_all_areas(context)
 
@@ -1438,6 +1443,7 @@ class _ModalBakeBase:
 # ---------------------------------------------------------------------------
 
 
+# [feature] op:object.bake_animation
 @refuse_when_unavailable
 class OBJECT_OT_BakeAnimation(_ModalBakeBase, Operator):
     """Bake animation for the selected object and remove it from the group"""
@@ -1446,6 +1452,7 @@ class OBJECT_OT_BakeAnimation(_ModalBakeBase, Operator):
     bl_label = "Bake Animation"
     bl_options = {"UNDO"}
 
+    # [feature] prop:OBJECT_OT_BakeAnimation.group_index
     group_index: bpy.props.IntProperty(options={'HIDDEN'})  # pyright: ignore
     _kind = "single"
 
@@ -1481,6 +1488,7 @@ class OBJECT_OT_BakeAnimation(_ModalBakeBase, Operator):
 # ---------------------------------------------------------------------------
 
 
+# [feature] op:object.bake_single_frame
 @refuse_when_unavailable
 class OBJECT_OT_BakeSingleFrame(Operator):
     """Make the pose at the current frame the object's shape, and remove it from the group"""
@@ -1489,6 +1497,7 @@ class OBJECT_OT_BakeSingleFrame(Operator):
     bl_label = "Bake Single Frame"
     bl_options = {"UNDO"}
 
+    # [feature] prop:OBJECT_OT_BakeSingleFrame.group_index
     group_index: bpy.props.IntProperty(options={'HIDDEN'})  # pyright: ignore
 
     @classmethod
@@ -1608,6 +1617,7 @@ class OBJECT_OT_BakeSingleFrame(Operator):
 # ---------------------------------------------------------------------------
 
 
+# [feature] op:solver.bake_all_animation
 @refuse_when_unavailable
 class SOLVER_OT_BakeAllAnimation(_ModalBakeBase, Operator):
     """Bake animation for all objects and remove them from their groups"""
@@ -1649,6 +1659,7 @@ class SOLVER_OT_BakeAllAnimation(_ModalBakeBase, Operator):
 # ---------------------------------------------------------------------------
 
 
+# [feature] op:solver.bake_all_single_frame
 @refuse_when_unavailable
 class SOLVER_OT_BakeAllSingleFrame(SteppedOperator, Operator):
     """Make the pose at the current frame the shape of every object, and remove them from their groups"""
@@ -1838,6 +1849,7 @@ class SOLVER_OT_BakeAllSingleFrame(SteppedOperator, Operator):
 # ---------------------------------------------------------------------------
 
 
+# [feature] op:solver.bake_abort
 @refuse_when_unavailable
 class SOLVER_OT_BakeAbort(Operator):
     """Abort the running bake and revert any partially-inserted keyframes"""

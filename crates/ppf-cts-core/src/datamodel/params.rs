@@ -404,6 +404,8 @@ pub fn object_param(kind: ObjectKind) -> ParamHolder {
         "Stretch stiffness of a 'tet' solid's surface, a membrane separate from its interior: the surface resists stretching as a 'tri' shell with this Young's modulus would. NOT normalized by density, unlike 'young-mod': a shell of density rho and young-mod E has the skin skin-young-mod = rho * E. 0.0 (the default) gives the solid no skin. Must be non-negative. Solids only."));
     m.insert("skin-poiss-rat".into(), entry(0.35f64, "Skin Poisson's Ratio",
         "Poisson's ratio of a 'tet' solid's skin (see 'skin-young-mod'), in (0, 0.5). Used only while 'skin-young-mod' is positive. Solids only."));
+    m.insert("skin-strain-limit".into(), entry(0.0f64, "Skin Strain Limit",
+        "Upper bound on the tensile strain of a 'tet' solid's skin (dimensionless, e.g. 0.05 = 5% stretch), the 'strain-limit' of the surface. It works without a skin stiffness: 'skin-young-mod' may be 0. 0.0 (the default) sets no limit. Must be non-negative. Solids only, and incompatible with a 'shrink' other than 1.0 on the same solid. The frontend moves it onto the skin faces' 'strain-limit' and drops it, so the solver never reads it."));
     m.insert("shrink".into(), entry(1.0f64, "Shrink",
         "Isotropic rest-shape scale for 'tet' solids. Values below 1.0 pre-contract the solid so it pulls toward a smaller target, above 1.0 pre-inflate it. Must be positive. Ignored by 'tri' and 'rod' elements."));
     m.insert("contact-gap".into(), entry(1e-3f64, "Contact Gap",

@@ -103,6 +103,7 @@ def edit_selection(obj):
     return selected, None
 
 
+# [feature] op:object.create_pin_vertex_group
 @refuse_when_unavailable
 class OBJECT_OT_CreatePinVertexGroup(Operator):
     """Create a vertex group from selected vertices and add it to the pin list"""
@@ -111,7 +112,9 @@ class OBJECT_OT_CreatePinVertexGroup(Operator):
     bl_label = "Create"
     bl_options = {"REGISTER", "UNDO"}
 
+    # [feature] prop:OBJECT_OT_CreatePinVertexGroup.group_index
     group_index: bpy.props.IntProperty(options={'HIDDEN'})  # pyright: ignore
+    # [feature] prop:OBJECT_OT_CreatePinVertexGroup.vg_name
     vg_name: bpy.props.StringProperty(  # pyright: ignore
         name="Vertex Group Name",
         default="pin",
@@ -124,9 +127,10 @@ class OBJECT_OT_CreatePinVertexGroup(Operator):
             obj = context_edit_object(context)
             if obj is None or obj.type != "MESH":
                 return False
-            import bmesh
-            bm = bmesh.from_edit_mesh(obj.data)
-            if not any(v.select for v in bm.verts):
+            # The edit mesh's own count of selected vertices: a walk over
+            # every vertex per redraw cost 5.6 ms on 160k vertices with none
+            # selected.
+            if obj.data.total_vert_sel == 0:
                 return False
         elif context_mode(context) == "EDIT_CURVE":
             obj = context_edit_object(context)
@@ -284,6 +288,7 @@ class OBJECT_OT_CreatePinVertexGroup(Operator):
         return {"FINISHED"}
 
 
+# [feature] op:object.add_pin_vertex_group
 class OBJECT_OT_AddPinVertexGroup(Operator):
     """Add selected vertex group to pin list"""
 
@@ -291,6 +296,7 @@ class OBJECT_OT_AddPinVertexGroup(Operator):
     bl_label = "Add"
     bl_options = {"REGISTER", "UNDO"}
 
+    # [feature] prop:OBJECT_OT_AddPinVertexGroup.group_index
     group_index: bpy.props.IntProperty(options={'HIDDEN'})  # pyright: ignore
 
     def execute(self, context):
@@ -366,6 +372,7 @@ class OBJECT_OT_AddPinVertexGroup(Operator):
         return {"FINISHED"}
 
 
+# [feature] op:object.remove_pin_vertex_group
 class OBJECT_OT_RemovePinVertexGroup(Operator):
     """Remove selected vertex group from pin list"""
 
@@ -373,6 +380,7 @@ class OBJECT_OT_RemovePinVertexGroup(Operator):
     bl_label = "Remove"
     bl_options = {"REGISTER", "UNDO"}
 
+    # [feature] prop:OBJECT_OT_RemovePinVertexGroup.group_index
     group_index: bpy.props.IntProperty(options={'HIDDEN'})  # pyright: ignore
 
     def execute(self, context):
@@ -393,6 +401,7 @@ class OBJECT_OT_RemovePinVertexGroup(Operator):
         return {"FINISHED"}
 
 
+# [feature] op:object.move_pin_vertex_group
 class OBJECT_OT_MovePinVertexGroup(Operator):
     """Move the selected pin up or down in the list.
 
@@ -404,7 +413,9 @@ class OBJECT_OT_MovePinVertexGroup(Operator):
     bl_label = "Move Pin"
     bl_options = {"REGISTER", "UNDO"}
 
+    # [feature] prop:OBJECT_OT_MovePinVertexGroup.group_index
     group_index: bpy.props.IntProperty(options={'HIDDEN'})  # pyright: ignore
+    # [feature] prop:OBJECT_OT_MovePinVertexGroup.direction
     direction: bpy.props.IntProperty()  # pyright: ignore  # -1 = up, 1 = down
 
     def execute(self, context):
@@ -422,6 +433,7 @@ class OBJECT_OT_MovePinVertexGroup(Operator):
         return {"FINISHED"}
 
 
+# [feature] op:object.rename_pin_vertex_group
 class OBJECT_OT_RenamePinVertexGroup(Operator):
     """Rename a pin vertex group"""
 
@@ -429,7 +441,9 @@ class OBJECT_OT_RenamePinVertexGroup(Operator):
     bl_label = "Rename Pin"
     bl_options = {"REGISTER", "UNDO"}
 
+    # [feature] prop:OBJECT_OT_RenamePinVertexGroup.group_index
     group_index: bpy.props.IntProperty(options={'HIDDEN'})  # pyright: ignore
+    # [feature] prop:OBJECT_OT_RenamePinVertexGroup.new_name
     new_name: bpy.props.StringProperty(name="New Name")  # pyright: ignore
 
     def invoke(self, context, event):
@@ -610,6 +624,7 @@ def _pin_select(operator, context, select):
     return {"FINISHED"}
 
 
+# [feature] op:object.select_pin_vertices
 @refuse_when_unavailable
 class OBJECT_OT_SelectPinVertices(Operator):
     """Select vertices in the active pin vertex group"""
@@ -617,6 +632,7 @@ class OBJECT_OT_SelectPinVertices(Operator):
     bl_idname = "object.select_pin_vertices"
     bl_label = "Select"
 
+    # [feature] prop:OBJECT_OT_SelectPinVertices.group_index
     group_index: bpy.props.IntProperty(options={'HIDDEN'})  # pyright: ignore
 
     @classmethod
@@ -627,6 +643,7 @@ class OBJECT_OT_SelectPinVertices(Operator):
         return _pin_select(self, context, select=True)
 
 
+# [feature] op:object.deselect_pin_vertices
 @refuse_when_unavailable
 class OBJECT_OT_DeselectPinVertices(Operator):
     """Deselect vertices in the active pin vertex group"""
@@ -634,6 +651,7 @@ class OBJECT_OT_DeselectPinVertices(Operator):
     bl_idname = "object.deselect_pin_vertices"
     bl_label = "Deselect"
 
+    # [feature] prop:OBJECT_OT_DeselectPinVertices.group_index
     group_index: bpy.props.IntProperty(options={'HIDDEN'})  # pyright: ignore
 
     @classmethod
@@ -644,6 +662,7 @@ class OBJECT_OT_DeselectPinVertices(Operator):
         return _pin_select(self, context, select=False)
 
 
+# [feature] op:object.make_pin_keyframe
 @refuse_when_unavailable
 class OBJECT_OT_MakePinKeyframe(SteppedOperator, Operator):
     """Insert a positional keyframe for vertices in the selected pin vertex group"""
@@ -652,6 +671,7 @@ class OBJECT_OT_MakePinKeyframe(SteppedOperator, Operator):
     bl_label = "Make Keyframe"
     bl_options = {"UNDO"}
 
+    # [feature] prop:OBJECT_OT_MakePinKeyframe.group_index
     group_index: bpy.props.IntProperty(options={'HIDDEN'})  # pyright: ignore
 
     @classmethod
@@ -810,6 +830,7 @@ class OBJECT_OT_MakePinKeyframe(SteppedOperator, Operator):
         return {"FINISHED"}
 
 
+# [feature] op:object.delete_pin_keyframes
 class OBJECT_OT_DeletePinKeyframes(SteppedOperator, Operator):
     """Delete all positional keyframes for vertices in the selected pin vertex group"""
 
@@ -817,6 +838,7 @@ class OBJECT_OT_DeletePinKeyframes(SteppedOperator, Operator):
     bl_label = "Delete All Keyframes"
     bl_options = {"UNDO"}
 
+    # [feature] prop:OBJECT_OT_DeletePinKeyframes.group_index
     group_index: bpy.props.IntProperty(options={'HIDDEN'})  # pyright: ignore
 
     def steps(self, context, job):
@@ -1092,13 +1114,16 @@ def _drop_unkeyed_markers(obj) -> int:
     return dropped
 
 
+# [feature] op:object.add_pin_operation
 class OBJECT_OT_AddPinOperation(Operator):
     """Add an operation to the selected pin"""
     bl_idname = "object.add_pin_operation"
     bl_label = "Add Operation"
     bl_options = {"REGISTER", "UNDO"}
 
+    # [feature] prop:OBJECT_OT_AddPinOperation.group_index
     group_index: bpy.props.IntProperty(options={'HIDDEN'})  # pyright: ignore
+    # [feature] prop:OBJECT_OT_AddPinOperation.op_type
     op_type: EnumProperty(
         items=[
             ("MOVE_BY", "Move By", "Move by delta"),
@@ -1158,12 +1183,14 @@ class OBJECT_OT_AddPinOperation(Operator):
         return {"FINISHED"}
 
 
+# [feature] op:object.remove_pin_operation
 class OBJECT_OT_RemovePinOperation(Operator):
     """Remove the selected operation from the pin"""
     bl_idname = "object.remove_pin_operation"
     bl_label = "Remove Operation"
     bl_options = {"REGISTER", "UNDO"}
 
+    # [feature] prop:OBJECT_OT_RemovePinOperation.group_index
     group_index: bpy.props.IntProperty(options={'HIDDEN'})  # pyright: ignore
 
     def execute(self, context):
@@ -1194,13 +1221,16 @@ class OBJECT_OT_RemovePinOperation(Operator):
         return {"FINISHED"}
 
 
+# [feature] op:object.move_pin_operation
 class OBJECT_OT_MovePinOperation(Operator):
     """Move the selected operation up or down"""
     bl_idname = "object.move_pin_operation"
     bl_label = "Move Operation"
     bl_options = {"REGISTER", "UNDO"}
 
+    # [feature] prop:OBJECT_OT_MovePinOperation.group_index
     group_index: bpy.props.IntProperty(options={'HIDDEN'})  # pyright: ignore
+    # [feature] prop:OBJECT_OT_MovePinOperation.direction
     direction: bpy.props.IntProperty()  # pyright: ignore  # -1 = up, 1 = down
 
     def execute(self, context):
@@ -1223,6 +1253,7 @@ class OBJECT_OT_MovePinOperation(Operator):
         return {"FINISHED"}
 
 
+# [feature] op:object.pick_center_from_selected
 @refuse_when_unavailable
 class OBJECT_OT_PickCenterFromSelected(Operator):
     """Set the absolute center from the centroid of selected vertices"""
@@ -1231,7 +1262,9 @@ class OBJECT_OT_PickCenterFromSelected(Operator):
     bl_label = "Pick from Selected"
     bl_options = {"UNDO"}
 
+    # [feature] prop:OBJECT_OT_PickCenterFromSelected.group_index
     group_index: bpy.props.IntProperty(options={'HIDDEN'})  # pyright: ignore
+    # [feature] prop:OBJECT_OT_PickCenterFromSelected.target
     target: bpy.props.StringProperty()  # pyright: ignore  # "spin" or "scale"
 
     @classmethod
@@ -1281,6 +1314,7 @@ class OBJECT_OT_PickCenterFromSelected(Operator):
         return {"FINISHED"}
 
 
+# [feature] op:object.pick_vertex_center
 @refuse_when_unavailable
 class OBJECT_OT_PickVertexCenter(Operator):
     """Set the center vertex from a single selected vertex in Edit Mode"""
@@ -1289,7 +1323,9 @@ class OBJECT_OT_PickVertexCenter(Operator):
     bl_label = "Pick Vertex"
     bl_options = {"UNDO"}
 
+    # [feature] prop:OBJECT_OT_PickVertexCenter.group_index
     group_index: bpy.props.IntProperty(options={'HIDDEN'})  # pyright: ignore
+    # [feature] prop:OBJECT_OT_PickVertexCenter.target
     target: bpy.props.StringProperty()  # pyright: ignore  # "spin" or "scale"
 
     @classmethod

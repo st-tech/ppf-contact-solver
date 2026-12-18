@@ -17,6 +17,7 @@ The **Force Fields** box with two field objects, a script, and **Visualize**
 on. **Compile and Check** is grayed out until the add-on is connected to a
 running server.
 ```
+<!-- [feature] op:solver.force_field_check -->
 
 ## Adding a Field
 
@@ -155,7 +156,7 @@ Messages and fixes:
 
 ## Script
 
-1. In the **Script** box, pick a text, or click **+** (**New Script**) for a
+1. In the **Script** box, pick a text, or click **+** (**New Script**) for a <!-- [feature] op:scene.force_field_new_script -->
    template `force_field.py`.
 2. Edit it in the Text Editor.
 3. Click [**Compile and Check**](#compile-and-check).
@@ -188,6 +189,7 @@ Allowed Python:
   iterations), without `return` inside.
 - `abs`, `min`, `max`, `float`, and the noise below.
 
+<!-- [feature] op:scene.force_field_builtins -->
 Every path must end with `return (ax, ay, az)`. **Built-in Functions** lists all
 functions. **Compile and Check** refuses others and names the available ones.
 
@@ -252,10 +254,11 @@ The answer stays until the text is edited.
 
 Fields and the script push every simulated group by default. To limit one:
 
+<!-- [feature] op:scene.force_field_choose_groups -->
 1. Untick **Apply to All Groups**. On a never-limited field, this is the
-   **Choose Groups** button.
-2. Click **+** (**Add Group**) for each group.
-3. To drop one, select it and click **-** (**Remove Group**).
+   **Choose Groups** button. <!-- [feature] prop:State.force_field_script_all --> <!-- [feature] prop:ForceFieldTarget.apply_all --> <!-- [feature] list:SCENE_UL_ForceFieldGroups -->
+2. Click **+** (**Add Group**) for each group. <!-- [feature] op:scene.force_field_add_group -->
+3. To drop one, select it and click **-** (**Remove Group**). <!-- [feature] op:scene.force_field_remove_group -->
 
 The script has its own checkbox and list in the **Script** box, once a script is
 chosen. Over [MCP](../../integrations/mcp.md), use
@@ -273,7 +276,7 @@ Renames and deletions update the lists. **Static** groups cannot be added.
 ## Visualize
 
 1. Tick **Visualize** to draw arrows. They need a simulated group with objects.
-2. Set **Preview Resolution** (arrows along X, Y, Z): default 8 8 8, range 2 to
+2. Set **Preview Resolution** (arrows along X, Y, Z): default 8 8 8, range 2 to <!-- [feature] prop:State.force_field_preview_resolution -->
    48. The line below reads like `512 arrows at the current frame, drawing only`.
 
 - Arrow colors: orange (acceleration), blue (Wind air velocity), purple
@@ -289,6 +292,7 @@ Renames and deletions update the lists. **Static** groups cannot be added.
 
 ## Per-Group Weight
 
+<!-- [feature] prop:ObjectGroup.force_field_weight -->
 **Force Field Weight** is in each group's **Material Params**, below **Allow
 Intersections**. **1** applies fields as authored, **0** none, above 1 amplifies
 (slider max 2). It cannot be keyframed. **Static** groups have none.

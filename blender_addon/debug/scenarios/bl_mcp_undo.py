@@ -501,17 +501,17 @@ try:
         return tuple(round(bpy.data.objects[n].location.x, 3) for n in ("SolidA", "SolidB"))
 
     shells = module("mesh_ops.shell_intersection_ops")
-    collect = shells.collect_scene
+    collect = shells.collect_scene_steps
 
     def unreadable(*args, **kwargs):
         raise ValueError("rig: the shells cannot be read")
 
     start = where()
-    shells.collect_scene = unreadable
+    shells.collect_scene_steps = unreadable
     try:
         pushed_step, reply = pushed(lambda: call("resolve_all_intersections"))
     finally:
-        shells.collect_scene = collect
+        shells.collect_scene_steps = collect
     moved = where()
     undo()
     outcomes["resolve"] = (pushed_step, reply.get("status"), moved != start,

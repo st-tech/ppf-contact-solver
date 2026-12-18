@@ -291,6 +291,7 @@ def _preset_parameters(preset: dict) -> tuple[dict, list[str]]:
     return parameters, unknown
 
 
+# [feature] tool:list_material_presets
 @mcp_handler
 def list_material_presets(object_type: str | None = None):
     """List the bundled material presets and the parameters each one writes.
@@ -333,6 +334,7 @@ def list_material_presets(object_type: str | None = None):
     }
 
 
+# [feature] tool:apply_material_preset
 @group_handler
 def apply_material_preset(group_uuid: str, preset_name: str):
     """Write a bundled material preset's parameters onto a dynamics group.
@@ -374,7 +376,13 @@ def apply_material_preset(group_uuid: str, preset_name: str):
 
     parameters, unknown = _preset_parameters(preset)
     locked = locked_props(group)
-    if not apply_preset_to_group(preset_name, group):
+    try:
+        applied = apply_preset_to_group(preset_name, group)
+    except RuntimeError:
+        # The group holds the part of the preset written before it failed.
+        mark_written()
+        raise
+    if not applied:
         raise MCPError(
             f"The preset library no longer holds '{preset_name}'; it was read "
             "back as missing between the lookup and the apply."
@@ -396,6 +404,8 @@ def apply_material_preset(group_uuid: str, preset_name: str):
     _refresh_viewport(overlays=True)
 
     if refused:
+        # What was written stays, so the call leaves the step that takes it back.
+        mark_written()
         raise MCPError(
             f"Preset '{preset_name}' wrote {len(written)} of its "
             f"parameters onto group '{group.name}' and {len(refused)} did "
@@ -701,6 +711,7 @@ def _apply_entry(kind: str, entry: dict, owner, group, pin_item) -> list[str]:
 # ---------------------------------------------------------------------------
 
 
+# [feature] tool:list_profiles
 @mcp_handler
 def list_profiles(
     kind: Literal[tuple(_PROFILE_KINDS)],
@@ -756,6 +767,7 @@ def list_profiles(
     }
 
 
+# [feature] tool:save_profile
 @mcp_handler
 def save_profile(
     kind: Literal[tuple(_PROFILE_KINDS)],
@@ -850,6 +862,7 @@ def save_profile(
     }
 
 
+# [feature] tool:load_profile
 @mcp_handler
 def load_profile(
     kind: Literal[tuple(_PROFILE_KINDS)],
@@ -989,6 +1002,7 @@ def load_profile(
     }
 
 
+# [feature] tool:clear_profile_path
 @mcp_handler
 def clear_profile_path(kind: Literal[tuple(_PROFILE_KINDS)], group_uuid: str | None = None):
     """Unbind a profile file from the scene, leaving the file untouched.
@@ -1037,6 +1051,7 @@ def _window_manager():
     return wm
 
 
+# [feature] tool:copy_material_parameters
 @group_handler
 def copy_material_parameters(group_uuid: str):
     """Copy a group's material parameters into the addon's material clipboard.
@@ -1076,6 +1091,7 @@ def copy_material_parameters(group_uuid: str):
     }
 
 
+# [feature] tool:paste_material_parameters
 @group_handler
 def paste_material_parameters(group_uuid: str):
     """Paste the material clipboard onto a group, keeping its locked values.
@@ -1140,6 +1156,7 @@ def paste_material_parameters(group_uuid: str):
     }
 
 
+# [feature] tool:copy_pin_operations
 @group_handler
 def copy_pin_operations(group_uuid: str, vertex_group_identifier: str):
     """Copy one pin's operations into the addon's pin operation clipboard.
@@ -1177,6 +1194,7 @@ def copy_pin_operations(group_uuid: str, vertex_group_identifier: str):
     }
 
 
+# [feature] tool:paste_pin_operations
 @group_handler
 def paste_pin_operations(group_uuid: str, vertex_group_identifier: str):
     """Paste the pin operation clipboard onto a pin, replacing its operations.
@@ -1275,6 +1293,7 @@ def _velocity_object(group_uuid: str, object_name: str):
         yield group, assigned
 
 
+# [feature] tool:copy_velocity_keyframes
 @group_handler
 def copy_velocity_keyframes(group_uuid: str, object_name: str):
     """Copy one object's velocity keyframes into the addon's velocity clipboard.
@@ -1306,6 +1325,7 @@ def copy_velocity_keyframes(group_uuid: str, object_name: str):
     }
 
 
+# [feature] tool:paste_velocity_keyframes
 @group_handler
 def paste_velocity_keyframes(group_uuid: str, object_name: str):
     """Paste the velocity clipboard onto an object, replacing its keyframes.

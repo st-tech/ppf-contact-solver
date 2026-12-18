@@ -105,6 +105,7 @@ STATE = {
     "ui/profile_selection._quiet": "ADDON_LIFETIME",
     "ui/state.classes": "ADDON_LIFETIME",
     "ui/state._carried": "CLEARED_ON_LOAD",
+    "ui/state._snap_items_cache": "CHECKED_ON_READ",
     "ui/dynamics/__init__.__all__": "ADDON_LIFETIME",
     "ui/dynamics/job_outcomes.last_outcomes": "CLEARED_ON_LOAD",
     "ui/dynamics/profile_ops._profile_names_memo": "CHECKED_ON_READ",

@@ -16,7 +16,7 @@ A vertical cloth banner, pinned along its top edge and blown by wind.
    rotation, so it stands in the XZ plane.
 2. **Create the pin vertex group.** In **Edit Mode**, select the 33 top-row
    vertices. In Object Data properties, **Vertex Groups**, press **+**, rename
-   the group `TopEdge`, and **Assign**.
+   the group `TopEdge`, and **Assign**. <!-- [feature] prop:ObjectGroup.pin_vertex_group_items -->
 3. **Register the object in a Shell group.** Leave Edit Mode. In the **Dynamics
    Groups** panel, click **Create Group** and set the type to **Shell**. With
    the plane selected, click **Add Selected Objects**.
@@ -36,7 +36,7 @@ in the Shell group, and `[ClothBanner][TopEdge]` is selected in the
 5. **Set the wind.** In **Scene Configuration**, set **Air Density** to `0.01`
    kg/m³ (its maximum). In the **Wind** box, set **Direction** to `(0, 1, 0)`
    and **Strength** to `20` m/s. Wind acts through air drag, so **Air Density**
-   sets its push (see [Air Friction](../params/scene.md#air-friction)).
+   sets its push (see [Air Friction](../params/scene.md#air-friction)). <!-- [feature] prop:State.wind_direction --> <!-- [feature] prop:DynParamKeyframe.wind_direction_value --> <!-- [feature] prop:VelocityKeyframe.direction --> <!-- [feature] prop:PinOperation.spin_center_direction --> <!-- [feature] prop:PinOperation.scale_center_direction -->
 6. **Transfer and run.** [Connect](../../connections/index.md) to a solver, then
    press **Transfer** and **Run** in the **Solver** panel (see
    [Running the Simulation](../sim/simulating.md)).
@@ -76,6 +76,7 @@ it, and **Select** / **Deselect** read it.
 :::
 
 ## The Pins Section in a Group Box
+<!-- [feature] list:OBJECT_UL_PinVertexGroupsList -->
 
 Each group box on the **Dynamics Groups** panel has a **Pins** section, below
 **Delete Group** and above **Stats** and **Material Params**. New groups have it
@@ -103,7 +104,7 @@ On **Solid**, **Shell**, **Rod**, and **Sand** groups, top to bottom:
    - **Rename** (**Rename Pin**): a dialog with **New Name**, prefilled. It
      renames the vertex group (curve: the recorded points; hair: the
      attribute), and the pin follows. Grayed out with no selection. MCP:
-     `rename_pin_vertex_group`.
+     `rename_pin_vertex_group`. <!-- [feature] prop:OBJECT_OT_RenamePinVertexGroup.new_name -->
    - **Create**: only in Edit Mode with vertices or points selected. See
      [Creating a Pin](#creating-a-pin).
 
@@ -131,7 +132,7 @@ On **Solid**, **Shell**, **Rod**, and **Sand** groups, top to bottom:
 
 4. **Size and order.**
    - **Size** sets the dot size for all pins of the group (4 to 32, default 12).
-   - **▲** / **▼** (**Move Pin**) reorder the selected pin, and do nothing at the
+   - **▲** / **▼** (**Move Pin**) reorder the selected pin, and do nothing at the <!-- [feature] op:object.move_pin_vertex_group -->
      list's end. MCP: `move_pin_vertex_group`.
    - Where pins overlap, the lower pin wins, whatever its settings. A plain pin
      below a **Pull** pin holds shared vertices exactly; above it, they are
@@ -145,9 +146,9 @@ Dots in the viewport:
   Curves pin.
 - On a mesh, all the object's pins turn light blue once fetched animation loads.
 - **Hide all pins** and **Hide all pin operations** (**Visualization** panel)
-  hide dots and operation overlays scene-wide.
+  hide dots and operation overlays scene-wide. <!-- [feature] prop:State.hide_pin_operations -->
 - With **Duration** on, dots vanish at the release frame: **Starting Frame**
-  plus **Active For**.
+  plus **Active For**. <!-- [feature] prop:PinVertexGroupItem.use_pin_duration --> <!-- [feature] prop:PinVertexGroupItem.pin_duration -->
 - On a mesh, dots track current positions: fetched animation, deformers such as
   an **Armature** before any fetch, and Edit Mode drags.
 
@@ -164,12 +165,13 @@ the **▲** / **▼** reorder buttons, the **Capture Deformation** row with its
 status line, **Duration**, **Pull**, **Allow Intersections Here**, and the
 still-empty **Operations** list.
 ```
+<!-- [feature] prop:PinVertexGroupItem.allow_intersection -->
 
 1. **From an existing vertex group** (meshes only): pick it in the selector and
    click **Add**. A group that is already a pin adds nothing.
 2. **From an Edit Mode selection** (mesh or curve in this group):
    - Select the vertices or control points and click **Create**.
-   - Name the group in **Vertex Group Name** (default `pin`) and confirm.
+   - Name the group in **Vertex Group Name** (default `pin`) and confirm. <!-- [feature] prop:OBJECT_OT_CreatePinVertexGroup.vg_name -->
    - An existing group of that name has its members replaced.
 
 On curve objects, **Create** is the only panel way to pin. From Python, pass
@@ -195,10 +197,10 @@ The selected pin's settings appear below the list, in this order:
 2. **Capture Deformation** and **Clear Deformation Cache**, with a status line
    (see [Capture Deformation](#capture-deformation)).
 3. **Solid** only: **Track Rest-Pose Deformation** with a refresh icon (see
-   [Track Rest-Pose Deformation](#track-rest-pose-deformation)).
+   [Track Rest-Pose Deformation](#track-rest-pose-deformation)). <!-- [feature] prop:PinVertexGroupItem.track_rest_pose_deformation -->
 4. **Duration** and **Active For**.
 5. **Pull** and **Strength**.
-6. **Solid** only: **Fix Weight Threshold**.
+6. **Solid** only: **Fix Weight Threshold**. <!-- [feature] prop:PinVertexGroupItem.fix_weight_threshold -->
 7. **Allow Intersections Here**.
 8. The **Operations** area (see [Operations](#operations)).
 
@@ -225,6 +227,8 @@ The selected pin's settings appear below the list, in this order:
   [Allow Intersections Here](#allow-intersections-here).
 
 ## Operations
+<!-- [feature] list:OBJECT_UL_PinOperationsList -->
+<!-- [feature] op:object.add_pin_operation -->
 
 ```{figure} ../../images/pins/pin_hierarchy.svg
 :alt: Two panels. The left panel shows a group named Cloth holding three pins. ShoulderPins holds a Spin and a Scale operation, CollarPins holds a Move By operation, and WaistPins holds a Torque operation, marked exclusive because Torque cannot share a pin with Move By, Spin or Scale. The right panel shows the four Center settings for Spin and Scale: Centroid, Fixed, Max Towards and Vertex, each with where the pivot lands
@@ -242,6 +246,7 @@ The **Operations** area sits at the bottom of the pin settings:
 - **Add**, **Remove**, **▲** / **▼**.
 - The editor of the selected operation.
 
+<!-- [feature] op:object.copy_pin_ops --> <!-- [feature] op:object.paste_pin_ops -->
 The clipboard icons are **Copy Pin Operations** and **Paste Pin Operations**.
 Copy stores the pin's list until you open another file or quit Blender. Paste replaces the selected
 pin's operations, and is gray until something is copied.
@@ -260,14 +265,15 @@ A pin with two operations, **Spin** selected.
   - **Spin**: rotate around an axis through a pivot.
   - **Scale**: scale uniformly from a pivot.
   - **Torque**: rotational force (see [Torque](#torque)).
-- **Remove** (**Remove Operation**) deletes the selected operation.
+- **Remove** (**Remove Operation**) deletes the selected operation. <!-- [feature] op:object.remove_pin_operation -->
   - On a captured pin's **[Embedded] Move** row it is refused: *This row is the
     pin's captured motion; remove it with Clear Deformation Cache*.
   - Removing a **Make Keyframe** row makes the solver ignore the keys. They stay
     on the mesh (Dope Sheet, Graph Editor); **Delete All Keyframes** deletes
     them.
-- **▲** / **▼** (**Move Operation**) reorder. Operations apply in list order.
+- **▲** / **▼** (**Move Operation**) reorder. Operations apply in list order. <!-- [feature] op:object.move_pin_operation -->
 
+<!-- [feature] tool:remove_pin_operation --> <!-- [feature] tool:move_pin_operation -->
 [MCP](../../integrations/mcp.md): `remove_pin_operation`,
 `move_pin_operation`.
 
@@ -306,20 +312,21 @@ Each row's eye icon (off by default) shows a viewport preview without solving:
 - Overlays are drawn for mesh pins only.
 - **Hide all pin operations** hides them, but not a **PDRD** hinge axle. Its
   **Visualize** toggle does that (see
-  [Hinge Joints](../params/material.md#hinge-joints)).
+  [Hinge Joints](../params/material.md#hinge-joints)). <!-- [feature] prop:ObjectGroup.pdrd_hinge_visualize --> <!-- [feature] prop:State.force_field_visualize -->
 - **[Embedded] Move** has no eye icon or editor.
 
 Behavior between **Start** and **End**:
 
-- **Move By** translates by **Delta (m)**, along world axes.
-- **Spin** turns about **Axis** through a pivot at constant angular velocity.
+- **Move By** translates by **Delta (m)**, along world axes. <!-- [feature] prop:StaticOpItem.delta --> <!-- [feature] prop:PinOperation.delta -->
+- **Spin** turns about **Axis** through a pivot at constant angular velocity. <!-- [feature] prop:StaticOpItem.spin_axis --> <!-- [feature] prop:PinOperation.spin_axis --> <!-- [feature] prop:PinOperation.torque_axis_component -->
   - Only the direction of **Axis** matters, in world coordinates.
-  - A negative **Angular Velocity** reverses, as **Flip Direction** does.
+  - A negative **Angular Velocity** reverses, as **Flip Direction** does. <!-- [feature] prop:PinOperation.spin_flip --> <!-- [feature] prop:PinOperation.torque_flip -->
   - **Axis** `(0, 0, 0)` with nonzero velocity: **Transfer** refuses, naming the
     pin.
-- **Scale** scales uniformly about a pivot, from 1 to **Factor**.
+- **Scale** scales uniformly about a pivot, from 1 to **Factor**. <!-- [feature] prop:StaticOpItem.scale_factor --> <!-- [feature] prop:PinOperation.scale_factor -->
 - **Torque** applies a force, not a pose (see [Torque](#torque)).
 
+<!-- [feature] prop:StaticOpItem.transition --> <!-- [feature] prop:PinOperation.transition -->
 After **End**, **Move By**, **Spin**, and **Scale** keep the reached pose.
 **Transition** (**Linear** or **Smooth**, ease in and out) affects **Move By**
 and **Scale** only. **Spin** shows the dropdown, but it has no effect.
@@ -343,13 +350,13 @@ or the **Starting Frame**.
 | Mode            | Companion field                                    | Where the pivot is                                                                                                 |
 | --------------- | -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
 | **Centroid**    | *(none)*                                           | Mean of the pinned vertex positions.                                                                               |
-| **Fixed**       | **Center** XYZ and **Pick from Selected**          | Fixed world position. In Edit Mode (else gray), **Pick from Selected** fills XYZ with the selection's world centroid. |
+| **Fixed**       | **Center** XYZ and **Pick from Selected**          | Fixed world position. In Edit Mode (else gray), **Pick from Selected** fills XYZ with the selection's world centroid. | <!-- [feature] op:object.pick_center_from_selected -->
 | **Max Towards** | **Direction** (XYZ)                                | Centroid of the pinned vertices furthest along **Direction**, at the **Start** frame. `(0, 0, 0)`: **Transfer** refuses, naming the pin. |
-| **Vertex**      | **Vertex Index** and an eyedropper                 | That vertex's position at **Transfer** or **Update Params on Remote**, then held there. |
+| **Vertex**      | **Vertex Index** and an eyedropper                 | That vertex's position at **Transfer** or **Update Params on Remote**, then held there. | <!-- [feature] prop:PinOperation.spin_center_vertex --> <!-- [feature] prop:PinOperation.scale_center_vertex -->
 
 For **Vertex** mode:
 
-- **Pick Vertex** (the eyedropper) reads the one vertex selected in Edit Mode.
+- **Pick Vertex** (the eyedropper) reads the one vertex selected in Edit Mode. <!-- [feature] op:object.pick_vertex_center -->
   It warns *Select exactly one vertex* otherwise.
 - It is gray outside Edit Mode on a mesh, and refuses another object's vertex.
 - With no vertex picked, **Transfer** refuses the operation, naming the pin.
@@ -357,8 +364,8 @@ For **Vertex** mode:
 Preview toggles let you check the pivot before solving:
 
 - **Show Max Towards**: yellow dots on the pivot-setting vertices and a yellow
-  arrow along **Direction**, labeled *Max Towards (N verts)*.
-- **Show Vertex**: a green dot labeled like *Center (v12)*.
+  arrow along **Direction**, labeled *Max Towards (N verts)*. <!-- [feature] prop:PinOperation.show_max_towards_spin --> <!-- [feature] prop:PinOperation.show_max_towards_scale -->
+- **Show Vertex**: a green dot labeled like *Center (v12)*. <!-- [feature] prop:PinOperation.show_vertex_spin --> <!-- [feature] prop:PinOperation.show_vertex_scale -->
 
 ### Torque
 
@@ -368,7 +375,7 @@ Preview toggles let you check the pivot before solving:
   - **1st Component**: largest spread.
   - **2nd Component**: middle spread.
   - **3rd Component** (default): smallest spread, often the surface normal.
-- **Magnitude (N·m)** defaults to 1.0; **Flip Direction** reverses it.
+- **Magnitude (N·m)** defaults to 1.0; **Flip Direction** reverses it. <!-- [feature] prop:PinOperation.torque_magnitude -->
 - The pin needs at least three vertices, or **Transfer** refuses, naming it.
 
 A **Torque**-only pin does not hold its vertices. They move freely, pushed only
@@ -380,14 +387,14 @@ The **Profile** row saves a pin's operations to a TOML file, for reuse on other
 pins and scenes.
 
 - **No file loaded:**
-  - **Open Profile** (folder icon, **Open Pin Operations Profile**) picks a
+  - **Open Profile** (folder icon, **Open Pin Operations Profile**) picks a <!-- [feature] op:object.open_pin_profile -->
     file.
-  - The floppy-disk icon (**Save Pin Operations Profile**) asks for a file and
+  - The floppy-disk icon (**Save Pin Operations Profile**) asks for a file and <!-- [feature] op:object.save_pin_profile -->
     **Entry Name** (default `Default`), and writes one named entry.
 - **File loaded:** a **Profile** dropdown of entries, then four icons:
   - open another file;
   - clear (unload the file);
-  - reload (**Reload Pin Profile**), applying the selected entry again;
+  - reload (**Reload Pin Profile**), applying the selected entry again; <!-- [feature] op:object.reload_pin_profile -->
   - save (**Save Pin Operations Profile**), overwriting the selected entry
     without a dialog.
 
@@ -579,6 +586,7 @@ that the pin holds **every** mesh vertex. The line below reads:
 
 **Transfer** refuses a tracking pin with partial coverage.
 
+<!-- [feature] prop:ObjectGroup.enable_plasticity -->
 It cannot be combined with the group's **Plasticity**. The panel shows
 *Plasticity and rest-pose tracking cannot both be on; Transfer will refuse*.
 
@@ -729,7 +737,7 @@ Open **Pins & Motion** with the triangle. Differences from
   - **Translate**: **Delta (m)**, **Start**, **End**, **Transition**.
   - **Rotate**: **Centroid** / **Vertex** center only (**Vertex** adds **Vertex
     Index**, eyedropper, **Show Vertex**), **Axis**, **Angular Velocity (°/s)**,
-    **Flip Direction**, **Start**, **End**, **Transition**.
+    **Flip Direction**, **Start**, **End**, **Transition**. <!-- [feature] prop:StaticOpItem.spin_angular_velocity --> <!-- [feature] prop:PinOperation.spin_angular_velocity -->
 - No **Scale**, **Torque**, or **[Embedded] Move** steps. Imported ones show only
   as `<type>: edit in the generic panel`.
 - Not drawn: **Pull**, **Fix Weight Threshold**, **Capture Deformation**, **Make
@@ -756,7 +764,7 @@ shape before letting it fall. Otherwise the rest shape stays as modeled.
 
 | UI label                        | Python property                     | Default          | Description |
 | ------------------------------- | ----------------------------------- | ---------------- | ----------- |
-| Eye icon on the pin row (**Show**) | `show_overlay`                   | on               | Draw pinned vertices as dots. No effect on the solve. |
+| Eye icon on the pin row (**Show**) | `show_overlay`                   | on               | Draw pinned vertices as dots. No effect on the solve. | <!-- [feature] prop:PinVertexGroupItem.show_overlay -->
 | **Size** (per group)            | `pin_overlay_size`                  | 12 (4 to 32)     | Dot size for the group's pins. |
 | **Duration** / **Active For**   | `use_pin_duration` / `pin_duration` | off / 60 (min 1) | Active frames from the **Starting Frame**. `pin.unpin(frame=...)` sets this count, despite the keyword. |
 | **Pull** / **Strength**         | `use_pull` / `pull_strength`        | off / 1.0 (min 0) | Soft pull instead of a hard pin. See [Pin Settings](#pin-settings). |
@@ -865,16 +873,17 @@ contains `::`.
 **Duration**, **Pull**, `weighted`, and operation count. Signatures are in the
 [MCP Tool Reference](../../integrations/mcp_reference.rst).
 
+<!-- [feature] op:object.refresh_full_pin_state -->
 - **Pins list.**
   - A mesh pin's vertex group must already exist.
   - `list_vertex_groups(object_name)` lists a mesh's groups with vertex counts,
     or hair attributes and `Roots`, each marked `weighted` or not. It refuses an
-    object in Edit Mode.
+    object in Edit Mode. <!-- [feature] tool:list_vertex_groups -->
   - `get_object_vertices(object_name, selected=true)` reads the Edit Mode
     selection, with painted hair weights.
   - `create_vertex_group(object_name, name, indices, weight)` builds a group,
     refusing an existing name.
-  - `add_pin_vertex_group` and `remove_pin_vertex_group` add and remove pins.
+  - `add_pin_vertex_group` and `remove_pin_vertex_group` add and remove pins. <!-- [feature] tool:remove_pin_vertex_group -->
   - For curves, `add_pin_vertex_group` takes `indices`, numbered across splines
     in order; unknown ones are refused.
   - For hair, it takes `indices`, plus `weights` (one per index, above 0, at
@@ -904,13 +913,13 @@ contains `::`.
   - `add_pin_operation` takes `op_type` (`MOVE_BY`, `SPIN`, `SCALE`, `TORQUE`)
     and keys from [Operations Reference](#operations-reference). It inserts at
     the head; list order is apply order.
-  - `set_pin_operation` edits in place.
+  - `set_pin_operation` edits in place. <!-- [feature] tool:set_pin_operation -->
   - `move_pin_operation` and `remove_pin_operation` take a zero-based `index`,
-    in `list_pin_operations` order.
-  - `clear_pin_operations` empties the list.
+    in `list_pin_operations` order. <!-- [feature] tool:list_pin_operations -->
+  - `clear_pin_operations` empties the list. <!-- [feature] tool:clear_pin_operations -->
   - `copy_pin_operations` and `paste_pin_operations` use the **Copy Pin
     Operations** clipboard. Paste replaces; opening another file or restarting
-    Blender empties it.
+    Blender empties it. <!-- [feature] tool:copy_pin_operations --> <!-- [feature] tool:paste_pin_operations -->
   - Panel rules apply: **Torque** is exclusive, and a pin takes operations or
     keyframes, not both.
 - **Profiles.** `list_profiles`, `load_profile`, `save_profile`, and
@@ -919,7 +928,7 @@ contains `::`.
 - **Keyframes.** `add_pin_keyframe` (**Make Keyframe**) keys the current frame,
   so set frame and pose first. `delete_pin_keyframes` (**Delete All Keyframes**)
   removes the pin's keys (see [Make Keyframe](#make-keyframe)). Curve pins refuse
-  both; `add_pin_keyframe` is also refused during a capture or bake.
+  both; `add_pin_keyframe` is also refused during a capture or bake. <!-- [feature] tool:add_pin_keyframe --> <!-- [feature] tool:delete_pin_keyframes -->
 - **Capture Deformation.** `capture_pin_deformation`, `clear_pin_deformation`
   (**Clear Deformation Cache**), and `get_pin_deformation_status` mirror the
   buttons.
@@ -936,4 +945,4 @@ contains `::`.
   It is MCP's `set_animation` (see [Blender Python API](#blender-python-api)).
 - **Full-pin check.** `refresh_full_pin_state(group_uuid,
   vertex_group_identifier)` is the **Track Rest-Pose Deformation** **Refresh**
-  button. Rerun it after editing the vertex group.
+  button. Rerun it after editing the vertex group. <!-- [feature] tool:refresh_full_pin_state -->

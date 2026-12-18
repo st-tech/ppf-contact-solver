@@ -63,3 +63,9 @@ panel = "WINDOW"
 action = "open_migrate_dialog.py"
 pre = "capture_sim.py"
 env = { PPF_CAPTURE_SIM = "renamed", PPF_CAPTURE_COLLIDER = "0" }
+
+[[shot]]
+image = "simulating/statistics.png"
+panel = "STATISTICS_PT_Statistics"
+pre = "capture_sim.py"
+env = { PPF_CAPTURE_SIM = "statistics", PPF_CAPTURE_COLLIDER = "0" }

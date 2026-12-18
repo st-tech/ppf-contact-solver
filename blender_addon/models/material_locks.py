@@ -52,6 +52,7 @@ LOCKABLE_MATERIAL_PROPS = (
     "shrink_x",
     "shrink_y",
     "skin_poisson_ratio",
+    "skin_strain_limit_percent",
     "skin_young_modulus",
     "solid_density",
     "solid_poisson_ratio",

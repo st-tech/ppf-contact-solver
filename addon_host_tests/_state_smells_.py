@@ -241,7 +241,10 @@ MODULE_STATE = {
         "_refused": "popped when read or replaced",
         "_quiet": "a depth counter around the add-on's own writes",
     },
-    "ui/state.py": {"_carried": "cleared on every load"},
+    "ui/state.py": {
+        "_carried": "cleared on every load",
+        "_snap_items_cache": "hit: keyed by the scene, the translated templates and every object's name, uuid and type; rebuilt by any change",
+    },
     "ui/state_types.py": {"NOT_ANIMATABLE": "filled once at import"},
 }
 

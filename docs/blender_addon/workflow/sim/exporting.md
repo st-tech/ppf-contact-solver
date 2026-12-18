@@ -123,6 +123,7 @@ missing = solver.get_unexportable_curves()   # names of the rods the export skip
 solver.export_usd("/path/to/sim.usdc")
 solver.export_alembic("/path/to/sim.abc")
 ```
+<!-- [feature] api:_Solver.get_unexportable_curves --> <!-- [feature] api:_Solver.export_usd --> <!-- [feature] api:_Solver.export_alembic -->
 
 That import is for the **User Default** repository (**Install from Disk** or the
 install script). For a remote repository, see

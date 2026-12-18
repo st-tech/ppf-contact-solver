@@ -1,5 +1,6 @@
 # ⏱️ Dynamic Parameters
 
+<!-- [feature] list:SCENE_UL_DynParamsList --> <!-- [feature] list:SCENE_UL_DynParamKeyframesList -->
 **Dynamic parameters** are settings that change mid-simulation. Keyframe their sliders in **Scene Configuration**.
 
 ## UI Walkthrough
@@ -27,12 +28,13 @@ Keys one frame apart behave the same with any interpolation.
 | Slider in Scene Configuration | Python property | Value |
 | --- | --- | --- |
 | **Gravity (m/s²)** | `gravity_3d` | XYZ vector |
-| **Direction** and **Strength (m/s)** in the **Wind** box | `wind_direction`, `wind_strength` | XYZ vector and scalar; keying either animates the wind |
+| **Direction** and **Strength (m/s)** in the **Wind** box | `wind_direction`, `wind_strength` | XYZ vector and scalar; keying either animates the wind | <!-- [feature] prop:State.wind_strength --> <!-- [feature] prop:DynParamKeyframe.wind_strength_value -->
 | **Air Density (kg/m³)** | `air_density` | scalar |
 | **Air Friction** | `air_friction` | scalar |
 | **Vertex Air Damping** in **Advanced Params** | `vertex_air_damp` | scalar |
 | **Step Size** | `step_size` | scalar |
 
+<!-- [feature] prop:State.line_search_max_t --> <!-- [feature] prop:State.cg_tol -->
 Only these and animatable material sliders take keyframes. All other settings, including **PCG Tolerance**, **Line Search Max T** and **Inactive Momentum Frames**, are read once at the **Starting Frame**. The playhead does not affect **Transfer**.
 
 **Transfer** stops on:
@@ -142,16 +144,16 @@ Five tools edit the `dyn()` list instead, and **Transfer** checks it the same wa
 
 | Tool | Effect |
 | --- | --- |
-| `add_dynamic_param` | Starts an entry with an initial keyframe at frame 1. Refuses a second entry. One keyframe alone changes nothing. |
-| `add_dynamic_param_keyframe` | Adds a keyframe at `frame` (1 or later); refuses a taken frame. Takes `gravity` (`GRAVITY`), `wind_direction` with `wind_strength` in m/s (`WIND`) or `value`. Optional `use_hold` repeats the previous value. |
-| `remove_dynamic_param_keyframe` | Removes a keyframe, except the initial one. |
-| `remove_dynamic_param` | Removes the entry. |
-| `list_dynamic_params` | Lists entries and keyframes. |
+| `add_dynamic_param` | Starts an entry with an initial keyframe at frame 1. Refuses a second entry. One keyframe alone changes nothing. | <!-- [feature] tool:add_dynamic_param -->
+| `add_dynamic_param_keyframe` | Adds a keyframe at `frame` (1 or later); refuses a taken frame. Takes `gravity` (`GRAVITY`), `wind_direction` with `wind_strength` in m/s (`WIND`) or `value`. Optional `use_hold` repeats the previous value. | <!-- [feature] tool:add_dynamic_param_keyframe -->
+| `remove_dynamic_param_keyframe` | Removes a keyframe, except the initial one. | <!-- [feature] tool:remove_dynamic_param_keyframe -->
+| `remove_dynamic_param` | Removes the entry. | <!-- [feature] tool:remove_dynamic_param -->
+| `list_dynamic_params` | Lists entries and keyframes. | <!-- [feature] tool:list_dynamic_params -->
 
 No panel draws this list. Python operators:
 
-- **Add Dynamic Parameter**, `bpy.ops.scene.add_dyn_param(param_type="GRAVITY")`: adds and selects an entry; refuses duplicates.
-- **Remove Dynamic Parameter**, `bpy.ops.scene.remove_dyn_param()`
+- **Add Dynamic Parameter**, `bpy.ops.scene.add_dyn_param(param_type="GRAVITY")`: adds and selects an entry; refuses duplicates. <!-- [feature] op:scene.add_dyn_param -->
+- **Remove Dynamic Parameter**, `bpy.ops.scene.remove_dyn_param()` <!-- [feature] op:scene.remove_dyn_param -->
 - **Add Keyframe**, `bpy.ops.scene.add_dyn_param_keyframe()`: at the current frame.
 - **Remove Keyframe**, `bpy.ops.scene.remove_dyn_param_keyframe()`: never removes the initial one.
 

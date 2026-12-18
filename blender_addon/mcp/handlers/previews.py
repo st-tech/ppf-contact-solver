@@ -98,6 +98,7 @@ def _pin_identifier(item) -> str:
     return pin_identifier(obj.name if obj else obj_name, vg_name)
 
 
+# [feature] tool:get_viewport_previews
 @mcp_handler
 def get_viewport_previews():
     """Report the viewport preview toggles of active groups and invisible colliders.
@@ -134,6 +135,7 @@ def _entry(collection, index: int, label: str):
     return collection[index]
 
 
+# [feature] tool:set_viewport_preview
 @mcp_handler
 def set_viewport_preview(
     group_uuid: Optional[str] = None,

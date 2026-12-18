@@ -315,6 +315,7 @@ def _press_staged(op, name: str, reply, action: str = "", drift_texts=None,
         press_from_window, reply, failed, english_text, drift_texts)
 
 
+# [feature] tool:transfer_data
 @simulation_handler
 def transfer_data():
     """Transfer data to the solver.
@@ -356,6 +357,7 @@ def transfer_data():
         action="transfer data", at_once={"at_once": True})
 
 
+# [feature] tool:run_simulation
 @simulation_handler
 def run_simulation():
     """Start simulation.
@@ -394,6 +396,7 @@ def run_simulation():
         action="start simulation", at_once={"at_once": True})
 
 
+# [feature] tool:resume_simulation
 @simulation_handler
 def resume_simulation():
     """Continue the run on the server from its latest saved checkpoint.
@@ -425,6 +428,7 @@ def resume_simulation():
         staged=True)
 
 
+# [feature] tool:terminate_simulation
 @simulation_handler
 def terminate_simulation():
     """Force terminate simulation.
@@ -463,6 +467,7 @@ def terminate_simulation():
     }
 
 
+# [feature] tool:kill_other_solvers
 @simulation_handler
 def kill_other_solvers():
     """Stop the solvers on the server that are not this project's.
@@ -488,6 +493,7 @@ def kill_other_solvers():
     }
 
 
+# [feature] tool:save_and_quit_simulation
 @simulation_handler
 def save_and_quit_simulation():
     """Save and quit simulation gracefully.
@@ -511,6 +517,7 @@ def save_and_quit_simulation():
     }
 
 
+# [feature] tool:update_params
 @simulation_handler
 def update_params():
     """Update the parameters of the solver.
@@ -539,6 +546,7 @@ def update_params():
         staged=True)
 
 
+# [feature] tool:delete_remote_data
 @simulation_handler
 def delete_remote_data():
     """Delete data on the remote server.
@@ -563,6 +571,7 @@ def delete_remote_data():
     }
 
 
+# [feature] tool:fetch_animation
 @simulation_handler
 def fetch_animation():
     """Fetch the simulated frames from the server onto the objects.
@@ -604,6 +613,7 @@ def fetch_animation():
     }
 
 
+# [feature] tool:clear_local_animation
 @mcp_handler
 def clear_local_animation():
     """Clear the solved animation from Blender, as Clear Local Animation does.
@@ -635,6 +645,7 @@ def clear_local_animation():
     return "Local animation data cleared"
 
 
+# [feature] tool:list_checkpoint_frames
 @mcp_handler
 def list_checkpoint_frames():
     """List resumable checkpoint frames saved on the server.
@@ -652,6 +663,7 @@ def list_checkpoint_frames():
     return {"checkpoint_frames": frames, "count": len(frames)}
 
 
+# [feature] tool:resume_simulation_from
 @mcp_handler
 def resume_simulation_from(frame: int):
     """Resume the simulation from a specific saved checkpoint frame.
@@ -844,6 +856,7 @@ def _export_sim_cache(op, filepath: str, kind: str, suffixes: tuple) -> dict:
     return result
 
 
+# [feature] tool:export_usd
 @mcp_handler
 def export_usd(filepath: str):
     """Export the simulated mesh sequence as a USD cache.
@@ -879,6 +892,7 @@ def export_usd(filepath: str):
     )
 
 
+# [feature] tool:export_alembic
 @mcp_handler
 def export_alembic(filepath: str):
     """Export the simulated mesh sequence as an Alembic (ABC) cache.
@@ -911,6 +925,7 @@ def export_alembic(filepath: str):
         bpy.ops.solver.export_alembic, filepath, "Alembic", (".abc",))
 
 
+# [feature] tool:get_fetch_status
 @mcp_handler
 def get_fetch_status():
     """Report which simulated frames have been fetched back into Blender.
@@ -1156,6 +1171,7 @@ def _request_abort(state: dict, operator, label: str) -> dict:
     }
 
 
+# [feature] tool:abort_bake
 @mcp_handler
 def abort_bake():
     """Stop a running keyframe bake and undo what it has written so far.
@@ -1185,6 +1201,7 @@ def abort_bake():
     return _request_abort(_bake_job_state(), bpy.ops.solver.bake_abort, "bake")
 
 
+# [feature] tool:abort_static_deformation_capture
 @mcp_handler
 def abort_static_deformation_capture():
     """Stop a running STATIC collider deformation capture.
@@ -1211,6 +1228,7 @@ def abort_static_deformation_capture():
     )
 
 
+# [feature] tool:abort_pin_deformation_capture
 @mcp_handler
 def abort_pin_deformation_capture():
     """Stop a running pin deformation capture.
@@ -1233,6 +1251,7 @@ def abort_pin_deformation_capture():
     )
 
 
+# [feature] tool:abort_resolve_intersections
 @mcp_handler
 def abort_resolve_intersections():
     """Stop the Resolve All Intersections run started from the panel.
@@ -1252,6 +1271,7 @@ def abort_resolve_intersections():
     )
 
 
+# [feature] tool:get_modal_job_status
 @mcp_handler
 def get_modal_job_status():
     """Report which long-running bake, capture or resolve job is running now.
@@ -1330,6 +1350,7 @@ def _pc2_migration(context):
     return {"from": f"data/{old_name}/", "to": f"data/{new_name}/"}
 
 
+# [feature] tool:get_cache_status
 @mcp_handler
 def get_cache_status():
     """Report the local solver caches the Solver panel warns about.
@@ -1354,6 +1375,7 @@ def get_cache_status():
     }
 
 
+# [feature] tool:remove_stale_caches
 @mcp_handler
 def remove_stale_caches():
     """Remove the ContactSolverCache modifiers left on objects in no group of
@@ -1378,6 +1400,10 @@ def remove_stale_caches():
     left = {obj.name for obj in find_orphan_solver_caches()}
     removed = [name for name in before if name not in left]
     if left:
+        if removed:
+            # What was removed stays, so the call leaves the step that takes it back.
+            from ..undo_steps import mark_written
+            mark_written()
         raise MCPError(
             f"Removed the stale cache from {len(removed)} object(s), but "
             f"{', '.join(sorted(left))} still carry one"
@@ -1388,6 +1414,7 @@ def remove_stale_caches():
     }
 
 
+# [feature] tool:migrate_pc2_cache
 @mcp_handler
 def migrate_pc2_cache(keep_copy: bool = True):
     """Move the cache folder of a renamed .blend under its new name.

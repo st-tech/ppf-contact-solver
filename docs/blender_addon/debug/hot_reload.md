@@ -33,8 +33,8 @@ Registering the add-on does not open the port. To start it:
 1. In the **Backend Communicator** panel, tick **Debug Options**.
 2. Under **Add-on Local Debug Server**, set **Port** if needed (default 8765,
    range 1024 to 65535; grayed out while running).
-3. Press **Start** (**Start Reload Server**). Press **Stop**
-   (**Stop Reload Server**) to end it.
+3. Press **Start** (**Start Reload Server**). Press **Stop** <!-- [feature] op:addon.start_reload_server --> <!-- [feature] op:debug.stop_render_animation -->
+   (**Stop Reload Server**) to end it. <!-- [feature] op:addon.stop_reload_server -->
 
 It listens on `localhost` only.
 
@@ -44,6 +44,7 @@ process. Run it only while debugging. See
 [Security](../security.md#debug-server).
 :::
 
+<!-- [feature] op:addon.trigger_reload --> <!-- [feature] op:addon.trigger_full_reload -->
 The panel also has **Reload Add-on Now** (**Trigger Reload**) and
 **Full Reload** (**Trigger Full Reload**). They match `reload` and
 `full_reload` and error until the server is started. Python operators:
@@ -107,7 +108,7 @@ Server used:
 - `reload`, `full-reload`, `start-mcp`: reload server.
 - `tools`, `call`, `scene`, `resources`, `read`: MCP server.
 - `exec`: MCP's `run_python_script` if the server answers, else the reload
-  server.
+  server. <!-- [feature] tool:run_python_script -->
 
 Global options go before the subcommand (`main.py --mcp-port 9635 tools`).
 

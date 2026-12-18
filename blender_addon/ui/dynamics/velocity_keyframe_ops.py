@@ -53,6 +53,7 @@ def _get_selected_assigned(group):
     return get_assigned_by_selection_uuid(group, "velocity_object_selection")
 
 
+# [feature] op:object.add_velocity_keyframe
 @refuse_when_unavailable
 class OBJECT_OT_AddVelocityKeyframe(Operator):
     """Add a velocity keyframe at the current frame"""
@@ -61,6 +62,7 @@ class OBJECT_OT_AddVelocityKeyframe(Operator):
     bl_label = "Add"
     bl_options = {"REGISTER", "UNDO"}
 
+    # [feature] prop:OBJECT_OT_AddVelocityKeyframe.group_index
     group_index: bpy.props.IntProperty(options={'HIDDEN'})  # pyright: ignore
 
     @classmethod
@@ -99,6 +101,7 @@ class OBJECT_OT_AddVelocityKeyframe(Operator):
         return {"FINISHED"}
 
 
+# [feature] op:object.remove_velocity_keyframe
 class OBJECT_OT_RemoveVelocityKeyframe(Operator):
     """Remove the selected velocity keyframe"""
 
@@ -106,6 +109,7 @@ class OBJECT_OT_RemoveVelocityKeyframe(Operator):
     bl_label = "Remove"
     bl_options = {"REGISTER", "UNDO"}
 
+    # [feature] prop:OBJECT_OT_RemoveVelocityKeyframe.group_index
     group_index: bpy.props.IntProperty(options={'HIDDEN'})  # pyright: ignore
 
     def execute(self, context):
@@ -131,12 +135,14 @@ class OBJECT_OT_RemoveVelocityKeyframe(Operator):
         return {"FINISHED"}
 
 
+# [feature] op:object.copy_velocity_keyframes
 class OBJECT_OT_CopyVelocityKeyframes(Operator):
     """Copy velocity keyframes of the selected object to clipboard"""
 
     bl_idname = "object.copy_velocity_keyframes"
     bl_label = "Copy Velocity Keyframes"
 
+    # [feature] prop:OBJECT_OT_CopyVelocityKeyframes.group_index
     group_index: bpy.props.IntProperty(options={"HIDDEN"})  # pyright: ignore
 
     def execute(self, context):
@@ -167,6 +173,7 @@ class OBJECT_OT_CopyVelocityKeyframes(Operator):
         return {"FINISHED"}
 
 
+# [feature] op:object.paste_velocity_keyframes
 @refuse_when_unavailable
 class OBJECT_OT_PasteVelocityKeyframes(Operator):
     """Paste velocity keyframes from clipboard, replacing existing ones"""
@@ -175,6 +182,7 @@ class OBJECT_OT_PasteVelocityKeyframes(Operator):
     bl_label = "Paste Velocity Keyframes"
     bl_options = {"REGISTER", "UNDO"}
 
+    # [feature] prop:OBJECT_OT_PasteVelocityKeyframes.group_index
     group_index: bpy.props.IntProperty(options={"HIDDEN"})  # pyright: ignore
 
     @classmethod

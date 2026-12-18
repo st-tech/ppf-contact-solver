@@ -29,6 +29,7 @@ _DYN_PARAM_KEY_MAP = {
 }
 
 
+# [feature] api:_DynParamBuilder
 @blender_api
 class _DynParamBuilder:
     """Fluent builder for dynamic scene parameter keyframes.
@@ -90,6 +91,7 @@ class _DynParamBuilder:
                 return item
         return None
 
+    # [feature] api:_DynParamBuilder.time
     @blender_api
     def time(self, frame: int) -> "_DynParamBuilder":
         """Advance the frame cursor.
@@ -116,6 +118,7 @@ class _DynParamBuilder:
         self._frame = frame
         return self
 
+    # [feature] api:_DynParamBuilder.hold
     @blender_api
     def hold(self) -> "_DynParamBuilder":
         """Hold the previous value at the current cursor frame (step function).
@@ -130,6 +133,7 @@ class _DynParamBuilder:
         self._add_keyframe(use_hold=True)
         return self
 
+    # [feature] api:_DynParamBuilder.change
     @blender_api
     def change(self, value, strength=None) -> "_DynParamBuilder":
         """Set a new value at the current cursor frame.
@@ -153,6 +157,7 @@ class _DynParamBuilder:
         self._add_keyframe(use_hold=False, value=value, strength=strength)
         return self
 
+    # [feature] api:_DynParamBuilder.clear
     @blender_api
     def clear(self) -> "_DynParamBuilder":
         """Remove this dynamic parameter entirely.
@@ -235,6 +240,7 @@ def _refuse_retired(key: str) -> None:
         raise AttributeError(f"solver.param.{key} is not a setting: {why}")
 
 
+# [feature] api:_SceneProxy
 @blender_api
 class _SceneProxy:
     """Attribute proxy for scene and SSH/connection parameters.
@@ -262,6 +268,7 @@ class _SceneProxy:
         solver.param.dyn("gravity").time(60).hold().time(61).change((0, 0, 9.8))
     """
 
+    # [feature] api:_SceneProxy.dyn
     @blender_api
     def dyn(self, key: str) -> _DynParamBuilder:
         """Select a parameter for dynamic keyframing.

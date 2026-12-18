@@ -136,6 +136,7 @@ class _CappedOutput(io.TextIOBase):
         return text
 
 
+# [feature] tool:run_python_script
 @mcp_handler(
     annotations={
         "readOnlyHint": False,
@@ -233,6 +234,7 @@ def _find_viewport_area():
     return None
 
 
+# [feature] tool:capture_viewport_image
 @mcp_handler
 def capture_viewport_image(filepath: str, max_size: int = 800):
     """Save a screenshot of the 3D viewport to a file.
@@ -358,6 +360,7 @@ def capture_viewport_image(filepath: str, max_size: int = 800):
 MAX_BEVEL_DEPTH = 100.0
 
 
+# [feature] tool:create_curve
 @mcp_handler
 def create_curve(
     name: str,
@@ -432,6 +435,7 @@ def create_curve(
     }
 
 
+# [feature] tool:add_curve_spline
 @mcp_handler
 def add_curve_spline(name: str, points: list[list[float]], closed: bool = False):
     """Append a Bezier spline to a pending curve builder.
@@ -464,6 +468,7 @@ def add_curve_spline(name: str, points: list[list[float]], closed: bool = False)
     }
 
 
+# [feature] tool:set_curve_material
 @mcp_handler
 def set_curve_material(
     name: str,
@@ -506,6 +511,7 @@ def set_curve_material(
     }
 
 
+# [feature] tool:finalize_curve
 @mcp_handler
 def finalize_curve(name: str):
     """Finalize a pending curve builder, link it to the scene, and return the object.
@@ -538,6 +544,7 @@ def finalize_curve(name: str):
 _UI_CATEGORIES = frozenset({"solver", "dynamics", "client", "debug"})
 
 
+# [feature] tool:get_ui_element_status
 @mcp_handler
 def get_ui_element_status(
     element_type: Literal["operator", "property", "all"] = "all",
@@ -920,6 +927,7 @@ def _filter_properties(
 # ============================================================================
 
 
+# [feature] tool:get_average_edge_length
 @mcp_handler
 def get_average_edge_length(object_name: str):
     """Compute the average edge length of a mesh object.
@@ -984,6 +992,7 @@ def get_average_edge_length(object_name: str):
 _MEASURED_TYPES = ("MESH", "CURVE", "CURVES")
 
 
+# [feature] tool:get_object_bounding_box_diagonal
 @mcp_handler
 def get_object_bounding_box_diagonal(object_name: str):
     """Compute an object's bounding box diagonals.
@@ -1066,6 +1075,7 @@ def get_object_bounding_box_diagonal(object_name: str):
     }
 
 
+# [feature] tool:refresh_ui
 @mcp_handler
 def refresh_ui():
     """Redraw Blender's UI after programmatic changes."""

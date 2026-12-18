@@ -143,16 +143,30 @@ def _needs_after_deformers(object_type, obj):
 # Animation helpers (main-thread only)
 # ---------------------------------------------------------------------------
 
-def _group_type_of(obj):
-    """The object type of the active group *obj* is assigned to, or None."""
+def _group_types():
+    """``{uuid: object type}`` over the active groups of the scene, the first
+    group holding an object deciding it."""
+    types = {}
+    for group in iterate_active_object_groups(bpy.context.scene):
+        for assigned in group.assigned_objects:
+            types.setdefault(assigned.uuid, group.object_type)
+    return types
+
+
+def _group_type_of(obj, types=None):
+    """The object type of the active group *obj* is assigned to, or None.
+
+    *types* is :func:`_group_types`, for a caller that asks for many objects:
+    each ask would otherwise walk every group, so a frame that starts the
+    caches of N objects cost N squared.
+    """
     from .uuid_registry import get_object_uuid
     uid = get_object_uuid(obj)
     if not uid:
         return None
-    for group in iterate_active_object_groups(bpy.context.scene):
-        if any(a.uuid == uid for a in group.assigned_objects):
-            return group.object_type
-    return None
+    if types is None:
+        types = _group_types()
+    return types.get(uid)
 
 
 def _apply_post_snap_closure(context, world_by_uuid):
@@ -215,6 +229,15 @@ def _apply_post_snap_closure(context, world_by_uuid):
             + weights[:, 2:3] * tgt[corners[:, 2]]
         )
 
+    from .uuid_registry import object_index
+    # Each object of every group is found by UUID: one walk of the file serves
+    # them all, where Blender's lookup by name walks the object list once per
+    # object, per frame. Nothing here adds, removes or renames an object.
+    with object_index():
+        _close_loose_stitches(context, world_by_uuid, snap)
+
+
+def _close_loose_stitches(context, world_by_uuid, snap):
     # Intra-object loose-edge stitches. Skip ROD: every rod edge is
     # "loose", so averaging endpoints would corrupt the rod.
     from .encoder import detect_stitch_edges
@@ -311,7 +334,7 @@ def _validate_mesh_mapping(display_name, obj, map_indices, surface_map, vert):
         raise ValueError(f"Surface vertex mapping out of range for '{display_name}'.")
 
 
-def _gap_fill_poses(obj, n_verts):
+def _gap_fill_poses(obj, n_verts, group_types=None):
     """Compute the per-frame poses used to fill frames before the first
     real simulation frame arrives.
 
@@ -365,7 +388,7 @@ def _gap_fill_poses(obj, n_verts):
         from .pc2 import display_only_modifier_names
         deform_co = eval_deform_local_positions(
             obj, exclude_modifier_names=display_only_modifier_names(
-                obj, _group_type_of(obj),
+                obj, _group_type_of(obj, group_types),
             ),
         )
         if deform_co is not None and len(deform_co) == n_verts:
@@ -411,7 +434,8 @@ def _append_leading_gap_frames(pc2_path, frame_idx, n_verts, obj, start_frame,
         append_pc2_frame(pc2_path, row, n_verts)
 
 
-def _leading_gap_rows(frame_idx, n_verts, obj, start_frame, carry=None) -> list:
+def _leading_gap_rows(frame_idx, n_verts, obj, start_frame, carry=None,
+                      group_types=None) -> list:
     """The poses of the gap frames ``[0, frame_idx)`` of *obj*, one array per
     frame (a pose that repeats is the same array each time).
 
@@ -446,7 +470,7 @@ def _leading_gap_rows(frame_idx, n_verts, obj, start_frame, carry=None) -> list:
     if frame_idx <= 0:
         return []
     rows = []
-    rest_co, sd_cache_world = _gap_fill_poses(obj, n_verts)
+    rest_co, sd_cache_world = _gap_fill_poses(obj, n_verts, group_types)
     if sd_cache_world is None:
         if obj.type not in ("MESH", "CURVES"):
             # CURVE gap frames use the rest CVs; rod playback has no
@@ -454,7 +478,8 @@ def _leading_gap_rows(frame_idx, n_verts, obj, start_frame, carry=None) -> list:
             return [rest_co] * frame_idx
         from .pc2 import display_only_modifier_names
         from .utils import eval_deform_local_positions
-        hidden = display_only_modifier_names(obj, _group_type_of(obj))
+        hidden = display_only_modifier_names(
+            obj, _group_type_of(obj, group_types))
         # Every gap frame of such a mesh is the mesh itself, so it is not
         # evaluated: each evaluation follows the cache modifier just added to
         # the object before it, and Blender rebuilds its whole dependency
@@ -717,14 +742,18 @@ def _display_pins_by_uuid(display_pin_map, display_pin_frame, n):
 def _still_assigned(scene, uids) -> set:
     """The UUIDs of *uids* whose object exists and an active group of *scene*
     holds: a frame being applied writes only to those."""
-    from .uuid_registry import get_object_by_uuid
+    from .uuid_registry import get_object_by_uuid, object_index
 
     held = {
         assigned.uuid
         for group in iterate_active_object_groups(scene)
         for assigned in group.assigned_objects
     }
-    return {uid for uid in uids if uid in held and get_object_by_uuid(uid) is not None}
+    # One walk of the file finds every object: Blender's lookup by name walks
+    # the object list, so a lookup per object grew with the square of the count.
+    with object_index():
+        return {uid for uid in uids
+                if uid in held and get_object_by_uuid(uid) is not None}
 
 
 # How many times a suspended apply has been taken up again: the interface ran
@@ -883,6 +912,7 @@ def _apply_single_frame_steps(context, n, vert, map_by_uuid, surface_map_by_uuid
             continue
         if read_at != _apply_resumes:
             alive = _still_assigned(context.scene, [r["uuid"] for r in records])
+            group_types = _group_types()
             read_at = _apply_resumes
         if rec["uuid"] not in alive:
             continue
@@ -890,7 +920,8 @@ def _apply_single_frame_steps(context, n, vert, map_by_uuid, surface_map_by_uuid
         n_verts = _simulated_point_count(obj)
         if _starts_a_cache(obj, n_verts):
             rec["gap_rows"] = _leading_gap_rows(
-                frame_idx, n_verts, obj, start_frame, carry=rec["carry"])
+                frame_idx, n_verts, obj, start_frame, carry=rec["carry"],
+                group_types=group_types)
             yield
 
     # Everything read from Blender is in hand; the caller may stop here.
@@ -1289,11 +1320,13 @@ def restart_apply_after_undo():
         return
     steps, begun = _suspended
     _suspended = None
-    steps.close()
     frame, _frame_in_hand = _frame_in_hand, None
-    # A cleared or replaced animation has no use for it.
-    if begun == communicator.animation_epoch:
-        communicator.return_animation_frame(frame)
+    try:
+        steps.close()
+    finally:
+        # A cleared or replaced animation has no use for it.
+        if begun == communicator.animation_epoch:
+            communicator.return_animation_frame(frame)
 
 
 def _apply_animation_steps():
@@ -1399,6 +1432,17 @@ def _apply_animation_steps():
                 if getattr(context, "screen", None) and context.screen.is_animation_playing:
                     bpy.ops.screen.animation_cancel(restore_frame=False)
                 target_objects = []
+                # Every assigned object is found by UUID from one walk of the
+                # file: Blender's lookup by name walks the object list, so one
+                # lookup per object grew with the square of the count.
+                from .uuid_registry import get_object_by_uuid, object_index
+                with object_index():
+                    found = {
+                        assigned.uuid: get_object_by_uuid(assigned.uuid)
+                        for group in iterate_active_object_groups(context.scene)
+                        for assigned in group.assigned_objects
+                        if assigned.uuid and assigned.uuid in map_by_uuid
+                    }
                 for group in iterate_active_object_groups(context.scene):
                     for assigned in group.assigned_objects:
                         if not assigned.uuid:
@@ -1407,8 +1451,7 @@ def _apply_animation_steps():
                                 f" (name={getattr(assigned, 'name', '?')})"
                             )
                         if assigned.uuid in map_by_uuid:
-                            from .uuid_registry import get_object_by_uuid
-                            obj = get_object_by_uuid(assigned.uuid)
+                            obj = found[assigned.uuid]
                             if obj is None or obj.type not in (
                                 "MESH", "CURVE", "CURVES",
                             ):
@@ -1556,6 +1599,13 @@ def _apply_animation_steps():
                     engine.dispatch(ProgressUpdated(
                         progress=last_applied / last_total
                     ))
+    except GeneratorExit:
+        # Abandoned between ticks (the animation was cleared or replaced, or
+        # an undo restarted the apply): the playhead goes back to where the
+        # fetch found it, not wherever its last per-frame frame_set left it.
+        # A restore that fails raises out of close(), to be seen.
+        restore_mark(context.scene, original_frame)
+        raise
     except Exception as e:
         # Restore the playhead so the user isn't stranded on whatever
         # frame the per-frame scene.frame_set last set before the error.

@@ -19,6 +19,9 @@ Pick the connection **Type** that matches where the solver runs.
   the remote host (**SSH**, **SSH Command**), or the container (Docker types).
 - A new scene starts on your platform's native type.
 
+<!-- [feature] prop:FetchedFrameItem.run -->
+<!-- [feature] op:solver.fetch_remote_data -->
+<!-- [feature] op:solver.transfer --> <!-- [feature] op:solver.run -->
 Every type uses the same panel flow: **Connect** ->
 **Start Server on Remote** -> **Transfer** -> **Run** ->
 **Fetch All Animation**.
@@ -58,7 +61,7 @@ meanwhile.
    and checks the solver folder:
    - Native types: **Solver Path** must hold the **Compute Device** build.
      Otherwise the connection is refused with an error. Correct the path and
-     press **Connect** again.
+     press **Connect** again. <!-- [feature] prop:SSHState.win_native_path --> <!-- [feature] prop:SSHState.mac_native_path --> <!-- [feature] prop:SSHState.linux_native_path -->
    - Remote types: the path must hold a solver in any layout. If not, an error
      shows but the connection stays open. The fields from **Type** through the
      path are grayed out while connected. Press **Disconnect**, correct the path, and
@@ -98,8 +101,9 @@ reconnect:
   refuses a change then.
 - A script can still set a name then, and it waits. The panel reads *Still on
   project '...': the next Transfer or Run switches*. See
-  [Troubleshooting](../troubleshooting.md#project-is-still-busy-wait-for-it-to-finish-or-abort-it-before-switching-to).
+  {ref}`Troubleshooting <project-still-busy>`.
 
+<!-- [feature] op:main.project_name_from_file --> <!-- [feature] frontend:ForceField.empty -->
 With a saved `.blend` and an empty or `unnamed` **Project Name**, a copy icon
 (**Use Filename**) fills in the file name.
 
@@ -113,9 +117,9 @@ With a saved `.blend` and an empty or `unnamed` **Project Name**, a copy icon
 | ----------- | --------------------------------------- | --- |
 | **Project Name** is not empty, holds only letters, digits, `.`, `-` and `_`, does not start with `--` or end with `.`, and is not a Windows device name such as `CON` | *Project name should not contain spaces or special characters* for a bad character; nothing for an empty name | Edit the name |
 | The required field is filled: **Host** (**SSH**, **Docker over SSH**), **SSH Command** (the two Command types), **Container** (Docker types), **Solver Path** (native types) | The empty field | Fill it in |
-| **SSH Key** (**SSH**, **Docker over SSH**), **Remote Path** (**SSH**, **SSH Command**), **Container Path** (Docker types) and **Solver Path** (native types) hold no control character, and on Windows none of `< > " \| ? *`. A Windows **Solver Path** also cannot hold `;`, the `PATH` separator | *Path cannot contain* and the character | Remove the character, or rename the folder |
-| The needed Python module is installed: `paramiko` (SSH-based types), `docker` (**Docker**) | A banner above the profile row and an install button | Click **Install Paramiko to Add-on Directory** or **Install Docker-Py to Add-on Directory** and wait |
-| No connection attempt is running and you are not connected | While connecting, the button reads **Connecting...**; once connected, it is grayed out | Wait, press **Cancel**, or press **Disconnect** |
+| **SSH Key** (**SSH**, **Docker over SSH**), **Remote Path** (**SSH**, **SSH Command**), **Container Path** (Docker types) and **Solver Path** (native types) hold no control character, and on Windows none of `< > " \| ? *`. A Windows **Solver Path** also cannot hold `;`, the `PATH` separator | *Path cannot contain* and the character | Remove the character, or rename the folder | <!-- [feature] prop:SSHState.ssh_remote_path -->
+| The needed Python module is installed: `paramiko` (SSH-based types), `docker` (**Docker**) | A banner above the profile row and an install button | Click **Install Paramiko to Add-on Directory** or **Install Docker-Py to Add-on Directory** and wait | <!-- [feature] op:ssh.install_docker -->
+| No connection attempt is running and you are not connected | While connecting, the button reads **Connecting...**; once connected, it is grayed out | Wait, press **Cancel**, or press **Disconnect** | <!-- [feature] op:ssh.cancel_connect --> <!-- [feature] op:ssh.cancel_start_server --> <!-- [feature] op:solver.encode_cancel -->
 
 - Spaces, parentheses, quotes and other punctuation are allowed.
 - A leading `~` is not expanded in **SSH Key**, **Remote Path**,
@@ -133,10 +137,11 @@ During **Connect** or **Start Server on Remote**, the button reads
 - An uncanceled connect is abandoned after **60 seconds** with *Connection
   timed out*. You can **Connect** again.
 - **Cancel** during **Server Starting...** stops the launch and the server,
-  like **Stop Server on Remote**. You stay connected.
+  like **Stop Server on Remote**. You stay connected. <!-- [feature] op:ssh.stop_server -->
 
 ### Disconnecting and Stopping the Server
 
+<!-- [feature] op:object.resolve_all_intersections_abort --> <!-- [feature] op:ssh.abort --> <!-- [feature] op:solver.bake_abort --> <!-- [feature] op:solver.pin_capture_abort --> <!-- [feature] op:solver.capture_abort --> <!-- [feature] op:solver.terminate -->
 - **Disconnect** closes the connection and leaves the server running, on every
   type. The next **Connect** reaches it again.
 - **Stop Server on Remote** ends the server. An unused server also stops itself
@@ -150,6 +155,7 @@ During **Connect** or **Start Server on Remote**, the button reads
 - A running solve does not gray them out. See
   [Disconnecting While a Simulation Runs](../workflow/sim/simulating.md#disconnecting-while-a-simulation-runs).
 
+<!-- [feature] op:ssh.open_profile --> <!-- [feature] op:ssh.save_profile -->
 :::{tip}
 **Save the connection once it works.** After a successful **Connect**, press
 **Disconnect**, then the **Save Profile** icon. **Open Profile** later fills in
@@ -159,16 +165,18 @@ every field. The profile row is disabled while connected. See
 
 ### Idle Server Stop
 
+<!-- [feature] prop:SSHState.server_idle_timeout -->
 A server is idle when no Blender is connected and no simulation or build is
 running. After **Stop Idle Server After (s)** idle seconds, it stops. Press
 **Start Server on Remote** to use the host again.
 
+<!-- [feature] prop:State.show_connection_advanced -->
 Both settings are in the Connection box's collapsed **Advanced** box:
 
 | Setting | Default | What it does |
 | ------- | ------- | ------------ |
 | **Stop Idle Server After (s)** | `60` | Idle seconds before the server stops itself. `0` keeps it until **Stop Server on Remote**. Applied at server start, so set it first. |
-| **Ping Interval (s)** | `10` | Seconds between Blender's pings, which keep the server alive. Range 1 to 3600. Takes effect at once. |
+| **Ping Interval (s)** | `10` | Seconds between Blender's pings, which keep the server alive. Range 1 to 3600. Takes effect at once. | <!-- [feature] prop:SSHState.ping_interval -->
 
 **Ping Interval** must be shorter than **Stop Idle Server After (s)**, unless
 that is `0`. Otherwise:
@@ -181,6 +189,7 @@ that is `0`. Otherwise:
 
 ## Connecting from MCP
 
+<!-- [feature] panel:MAIN_PT_RemotePanel -->
 Every **Backend Communicator** control that sets up or drives a connection has
 an [MCP](../integrations/mcp.md) tool. See the
 [MCP Tool Reference](../integrations/mcp_reference.rst) for arguments. A tool
@@ -188,20 +197,20 @@ is refused wherever the panel refuses the button.
 
 | Panel | MCP tool |
 | ----- | -------- |
-| **Type** and the fields, then **Connect** | `connect_ssh` (**SSH**, or **Docker over SSH** with a `container`), `connect_docker`, `connect_linux_native`, `connect_win_native`, `connect_mac_native` |
-| Any field without connecting, the **Advanced** settings, and **SSH Command** | `set_connection_settings` (read with `get_connection_settings`, which also returns warning lines), then `connect` |
-| **Project Name** | `set_scene_parameters(project_name=...)` |
-| **Disconnect**, and **Cancel** while connecting | `disconnect` |
+| **Type** and the fields, then **Connect** | `connect_ssh` (**SSH**, or **Docker over SSH** with a `container`), `connect_docker`, `connect_linux_native`, `connect_win_native`, `connect_mac_native` | <!-- [feature] tool:connect_ssh --> <!-- [feature] tool:connect_docker --> <!-- [feature] tool:connect_linux_native --> <!-- [feature] tool:connect_win_native --> <!-- [feature] tool:connect_mac_native -->
+| Any field without connecting, the **Advanced** settings, and **SSH Command** | `set_connection_settings` (read with `get_connection_settings`, which also returns warning lines), then `connect` | <!-- [feature] tool:get_connection_settings --> <!-- [feature] tool:set_connection_settings -->
+| **Project Name** | `set_scene_parameters(project_name=...)` | <!-- [feature] tool:set_scene_parameters -->
+| **Disconnect**, and **Cancel** while connecting | `disconnect` | <!-- [feature] tool:disconnect -->
 | **Start Server on Remote** | `start_remote_server` |
 | **Stop Server on Remote**, and **Cancel** while the server starts | `stop_remote_server` |
 | **Force Terminate Process** | `force_terminate_server` |
-| **Cancel** and **Abort** of a transfer | `abort_operation` |
-| **Compute Device**, **GPU Backend** | `set_connection_settings` or the `device` and `gpu_backend` arguments; `list_solver_builds` reports what the host holds |
-| **GPU** dropdown and refresh button | `list_solver_gpus`, `set_solver_gpu`, `refresh_solver_gpus` |
-| **Open Profile**, **Save Profile** and **Clear Profile** | `list_profiles`, `load_profile`, `save_profile` and `clear_profile_path` with `kind="CONNECTION"` |
-| Status and error lines | `get_connection_info`, `get_remote_status`, `get_latest_error` |
-| **Update Stat** | `update_remote_status` |
-| **Show Console** | `show_console`, `get_console_lines` |
+| **Cancel** and **Abort** of a transfer | `abort_operation` | <!-- [feature] tool:abort_operation -->
+| **Compute Device**, **GPU Backend** | `set_connection_settings` or the `device` and `gpu_backend` arguments; `list_solver_builds` reports what the host holds | <!-- [feature] tool:list_solver_builds -->
+| **GPU** dropdown and refresh button | `list_solver_gpus`, `set_solver_gpu`, `refresh_solver_gpus` | <!-- [feature] tool:list_solver_gpus --> <!-- [feature] tool:set_solver_gpu -->
+| **Open Profile**, **Save Profile** and **Clear Profile** | `list_profiles`, `load_profile`, `save_profile` and `clear_profile_path` with `kind="CONNECTION"` | <!-- [feature] op:ssh.clear_profile -->
+| Status and error lines | `get_connection_info`, `get_remote_status`, `get_latest_error` | <!-- [feature] tool:get_connection_info -->
+| **Update Stat** | `update_remote_status` | <!-- [feature] op:solver.update_status -->
+| **Show Console** | `show_console`, `get_console_lines` | <!-- [feature] op:solver.show_console -->
 
 `connect`, the `connect_*` tools and `start_remote_server` return at once. Poll
 `get_connection_info` until `connection_status.connected` is true. After a
@@ -214,9 +223,10 @@ start, also wait for `connection_status.server_running`. A failure reason is in
 | ---- | ---- | ------- |
 | Server | Solver TCP listener (`ppf-cts-server`) | `9090` |
 | MCP | MCP Streamable HTTP server (for AI integration) | `9633` |
-| Debug server | **Add-on Local Debug Server** under **Debug Options**, off until you press **Start** | `8765` |
+| Debug server | **Add-on Local Debug Server** under **Debug Options**, off until you press **Start** | `8765` | <!-- [feature] prop:State.debug_mode --> <!-- [feature] prop:StaticOpItem.frame_start --> <!-- [feature] prop:PinOperation.frame_start -->
 | JupyterLab | The **Port** field of the JupyterLab box | `8080` |
 
+<!-- [feature] op:solver.jupyter_open -->
 Only the server port reaches the solver host. MCP and debug servers stay on the
 Blender machine. The JupyterLab **Port** only sets what **Open URL** opens. See
 [JupyterLab](../workflow/sim/jupyterlab.md) and
@@ -239,7 +249,7 @@ The **Port** field of **SSH** and **Docker over SSH** is the SSH login port
 All three Docker types need the server port published with the same number on
 both sides (`-p 9090:9090`). The add-on refuses to continue otherwise.
 
-| Type | When it checks | Message |
+| Type | When it checks | Message | <!-- [feature] prop:SOLVER_OT_DegenerateTessellationDialog.message -->
 | ---- | -------------- | ------- |
 | **Docker** | At **Connect** | *Container 'NAME' does not publish port N to this machine, so the add-on cannot reach the solver inside it. Recreate it with '-p N:N'.* |
 | **Docker over SSH**, **Docker over SSH Command** | At **Start Server on Remote** | *Docker port N is not exposed on container 'NAME'. Please expose the port with '-p N:N' when starting the container.* |
@@ -434,6 +444,7 @@ the same device.
 
 ## Picking a GPU
 
+<!-- [feature] prop:State.show_hardware -->
 The **GPU** row chooses the NVIDIA GPU the solver runs on. The add-on passes it
 as `CUDA_VISIBLE_DEVICES` when starting the server.
 [**Remote Hardware**](#remote-hardware) names the device in use.
@@ -489,6 +500,7 @@ Every start logs to the add-on console: the GPU and `CUDA_VISIBLE_DEVICES`
 used, or that it attached to a running server.
 
 ### Refresh GPU List
+<!-- [feature] op:ssh.refresh_gpu_devices -->
 
 The refresh icon reruns `nvidia-smi` and lists the host's **solver builds**
 again. Otherwise the list is read once at **Connect**, failures included. Press

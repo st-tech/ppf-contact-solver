@@ -50,6 +50,7 @@ def _require_used(state, param_type: str) -> None:
 # ---------------------------------------------------------------------------
 
 
+# [feature] tool:add_dynamic_param
 @mcp_handler
 def add_dynamic_param(param_type: str):
     """Add a dynamic (time-varying) scene parameter.
@@ -96,6 +97,7 @@ def add_dynamic_param(param_type: str):
     }
 
 
+# [feature] tool:remove_dynamic_param
 @mcp_handler
 def remove_dynamic_param(param_type: str):
     """Remove a dynamic scene parameter entry.
@@ -117,6 +119,7 @@ def remove_dynamic_param(param_type: str):
     }
 
 
+# [feature] tool:list_dynamic_params
 @mcp_handler
 def list_dynamic_params():
     """List all dynamic scene parameters and their keyframes.
@@ -159,6 +162,7 @@ def list_dynamic_params():
     return {"dynamic_params": out}
 
 
+# [feature] tool:add_dynamic_param_keyframe
 @mcp_handler
 def add_dynamic_param_keyframe(
     param_type: DynParamType,
@@ -280,6 +284,7 @@ def add_dynamic_param_keyframe(
     }
 
 
+# [feature] tool:remove_dynamic_param_keyframe
 @mcp_handler
 def remove_dynamic_param_keyframe(param_type: DynParamType, frame: int):
     """Remove a keyframe from a dynamic scene parameter.
@@ -324,6 +329,7 @@ def _get_collider(index: int):
     return state, state.invisible_colliders[index]
 
 
+# [feature] tool:set_collider_properties
 @mcp_handler
 def set_collider_properties(
     index: int,
@@ -421,6 +427,7 @@ def set_collider_properties(
     }
 
 
+# [feature] tool:add_collider_keyframe
 @mcp_handler
 def add_collider_keyframe(
     index: int,
@@ -475,6 +482,7 @@ def add_collider_keyframe(
     }
 
 
+# [feature] tool:remove_collider_keyframe
 @mcp_handler
 def remove_collider_keyframe(index: int, frame: int):
     """Remove a keyframe from an invisible collider.
@@ -510,6 +518,7 @@ def remove_collider_keyframe(index: int, frame: int):
     raise MCPError(f"No keyframe at frame {frame} on collider {index}")
 
 
+# [feature] tool:list_collider_keyframes
 @mcp_handler
 def list_collider_keyframes(index: int):
     """List keyframes on an invisible collider.

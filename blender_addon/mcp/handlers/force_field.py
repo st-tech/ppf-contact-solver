@@ -24,6 +24,7 @@ def _settings(state) -> dict:
     }
 
 
+# [feature] tool:get_force_field_settings
 @mcp_handler
 def get_force_field_settings():
     """Get the force field settings, the field objects, and the last Compile and Check answer.
@@ -90,6 +91,7 @@ def get_force_field_settings():
     }
 
 
+# [feature] tool:set_force_field_settings
 @mcp_handler
 def set_force_field_settings(
     collection: Optional[str] = None,
@@ -246,6 +248,7 @@ def set_force_field_settings(
     return {"settings": _settings(state)}
 
 
+# [feature] tool:check_force_field_script
 @mcp_handler
 def check_force_field_script():
     """Ask the server to compile the force field script, without a Transfer.
@@ -302,6 +305,7 @@ def _require_targets_shown(scene, state, source) -> None:
             [source.name], "for a field Transfer can send", str(refusal))
 
 
+# [feature] tool:set_force_field_targets
 @mcp_handler
 def set_force_field_targets(source: str, group_uuids: Optional[list[str]] = None):
     """Point a force field source at every simulated group, or at chosen groups.

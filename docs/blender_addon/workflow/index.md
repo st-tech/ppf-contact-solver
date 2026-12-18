@@ -7,7 +7,7 @@ day-to-day loop is:
    **Rod**, **PDRD**, **Sand**, or **Static**.
 2. Set each group's material parameters.
 3. Set scene parameters: **Gravity (m/s²)**, **Wind**, **Step Size**,
-   **Frame Count**, **Air Density (kg/m³)**, and **Air Friction**.
+   **Frame Count**, **Air Density (kg/m³)**, and **Air Friction**. <!-- [feature] prop:State.air_density -->
 4. Add pins and operations: **Move By**, **Spin**, **Scale**,
    or **Torque**. (Keyframing a pin by hand attaches **[Embedded] Move**;
    the Add menu does not offer it.)
@@ -70,7 +70,7 @@ scene. It changes only what is drawn, never what is simulated.
 | Checkbox | What it hides |
 | -------- | ------------- |
 | **Hide all pins** | The pin vertex overlays of every group. |
-| **Hide all directional arrows** | The gravity, wind and per-object velocity arrows. |
+| **Hide all directional arrows** | The gravity, wind and per-object velocity arrows. | <!-- [feature] prop:State.hide_arrows -->
 | **Hide all overlaid colors** | The per-group object color tinting. |
 | **Hide all snaps** | The snap correspondence lines and merge-pair markers. |
 | **Hide all pin operations** | The pin operation overlays: spin circles, move and scale trajectories, torque arcs. |
@@ -129,7 +129,7 @@ The [Tour of the UI](../getting_started/tour.md) lists what every panel holds.
 | **Solver** | Transfer, run, fetch, bake. | [Running the Simulation](sim/simulating.md), [Baking Animation](sim/baking.md) |
 | **Mesh Repair** | **Mesh Cleaning**, **Symmetric Triangulate**, **Intersection Correction**, **Resolve All Intersections**. | [Mesh Cleaning](scene/mesh_cleaning.md) |
 | **Visualization** | Overlay hiding. | [Hiding Viewport Overlays](#hiding-viewport-overlays) |
-| **Object Statistics** | Read-only values for one object at the current frame. | [Reading Per-Frame Statistics](sim/simulating.md#reading-per-frame-statistics) |
+| **Object Statistics** | Read-only values for one object at the current frame. | [Reading Per-Frame Statistics](sim/simulating.md#reading-per-frame-statistics) | <!-- [feature] panel:STATISTICS_PT_Statistics -->
 
 :::{note}
 The [Blender Python API](../integrations/python_api_reference.rst) covers

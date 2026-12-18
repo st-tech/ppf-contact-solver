@@ -84,6 +84,7 @@ def _delete_vertices(obj, indices):
 
 
 # Credit: Added for heyitsmeniraj's report (GitHub issue #69).
+# [feature] op:ssh.remove_isolated_vertices
 @refuse_when_unavailable
 class MESH_OT_RemoveIsolatedVertices(bpy.types.Operator):
     """Remove stray vertices that belong to no face from the assigned STATIC
@@ -177,6 +178,7 @@ def _degenerate_tessellation_offenders(context):
     return list(offenders.values())
 
 
+# [feature] op:ssh.triangulate_degenerate_faces
 @refuse_when_unavailable
 class MESH_OT_TriangulateDegenerateFaces(bpy.types.Operator):
     """Triangulate only the faces whose tessellation leaves the solver no
@@ -301,6 +303,7 @@ class MESH_OT_TriangulateDegenerateFaces(bpy.types.Operator):
         return {"FINISHED"}
 
 
+# [feature] op:ssh.degenerate_tessellation_dialog
 class SOLVER_OT_DegenerateTessellationDialog(bpy.types.Operator):
     """Report, in a dialog, that an object tessellates into triangles the
     solver has no usable rest shape for, and offer the repair."""
@@ -312,7 +315,9 @@ class SOLVER_OT_DegenerateTessellationDialog(bpy.types.Operator):
     # F3 invocation would draw an empty box.
     bl_options = {"INTERNAL"}
 
+    # [feature] prop:SOLVER_OT_DegenerateTessellationDialog.message
     message: StringProperty(name="Message", default="")  # pyright: ignore
+    # [feature] prop:SOLVER_OT_DegenerateTessellationDialog.repairable
     repairable: BoolProperty(default=True)  # pyright: ignore
 
     def invoke(self, context, event):

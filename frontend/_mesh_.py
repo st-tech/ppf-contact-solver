@@ -281,6 +281,7 @@ def _fix_skinny_triangles(
     return _rust.mesh_fix_skinny_triangles(vert, tri, float(min_angle_deg))
 
 
+# [feature] frontend:MeshManager
 class MeshManager:
     """Mesh manager for accessing mesh creation functions.
 
@@ -298,11 +299,13 @@ class MeshManager:
         self._cache_dir = cache_dir
         self._create = CreateManager(cache_dir)
 
+    # [feature] frontend:MeshManager.create
     @property
     def create(self) -> "CreateManager":
         """Get the mesh creation manager."""
         return self._create
 
+    # [feature] frontend:MeshManager.set_cache_dir
     def set_cache_dir(self, path: str):
         """Redirect the cache directory for both this manager and its
         :class:`CreateManager`. The latter is required because ``create.tri``
@@ -314,6 +317,7 @@ class MeshManager:
         self._cache_dir = path
         self._create._cache_dir = path
 
+    # [feature] frontend:MeshManager.export
     def export(self, V: np.ndarray, F: np.ndarray, path: str):
         """Export a mesh given by vertices ``V`` and faces ``F`` to a file."""
         path = _disk_.output(path)
@@ -322,6 +326,7 @@ class MeshManager:
         mesh = trimesh.Trimesh(vertices=V, faces=F, process=False)
         mesh.export(path)
 
+    # [feature] frontend:MeshManager.line
     def line(self, _p0: list[float], _p1: list[float], n: int) -> "Rod":
         """Create a line mesh with the given start and end points and resolution."""
         vert, edge = _rust.scene_line_mesh(
@@ -331,6 +336,7 @@ class MeshManager:
         )
         return self.create.rod(vert, edge)
 
+    # [feature] frontend:MeshManager.helix
     def helix(
         self,
         radius: float = 0.1,
@@ -415,11 +421,13 @@ class MeshManager:
         edge = np.stack([np.arange(n - 1), np.arange(1, n)], axis=1).astype(np.uint32)
         return self.create.rod(vert, edge)
 
+    # [feature] frontend:MeshManager.box
     def box(self, width: float = 1, height: float = 1, depth: float = 1) -> "TriMesh":
         """Create a box mesh."""
         V, F = _rust.scene_box_mesh(float(width), float(height), float(depth))
         return TriMesh.create(V, F, self._cache_dir)
 
+    # [feature] frontend:MeshManager.tet_box
     def tet_box(
         self, width: float = 1, height: float = 1, depth: float = 1
     ) -> "TetMesh":
@@ -427,6 +435,7 @@ class MeshManager:
         V, F, T = _rust.scene_tet_box_mesh(float(width), float(height), float(depth))
         return TetMesh((V, F, T))
 
+    # [feature] frontend:MeshManager.rectangle
     def rectangle(
         self,
         res_x: int = 32,
@@ -448,6 +457,7 @@ class MeshManager:
         )
         return TriMesh.create(verts, tri, self._cache_dir)
 
+    # [feature] frontend:MeshManager.square
     def square(
         self,
         res: int = 32,
@@ -463,11 +473,13 @@ class MeshManager:
             ex = [1, 0, 0]
         return self.rectangle(res, size, size, ex, ey, gen_uv)
 
+    # [feature] frontend:MeshManager.circle
     def circle(self, n: int = 32, r: float = 1, ntri: int = 1024) -> "TriMesh":
         """Create a circle mesh."""
         pts = _rust.mesh_circle_points_2d(int(n), float(r))
         return self.create.tri(pts).triangulate(ntri)
 
+    # [feature] frontend:MeshManager.icosphere
     def icosphere(self, r: float = 1, subdiv_count: int = 3) -> "TriMesh":
         """Create an icosphere mesh."""
         verts, faces = _rust.mesh_icosphere(float(r), int(subdiv_count))
@@ -481,6 +493,7 @@ class MeshManager:
             self._cache_dir,
         )
 
+    # [feature] frontend:MeshManager.cylinder
     def cylinder(self, r: float, min_x: float, max_x: float, n: int) -> "TriMesh":
         """Create a cylinder along the x-axis."""
         dx, ny, dy = _rust.mesh_cylinder_dx_ny_dy(
@@ -490,6 +503,7 @@ class MeshManager:
         F = _rust.mesh_generate_cylinder_faces(int(n), int(ny))
         return TriMesh.create(V, F, self._cache_dir)
 
+    # [feature] frontend:MeshManager.cone
     def cone(
         self,
         Nr: int = 16,
@@ -505,6 +519,7 @@ class MeshManager:
         )
         return TriMesh.create(V, T, self._cache_dir)
 
+    # [feature] frontend:MeshManager.torus
     def torus(self, r: float = 1, R: float = 0.25, n: int = 32) -> "TriMesh":
         """Create a torus mesh."""
         import trimesh.creation
@@ -514,6 +529,7 @@ class MeshManager:
         )
         return self._from_trimesh(mesh)
 
+    # [feature] frontend:MeshManager.mobius
     def mobius(
         self,
         length_split: int = 70,
@@ -530,6 +546,7 @@ class MeshManager:
         )
         return TriMesh.create(V, F, self._cache_dir)
 
+    # [feature] frontend:MeshManager.load_tri
     def load_tri(self, path: str) -> "TriMesh":
         """Load a triangle mesh from a file."""
         path = _disk_.user_input(path)
@@ -538,6 +555,7 @@ class MeshManager:
         mesh = trimesh.load_mesh(path, process=False)
         return self._from_trimesh(mesh)
 
+    # [feature] frontend:MeshManager.load_tet
     def load_tet(self, path: str) -> "TetMesh":
         """Load a tetrahedral mesh from a MEDIT/INRIA ``.mesh`` file.
 
@@ -624,10 +642,12 @@ class MeshManager:
 
         return TetMesh((vert, tri.astype(np.int32), tet.astype(np.int32)))
 
+    # [feature] frontend:MeshManager.make_cache_dir
     def make_cache_dir(self):
         """Create the cache directory if it does not already exist."""
         _rust.make_dir(self._cache_dir)
 
+    # [feature] frontend:MeshManager.preset
     def preset(self, name: str) -> "TriMesh":
         """Load a preset mesh, downloading it from a remote source on first use and caching it locally."""
         import ssl
@@ -667,6 +687,7 @@ class MeshManager:
         return TriMesh.create(vert, tri, self._cache_dir)
 
 
+# [feature] frontend:CreateManager
 class CreateManager:
     """A manager that provides mesh creation functions.
 
@@ -685,10 +706,12 @@ class CreateManager:
         cache_dir = _disk_.output(cache_dir)
         self._cache_dir = cache_dir
 
+    # [feature] frontend:CreateManager.rod
     def rod(self, vert: np.ndarray, edge: np.ndarray) -> "Rod":
         """Create a rod mesh."""
         return Rod((vert, edge))
 
+    # [feature] frontend:CreateManager.tri
     def tri(self, vert: np.ndarray, elm: np.ndarray = None) -> "TriMesh":
         """Create a triangle mesh.
 
@@ -699,6 +722,7 @@ class CreateManager:
             elm = _rust.mesh_tri_edge_loop(int(vert.shape[0]))
         return TriMesh((vert, elm)).recompute_hash().set_cache_dir(self._cache_dir)
 
+    # [feature] frontend:CreateManager.tet
     def tet(self, vert: np.ndarray, elm: np.ndarray, tet: np.ndarray) -> "TetMesh":
         """Create a tetrahedral mesh."""
         return TetMesh((vert, elm, tet))
@@ -726,14 +750,17 @@ def scale(
     )
 
 
+# [feature] frontend:Rod
 class Rod(tuple[np.ndarray, np.ndarray]):
     """A class representing a rod mesh."""
 
+    # [feature] frontend:Rod.normalize
     def normalize(self) -> "Rod":
         """Normalize the rod mesh in place so that the maximum bounding box extent is 1."""
         self[0][:] = normalize(self[0])
         return self
 
+    # [feature] frontend:Rod.scale
     def scale(
         self,
         scale_x: float,
@@ -749,14 +776,17 @@ class Rod(tuple[np.ndarray, np.ndarray]):
         return self
 
 
+# [feature] frontend:TetMesh
 class TetMesh(tuple[np.ndarray, np.ndarray, np.ndarray]):
     """A class representing a tetrahedral mesh."""
 
+    # [feature] frontend:TetMesh.normalize
     def normalize(self) -> "TetMesh":
         """Return ``self`` after invoking :func:`normalize` on the vertex array."""
         self[0][:] = normalize(self[0])
         return self
 
+    # [feature] frontend:TetMesh.scale
     def scale(
         self,
         scale_x: float,
@@ -771,6 +801,7 @@ class TetMesh(tuple[np.ndarray, np.ndarray, np.ndarray]):
         self[0][:] = scale(self[0], scale_x, scale_y, scale_z)
         return self
 
+    # [feature] frontend:TetMesh.set_surface_mapping
     def set_surface_mapping(
         self,
         tri_indices: np.ndarray,
@@ -780,10 +811,12 @@ class TetMesh(tuple[np.ndarray, np.ndarray, np.ndarray]):
         self.surface_map = (tri_indices, coefs)
         return self
 
+    # [feature] frontend:TetMesh.has_surface_mapping
     def has_surface_mapping(self) -> bool:
         """Check if this TetMesh has surface mapping data."""
         return hasattr(self, "surface_map") and self.surface_map is not None
 
+    # [feature] frontend:TetMesh.interpolate_surface
     def interpolate_surface(
         self, deformed_vert: Optional[np.ndarray] = None
     ) -> np.ndarray:
@@ -800,9 +833,11 @@ class TetMesh(tuple[np.ndarray, np.ndarray, np.ndarray]):
         return _interpolate_surface(deformed_vert, surf_tri, tri_indices, coefs)
 
 
+# [feature] frontend:TriMesh
 class TriMesh(tuple[np.ndarray, np.ndarray]):
     """A class representing a triangle mesh."""
 
+    # [feature] frontend:TriMesh.create
     @staticmethod
     def create(vert: np.ndarray, elm: np.ndarray, cache_dir: str) -> "TriMesh":
         """Create a triangle mesh, recompute its hash, and bind the given cache directory."""
@@ -815,12 +850,14 @@ class TriMesh(tuple[np.ndarray, np.ndarray]):
 
         return trimesh.Trimesh(vertices=self[0], faces=self[1], process=False)
 
+    # [feature] frontend:TriMesh.export
     def export(self, path):
         """Export the mesh to a file using ``trimesh``."""
         path = _disk_.output(path)
         mesh = self._make_trimesh()
         mesh.export(path)
 
+    # [feature] frontend:TriMesh.decimate
     def decimate(self, target_tri: int) -> "TriMesh":
         """Reduce the number of triangles in the mesh to the target count."""
         current_tri = self[1].shape[0]
@@ -847,6 +884,7 @@ class TriMesh(tuple[np.ndarray, np.ndarray]):
         else:
             return cached
 
+    # [feature] frontend:TriMesh.subdivide
     def subdivide(self, n: int = 1, method: str = "midpoint"):
         """Subdivide the mesh with the given number of iterations and method."""
         import trimesh.remesh
@@ -879,6 +917,7 @@ class TriMesh(tuple[np.ndarray, np.ndarray]):
         assert pts.shape[1] == 2
         return _rust.mesh_polygon_area_2d(np.ascontiguousarray(pts, dtype=np.float64))
 
+    # [feature] frontend:TriMesh.triangulate
     def triangulate(self, target: int = 1024, min_angle: float = 20) -> "TriMesh":
         """Triangulate a closed 2D line shape."""
         area = _TRIANGULATE_AREA_SCALE * self._compute_area(self[0]) / target
@@ -932,6 +971,7 @@ class TriMesh(tuple[np.ndarray, np.ndarray]):
                 "project cache) and rebuild."
             )
 
+    # [feature] frontend:TriMesh.tetrahedralize
     def tetrahedralize(self, *args, **kwargs) -> TetMesh:
         """Tetrahedralize a surface triangle mesh.
 
@@ -1367,6 +1407,7 @@ np.savez({output_path!r}, vert=vert, tet=tet)
                 "mesh is not an exact 1-1 correspondence. " + _SHELL_NOT_SOLID_HINT
             )
 
+    # [feature] frontend:TriMesh.recompute_hash
     def recompute_hash(self) -> "TriMesh":
         """Recompute the SHA-256 hash of the mesh from its vertex and element arrays."""
         # hashlib.sha256 stays Python (allowlist; Rust replacement not
@@ -1383,16 +1424,19 @@ np.savez({output_path!r}, vert=vert, tet=tet)
         ).hexdigest()
         return self
 
+    # [feature] frontend:TriMesh.set_cache_dir
     def set_cache_dir(self, cache_dir: str) -> "TriMesh":
         """Set the cache directory used by this mesh."""
         cache_dir = _disk_.output(cache_dir)
         self.cache_dir = cache_dir
         return self
 
+    # [feature] frontend:TriMesh.cache_path
     def cache_path(self, name: str) -> str:
         """Compute a cache file path derived from the mesh hash and the given tag."""
         return _rust.mesh_cache_path(self.cache_dir, self.hash, name)
 
+    # [feature] frontend:TriMesh.save_cache
     def save_cache(self, path: str) -> "TriMesh":
         """Save the mesh's vertex and triangle arrays to the given ``.npz`` path."""
         path = _disk_.output(path)
@@ -1403,6 +1447,7 @@ np.savez({output_path!r}, vert=vert, tet=tet)
         )
         return self
 
+    # [feature] frontend:TriMesh.load_cache
     def load_cache(self, path: str) -> Optional["TriMesh"]:
         """Load a cached mesh from the given path, or return ``None`` if it does not exist.
 
@@ -1417,11 +1462,13 @@ np.savez({output_path!r}, vert=vert, tet=tet)
         else:
             return None
 
+    # [feature] frontend:TriMesh.normalize
     def normalize(self) -> "TriMesh":
         """Return ``self`` after invoking :func:`normalize` on the vertex array."""
         self[0][:] = normalize(self[0])
         return self
 
+    # [feature] frontend:TriMesh.scale
     def scale(
         self,
         scale_x: float,

@@ -227,6 +227,7 @@ def _refresh_ssh_panel_bridge():
     refresh_ssh_panel()
 
 
+# [feature] op:ssh.run_command
 @refuse_when_unavailable
 class REMOTE_OT_Connect(Operator):
     """Connect to the solver with the connection settings in this panel."""
@@ -420,6 +421,7 @@ class REMOTE_OT_Connect(Operator):
         return {"PASS_THROUGH"}
 
 
+# [feature] op:ssh.cancel_connect
 @refuse_when_unavailable
 class REMOTE_OT_CancelConnect(Operator):
     """Cancel a pending connection attempt."""
@@ -437,6 +439,7 @@ class REMOTE_OT_CancelConnect(Operator):
         return {"FINISHED"}
 
 
+# [feature] op:ssh.disconnect
 @refuse_when_unavailable
 class REMOTE_OT_Disconnect(Operator):
     """Disconnect from the solver."""
@@ -454,6 +457,7 @@ class REMOTE_OT_Disconnect(Operator):
         return {"FINISHED"}
 
 
+# [feature] op:ssh.abort
 @refuse_when_unavailable
 class REMOTE_OT_Abort(Operator):
     """Abort the current in-progress operation."""
@@ -506,6 +510,7 @@ def stop_server_refusal() -> str | None:
     return None
 
 
+# [feature] op:ssh.start_server
 @refuse_when_unavailable
 class REMOTE_OT_StartServer(AsyncOperator):
     """Start the remote server process."""
@@ -571,6 +576,7 @@ class REMOTE_OT_StartServer(AsyncOperator):
         redraw_all_areas(context)
 
 
+# [feature] op:ssh.cancel_start_server
 @refuse_when_unavailable
 class REMOTE_OT_CancelStartServer(Operator):
     """Cancel a pending server start."""
@@ -589,6 +595,7 @@ class REMOTE_OT_CancelStartServer(Operator):
         return {"FINISHED"}
 
 
+# [feature] op:ssh.stop_server
 @refuse_when_unavailable
 class REMOTE_OT_StopServer(AsyncOperator):
     """Stop the remote server process."""
@@ -750,6 +757,7 @@ def terminate_local_server(context):
     return report
 
 
+# [feature] op:solver.force_terminate_port
 @refuse_when_unavailable
 class SOLVER_OT_ForceTerminatePort(AsyncOperator):
     """End the ppf-cts-server process, whether or not this add-on started it.
@@ -873,6 +881,7 @@ def connection_settings_open(cls=None) -> bool:
     return reason is None
 
 
+# [feature] op:ssh.open_profile
 @refuse_when_unavailable
 class REMOTE_OT_OpenProfile(Operator):
     """Open a TOML connection profile file."""
@@ -881,7 +890,9 @@ class REMOTE_OT_OpenProfile(Operator):
     bl_label = "Open Profile"
     bl_options = {"REGISTER", "UNDO"}
 
+    # [feature] prop:REMOTE_OT_OpenProfile.filepath
     filepath: StringProperty(subtype="FILE_PATH")  # pyright: ignore
+    # [feature] prop:REMOTE_OT_OpenProfile.filter_glob
     filter_glob: StringProperty(default="*.toml", options={"HIDDEN"})  # pyright: ignore
 
     @classmethod
@@ -922,6 +933,7 @@ class REMOTE_OT_OpenProfile(Operator):
         return {"FINISHED"}
 
 
+# [feature] op:ssh.clear_profile
 class REMOTE_OT_ClearProfile(Operator):
     """Clear the loaded connection profile."""
 
@@ -936,6 +948,7 @@ class REMOTE_OT_ClearProfile(Operator):
         return {"FINISHED"}
 
 
+# [feature] op:ssh.reload_profile
 @refuse_when_unavailable
 class REMOTE_OT_ReloadProfile(Operator):
     """Re-apply the currently selected connection profile."""
@@ -953,6 +966,7 @@ class REMOTE_OT_ReloadProfile(Operator):
         return reload_selected(self, context, root.ssh_state, "profile_selection")
 
 
+# [feature] op:ssh.refresh_gpu_devices
 class REMOTE_OT_RefreshGpuDevices(Operator):
     """Re-run nvidia-smi and rebuild the GPU list."""
 
@@ -973,14 +987,18 @@ class REMOTE_OT_RefreshGpuDevices(Operator):
         return {"FINISHED"}
 
 
+# [feature] op:ssh.save_profile
 class REMOTE_OT_SaveProfile(Operator):
     """Save current connection settings to a profile."""
 
     bl_idname = "ssh.save_profile"
     bl_label = "Save Profile"
 
+    # [feature] prop:REMOTE_OT_SaveProfile.filepath
     filepath: StringProperty(subtype="FILE_PATH")  # pyright: ignore
+    # [feature] prop:REMOTE_OT_SaveProfile.filter_glob
     filter_glob: StringProperty(default="*.toml", options={"HIDDEN"})  # pyright: ignore
+    # [feature] prop:REMOTE_OT_SaveProfile.entry_name
     entry_name: StringProperty(name="Entry Name", default="Default")  # pyright: ignore
 
     def invoke(self, context, event):

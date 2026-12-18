@@ -111,6 +111,7 @@ def _resolve_object(object_name: str, manifest: dict) -> tuple[str, dict]:
     return object_uuid, entry
 
 
+# [feature] tool:list_statistics_objects
 @mcp_handler
 def list_statistics_objects():
     """List the objects the solver recorded statistics for, with their channels.
@@ -153,6 +154,7 @@ def list_statistics_objects():
     }
 
 
+# [feature] tool:get_object_statistics
 @mcp_handler
 def get_object_statistics(object_name: str, frame: int):
     """Read every channel the solver measured for one object at one frame.
@@ -210,6 +212,7 @@ def get_object_statistics(object_name: str, frame: int):
     }
 
 
+# [feature] tool:get_object_statistics_series
 @mcp_handler
 def get_object_statistics_series(
     object_name: str,
@@ -314,6 +317,7 @@ def get_object_statistics_series(
     }
 
 
+# [feature] tool:export_statistics_csv
 @mcp_handler
 def export_statistics_csv(object_name: str, value: str, filepath: str):
     """Save one statistics value of one object, frame by frame, to a CSV file,

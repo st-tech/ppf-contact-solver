@@ -298,6 +298,7 @@ def delete_notebook(context) -> str:
     return filepath
 
 
+# [feature] op:solver.jupyter_export
 @refuse_when_unavailable
 class JUPYTER_OT_Export(Operator):
     """Export a JupyterLab notebook via the solver server."""
@@ -305,6 +306,7 @@ class JUPYTER_OT_Export(Operator):
     bl_idname = "solver.jupyter_export"
     bl_label = "Export"
 
+    # [feature] prop:JUPYTER_OT_Export.filepath
     filepath: bpy.props.StringProperty(  # pyright: ignore
         name="Path",
         description="Notebook path relative to JupyterLab root",
@@ -333,6 +335,7 @@ class JUPYTER_OT_Export(Operator):
         return {"FINISHED"}
 
 
+# [feature] op:solver.jupyter_open
 @refuse_when_unavailable
 class JUPYTER_OT_OpenURL(Operator):
     """Open the JupyterLab notebook in a browser."""
@@ -351,6 +354,7 @@ class JUPYTER_OT_OpenURL(Operator):
         return {"FINISHED"}
 
 
+# [feature] op:solver.jupyter_delete
 @refuse_when_unavailable
 class JUPYTER_OT_Delete(Operator):
     """Delete the exported notebook via the solver server."""

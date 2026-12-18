@@ -35,18 +35,18 @@ Before you start:
 
 Then, in the Connection box:
 
-1. Set **Type** to **Docker**.
+1. Set **Type** to **Docker**. <!-- [feature] prop:EXAMPLES_PG_Param.use_value --> <!-- [feature] prop:ObjectGroup.object_type --> <!-- [feature] prop:SSHState.server_type --> <!-- [feature] prop:InvisibleColliderItem.collider_type --> <!-- [feature] prop:StaticOpItem.op_type --> <!-- [feature] prop:PinOperation.op_type -->
 2. Set **Container** to the name `docker ps -a` lists (default
-   `ppf-contact-solver`).
+   `ppf-contact-solver`). <!-- [feature] prop:SSHState.container -->
 3. Set **Container Path** to the solver root **inside** the container (default
-   `/root/ppf-contact-solver`). See [Fields](#fields).
-4. Set **Project Name**: letters, digits, `.`, `-` and `_`.
+   `/root/ppf-contact-solver`). See [Fields](#fields). <!-- [feature] prop:JUPYTER_OT_Export.filepath --> <!-- [feature] prop:SSHState.docker_path -->
+4. Set **Project Name**: letters, digits, `.`, `-` and `_`. <!-- [feature] prop:State.project_name --> <!-- [feature] prop:FetchedFrameItem.project -->
 5. Set **Docker Port** to the server port inside the container (default
-   `9090`). It must be {ref}`published <docker-port-publishing>`.
-6. Click **Connect**. It starts a stopped container. It fails if the daemon is
+   `9090`). It must be {ref}`published <docker-port-publishing>`. <!-- [feature] prop:SSHState.docker_port -->
+6. Click **Connect**. It starts a stopped container. It fails if the daemon is <!-- [feature] op:ssh.run_command -->
    unreachable, the container is missing, or the port is unpublished. See
    {ref}`When Connect is unavailable <connect-unavailable>`.
-7. Click **Start Server on Remote**. The button reads **Server Starting...**.
+7. Click **Start Server on Remote**. The button reads **Server Starting...**. <!-- [feature] op:ssh.start_server -->
    Within 16 seconds, the status reads
    *Status: Waiting for Data* (for a server with no scene yet).
 
@@ -69,9 +69,9 @@ outline) stays grayed out until the install finishes.
 
 **Once connected**, up to three more controls appear:
 
-- **GPU** / **CPU** toggle (**Compute Device**).
+- **GPU** / **CPU** toggle (**Compute Device**). <!-- [feature] prop:SSHState.native_device --> <!-- [feature] prop:SSHState.solver_gpu -->
 - **GPU Backend** (**Automatic**, **CUDA**, or **ROCm**): on **GPU**, with more
-  than one GPU build.
+  than one GPU build. <!-- [feature] prop:SSHState.native_gpu_backend -->
 - **GPU** dropdown: on **GPU**. Lists the container's `nvidia-smi` devices. Its
   refresh button relists GPUs and builds.
 
@@ -91,6 +91,7 @@ needs internet access. The panel shows *Installing...*, then any error.
 
 ## Troubleshooting
 
+<!-- [feature] op:ssh.disconnect -->
 - **`Cannot reach the Docker daemon (...)`**: the message ends with *Check that
   Docker is running, and on Linux that your user is in the 'docker' group.*
   Start Docker (Docker Desktop on Windows), or join the group and log in again.
@@ -103,7 +104,7 @@ needs internet access. The panel shows *Installing...*, then any error.
 - **`Server port N is already in use on the remote host ...`**: here **remote
   host** means the container. A stale `ppf-cts-server` is likely: press
   **Force Terminate Process**. Or **Disconnect**, set another published
-  **Docker Port**, and **Connect**.
+  **Docker Port**, and **Connect**. <!-- [feature] op:solver.force_terminate_port -->
 - **`Server reached SERVER_READY but the client cannot reach it ...`**: check
   that the container {ref}`publishes the port <docker-port-publishing>`.
 - **`Server startup timed out.`**: the server was not ready within 16 seconds.

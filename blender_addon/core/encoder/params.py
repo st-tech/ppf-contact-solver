@@ -517,6 +517,7 @@ def _encode_group_params(context, groups, state, fps, start_frame):
                 "plasticity-threshold",
                 "skin-young-mod",
                 "skin-poiss-rat",
+                "skin-strain-limit",
                 "model",
                 "velocity",
                 "velocity-schedule",
@@ -886,6 +887,11 @@ def _encode_group_params(context, groups, state, fps, start_frame):
             "skin-young-mod": np.float32(
                 group.skin_young_modulus if group.enable_skin else 0.0),
             "skin-poiss-rat": np.float32(group.skin_poisson_ratio),
+            # The skin's own strain limit (a fraction on the wire, like
+            # `strain-limit`): 0.0 is no limit, and only a skin has one.
+            "skin-strain-limit": np.float32(
+                group.skin_strain_limit_percent / 100.0
+                if group.enable_skin and group.enable_skin_strain_limit else 0.0),
             "shrink-x": np.float32(group.shrink_x),
             "shrink-y": np.float32(group.shrink_y),
             "strain-limit": strain_limit,

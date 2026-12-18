@@ -413,6 +413,7 @@ class _ExportSimCacheBase(ExportHelper):
 _USD_EXTS = (".usdc", ".usda", ".usd", ".usdz")
 
 
+# [feature] op:solver.export_usd
 class SOLVER_OT_ExportUSD(Operator, _ExportSimCacheBase):
     """Export the simulated mesh sequence as a USD cache.
 
@@ -426,6 +427,7 @@ class SOLVER_OT_ExportUSD(Operator, _ExportSimCacheBase):
     bl_options = {"REGISTER"}
 
     filename_ext = ".usdc"
+    # [feature] prop:SOLVER_OT_ExportUSD.filter_glob
     filter_glob: StringProperty(
         default="*.usd;*.usdc;*.usda;*.usdz", options={"HIDDEN"}
     )
@@ -472,6 +474,7 @@ class SOLVER_OT_ExportUSD(Operator, _ExportSimCacheBase):
         )
 
 
+# [feature] op:solver.export_alembic
 class SOLVER_OT_ExportAlembic(Operator, _ExportSimCacheBase):
     """Export the simulated mesh sequence as an Alembic (ABC) cache.
 
@@ -485,6 +488,7 @@ class SOLVER_OT_ExportAlembic(Operator, _ExportSimCacheBase):
     bl_options = {"REGISTER"}
 
     filename_ext = ".abc"
+    # [feature] prop:SOLVER_OT_ExportAlembic.filter_glob
     filter_glob: StringProperty(default="*.abc", options={"HIDDEN"})
 
     def _run_exporter(self, context, filepath, start, end):

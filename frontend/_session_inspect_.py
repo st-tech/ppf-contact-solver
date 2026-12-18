@@ -123,6 +123,7 @@ class Zippable:
             print("done")
 
 
+# [feature] frontend:SessionExport
 class SessionExport:
     """Class to handle session export operations.
 
@@ -142,6 +143,7 @@ class SessionExport:
         self._fixed_session = fixed_session
         self._session = fixed_session.session
 
+    # [feature] frontend:SessionExport.shell_command
     def shell_command(
         self,
         param: "ParamManager",
@@ -180,6 +182,7 @@ class SessionExport:
             _run_directory(),
         )
 
+    # [feature] frontend:SessionExport.animation
     def animation(
         self,
         path: str = "",
@@ -316,6 +319,7 @@ class SessionExport:
 
         return Zippable(path)
 
+    # [feature] frontend:SessionExport.frame
     def frame(
         self,
         path: str = "",
@@ -373,6 +377,7 @@ class SessionExport:
         return self._fixed_session
 
 
+# [feature] frontend:SessionOutput
 class SessionOutput:
     """Class to handle session output operations.
 
@@ -391,6 +396,7 @@ class SessionOutput:
         """
         self._session = session
 
+    # [feature] frontend:SessionOutput.path
     @property
     def path(self) -> str:
         """Get the path to the output directory.
@@ -582,6 +588,7 @@ class SessionLog:
         return _rust.average_summary_from_disk(data_dir, log_filenames)
 
 
+# [feature] frontend:SessionGet
 class SessionGet:
     """Class to handle session data retrieval operations.
 
@@ -602,6 +609,7 @@ class SessionGet:
         self._fixed_session = fixed_session
         self._log = SessionLog(fixed_session)
 
+    # [feature] frontend:SessionGet.log
     @property
     def log(self) -> SessionLog:
         """Get the session log object.
@@ -614,6 +622,7 @@ class SessionGet:
         """
         return self._log
 
+    # [feature] frontend:SessionGet.latest_frame
     def latest_frame(self) -> int:
         """Get the latest frame number.
 
@@ -629,6 +638,7 @@ class SessionGet:
         path = self._fixed_session.output.path
         return int(_rust.latest_vertex_frame(path))
 
+    # [feature] frontend:SessionGet.saved
     def saved(self) -> list[int]:
         """Get the list of saved frame numbers.
 
@@ -645,6 +655,7 @@ class SessionGet:
         output_path = self._fixed_session.output.path
         return [int(n) for n in _rust.list_saved_states(output_path)]
 
+    # [feature] frontend:SessionGet.vertex
     def vertex(self, n: Optional[int] = None) -> Optional[tuple[np.ndarray, int]]:
         """Get the vertex data for a specific frame.
 
@@ -677,6 +688,7 @@ class SessionGet:
             return None
         return (arr, int(n))
 
+    # [feature] frontend:SessionGet.statistics_frames
     def statistics_frames(self) -> list[int]:
         """List the output frames that carry per-object statistics.
 
@@ -691,6 +703,7 @@ class SessionGet:
         """
         return [int(n) for n in _rust.statistics_frames(self._fixed_session.output.path)]
 
+    # [feature] frontend:SessionGet.statistics
     def statistics(self, n: Optional[int] = None) -> Optional[dict]:
         """Get every object's statistics at one output frame.
 
@@ -754,6 +767,7 @@ class SessionGet:
             "objects": objects,
         }
 
+    # [feature] frontend:SessionGet.statistics_series
     def statistics_series(
         self, name: str, channel: str
     ) -> tuple[np.ndarray, np.ndarray]:
@@ -804,6 +818,7 @@ class SessionGet:
             raise KeyError(f"no statistics record names an object '{name}'")
         return np.asarray(times, dtype=np.float64), np.asarray(values)
 
+    # [feature] frontend:SessionGet.command
     def command(self) -> Optional[str]:
         """Get the path to the solver launcher script.
 
@@ -824,6 +839,7 @@ class SessionGet:
         which = Utils.platform_which()
         return _rust.command_path(self._fixed_session.info.path, which)
 
+    # [feature] frontend:SessionGet.param_summary
     def param_summary(self) -> list[str]:
         """Get the parameter summary from the param_summary.txt file.
 
@@ -838,6 +854,7 @@ class SessionGet:
         """
         return _rust.param_summary_lines(self._fixed_session.info.path)
 
+    # [feature] frontend:SessionGet.nvidia_smi
     def nvidia_smi(self) -> None:
         """Read and print the exported nvidia-smi outputs.
 

@@ -370,7 +370,7 @@ of `server.log`.
 1. Read those lines.
 2. For more, open `server.log` in the solver folder on the solver host. Or run
    `tail -50 server.log` with **Execute Shell Command on Remote** (see
-   [Shell Calls](#shell-calls)).
+   [Shell Calls](#shell-calls)). <!-- [feature] op:debug.execute_shell -->
 3. To check the GPU driver, run `nvidia-smi` the same way.
 
 ### "Failed to start server: ..." (native types)
@@ -512,6 +512,7 @@ Besides the two messages above, the button skips an object with one of these:
 
 ### Pin button errors
 
+<!-- [feature] op:object.select_pin_vertices --> <!-- [feature] op:object.deselect_pin_vertices --> <!-- [feature] op:object.delete_pin_keyframes -->
 These come from creating a pin and from **Select**, **Deselect**, **Make
 Keyframe** and **Delete All Keyframes** in Edit Mode. Others come from **Add
 Operation** and **Capture Deformation**, which work in any mode.
@@ -533,14 +534,14 @@ Operation** and **Capture Deformation**, which work in any mode.
   Restore it and assign vertices, or remove the pin.
 - **"Keyframing not supported for curve pins"** and **"Keyframe deletion not
   applicable for curve pins"**: information only. **Make Keyframe** and
-  **Delete All Keyframes** do nothing on a curve rod pin.
+  **Delete All Keyframes** do nothing on a curve rod pin. <!-- [feature] op:object.make_pin_keyframe -->
 - **"Pin has Move/Spin/Scale/Torque operations; keyframed animation cannot be
   combined with them"**: a pin follows keyframes or operations, not both.
   Remove the operations before **Make Keyframe**.
 - **"Pin is keyframed; remove its keyframed animation before adding ..."**:
   press **Delete All Keyframes** first. On a captured pin, press **Clear
   Deformation Cache** instead.
-- **"Pin is captured ..."**: press **Clear Deformation Cache** before **Make
+- **"Pin is captured ..."**: press **Clear Deformation Cache** before **Make <!-- [feature] op:object.clear_pin_deformation --> <!-- [feature] op:object.clear_static_deformation -->
   Keyframe**.
 - **"Pin has manual keyframes ..."**: press **Delete All Keyframes** before
   **Capture Deformation**.
@@ -552,10 +553,12 @@ Operation** and **Capture Deformation**, which work in any mode.
   without one, so you see this from Python. MCP reads *Object '...' has no
   deforming modifier ...*. Shape keys or drivers alone do not count. Send
   their motion with MCP `set_pin_animation` or Python `Pin.set_animation`. See
-  [Capture Deformation](workflow/constraints/pins.md#capture-deformation).
+  [Capture Deformation](workflow/constraints/pins.md#capture-deformation). <!-- [feature] tool:set_pin_animation -->
 
 ### Pin rename refusals
 
+<!-- [feature] tool:rename_pin_vertex_group -->
+<!-- [feature] op:object.rename_pin_vertex_group -->
 **Rename Pin** (MCP `rename_pin_vertex_group`) changes nothing when the new
 name cannot be kept:
 
@@ -600,6 +603,7 @@ These concern a Hair Curves object in a **Rod** group. See
 
 ### Hair does not move at all
 
+<!-- [feature] prop:PinVertexGroupItem.use_pull --> <!-- [feature] prop:PinVertexGroupItem.pull_strength -->
 A pin with **Pull** on holds every point it covers: a pulled point does not
 fall or swing. A weighted pin with weight above zero along a whole strand holds
 it still at any **Strength**. Let the weight reach `0` where hair should move.
@@ -615,6 +619,7 @@ row shows *Pins above lose shared points to this one: move Roots below*. See
 
 ### Hair hangs from its roots whatever the Bend Stiffness
 
+<!-- [feature] prop:ObjectGroup.bend -->
 A strand turns freely about the last point an exact pin holds. So **Roots**
 alone does not keep the combed direction, and higher **Bend Stiffness** only
 keeps strands straight. Hold the points after the roots with a weighted pin
@@ -639,7 +644,7 @@ that pulls. See
   **Quick Fur** adds a Geometry Nodes modifier to it. See
   [Hair on a Moving Body](workflow/scene/hair_curves.md#hair-on-a-moving-body).
 - *has no vertex groups, so its material map cannot read vertex group '...'*:
-  set the map's **Source** to **Attribute**.
+  set the map's **Source** to **Attribute**. <!-- [feature] prop:SCENE_OT_ForceFieldChooseGroups.source --> <!-- [feature] prop:SCENE_OT_ForceFieldAddGroup.source --> <!-- [feature] prop:SCENE_OT_ForceFieldRemoveGroup.source --> <!-- [feature] prop:MaterialMapSample.source_type --> <!-- [feature] prop:MaterialMapItem.source_type -->
 - *has no attribute '...'*, *is on the ... domain* or *has type ...* for a
   weight: use a float, integer or boolean **point** attribute. It comes from
   the groom, or a modifier before the first curve generator.
@@ -667,6 +672,7 @@ count would put frames on the wrong vertices. See
 
 ### "UUID migration needed" and "Objects missing UUID"
 
+<!-- [feature] op:debug.run_uuid_migration -->
 *UUID migration needed (...). Run UUID Migration first.* counts the groups,
 objects, pins or merge pairs without an ID. *Objects missing UUID: Cloth. Run
 UUID Migration first.* asks the same for objects. This happens to references
@@ -713,6 +719,7 @@ reports *... is not available in the current state*.
 Lower **Frame Count**, or move **Starting Frame** earlier. The message names
 the largest count that fits.
 
+(project-still-busy)=
 ### "Project '...' is still busy (...). Wait for it to finish, or Abort it, before switching to '...'"
 
 You changed **Project Name** while the old project was still building, running,
@@ -735,6 +742,7 @@ again.
 
 ### "Object '...' has N isolated vertex(es)" (the message says "isolated vert")
 
+<!-- [feature] tool:remove_isolated_static_vertices -->
 The error line reads *Object '...' in group '...' has N isolated vertex(es)
 (present in the mesh but in no triangle/face) ...*. A Static collider mesh has
 points in no face, for example from an imported model. Click **Remove Isolated
@@ -742,6 +750,7 @@ Vertices** under the error, then **Transfer** again. That button, and MCP
 `remove_isolated_static_vertices` and `detect_isolated_static_vertices`, work
 only on active Static colliders.
 
+<!-- [feature] op:object.scan_mesh_defects -->
 For other meshes, select them and run **Scan Selected Meshes** in **Mesh Repair
 > Mesh Cleaning**, then **Remove Loose Vertices**. This covers the whole
 selection, keeps pinned vertices, and skips a Sand particle mesh. Do not use it
@@ -794,8 +803,8 @@ more. Most have a fix button.
 | *... is a Linked Duplicate (shares mesh data with ...)* | **Object > Relations > Make Single User > Object & Data**. No scan button: a repair would edit every object using the data. |
 | *... has N duplicate face(s) ...* | **Delete Duplicate Faces** |
 | *... has N vertex(es) sitting midway along a sewing (loose) edge ...* (scan row: Hanging seam vertices) | **Mesh > Delete > Dissolve Vertices** in Edit Mode keeps the seam. **Remove Loose Vertices** cuts it. |
-| *... has N isolated vertex(es) ...* (Static collider only) | **Remove Isolated Vertices**, or **Remove Loose Vertices** |
-| *... tessellates into N triangle(s) with no usable rest shape ...* (the **Cannot Transfer This Mesh** dialog) | **Triangulate Faces**, offered in the dialog and under the panel error when a different split fixes every flagged face. Move or weld a vertex of a bad triangle. A face with no area or a zero-length edge needs **Merge by Distance** or **Dissolve Degenerate**. |
+| *... has N isolated vertex(es) ...* (Static collider only) | **Remove Isolated Vertices**, or **Remove Loose Vertices** | <!-- [feature] op:ssh.remove_isolated_vertices -->
+| *... tessellates into N triangle(s) with no usable rest shape ...* (the **Cannot Transfer This Mesh** dialog) | **Triangulate Faces**, offered in the dialog and under the panel error when a different split fixes every flagged face. Move or weld a vertex of a bad triangle. A face with no area or a zero-length edge needs **Merge by Distance** or **Dissolve Degenerate**. | <!-- [feature] op:ssh.triangulate_degenerate_faces --> <!-- [feature] op:ssh.degenerate_tessellation_dialog -->
 | Near-coincident vertex pairs (scan only) | **Merge by Distance** |
 | Degenerate (zero-area) faces (the *no usable rest shape* message, and the scan) | **Dissolve Degenerate** |
 | Inconsistently wound edges (scan only) | **Recalculate Outside** |
@@ -818,16 +827,16 @@ settings, naming the pin operation, collider or setting:
 
 - *... has to end after it starts* or *... starts before the starting frame*:
   fix **Start** or **End** of the pin operation, Static operation or collision
-  window. For the second, an earlier **Starting Frame** also works.
+  window. For the second, an earlier **Starting Frame** also works. <!-- [feature] prop:StaticOpItem.frame_end --> <!-- [feature] prop:PinOperation.frame_end -->
 - *... has a keyframe at frame N, at or before the starting frame*, or *listed
   after the keyframe at frame M*. Keyframes must follow the **Starting Frame**,
   in increasing order.
 - *Invisible collider '...' is Active Until frame N*: set **Active Until** after
-  the **Starting Frame**, or turn **Active Duration** off.
+  the **Starting Frame**, or turn **Active Duration** off. <!-- [feature] prop:ObjectGroup.active -->
 - *Spin center vertex not set* (or *Scale*), or *names no vertex of the
   object*: pick the center vertex again in Edit Mode.
 - *Lock Translation* (or *Lock Rotation*) *is enabled with a zero-length axis*:
-  set a direction, or turn the lock off.
+  set a direction, or turn the lock off. <!-- [feature] prop:ObjectGroup.lock_* -->
 
 A clean scan does not guarantee **Transfer** passes, since it also refuses
 non-geometry faults. The panel's error line names each, for example:
@@ -867,6 +876,7 @@ stepping ends the run, and the log reads `### intersection detected`.
 
 ### The viewport marks the geometry at fault
 
+<!-- [feature] panel:VISUALIZATION_PT_Visualization -->
 A refused build marks the faulty geometry in the 3D viewport, with a count
 label. The **Visualization** checkboxes do not hide the marks. They stay until:
 
@@ -881,9 +891,10 @@ label. The **Visualization** checkboxes do not hide the marks. They stay until:
 | --------------------- | ---- | ----------------- |
 | *N Self-Intersections* | Red tint on triangles | Triangles overlapping at the start. For a rod segment, the triangle it crosses. |
 | *N Contact-Offset Violations* | Orange tint on triangles and edges | Pairs starting closer than their contact offsets allow. |
-| *N Wall Violations* | Red dots | Vertices starting on the wrong side of a wall in **Invisible Colliders**. |
+| *N Wall Violations* | Red dots | Vertices starting on the wrong side of a wall in **Invisible Colliders**. | <!-- [feature] prop:State.show_invisible_colliders -->
 | *N Sphere Violations* | Purple dots | Vertices starting on the wrong side of a sphere in **Invisible Colliders**. |
 
+<!-- [feature] panel:UTILITY_PT_UtilityTools -->
 Edit or move the marked geometry, then press **Transfer**. In **Mesh Repair**:
 
 - **Resolve Intersections** moves overlapping **Solid** or **PDRD** objects
@@ -989,6 +1000,7 @@ check `server.log`.
 
 ### "Server error: ..."
 
+<!-- [feature] op:debug.data_receive -->
 A fetch, or **Data Receive** in the data transfer test, got an error instead of
 data. The text after the colon is the server's reason. See `server.log` in the
 solver folder on the solver host.
@@ -1082,7 +1094,7 @@ to it. The panel lists them.
 
 - After renaming or copying the `.blend`, a **Migrate data/`<old>`/ →
   data/`<new>`/** button appears. It copies the folder, or moves it if you turn
-  off **Keep Copy** in the dialog.
+  off **Keep Copy** in the dialog. <!-- [feature] prop:SOLVER_OT_MigratePC2Folder.keep_copy -->
 - Otherwise, restore the folder from a backup, or click **Clear Local
   Animation** and run again.
 
@@ -1173,7 +1185,7 @@ grayed out until you connect.
 | [Data Transfer Tests](#data-transfer-tests) | Uploads random data to the solver host and checks it. | A started server |
 | [Options](#console-max-console-lines-and-console-log-export) | **Max Console Lines**. | Nothing |
 | [Console Log Export](#console-max-console-lines-and-console-log-export) | Writes the add-on console to a file. | Nothing |
-| [GitHub Repo on Remote](#github-repo-on-remote-and-local) | Runs `git pull` and a build on the solver host; **Open GitHub Link** opens the project page. A development tool. | A connection (not for **Open GitHub Link**) |
+| [GitHub Repo on Remote](#github-repo-on-remote-and-local) | Runs `git pull` and a build on the solver host; **Open GitHub Link** opens the project page. A development tool. | A connection (not for **Open GitHub Link**) | <!-- [feature] op:wm.open_github_link -->
 | [GitHub Repo on Local](#github-repo-on-remote-and-local) | Runs `git pull` in the add-on's own folder. A development tool. | Nothing |
 | [UUID Migration](#uuid-migration) | **Run UUID Migration**. | Nothing |
 | [Render](#render) | **Render Animation** and **Stop**. | Nothing |
@@ -1186,15 +1198,15 @@ for no confirmation; see
 
 | MCP tool | Button or field |
 | -------- | --------------- |
-| `execute_server_command` | **Exec Command via Server**; `server_script` holds the `--key value` text |
-| `execute_shell_command` | **Execute Shell Command on Remote**; `shell_command`, and `use_shell` for **Run as Shell** |
-| `debug_data_send` | **Data Send**; `data_size_mb` for **Data Size (MB)** |
-| `debug_data_receive` | **Data Receive** |
-| `git_pull_remote`, `compile_project` | **Git Pull**, **Compile** |
-| `git_pull_local` | **Git Pull (Local)** |
-| `set_console_max_lines`, `set_console_log_path` | **Max Console Lines**, **Console Log Export** |
-| `run_uuid_migration` | **UUID Migration** |
-| `render_animation`, `stop_render_animation`, `get_render_animation_status` | **Render** |
+| `execute_server_command` | **Exec Command via Server**; `server_script` holds the `--key value` text | <!-- [feature] op:debug.execute_server --> <!-- [feature] tool:execute_server_command -->
+| `execute_shell_command` | **Execute Shell Command on Remote**; `shell_command`, and `use_shell` for **Run as Shell** | <!-- [feature] prop:State.use_shell -->
+| `debug_data_send` | **Data Send**; `data_size_mb` for **Data Size (MB)** | <!-- [feature] op:debug.data_send -->
+| `debug_data_receive` | **Data Receive** | <!-- [feature] tool:debug_data_receive -->
+| `git_pull_remote`, `compile_project` | **Git Pull**, **Compile** | <!-- [feature] op:debug.git_pull --> <!-- [feature] op:debug.compile -->
+| `git_pull_local` | **Git Pull (Local)** | <!-- [feature] op:debug.git_pull_local -->
+| `set_console_max_lines`, `set_console_log_path` | **Max Console Lines**, **Console Log Export** | <!-- [feature] tool:set_console_max_lines -->
+| `run_uuid_migration` | **UUID Migration** | <!-- [feature] tool:run_uuid_migration -->
+| `render_animation`, `stop_render_animation`, `get_render_animation_status` | **Render** | <!-- [feature] tool:stop_render_animation --> <!-- [feature] tool:get_render_animation_status -->
 | `delete_log_file` | **Delete Log** |
 
 To read results:
@@ -1212,11 +1224,13 @@ stops that.
 
 ### Shell Calls
 
+<!-- [feature] prop:State.server_script -->
 **Exec Command via Server** sends the **Args** field, as `--key value` pairs,
 to the running server as one query. The console shows the reply between two
 `------` lines, one `key: value` per line. It needs a connection and a started
 server. Use it for things the panel does not show.
 
+<!-- [feature] prop:State.shell_command -->
 **Execute Shell Command on Remote** runs **Command** in the solver folder and
 prints stdout and stderr to the console. It needs a connection but no running
 server. Use it when the server will not start: list the virtual environment,
@@ -1231,7 +1245,7 @@ Use these when a **Transfer** stalls, a fetch never finishes, or data arrives
 damaged. The test uses random bytes, no scene or solver. A failure points at
 the connection; success near your scene's size points elsewhere.
 
-1. Set **Data Size (MB)** (1 to 256, default 1).
+1. Set **Data Size (MB)** (1 to 256, default 1). <!-- [feature] prop:State.data_size -->
 2. Click **Data Send** to upload random bytes to a test file in the project's
    folder on the solver host.
 3. Click **Data Receive** to download it and compare byte for byte. The result
@@ -1262,9 +1276,9 @@ every line.
 While **Console Log Export** holds a path, every console line is appended to
 that file. Missing parent folders are created.
 
-- **Browse Log Path** (folder button) opens a file browser, pre-filled with
+- **Browse Log Path** (folder button) opens a file browser, pre-filled with <!-- [feature] op:debug.browse_log_path -->
   `log.txt` in your home folder when empty.
-- **Clear Log Path** (**X**, gray when empty) turns file logging off.
+- **Clear Log Path** (**X**, gray when empty) turns file logging off. <!-- [feature] op:debug.clear_log_path -->
 - **Delete Log** deletes the file.
 
 The file is never truncated, so it grows across sessions until you delete it.

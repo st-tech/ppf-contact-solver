@@ -163,7 +163,7 @@ def _pc2_frame_positions(obj, scene):
     return read_pc2_frame(pc2, frame_idx, n_verts)
 
 
-def _evaluated_pin_positions(obj, depsgraph, vert_indices):
+def _evaluated_pin_positions(obj, depsgraph, vert_indices, shared=None):
     """Return ``(sampled, world)`` for the index array *vert_indices* sampled
     from the depsgraph-evaluated mesh of *obj*: which of the indices the
     evaluated mesh has, and the world positions of those.
@@ -174,11 +174,20 @@ def _evaluated_pin_positions(obj, depsgraph, vert_indices):
     render at the rest-pose positions and visibly lag the bone
     deformation in the viewport.
 
+    *shared*, one dict for all the pins of an object in one build, holds the
+    evaluated positions after the first pin read them: the object evaluates to
+    the same mesh for each of its pins, and reading it is the cost of the
+    call, not the few vertices a pin takes.
+
     Returns ``None`` if the evaluated mesh isn't available; callers
     fall through to ``obj.data.vertices[i].co``.
     """
     if depsgraph is None:
         return None
+    if shared is not None and "evaluated" in shared:
+        matrix, local = shared["evaluated"]
+        sampled = vert_indices < len(local)
+        return sampled, _world_positions(matrix, local[vert_indices[sampled]])
     try:
         eval_obj = obj.evaluated_get(depsgraph)
     except Exception:
@@ -189,6 +198,8 @@ def _evaluated_pin_positions(obj, depsgraph, vert_indices):
         return None
     try:
         local = _local_positions(eval_mesh)
+        if shared is not None:
+            shared["evaluated"] = (eval_obj.matrix_world.copy(), local)
         sampled = vert_indices < len(local)
         return sampled, _world_positions(
             eval_obj.matrix_world, local[vert_indices[sampled]])
@@ -456,6 +467,31 @@ def _build_pin_data(scene, depsgraph, defer=False):
                     # needs them and shared by the rest.
                     members_by_group = None
                     local = None
+                    evaluated: dict = {}
+                    # The pins read off the cage, in order, until the dots
+                    # are formed: (cage positions, sampled positions, color).
+                    # Their world positions are made in one product for the
+                    # object, as a row's result does not depend on the rows
+                    # beside it, and a pin of a few vertices cost more in
+                    # setting up the product than in making it.
+                    pending: list = []
+
+                    def flush_pending(world_matrix=world_matrix,
+                                      pending=pending, group=group):
+                        if not pending:
+                            return
+                        world_all = _world_positions(
+                            world_matrix,
+                            np.concatenate([p[0] for p in pending]))
+                        at = 0
+                        for rows, eval_positions, color in pending:
+                            world = world_all[at:at + len(rows)]
+                            at += len(rows)
+                            if eval_positions is not None:
+                                sampled, evaluated = eval_positions
+                                world[sampled] = evaluated
+                            pin_data.add(world, group.pin_overlay_size, color)
+                        pending.clear()
 
                     for pin_ref in pins_of[_obj_uuid]:
                         resolve_pin(pin_ref)
@@ -485,6 +521,7 @@ def _build_pin_data(scene, depsgraph, defer=False):
                                 obj, vg_index,
                             )
                             if edit_positions is not None:
+                                flush_pending()
                                 # A vertex added while editing is past the
                                 # mesh data the cache animates.
                                 indices, world = edit_positions
@@ -518,28 +555,23 @@ def _build_pin_data(scene, depsgraph, defer=False):
                             # None and we keep the rest-pose path.
                             eval_positions = (
                                 _evaluated_pin_positions(
-                                    obj, depsgraph, pinned_idx,
+                                    obj, depsgraph, pinned_idx, evaluated,
                                 )
                                 if deforms_via_modifiers else None
                             )
                             if animated_positions is not None:
-                                world = _world_positions(
-                                    world_matrix,
-                                    animated_positions[pinned_idx],
-                                )
+                                rows = animated_positions[pinned_idx]
+                                eval_positions = None
                             else:
                                 if local is None:
                                     local = _local_positions(base_mesh)
-                                world = _world_positions(
-                                    world_matrix, local[pinned_idx])
-                                if eval_positions is not None:
-                                    sampled, evaluated = eval_positions
-                                    world[sampled] = evaluated
-                            pin_data.add(
-                                world, group.pin_overlay_size,
+                                rows = local[pinned_idx]
+                            pending.append((
+                                rows, eval_positions,
                                 _MOVING_PIN if has_ops or n_animated
                                 else _HELD_PIN,
-                            )
+                            ))
+                    flush_pending()
 
                 elif obj.type == "CURVES":
                     # Hair Curves: a pin holds points, and a dot sits where

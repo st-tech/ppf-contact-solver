@@ -55,8 +55,17 @@ pub struct Sizes {
     /// the shell prefix, or the whole face array when a solid carries a skin
     /// (its surface triangles then take a membrane energy of their own, with
     /// the skin's material). Every other face pass (the strain limiter,
-    /// plasticity, the stretch indicator) stays on `shell_faces`.
+    /// plasticity) stays on `shell_faces`; the limiter and the stretch indicator
+    /// walk `limited_faces`.
     pub membrane_faces: usize,
+    /// The faces the STRAIN LIMITER and the stretch indicator walk: the shell
+    /// prefix, or `membrane_faces` when a solid's skin carries a strain limit
+    /// (`strainlimit > 0` on a face past the prefix). Equal to `shell_faces` on
+    /// every scene without a skin limit, so those scenes are unchanged. The
+    /// limiter's own gate (`!fixed && !rest_excluded && strainlimit > 0`) still
+    /// decides which of these faces carry a term, and a skin face with no limit
+    /// carries none.
+    pub limited_faces: usize,
     /// Every adjacent face pair in the mesh, which is NOT the set of bending
     /// elements: a pair whose either side is a solid's surface triangle carries
     /// no bending energy and is marked with bit 0 of `mesh.type.hinge`. The
@@ -2590,12 +2599,30 @@ impl SolverState {
             );
             inertia.iter().filter(|value| **value > 0.0).count()
         };
+        // A SOLID'S SKIN LIMIT widens what the strain limiter walks, and only
+        // then: the skin faces follow the shell prefix, so the limiter's range
+        // is a prefix either way.
+        let limited_faces = {
+            let props: &[crate::data::FaceProp] = super::scene::slice(&data.prop.face);
+            let params: &[crate::data::FaceParam] = super::scene::slice(&data.param_arrays.face);
+            let skin_limited = props.iter().skip(shell_faces).any(|prop| {
+                params
+                    .get(prop.param_index as usize)
+                    .is_some_and(|param| param.strainlimit > 0.0)
+            });
+            if skin_limited {
+                membrane_faces.max(shell_faces)
+            } else {
+                shell_faces
+            }
+        };
         self.sizes = Sizes {
             vertices,
             tets,
             faces,
             shell_faces,
             membrane_faces,
+            limited_faces,
             hinges,
             rods,
             stitches,
@@ -2853,8 +2880,8 @@ impl SolverState {
         // scatter gradient would carry a Hessian and a force between dispatches
         // that do not exist here: `shell_strain_embed` scatters and pushes from
         // registers.
-        s.toi.size(device, shell_faces, AllocLabel("face_strain.toi"))?;
-        reserve(&mut s.candidate, shell_faces, "the limited face list")?;
+        s.toi.size(device, limited_faces, AllocLabel("face_strain.toi"))?;
+        reserve(&mut s.candidate, limited_faces, "the limited face list")?;
 
         let rs = &mut self.rod_strain;
         rs.limit.size(device, rods, AllocLabel("rod_strain.limit"))?;
@@ -2887,19 +2914,19 @@ impl SolverState {
 
         let st = &mut self.stretch;
         st.deformation
-            .size(device, 6 * shell_faces, AllocLabel("stretch.deformation"))?;
+            .size(device, 6 * limited_faces, AllocLabel("stretch.deformation"))?;
         st.svd_u
-            .size(device, 6 * shell_faces, AllocLabel("stretch.svd_u"))?;
+            .size(device, 6 * limited_faces, AllocLabel("stretch.svd_u"))?;
         st.sigma
-            .size(device, 2 * shell_faces, AllocLabel("stretch.sigma"))?;
+            .size(device, 2 * limited_faces, AllocLabel("stretch.sigma"))?;
         st.svd_vt
-            .size(device, 4 * shell_faces, AllocLabel("stretch.svd_vt"))?;
+            .size(device, 4 * limited_faces, AllocLabel("stretch.svd_vt"))?;
         st.largest
-            .size(device, shell_faces, AllocLabel("stretch.largest"))?;
+            .size(device, limited_faces, AllocLabel("stretch.largest"))?;
         st.shrink_min
-            .size(device, shell_faces, AllocLabel("stretch.shrink_min"))?;
+            .size(device, limited_faces, AllocLabel("stretch.shrink_min"))?;
         st.ratio
-            .size(device, shell_faces.max(1), AllocLabel("stretch.ratio"))?;
+            .size(device, limited_faces.max(1), AllocLabel("stretch.ratio"))?;
         st.rod_ratio
             .size(device, rods.max(1), AllocLabel("stretch.rod_ratio"))?;
 

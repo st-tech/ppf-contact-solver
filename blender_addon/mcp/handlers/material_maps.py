@@ -224,6 +224,7 @@ def _serialize_map(group, entry, index: int) -> dict:
 # ---------------------------------------------------------------------------
 
 
+# [feature] tool:add_material_map
 @group_handler
 def add_material_map(
     group_uuid: str,
@@ -276,6 +277,7 @@ def add_material_map(
     }
 
 
+# [feature] tool:set_material_map
 @group_handler
 def set_material_map(
     group_uuid: str,
@@ -342,6 +344,7 @@ def set_material_map(
     }
 
 
+# [feature] tool:remove_material_map
 @group_handler
 def remove_material_map(group_uuid: str, index: int):
     """Remove a spatial material map and every weight source on it.
@@ -366,6 +369,7 @@ def remove_material_map(group_uuid: str, index: int):
     }
 
 
+# [feature] tool:list_material_maps
 @group_handler
 def list_material_maps(group_uuid: str):
     """List a group's spatial material maps and its mappable parameters.
@@ -401,6 +405,7 @@ def list_material_maps(group_uuid: str):
 # ---------------------------------------------------------------------------
 
 
+# [feature] tool:add_material_map_sample
 @group_handler
 def add_material_map_sample(
     group_uuid: str,
@@ -464,6 +469,7 @@ def add_material_map_sample(
     }
 
 
+# [feature] tool:remove_material_map_sample
 @group_handler
 def remove_material_map_sample(group_uuid: str, index: int, frame: int):
     """Remove the weight source at a given frame from a material map.

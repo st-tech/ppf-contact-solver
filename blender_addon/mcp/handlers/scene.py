@@ -28,6 +28,7 @@ def _call(fn, *args, **kwargs):
         raise MCPError(str(e))
 
 
+# [feature] tool:clear_solver
 @mcp_handler
 def clear_solver():
     """Reset the whole solver state to defaults, including scene and material keyframes.
@@ -54,6 +55,7 @@ def clear_solver():
 # ---------------------------------------------------------------------------
 
 
+# [feature] tool:add_invisible_wall
 @mcp_handler
 def add_invisible_wall(position: list[float], normal: list[float]):
     """Add an invisible wall collider.
@@ -69,6 +71,7 @@ def add_invisible_wall(position: list[float], normal: list[float]):
     return "Invisible wall added"
 
 
+# [feature] tool:add_invisible_sphere
 @mcp_handler
 def add_invisible_sphere(
     position: list[float],
@@ -94,6 +97,7 @@ def add_invisible_sphere(
     return "Invisible sphere added"
 
 
+# [feature] tool:list_invisible_colliders
 @mcp_handler
 def list_invisible_colliders():
     """List all invisible colliders in the scene.
@@ -124,6 +128,7 @@ def list_invisible_colliders():
     return {"colliders": out}
 
 
+# [feature] tool:remove_invisible_collider
 @mcp_handler
 def remove_invisible_collider(index: int):
     """Remove an invisible collider by index.
@@ -135,6 +140,7 @@ def remove_invisible_collider(index: int):
     return f"Removed collider at index {index}"
 
 
+# [feature] tool:clear_invisible_colliders
 @mcp_handler
 def clear_invisible_colliders():
     """Remove every invisible collider from the scene."""
@@ -164,6 +170,7 @@ def _resolve_name_to_uuid(object_name: str) -> tuple[str, str]:
     return obj.name, uid
 
 
+# [feature] tool:add_merge_pair
 @mcp_handler
 def add_merge_pair(object_a: str, object_b: str):
     """Register a merge pair between two objects, without moving or stitching them.
@@ -201,6 +208,7 @@ def add_merge_pair(object_a: str, object_b: str):
     }
 
 
+# [feature] tool:remove_merge_pair
 @mcp_handler
 def remove_merge_pair(object_a: str, object_b: str):
     """Remove a merge pair by the two object names.
@@ -218,6 +226,7 @@ def remove_merge_pair(object_a: str, object_b: str):
     }
 
 
+# [feature] tool:list_merge_pairs
 @mcp_handler
 def list_merge_pairs():
     """List every merge pair with names, UUIDs, and stitch state.
@@ -253,6 +262,7 @@ def list_merge_pairs():
     return {"pairs": pairs}
 
 
+# [feature] tool:clear_merge_pairs
 @mcp_handler
 def clear_merge_pairs():
     """Remove every merge pair from the scene."""
@@ -265,6 +275,7 @@ def clear_merge_pairs():
 # ---------------------------------------------------------------------------
 
 
+# [feature] tool:snap_to_vertices
 @mcp_handler
 def snap_to_vertices(object_a: str, object_b: str):
     """Snap object A to object B and stitch them, like the Snap button.
@@ -319,6 +330,7 @@ def _refuse_nothing_to_bake() -> None:
         )
 
 
+# [feature] tool:bake_all_animation
 @mcp_handler
 def bake_all_animation():
     """Bake simulated animation for every dynamic group to Blender keyframes.
@@ -342,6 +354,7 @@ def bake_all_animation():
     return "Bake-all initiated"
 
 
+# [feature] tool:bake_all_single_frame
 @mcp_handler
 def bake_all_single_frame():
     """Bake the current frame as frame 1 for every dynamic group.
@@ -410,6 +423,7 @@ def _geometry_counts(obj) -> dict:
     return {}
 
 
+# [feature] tool:get_scene_info
 @mcp_handler
 def get_scene_info():
     """List the current scene's objects, frame range, and groups.
@@ -542,6 +556,7 @@ def _require_stitchable_types(pair) -> None:
         )
 
 
+# [feature] tool:set_merge_pair_properties
 @mcp_handler
 def set_merge_pair_properties(
     object_a: str,
@@ -617,6 +632,7 @@ class _SnapReports:
         return [text for levels, text in self.entries if level in levels]
 
 
+# [feature] tool:resnap_merge_pair
 @mcp_handler
 def resnap_merge_pair(object_a: str, object_b: str):
     """Re-snap an existing merge pair to rebuild its stitch.
@@ -685,6 +701,7 @@ def _visualization_report(state) -> dict:
     return {name: bool(getattr(state, name)) for name in _VISUALIZATION_SETTINGS}
 
 
+# [feature] tool:get_visualization_settings
 @mcp_handler
 def get_visualization_settings():
     """Report the scene's viewport drawing switches.
@@ -697,6 +714,7 @@ def get_visualization_settings():
     return {"settings": _visualization_report(get_addon_data(bpy.context.scene).state)}
 
 
+# [feature] tool:set_visualization_settings
 @mcp_handler
 def set_visualization_settings(
     hide_pins: Optional[bool] = None,

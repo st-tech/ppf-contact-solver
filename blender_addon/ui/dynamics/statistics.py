@@ -174,6 +174,7 @@ def _statistics_object_items(_self, context):
     return items
 
 
+# [feature] op:scene.select_statistics_object
 class SCENE_OT_SelectStatisticsObject(Operator):
     """Choose the object whose simulation statistics the panel shows"""
 
@@ -181,6 +182,7 @@ class SCENE_OT_SelectStatisticsObject(Operator):
     bl_label = "Select Statistics Object"
     bl_options = {"INTERNAL"}
 
+    # [feature] prop:SCENE_OT_SelectStatisticsObject.object_uuid
     object_uuid: EnumProperty(
         name="Object",
         items=_statistics_object_items,
@@ -233,6 +235,7 @@ def _selected_statistics_uuid(context):
     return objects[0][1].uuid if objects else ""
 
 
+# [feature] op:solver.export_statistics_csv
 class SOLVER_OT_ExportStatisticsCSV(Operator, ExportHelper):
     """Save one statistics value of the chosen object, frame by frame, to a CSV file"""
 
@@ -241,8 +244,11 @@ class SOLVER_OT_ExportStatisticsCSV(Operator, ExportHelper):
     bl_options = {"REGISTER"}
 
     filename_ext = ".csv"
+    # [feature] prop:SOLVER_OT_ExportStatisticsCSV.filter_glob
     filter_glob: StringProperty(default="*.csv", options={"HIDDEN"})  # pyright: ignore
+    # [feature] prop:SOLVER_OT_ExportStatisticsCSV.object_uuid
     object_uuid: StringProperty(options={"HIDDEN"})  # pyright: ignore
+    # [feature] prop:SOLVER_OT_ExportStatisticsCSV.channel
     channel: EnumProperty(name="Value", items=_statistics_channel_items)  # pyright: ignore
 
     def invoke(self, context, event):
@@ -344,6 +350,7 @@ class SOLVER_OT_ExportStatisticsCSV(Operator, ExportHelper):
 
 # Credit: Per-frame object metrics were requested by SuvrangshuBarua (GitHub
 # issue #75).
+# [feature] panel:STATISTICS_PT_Statistics
 class STATISTICS_PT_Statistics(Panel):
     bl_label = "Object Statistics"
     bl_idname = "STATISTICS_PT_Statistics"

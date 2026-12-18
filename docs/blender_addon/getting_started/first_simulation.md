@@ -21,7 +21,7 @@ The defaults simulate 180 frames at 60 FPS (3 seconds). See
 
 2. **Add the static sphere.** Choose **Add > Mesh > Ico Sphere**. In **Adjust
    Last Operation**, set **Subdivisions** to **4** (1,280 triangles) and keep
-   **Radius** 1 m. Optionally use **Object > Shade Smooth** (display only).
+   **Radius** 1 m. Optionally use **Object > Shade Smooth** (display only). <!-- [feature] prop:InvisibleColliderKeyframe.radius --> <!-- [feature] prop:InvisibleColliderItem.radius -->
 
    ```{figure} ../images/getting_started/step2_sphere.png
    :alt: Ico sphere at the origin, drawn with its wireframe
@@ -95,7 +95,7 @@ The defaults simulate 180 frames at 60 FPS (3 seconds). See
 7. **Create the Cloth group (Shell).** In **Dynamics Groups**, click **Create
    Group**, set the type dropdown beside **Name** to **Shell**, and rename it
    *Cloth*. Select the plane, then click **Add Selected Objects**. It turns
-   green.
+   green. <!-- [feature] panel:DYNAMICS_PT_Groups --> <!-- [feature] op:object.add_objects_to_group --> <!-- [feature] op:object.add_intersection_allowance_objects --> <!-- [feature] prop:InvisibleColliderItem.name --> <!-- [feature] prop:MaterialMapSample.source_name --> <!-- [feature] prop:MaterialMapItem.source_name -->
 
    ```{figure} ../images/getting_started/step3_group_created.png
    :alt: Dynamics Groups panel after Create Group, Add Selected Objects highlighted
@@ -103,6 +103,7 @@ The defaults simulate 180 frames at 60 FPS (3 seconds). See
 
    After **Create Group**. Press **Add Selected Objects** (red outline) next.
    ```
+<!-- [feature] op:object.create_group -->
 
 8. **Create the Sphere group (Static).** Click **Create Group**, set the type to
    **Static**, and rename it *Sphere*. Select the sphere, then click **Add
@@ -119,17 +120,19 @@ The defaults simulate 180 frames at 60 FPS (3 seconds). See
 
 ## Transfer, Run, and Play Back
 
-9. **Transfer.** In the **Solver** panel, click **Transfer**. A progress bar
+9. **Transfer.** In the **Solver** panel, click **Transfer**. A progress bar <!-- [feature] panel:SSH_PT_SolverPanel -->
    shows *Encoding scene geometry...*, *Encoding parameters...*, *Uploading
    scene...*, and *Building Scene...*. The status ends at `Status: Ready to
    Run`.
 
+<!-- [feature] op:solver.save_quit -->
 10. **Run.** Click **Run**. The status goes *Loading Solver...*,
     *Initializing...*, then *Simulation Running...*. **Realtime Statistics** appear. **Save and Quit** and
     **Terminate** end the run early. The newest frame shows in the viewport;
     the rest wait for step 11. See
-    [Running the Simulation](../workflow/sim/simulating.md).
+    [Running the Simulation](../workflow/sim/simulating.md). <!-- [feature] prop:State.show_statistics -->
 
+<!-- [feature] op:solver.clear_animation -->
     :::{note}
     If **Run** is grayed out with *Clear local animation before running*, click
     **Clear Local Animation** first.

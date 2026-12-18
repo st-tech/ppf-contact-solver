@@ -30,6 +30,7 @@ def _report_install_failure(op) -> None:
             error=get_install_error_message()))
 
 
+# [feature] op:ssh.install_cbor2
 @refuse_when_unavailable
 class REMOTE_OT_InstallCbor2(AsyncOperator):
     """Install the cbor2 library.
@@ -66,6 +67,7 @@ class REMOTE_OT_InstallCbor2(AsyncOperator):
         redraw_all_areas(context)
 
 
+# [feature] op:ssh.install_paramiko
 @refuse_when_unavailable
 class REMOTE_OT_InstallParamiko(AsyncOperator):
     """Install the Paramiko library."""
@@ -94,6 +96,7 @@ class REMOTE_OT_InstallParamiko(AsyncOperator):
         redraw_all_areas(context)
 
 
+# [feature] op:ssh.install_docker
 @refuse_when_unavailable
 class REMOTE_OT_InstallDocker(AsyncOperator):
     """Install the Docker library."""

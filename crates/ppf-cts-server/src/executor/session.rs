@@ -73,6 +73,13 @@ pub(crate) async fn forget_save_request(engine: &ServerEngine, project: &std::pa
 /// Whether a run of the project at `root` is alive: the run this server
 /// tracks for it, or a solver holding its session's lock.
 fn run_alive(engine: &ServerEngine, root: &str) -> std::io::Result<bool> {
+    // A run told to stop is not one to save: it may still hold its lock a
+    // moment, dying of the signal without ever reading the sentinel, which
+    // would stay for the next run started outside to find.
+    let told_to_stop = session_output_dir(Path::new(root)).join(ppf_cts_formats::files::TERMINATE_REQUEST);
+    if ppf_cts_disk::try_exists(&told_to_stop)? {
+        return Ok(false);
+    }
     let state = engine.state();
     if state.root == root
         && matches!(state.solver, ppf_cts_core::state::Solver::Running | ppf_cts_core::state::Solver::Saving)

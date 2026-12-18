@@ -43,6 +43,7 @@ def _resolve(self, context):
     return group, spec, allowance_objects(group, spec)
 
 
+# [feature] op:object.add_intersection_allowance_objects
 @refuse_when_unavailable
 class OBJECT_OT_AddIntersectionAllowanceObjects(Operator):
     """Narrow this allowance to the selected objects"""
@@ -51,7 +52,9 @@ class OBJECT_OT_AddIntersectionAllowanceObjects(Operator):
     bl_label = "Add Selected Objects"
     bl_options = {"REGISTER", "UNDO"}
 
+    # [feature] prop:OBJECT_OT_AddIntersectionAllowanceObjects.group_index
     group_index: bpy.props.IntProperty(options={'HIDDEN'})  # pyright: ignore
+    # [feature] prop:OBJECT_OT_AddIntersectionAllowanceObjects.allowance
     allowance: EnumProperty(items=INTERSECTION_ALLOWANCE_ITEMS,
                             options={'HIDDEN'})  # pyright: ignore
 
@@ -106,6 +109,7 @@ class OBJECT_OT_AddIntersectionAllowanceObjects(Operator):
         return {"FINISHED"}
 
 
+# [feature] op:object.remove_intersection_allowance_object
 class OBJECT_OT_RemoveIntersectionAllowanceObject(Operator):
     """Remove the selected object from this allowance"""
 
@@ -113,7 +117,9 @@ class OBJECT_OT_RemoveIntersectionAllowanceObject(Operator):
     bl_label = "Remove"
     bl_options = {"REGISTER", "UNDO"}
 
+    # [feature] prop:OBJECT_OT_RemoveIntersectionAllowanceObject.group_index
     group_index: bpy.props.IntProperty(options={'HIDDEN'})  # pyright: ignore
+    # [feature] prop:OBJECT_OT_RemoveIntersectionAllowanceObject.allowance
     allowance: EnumProperty(items=INTERSECTION_ALLOWANCE_ITEMS,
                             options={'HIDDEN'})  # pyright: ignore
 
@@ -135,6 +141,7 @@ class OBJECT_OT_RemoveIntersectionAllowanceObject(Operator):
         return {"FINISHED"}
 
 
+# [feature] op:object.clear_intersection_allowance_objects
 class OBJECT_OT_ClearIntersectionAllowanceObjects(Operator):
     """Remove every object from this allowance"""
 
@@ -142,7 +149,9 @@ class OBJECT_OT_ClearIntersectionAllowanceObjects(Operator):
     bl_label = "Remove All"
     bl_options = {"REGISTER", "UNDO"}
 
+    # [feature] prop:OBJECT_OT_ClearIntersectionAllowanceObjects.group_index
     group_index: bpy.props.IntProperty(options={'HIDDEN'})  # pyright: ignore
+    # [feature] prop:OBJECT_OT_ClearIntersectionAllowanceObjects.allowance
     allowance: EnumProperty(items=INTERSECTION_ALLOWANCE_ITEMS,
                             options={'HIDDEN'})  # pyright: ignore
 

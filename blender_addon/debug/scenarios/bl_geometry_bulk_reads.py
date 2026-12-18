@@ -22,6 +22,11 @@
 #      detection copy no loop or edge collection in Object Mode.
 #   D. stitch_matches_per_element: the same edges and vertices as reading the
 #      collections, on random meshes with loose edges, and in Edit Mode.
+#   E. diagonal_reduces_along_rows: the box is reduced over one contiguous
+#      row per axis (a reduction down the rows of an (N, 3) array is about 200
+#      times slower, which a fetch with stitches paid per object per frame),
+#      and a curve and a Hair Curves object give the same diagonal as the
+#      per-point value.
 
 from __future__ import annotations
 
@@ -40,6 +45,7 @@ import random
 import traceback
 
 import bmesh
+import mathutils
 import numpy as np
 
 result.setdefault("phases", [])
@@ -216,6 +222,50 @@ try:
               not differs and edit_stale
               and after == per_element_stitches(grid.data) and len(after[0]) == 1,
               {"differs": differs, "edit_mode_stale": edit_stale, "after": after})
+
+    axes = mesh_mod._world_vertex_axes(cases[2].data, cases[2].matrix_world)
+    want = np.array([[cases[2].matrix_world @ v.co for v in cases[2].data.vertices]],
+                    dtype=np.float32)[0].T
+    layout_ok = (axes.shape == (3, len(cases[2].data.vertices))
+                 and axes.flags.c_contiguous and axes.dtype == np.float32
+                 and axes.tobytes() == np.ascontiguousarray(want).tobytes())
+
+    curve_data = bpy.data.curves.new("BulkCurve", "CURVE")
+    spline = curve_data.splines.new("POLY")
+    spline.points.add(3)
+    for i, pt in enumerate(spline.points):
+        pt.co = (i * 1.5, (i % 2) * 2.0, -i, 1.0)
+    curve = bpy.data.objects.new("BulkCurve", curve_data)
+    bpy.context.collection.objects.link(curve)
+    curve.rotation_euler = (0.3, 0.2, 1.1)
+    curve.scale = (2.0, 1.0, 0.5)
+    bpy.context.view_layer.update()
+    corners = [curve.matrix_world @ mathutils.Vector(c) for c in curve.bound_box]
+    low = [min(p[i] for p in corners) for i in range(3)]
+    high = [max(p[i] for p in corners) for i in range(3)]
+    got_curve = mesh_mod.compute_object_bounding_box_diagonal(curve)
+    want_curve = max(float(np.linalg.norm(np.array(high, np.float32)
+                                          - np.array(low, np.float32))), floor)
+
+    hair_data = bpy.data.hair_curves.new("BulkHair")
+    hair_data.add_curves([3, 3])
+    hair_data.points.foreach_set("position", np.array(
+        [0, 0, 0, 0, 0, 1, 0, 0, 2, 1, 1, 0, 1, 1, 1, 2, 1.5, 3],
+        dtype=np.float32))
+    hair = bpy.data.objects.new("BulkHair", hair_data)
+    bpy.context.collection.objects.link(hair)
+    hair.location = (1.0, 2.0, 3.0)
+    hair.rotation_euler = (0.5, 0.1, 0.9)
+    bpy.context.view_layer.update()
+    pos = np.array([hair.matrix_world @ mathutils.Vector(p.position)
+                    for p in hair.data.points], dtype=np.float64)
+    want_hair = max(float(np.linalg.norm(pos.max(axis=0) - pos.min(axis=0))), floor)
+    got_hair = mesh_mod.compute_object_bounding_box_diagonal(hair)
+    dh.record("E_diagonal_reduces_along_rows",
+              layout_ok and abs(got_curve - want_curve) <= 1e-6 * want_curve
+              and abs(got_hair - want_hair) <= 1e-5 * want_hair,
+              {"layout_ok": layout_ok, "curve": [got_curve, want_curve],
+               "hair": [got_hair, want_hair]})
 except Exception as exc:
     result["errors"].append(f"{type(exc).__name__}: {exc}")
     result["errors"].append(traceback.format_exc())

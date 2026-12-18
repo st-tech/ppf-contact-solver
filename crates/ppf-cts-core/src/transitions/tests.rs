@@ -1798,3 +1798,22 @@ fn a_reselection_takes_up_the_build_a_refused_build_left_on_disk() {
     let (unmarked, _) = transition(s, select("p", false, vec![]));
     assert_eq!(unmarked.build, Build::Failed, "a failed build with no marker stays failed");
 }
+
+// A state with no build of its project reads the build's files: a build none,
+// or a refused build's verdict once dismissed. The wire's read of a project's
+// exemptions and the reducer's taking up of a build made outside the server
+// share this one definition, so a dismissed refusal gets its exemptions back.
+#[test]
+fn a_dismissed_refusal_reads_the_project_as_unbuilt() {
+    let mut s = ServerState::default();
+    assert!(super::reads_unbuilt(&s));
+    s.build = Build::Failed;
+    s.error = "a run is exiting".into();
+    assert!(!super::reads_unbuilt(&s), "a verdict still shown is held");
+    s.error.clear();
+    assert!(super::reads_unbuilt(&s), "a dismissed refusal leaves the earlier build to be taken up");
+    s.build = Build::Built;
+    assert!(!super::reads_unbuilt(&s));
+    s.build = Build::Building;
+    assert!(!super::reads_unbuilt(&s));
+}

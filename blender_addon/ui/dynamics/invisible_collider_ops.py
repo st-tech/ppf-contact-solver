@@ -34,6 +34,7 @@ def _next_collider_name(state, collider_type):
     return generate_unique_name(prefix, existing)
 
 
+# [feature] op:scene.add_invisible_collider
 class SCENE_OT_AddInvisibleCollider(Operator):
     """Add an invisible collider"""
 
@@ -41,6 +42,7 @@ class SCENE_OT_AddInvisibleCollider(Operator):
     bl_label = "Add Invisible Collider"
     bl_options = {"UNDO"}
 
+    # [feature] prop:SCENE_OT_AddInvisibleCollider.collider_type
     collider_type: EnumProperty(items=COLLIDER_TYPE_ITEMS)  # pyright: ignore
 
     def execute(self, context):
@@ -57,6 +59,7 @@ class SCENE_OT_AddInvisibleCollider(Operator):
         return {"FINISHED"}
 
 
+# [feature] op:scene.remove_invisible_collider
 class SCENE_OT_RemoveInvisibleCollider(Operator):
     """Remove the selected invisible collider"""
 
@@ -76,6 +79,7 @@ class SCENE_OT_RemoveInvisibleCollider(Operator):
         return {"FINISHED"}
 
 
+# [feature] op:scene.add_collider_keyframe
 @refuse_when_unavailable
 class SCENE_OT_AddColliderKeyframe(Operator):
     """Add a keyframe to the selected invisible collider"""
@@ -116,6 +120,7 @@ class SCENE_OT_AddColliderKeyframe(Operator):
         return {"FINISHED"}
 
 
+# [feature] op:scene.remove_collider_keyframe
 class SCENE_OT_RemoveColliderKeyframe(Operator):
     """Remove the selected keyframe (cannot remove the initial keyframe)"""
 

@@ -929,9 +929,33 @@ def group_pointers(groups) -> "set[int]":
     return {g.as_pointer() for g in groups}
 
 
-def held_outside(obj_uuid: str, ignore: "set[int]") -> bool:
+def uuids_held_outside(ignore: "set[int]") -> "set[str]":
+    """The UUIDs of every object a group of ANY scene, active or not, outside
+    *ignore* holds: ``held_outside`` for all of them from one walk.
+
+    A loop over many objects asks it once and passes the answer as
+    ``held_outside(..., held=)``: asked per object, each call walks the
+    members of every other group, so taking a 1500-object group out of a
+    scene holding another one spent 1.1 s there.
+    """
+    from ..models.groups import iterate_object_groups
+
+    held: set = set()
+    for scene in bpy.data.scenes:
+        for group in iterate_object_groups(scene):
+            if group.as_pointer() in ignore:
+                continue
+            for assigned in group.assigned_objects:
+                uid = getattr(assigned, "uuid", "")
+                if uid:
+                    held.add(uid)
+    return held
+
+
+def held_outside(obj_uuid: str, ignore: "set[int]", held: "set[str] | None" = None) -> bool:
     """True when a group of ANY scene, active or not, outside *ignore* holds
-    the object with this UUID.
+    the object with this UUID. *held*, when given, is
+    ``uuids_held_outside(ignore)`` read earlier, for a loop over many objects.
 
     An object's solver cache (modifier, PC2 file) and its tint belong to the
     object, not to a group: a Linked Copy of a scene shares its objects, so
@@ -944,6 +968,8 @@ def held_outside(obj_uuid: str, ignore: "set[int]") -> bool:
 
     if not obj_uuid:
         return False
+    if held is not None:
+        return obj_uuid in held
     for scene in bpy.data.scenes:
         for group in iterate_object_groups(scene):
             if group.as_pointer() in ignore:

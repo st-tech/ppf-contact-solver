@@ -13,6 +13,7 @@ import bpy  # pyright: ignore
 from ..decorators import MCPError, connection_handler
 
 
+# [feature] tool:export_jupyter_notebook
 @connection_handler
 def export_jupyter_notebook(filepath: str = ""):
     """Write a JupyterLab notebook for this project on the solver host.
@@ -47,6 +48,7 @@ def export_jupyter_notebook(filepath: str = ""):
     }
 
 
+# [feature] tool:delete_jupyter_notebook
 @connection_handler
 def delete_jupyter_notebook():
     """Delete the notebook export_jupyter_notebook last wrote.

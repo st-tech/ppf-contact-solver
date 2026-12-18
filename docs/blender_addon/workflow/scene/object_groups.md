@@ -164,12 +164,13 @@ After it, a deformer affects display only.
 :::
 
 ### The Object List
+<!-- [feature] list:OBJECT_UL_AssignedObjectsList -->
 
 - Unticking **Include** leaves the object out of the next **Transfer** and
   resets its color to white.
 - Double-click a name to rename the object. Its pins, merge pairs and **Allow
   Intersections** entries follow. MCP
-  `rename_group_object(group_uuid, object_name, new_name)` refuses a taken name.
+  `rename_group_object(group_uuid, object_name, new_name)` refuses a taken name. <!-- [feature] tool:rename_group_object -->
 - Deleting an object in Blender removes it from its group, with its pins,
   **Allow Intersections** entries and
   [merge pairs](../constraints/snap_merge.md). *(Missing)* rows are removed
@@ -194,6 +195,7 @@ A **Shell** group with one `Cloth` mesh. The list checkbox is **Include**.
 ```
 
 ## Active Collision Windows
+<!-- [feature] list:OBJECT_UL_CollisionWindowsList -->
 
 On **Solid**, **Shell**, **Rod** and **PDRD** groups, contact can be limited to
 frame ranges per object. Turn on **Collision Active Duration Windows** in
@@ -206,7 +208,7 @@ objects collide all the time.
   Frame** if later.
 - Edit **Start Frame** and **End Frame**. **Transfer** refuses **End Frame** not
   after **Start Frame**, or **Start Frame** before the **Starting Frame**. It
-  names the object and frames; nothing is clipped.
+  names the object and frames; nothing is clipped. <!-- [feature] prop:CollisionWindowEntry.frame_start --> <!-- [feature] prop:CollisionWindowEntry.frame_end -->
 
 Contact is muted outside an object's windows.
 
@@ -239,7 +241,7 @@ The overlay color is **not a material**. It is never sent to the solver.
 - Changing a group's type resets the color to the type's default.
 - **Hide all overlaid colors** (**Visualization** panel) suppresses all tints.
 - Tints show when Solid shading's **Color** is **Object**. **Add Selected
-  Objects** sets this when **Overlay Color** is ticked.
+  Objects** sets this when **Overlay Color** is ticked. <!-- [feature] prop:ObjectGroup.color -->
 
 ```{figure} ../../images/object_groups/overlay_color_preview.png
 :alt: Blender viewport with a cube tinted green
@@ -261,6 +263,7 @@ Default colors:
 
 ## Duplicating a Group
 
+<!-- [feature] op:object.duplicate_group -->
 **Duplicate Group** (the header icon) makes an empty group with the same type,
 overlay color and profile-stored material parameters.
 
@@ -280,6 +283,7 @@ overlay color and profile-stored material parameters.
 - **Delete All Groups** does the same for all groups, after confirmation. It is
   grayed out while no group exists.
 
+<!-- [feature] op:solver.remove_stale_caches -->
 Neither discards fetched animation. The **Solver** panel lists such objects as
 stale caches (see [The Solver Panel](../sim/simulating.md#the-solver-panel)); **Remove Stale Cache** clears them. To drop an object's animation, use
 **Remove Object**.
@@ -298,13 +302,13 @@ returns `group_uuid`; `get_active_groups` lists groups.
 | ------------- | ---- |
 | **Create Group** | `create_group(name, type)`; `type` is `SOLID`, `SHELL`, `ROD`, `STATIC`, `PDRD` or `SAND` |
 | Type dropdown | `set_group_type(group_uuid, type)` |
-| **Name** field | `rename_group(group_uuid, name)` |
-| **Overlay Color** | `set_group_overlay_color(group_uuid, r, g, b, a, show)`; channels run from 0 to 1, and `show` is the checkbox |
+| **Name** field | `rename_group(group_uuid, name)` | <!-- [feature] tool:rename_group -->
+| **Overlay Color** | `set_group_overlay_color(group_uuid, r, g, b, a, show)`; channels run from 0 to 1, and `show` is the checkbox | <!-- [feature] tool:set_group_overlay_color -->
 | **Add Selected Objects** | `add_objects_to_group(group_uuid, object_names)` |
 | **Remove Object** | `remove_object_from_group(group_uuid, object_name)`, or `remove_all_objects_from_group(group_uuid)` |
-| **Include** checkbox | `set_object_included(group_uuid, object_name, included)` |
-| Duplicate icon | `duplicate_group(group_uuid)` |
-| **Delete Group**, **Delete All Groups** | `delete_group(group_uuid)`, `delete_all_groups()` |
+| **Include** checkbox | `set_object_included(group_uuid, object_name, included)` | <!-- [feature] tool:set_object_included -->
+| Duplicate icon | `duplicate_group(group_uuid)` | <!-- [feature] tool:duplicate_group -->
+| **Delete Group**, **Delete All Groups** | `delete_group(group_uuid)`, `delete_all_groups()` | <!-- [feature] tool:delete_all_groups -->
 
 `add_objects_to_group` adds nothing if any named object:
 
@@ -345,7 +349,7 @@ For example:
 - Dispatch returns only the operator status.
 - `get_group_objects`, `list_collision_windows` and `duplicate_group` report
   data over MCP only. `duplicate_group` reports the new `group_uuid`; scripts
-  use `solver.get_groups()`.
+  use `solver.get_groups()`. <!-- [feature] tool:list_collision_windows -->
 
 Group tools:
 
@@ -364,14 +368,14 @@ reference, rest shape and tetrahedralizer. Reading still works.
 
 [Collision window](#active-collision-windows) tools:
 
-- `set_use_collision_windows(group_uuid, enable)`: the toggle.
+- `set_use_collision_windows(group_uuid, enable)`: the toggle. <!-- [feature] tool:set_use_collision_windows -->
 - `add_collision_window(group_uuid, object_name, frame_start, frame_end)`:
-  frames at least 1, end after start, at most 8 per object.
+  frames at least 1, end after start, at most 8 per object. <!-- [feature] tool:add_collision_window -->
 - `set_collision_window(group_uuid, object_name, index, frame_start, frame_end)`:
-  edits a window; it must still end after it starts.
-- `remove_collision_window(group_uuid, object_name, index)`: zero-based `index`.
+  edits a window; it must still end after it starts. <!-- [feature] tool:set_collision_window -->
+- `remove_collision_window(group_uuid, object_name, index)`: zero-based `index`. <!-- [feature] tool:remove_collision_window -->
 - `list_collision_windows(group_uuid, object_name)` and
-  `clear_collision_windows(group_uuid, object_name)`.
+  `clear_collision_windows(group_uuid, object_name)`. <!-- [feature] tool:clear_collision_windows -->
 
 :::{admonition} Under the hood
 :class: toggle

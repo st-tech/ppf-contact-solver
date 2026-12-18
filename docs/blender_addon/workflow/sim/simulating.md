@@ -363,6 +363,13 @@ playhead frame.
    groups.
 3. Scrub the timeline.
 
+```{figure} ../../images/simulating/statistics.png
+:alt: Object Statistics panel for the object Cloth at frame 8, listing time, location, velocity, acceleration, surface area and contact count, above the Export CSV menu
+:width: 500px
+
+**Object Statistics** at the last fetched frame.
+```
+
 Rows start with **Frame** and **Time (s)** (solver time):
 
 | Row | Shown for |
@@ -381,6 +388,7 @@ frame's value. `102%` area means 2 percent stretch.
   unavailable; rerun the simulation*, without **Export CSV**. **Run** and fetch
   again.
 
+<!-- [feature] op:solver.export_statistics_csv -->
 **Export CSV** opens a menu of the object's values. Pick one, then **Export
 Statistics CSV** in the file browser. The default file is `<object>_<value>.csv`
 (such as `Cloth_speed.csv`):
@@ -404,12 +412,12 @@ Only fetched frames are written. Results:
 After **Fetch All Animation**, MCP clients read statistics with three tools:
 
 - `list_statistics_objects`: objects, their channels, a channel catalog with
-  labels and units, and `start_frame`. All frame numbers count against it.
+  labels and units, and `start_frame`. All frame numbers count against it. <!-- [feature] tool:list_statistics_objects -->
 - `get_object_statistics(object_name, frame)`: every channel at one Blender
-  frame. Unwritten frames are refused.
+  frame. Unwritten frames are refused. <!-- [feature] tool:get_object_statistics -->
 - `get_object_statistics_series(object_name, channel, frame_start, frame_end)`:
   samples of `frame`, `time_s` and `value`. The bounds are optional, inclusive
-  Blender frames. An unmeasured channel is refused, listing measured ones.
+  Blender frames. An unmeasured channel is refused, listing measured ones. <!-- [feature] tool:get_object_statistics_series -->
 
 `object_name` is the name, or the listed UUID if the object left the scene.
 Without statistics, tools refuse with *Statistics unavailable; rerun the
@@ -492,7 +500,7 @@ return once started; see
 | **Transfer** | `transfer_data` | Poll `get_remote_status` until the build has ended. |
 | **Update Params on Remote** | `update_params` | Poll `get_remote_status`. |
 | **Run** | `run_simulation` | Poll `get_remote_status`. |
-| **Resume** | `resume_simulation` (the latest saved state), or `resume_simulation_from(frame)` with a frame from `list_checkpoint_frames` | Poll `get_remote_status`. |
+| **Resume** | `resume_simulation` (the latest saved state), or `resume_simulation_from(frame)` with a frame from `list_checkpoint_frames` | Poll `get_remote_status`. | <!-- [feature] tool:list_checkpoint_frames -->
 | **Fetch All Animation** | `fetch_animation` | `get_fetch_status` lists the frames that arrived and how the fetch ended. |
 | **Clear Local Animation** | `clear_local_animation` | |
 | **Delete Remote Data** | `delete_remote_data` | Poll `get_remote_status`. |

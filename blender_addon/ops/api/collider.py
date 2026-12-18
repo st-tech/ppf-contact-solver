@@ -112,6 +112,7 @@ def _resolved_before(item, frame):
     return held
 
 
+# [feature] api:_ColliderParamProxy
 @blender_api
 class _ColliderParamProxy:
     """Attribute proxy for invisible-collider parameters.
@@ -159,6 +160,7 @@ class _ColliderParamProxy:
             return getattr(item, key)
         raise AttributeError(f"Unknown collider param '{key}'")
 
+# [feature] api:_InvisibleWallBuilder
 @blender_api
 class _InvisibleWallBuilder:
     """Chainable builder for invisible wall colliders.
@@ -199,6 +201,7 @@ class _InvisibleWallBuilder:
     def _item(self):
         return _collider_item(self._key)
 
+    # [feature] api:_InvisibleWallBuilder.param
     @property
     @blender_api
     def param(self) -> _ColliderParamProxy:
@@ -211,6 +214,7 @@ class _InvisibleWallBuilder:
         """
         return _ColliderParamProxy(self._item)
 
+    # [feature] api:_InvisibleWallBuilder.time
     @blender_api
     def time(self, frame: int) -> "_InvisibleWallBuilder":
         """Advance the keyframe cursor.
@@ -238,6 +242,7 @@ class _InvisibleWallBuilder:
         self._frame = frame
         return self
 
+    # [feature] api:_InvisibleWallBuilder.hold
     @blender_api
     def hold(self) -> "_InvisibleWallBuilder":
         """Hold the previous position at the current cursor frame.
@@ -253,6 +258,7 @@ class _InvisibleWallBuilder:
         self._add_keyframe(use_hold=True)
         return self
 
+    # [feature] api:_InvisibleWallBuilder.move_to
     @blender_api
     def move_to(self, position) -> "_InvisibleWallBuilder":
         """Keyframe a new absolute position at the current cursor frame.
@@ -271,6 +277,7 @@ class _InvisibleWallBuilder:
         self._add_keyframe(use_hold=False, position=position)
         return self
 
+    # [feature] api:_InvisibleWallBuilder.move_by
     @blender_api
     def move_by(self, delta) -> "_InvisibleWallBuilder":
         """Keyframe a position offset from the previous keyframe.
@@ -292,6 +299,7 @@ class _InvisibleWallBuilder:
         self._add_keyframe(use_hold=False, position=new_pos)
         return self
 
+    # [feature] api:_InvisibleWallBuilder.delete
     @blender_api
     def delete(self) -> None:
         """Remove this wall collider from the scene.
@@ -322,6 +330,7 @@ class _InvisibleWallBuilder:
             kf.position = placed
         sort_keyframes_by_frame(self._item.keyframes)
 
+# [feature] api:_InvisibleSphereBuilder
 @blender_api
 class _InvisibleSphereBuilder:
     """Chainable builder for invisible sphere colliders.
@@ -361,6 +370,7 @@ class _InvisibleSphereBuilder:
     def _item(self):
         return _collider_item(self._key)
 
+    # [feature] api:_InvisibleSphereBuilder.param
     @property
     @blender_api
     def param(self) -> _ColliderParamProxy:
@@ -373,6 +383,7 @@ class _InvisibleSphereBuilder:
         """
         return _ColliderParamProxy(self._item)
 
+    # [feature] api:_InvisibleSphereBuilder.invert
     @blender_api
     def invert(self) -> "_InvisibleSphereBuilder":
         """Flip the sphere inside-out so contact is on the inside surface.
@@ -387,6 +398,7 @@ class _InvisibleSphereBuilder:
         self._item.invert = True
         return self
 
+    # [feature] api:_InvisibleSphereBuilder.hemisphere
     @blender_api
     def hemisphere(self) -> "_InvisibleSphereBuilder":
         """Treat this collider as a hemisphere rather than a full sphere.
@@ -401,6 +413,7 @@ class _InvisibleSphereBuilder:
         self._item.hemisphere = True
         return self
 
+    # [feature] api:_InvisibleSphereBuilder.time
     @blender_api
     def time(self, frame: int) -> "_InvisibleSphereBuilder":
         """Advance the keyframe cursor.
@@ -428,6 +441,7 @@ class _InvisibleSphereBuilder:
         self._frame = frame
         return self
 
+    # [feature] api:_InvisibleSphereBuilder.hold
     @blender_api
     def hold(self) -> "_InvisibleSphereBuilder":
         """Hold the previous position and radius at the current cursor frame.
@@ -443,6 +457,7 @@ class _InvisibleSphereBuilder:
         self._add_keyframe(use_hold=True)
         return self
 
+    # [feature] api:_InvisibleSphereBuilder.move_to
     @blender_api
     def move_to(self, position) -> "_InvisibleSphereBuilder":
         """Keyframe a new absolute position at the current cursor frame.
@@ -461,6 +476,7 @@ class _InvisibleSphereBuilder:
         self._add_keyframe(use_hold=False, position=position)
         return self
 
+    # [feature] api:_InvisibleSphereBuilder.radius
     @blender_api
     def radius(self, r) -> "_InvisibleSphereBuilder":
         """Keyframe a new radius at the current cursor frame.
@@ -479,6 +495,7 @@ class _InvisibleSphereBuilder:
         self._add_keyframe(use_hold=False, radius=r)
         return self
 
+    # [feature] api:_InvisibleSphereBuilder.transform_to
     @blender_api
     def transform_to(self, position, radius) -> "_InvisibleSphereBuilder":
         """Keyframe both position and radius together.
@@ -498,6 +515,7 @@ class _InvisibleSphereBuilder:
         self._add_keyframe(use_hold=False, position=position, radius=radius)
         return self
 
+    # [feature] api:_InvisibleSphereBuilder.delete
     @blender_api
     def delete(self) -> None:
         """Remove this sphere collider from the scene.

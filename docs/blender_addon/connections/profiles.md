@@ -10,12 +10,12 @@ The add-on creates the file on the first save.
 
 1. Click **Disconnect** if connected. The profile row is disabled while
    connected.
-2. Set **Type** and the **Connection** box fields.
+2. Set **Type** and the **Connection** box fields. <!-- [feature] prop:State.show_connection -->
 3. If a **Profile** dropdown shows, click X (**Clear Profile**) so the next save
-   asks for a file.
+   asks for a file. <!-- [feature] prop:SSHState.profile_path --> <!-- [feature] prop:SSHState.profile_selection -->
 4. Click the floppy-disk icon (**Save Profile**).
 5. Choose the `.toml` file (suggested `connection_profile.toml`); an existing
-   file gains an entry. Set **Entry Name** (default `Default`) and confirm.
+   file gains an entry. Set **Entry Name** (default `Default`) and confirm. <!-- [feature] prop:REMOTE_OT_SaveProfile.entry_name --> <!-- [feature] prop:SCENE_OT_SaveSceneProfile.entry_name --> <!-- [feature] prop:OBJECT_OT_SaveMaterialProfile.entry_name --> <!-- [feature] prop:OBJECT_OT_SavePinProfile.entry_name -->
 6. The status bar reports `Saved to '<Entry Name>'` and the dropdown shows the
    entry.
 
@@ -51,7 +51,7 @@ The row with a file loaded.
 | ---- | ------ | ------ |
 | Folder | **Open Profile** | Pick a `.toml` file. The first entry in sorted order is applied. |
 | X | **Clear Profile** | Forget the file. Fields keep their values. |
-| Circular arrows | **Reload Profile** | Re-read the file and re-apply the fields the selected entry names. |
+| Circular arrows | **Reload Profile** | Re-read the file and re-apply the fields the selected entry names. | <!-- [feature] op:ssh.reload_profile -->
 | Floppy disk | **Save Profile** | Overwrite the selected entry with the panel values. With none selected, ask for a file and **Entry Name**. |
 
 Other entries stay in the file.
@@ -118,6 +118,7 @@ Remove them before sharing. See
 :::
 
 ## Example
+<!-- [feature] prop:EXAMPLES_PG_State.example -->
 
 Loading changes only the fields an entry names, so these list only what each
 type needs.
@@ -213,6 +214,7 @@ stays loaded with no selection. A warning reads *'`<name>`' was not applied:
 
 ## Profiles from MCP
 
+<!-- [feature] tool:list_profiles --> <!-- [feature] tool:load_profile --> <!-- [feature] tool:clear_profile_path -->
 The [MCP](../integrations/mcp.md) tools `list_profiles`, `load_profile`,
 `save_profile` and `clear_profile_path` take `kind="CONNECTION"`.
 

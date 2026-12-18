@@ -219,7 +219,7 @@ What a client can do:
   too, while a connection is up.
 - `delete_log_file` deletes only the file in **Console Log Export**, on
   Blender's machine, as **Delete Log** does. But `set_console_log_path` points that field anywhere, so
-  any file you can delete is exposed.
+  any file you can delete is exposed. <!-- [feature] op:debug.delete_log -->
 - `git_pull_local` runs `git pull` in the add-on's folder.
 - `git_pull_remote` and `compile_project` run `git pull` and a release build in
   the connected host's solver folder.

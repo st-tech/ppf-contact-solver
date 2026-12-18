@@ -110,9 +110,9 @@ It holds:
 2. **The ops list**: each row shows the op, frame range and eye icon.
    - The eye (off by default) previews the op: an arrow (**Move By**), circle
      with sweep arc (**Spin**) or per-vertex arrows (**Scale**).
-   - **Add Static Op** (plus) offers **Move By**, **Spin** and **Scale**.
-     **Remove Static Op** (minus) and **Move Static Op** (arrows) edit the list.
-     They stay lit but do nothing without a target.
+   - **Add Static Op** (plus) offers **Move By**, **Spin** and **Scale**. <!-- [feature] op:object.add_static_op -->
+     **Remove Static Op** (minus) and **Move Static Op** (arrows) edit the list. <!-- [feature] list:OBJECT_UL_StaticOpsList -->
+     They stay lit but do nothing without a target. <!-- [feature] op:object.remove_static_op --> <!-- [feature] op:object.move_static_op -->
    - [MCP](../../integrations/mcp.md)
      `set_viewport_preview(group_uuid, object_name, static_op_index, show)` sets
      an eye.
@@ -373,6 +373,7 @@ bpy.ops.object.add_static_op(group_index=slot, op_type="SPIN")  # new top row, s
 bpy.ops.object.move_static_op(group_index=slot, direction=1)  # selected op down one row
 bpy.ops.object.remove_static_op(group_index=slot)  # remove the selected op
 ```
+<!-- [feature] tool:remove_static_op -->
 
 `direction` is `-1` for up, `1` for down. Operators use default fields; set
 fields through MCP.
@@ -395,7 +396,9 @@ remove_static_op(group_uuid, object_name, index)
 list_static_ops(group_uuid, object_name)
 clear_static_ops(group_uuid, object_name)
 ```
+<!-- [feature] tool:clear_static_ops -->
 
+<!-- [feature] tool:move_static_op -->
 `add_static_op` adds at the top. `set_static_op` keeps list order, so prefer it
 to re-adding. `move_static_op` changes order, and thus motion. See the
 [MCP Tool Reference](../../integrations/mcp_reference.rst).
@@ -420,7 +423,7 @@ Scripts must finish captures before **Transfer**:
 - MCP: `capture_static_deformation(group_uuid, object_name)`,
   `clear_static_deformation(group_uuid, object_name)`,
   `get_static_deformation_status(group_uuid, object_name)`,
-  `recapture_all_deformations()` and `clear_all_deformations()`.
+  `recapture_all_deformations()` and `clear_all_deformations()`. <!-- [feature] tool:get_static_deformation_status -->
 - Python: `solver.recapture_all_deformations()`,
   `solver.clear_all_deformations()` and `solver.is_capture_running()`.
 

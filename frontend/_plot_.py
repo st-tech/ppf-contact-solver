@@ -38,6 +38,7 @@ def _renumber(index_array: np.ndarray, renumber: np.ndarray) -> np.ndarray:
     return out
 
 
+# [feature] frontend:PlotManager
 class PlotManager:
     """Factory for creating :class:`Plot` instances with shared parameters.
 
@@ -53,6 +54,7 @@ class PlotManager:
         """Initialize the plot manager with default plot parameters."""
         self.param = PlotParam()
 
+    # [feature] frontend:PlotManager.create
     def create(self, engine: str = "threejs") -> "Plot":
         """Create a new plot using the given rendering engine.
 
@@ -70,6 +72,7 @@ class PlotManager:
         """
         return Plot(engine, self.param)
 
+    # [feature] frontend:PlotManager.is_jupyter_notebook
     def is_jupyter_notebook(self) -> bool:
         """Return True if the code is running inside a Jupyter notebook.
 
@@ -82,6 +85,7 @@ class PlotManager:
         return Utils.in_jupyter_notebook()
 
 
+# [feature] frontend:Plot
 class Plot:
     """A plot backed by either the pythreejs or software rasterizer engine.
 
@@ -115,6 +119,7 @@ class Plot:
         self._draw_index: Optional[np.ndarray] = None
         self.param = param
 
+    # [feature] frontend:Plot.is_jupyter_notebook
     def is_jupyter_notebook(self) -> bool:
         """Return True if the code is running inside a Jupyter notebook.
 
@@ -127,6 +132,7 @@ class Plot:
         """
         return Utils.in_jupyter_notebook()
 
+    # [feature] frontend:Plot.plot
     def plot(
         self,
         vert: np.ndarray,
@@ -200,6 +206,7 @@ class Plot:
             return buffer
         return buffer[self._draw_index]
 
+    # [feature] frontend:Plot.update
     def update(
         self,
         vert: Optional[np.ndarray] = None,
@@ -243,6 +250,7 @@ class Plot:
             color = self._drawn(self._color)
         self._engine.update(vert, color, recompute_normals)
 
+    # [feature] frontend:Plot.tri
     def tri(
         self,
         vert: np.ndarray,
@@ -308,6 +316,7 @@ class Plot:
 
         return self
 
+    # [feature] frontend:Plot.edge
     def edge(
         self,
         vert: np.ndarray,
@@ -341,6 +350,7 @@ class Plot:
 
         return self
 
+    # [feature] frontend:Plot.point
     def point(self, vert: np.ndarray, param_override: Optional[dict] = None) -> "Plot":
         """Plot a set of points.
 
@@ -371,6 +381,7 @@ class Plot:
 
         return self
 
+    # [feature] frontend:Plot.curve
     def curve(
         self,
         vert: np.ndarray,
@@ -422,6 +433,7 @@ class Plot:
 
         return self
 
+    # [feature] frontend:Plot.tet
     def tet(
         self,
         vert: np.ndarray,

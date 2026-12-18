@@ -303,6 +303,7 @@ def _group_label(name: str) -> str:
     return f"'{name}'" if name.strip() else "(unnamed; the panel shows it as Group N)"
 
 
+# [feature] tool:create_group
 @group_handler
 def create_group(name: str = "", type: str = "SOLID"):
     """Create a new dynamics group.
@@ -359,6 +360,7 @@ def create_group(name: str = "", type: str = "SOLID"):
     raise MCPError("Failed to create group")
 
 
+# [feature] tool:delete_group
 @group_handler
 def delete_group(group_uuid: str):
     """Delete a group by UUID, with its material keyframes.
@@ -386,6 +388,7 @@ def delete_group(group_uuid: str):
     }
 
 
+# [feature] tool:delete_all_groups
 @group_handler
 def delete_all_groups():
     """Delete all active groups, with their material keyframes.
@@ -407,6 +410,7 @@ def delete_all_groups():
     }
 
 
+# [feature] tool:duplicate_group
 @group_handler
 def duplicate_group(group_uuid: str):
     """Duplicate a dynamics group (material params only, no objects or pins).
@@ -451,6 +455,7 @@ def duplicate_group(group_uuid: str):
     }
 
 
+# [feature] tool:rename_group_object
 @group_handler
 def rename_group_object(group_uuid: str, object_name: str, new_name: str):
     """Rename an assigned object from its group's object list.
@@ -486,6 +491,7 @@ def rename_group_object(group_uuid: str, object_name: str, new_name: str):
     }
 
 
+# [feature] tool:rename_group
 @group_handler
 def rename_group(group_uuid: str, name: str):
     """Rename a dynamics group.
@@ -506,6 +512,7 @@ def rename_group(group_uuid: str, name: str):
     }
 
 
+# [feature] tool:bake_group_animation
 @group_handler
 def bake_group_animation(group_uuid: str, object_name: str):
     """Bake simulated animation for one object in a group to Blender keyframes.
@@ -552,6 +559,7 @@ def bake_group_animation(group_uuid: str, object_name: str):
     }
 
 
+# [feature] tool:bake_group_single_frame
 @group_handler
 def bake_group_single_frame(group_uuid: str, object_name: str):
     """Bake the current frame as frame 1 for one object and drop it from the group.
@@ -594,6 +602,7 @@ def bake_group_single_frame(group_uuid: str, object_name: str):
     }
 
 
+# [feature] tool:set_object_included
 @group_handler
 def set_object_included(group_uuid: str, object_name: str, included: bool):
     """Include or mute an assigned object in the simulation.
@@ -625,6 +634,7 @@ def set_object_included(group_uuid: str, object_name: str, included: bool):
     raise MCPError(f"Object '{object_name}' not in group {group_uuid}")
 
 
+# [feature] tool:get_group
 @group_handler
 def get_group(group_uuid: str):
     """Get one active group by UUID.
@@ -639,6 +649,7 @@ def get_group(group_uuid: str):
     return {"group": _serialize_group(group)}
 
 
+# [feature] tool:get_active_groups
 @group_handler
 def get_active_groups():
     """List all active groups with their properties.
@@ -698,6 +709,7 @@ def _check_selectable(objects) -> None:
         )
 
 
+# [feature] tool:add_objects_to_group
 @group_handler
 def add_objects_to_group(group_uuid: str, object_names: list[str]):
     """Add objects to a dynamics group.
@@ -847,6 +859,7 @@ def add_objects_to_group(group_uuid: str, object_names: list[str]):
     }
 
 
+# [feature] tool:remove_object_from_group
 @group_handler
 def remove_object_from_group(group_uuid: str, object_name: str):
     """Remove an object from a dynamics group.
@@ -915,6 +928,7 @@ def remove_object_from_group(group_uuid: str, object_name: str):
     }
 
 
+# [feature] tool:remove_all_objects_from_group
 @group_handler
 def remove_all_objects_from_group(group_uuid: str):
     """Remove all objects from a dynamics group.
@@ -946,9 +960,12 @@ def remove_all_objects_from_group(group_uuid: str):
     from ...ui.dynamics import apply_object_overlays
     from ...ui.dynamics.group_ops import remove_assigned_object
 
+    from ...core.pc2 import group_pointers, uuids_held_outside
+
+    held = uuids_held_outside(group_pointers([group]))
     try:
         while group.assigned_objects:
-            remove_assigned_object(group, len(group.assigned_objects) - 1)
+            remove_assigned_object(group, len(group.assigned_objects) - 1, held)
     finally:
         # A cache file that cannot be deleted stops here, after the objects
         # before it have left; their removal keeps its undo step.
@@ -1096,6 +1113,7 @@ def _serialize_assigned_object(group, assigned, obj) -> dict:
     }
 
 
+# [feature] tool:get_group_objects
 @group_handler
 def get_group_objects(group_uuid: str):
     """Get the objects assigned to a dynamics group, with their own state.
@@ -1143,6 +1161,7 @@ def get_group_objects(group_uuid: str):
     }
 
 
+# [feature] tool:set_intersection_allowance_objects
 @group_handler
 def set_intersection_allowance_objects(
     group_uuid: str,
@@ -1242,6 +1261,7 @@ def set_intersection_allowance_objects(
     }
 
 
+# [feature] tool:set_group_type
 @group_handler
 def set_group_type(group_uuid: str, type: str):
     """Set the type of a dynamics group.
@@ -1486,6 +1506,7 @@ def _create_mesh_vertex_group(
     return created
 
 
+# [feature] tool:list_vertex_groups
 @group_handler
 def list_vertex_groups(object_name: str):
     """List what a pin can name on an object, and how many vertices each holds.
@@ -1578,6 +1599,7 @@ def _point_positions(obj):
     return world.astype(np.float32)
 
 
+# [feature] tool:get_object_vertices
 @group_handler
 def get_object_vertices(
     object_name: str,
@@ -1682,6 +1704,7 @@ def get_object_vertices(
     }
 
 
+# [feature] tool:select_pin_vertices
 @group_handler
 def select_pin_vertices(
     group_uuid: str, vertex_group_identifier: str, select: bool = True,
@@ -1721,6 +1744,7 @@ def select_pin_vertices(
     }
 
 
+# [feature] tool:create_vertex_group
 @group_handler
 def create_vertex_group(
     object_name: str,
@@ -1768,6 +1792,7 @@ def _parse_pin_identifier(vertex_group_identifier: str) -> tuple[str, str]:
     return parse_pin_identifier(vertex_group_identifier, ValidationError)
 
 
+# [feature] tool:add_pin_vertex_group
 @group_handler
 def add_pin_vertex_group(
     group_uuid: str,
@@ -1867,6 +1892,7 @@ def _pin_order(group) -> list[str]:
     return order
 
 
+# [feature] tool:remove_pin_vertex_group
 @group_handler
 def remove_pin_vertex_group(group_uuid: str, vertex_group_identifier: str):
     """Remove a vertex group from the pin list of a dynamics group.
@@ -1911,6 +1937,7 @@ def remove_pin_vertex_group(group_uuid: str, vertex_group_identifier: str):
     }
 
 
+# [feature] tool:list_pins
 @group_handler
 def list_pins(group_uuid: str):
     """List all pins in a dynamics group, in list order.
@@ -1971,6 +1998,7 @@ def _pin_membership_name(obj, vg_name: str) -> str:
     return f"vertex group '{vg_name}'"
 
 
+# [feature] tool:rename_pin_vertex_group
 @group_handler
 def rename_pin_vertex_group(
     group_uuid: str,
@@ -2057,6 +2085,8 @@ def rename_pin_vertex_group(
     else:
         stored = f"_pin_{kept}" in obj
     if not stored:
+        # The rename was made and stays, so the call leaves the step that takes it back.
+        mark_written()
         raise MCPError(
             f"Pin '{obj_name}::{kept}' was renamed, but '{obj_name}' has no "
             f"{_pin_membership_name(obj, kept)}, so the pin now names no "
@@ -2077,6 +2107,7 @@ def rename_pin_vertex_group(
     }
 
 
+# [feature] tool:move_pin_vertex_group
 @group_handler
 def move_pin_vertex_group(
     group_uuid: str,
@@ -2151,6 +2182,7 @@ def move_pin_vertex_group(
     }
 
 
+# [feature] tool:set_group_overlay_color
 @group_handler
 def set_group_overlay_color(
     group_uuid: str,
@@ -2264,6 +2296,8 @@ _MATERIAL_PROPERTIES_BY_TYPE: dict[str, set[str]] = {
         "enable_skin",
         "skin_young_modulus",
         "skin_poisson_ratio",
+        "enable_skin_strain_limit",
+        "skin_strain_limit_percent",
         "allow_self_intersection",
         "allow_self_intersection_all_objects",
         "allow_inter_object_intersection",
@@ -2589,6 +2623,7 @@ def _check_material_value(group, name: str, value) -> None:
             )
 
 
+# [feature] tool:get_group_material_properties
 @group_handler
 def get_group_material_properties(group_uuid: str):
     """Report every material parameter a group accepts, with its value.
@@ -2672,7 +2707,8 @@ _FIELDS_BEHIND_SWITCH = {
     "enable_strain_limit": ("strain_limit_percent",),
     "enable_inflate": ("inflate_pressure",),
     "enable_plasticity": ("plasticity", "plasticity_threshold"),
-    "enable_skin": ("skin_young_modulus", "skin_poisson_ratio"),
+    "enable_skin": ("skin_young_modulus", "skin_poisson_ratio", "enable_skin_strain_limit"),
+    "enable_skin_strain_limit": ("skin_strain_limit_percent",),
     "enable_bend_plasticity": ("bend_plasticity", "bend_plasticity_threshold"),
     "enable_soft_constraint": ("soft_constraint_stiffness",),
     "allow_rest_proximity": ("rest_proximity_distance",),
@@ -2760,6 +2796,7 @@ def refuse_unshown_material(group, props: dict, *, stored_ok: bool = False) -> N
             )
 
 
+# [feature] tool:set_group_material_properties
 @group_handler
 def set_group_material_properties(group_uuid: str, properties: dict):
     """Set material properties for a dynamics group.
@@ -2783,7 +2820,7 @@ def set_group_material_properties(group_uuid: str, properties: dict):
     Supported properties by group type:
 
     - SHELL: enable_strain_limit, strain_limit_percent, shell_density, shell_young_modulus, shell_poisson_ratio, shell_model, bend, bend_warp, bend_weft, shrink_x, shrink_y, deformation_damping. Also bending_damping, young_mod_density_normalized, friction, enable_inflate, inflate_pressure, stitch_stiffness, enable_plasticity, plasticity, plasticity_threshold, bend_rest_angle_source, enable_bend_plasticity, bend_plasticity. Also bend_plasticity_threshold.
-    - SOLID: solid_density, solid_young_modulus, solid_poisson_ratio, solid_model, shrink, deformation_damping, young_mod_density_normalized, friction, stitch_stiffness, enable_plasticity, plasticity, plasticity_threshold, enable_skin, skin_young_modulus, skin_poisson_ratio
+    - SOLID: solid_density, solid_young_modulus, solid_poisson_ratio, solid_model, shrink, deformation_damping, young_mod_density_normalized, friction, stitch_stiffness, enable_plasticity, plasticity, plasticity_threshold, enable_skin, skin_young_modulus, skin_poisson_ratio, enable_skin_strain_limit, skin_strain_limit_percent
     - ROD: rod_density, rod_young_modulus, rod_model, deformation_damping, bending_damping, young_mod_density_normalized, friction, bend, length_factor, enable_strain_limit, strain_limit_percent, bend_rest_angle_source, enable_bend_plasticity, bend_plasticity, bend_plasticity_threshold
     - PDRD: pdrd_density, pdrd_restitution, friction (the hinge is per object: set_pdrd_hinge)
     - SAND: sand_particle_mass, sand_friction (loose grain-center vertices). The grain radius, set by convert_to_particle_mesh, is also the contact offset. So contact_gap is its only contact distance
@@ -3054,6 +3091,7 @@ def set_group_material_properties(group_uuid: str, properties: dict):
 # ---------------------------------------------------------------------------
 
 
+# [feature] tool:set_group_material_locks
 @group_handler
 def set_group_material_locks(group_uuid: str, locks: dict):
     """Lock or unlock material parameters of a group (the panel's padlocks).

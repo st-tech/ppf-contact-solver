@@ -39,7 +39,7 @@ refused when that operator's availability check fails. See
    triangle.
 2. Optional: set **Port**. The range is 1024 to 65535 and the default is
    `9633`.
-3. Click **Start MCP Server on Local**. The header changes from
+3. Click **Start MCP Server on Local**. The header changes from <!-- [feature] op:mcp.start_server -->
    **MCP Server (Stopped)** to **MCP Server (Running :9633)**, showing the live
    port.
 
@@ -51,6 +51,7 @@ The stopped **MCP Server** box, with **Start MCP Server on Local** outlined in
 red. While the server runs, the button reads **Stop MCP Server** and **Port**
 is grayed out.
 ```
+<!-- [feature] op:mcp.stop_server -->
 
 The server binds to the loopback on **Port**: `127.0.0.1` and, on a host with
 IPv6, `::1` on the same port. So `http://localhost:PORT/mcp` works whichever
@@ -133,16 +134,16 @@ These tools also act outside the scene. All work with **Debug Options** off.
 
 | Tool | Effect |
 | --- | --- |
-| `git_pull_local` | runs `git pull` in the add-on folder |
-| `git_pull_remote`, `compile_project` | run `git pull` and a release build on the connected host |
-| `install_paramiko`, `install_docker`, `install_cbor2` | run `pip` with Blender's Python |
-| `delete_log_file` | deletes only the file in the Console Log Export field, like the Debug panel's Delete Log |
-| `set_console_log_path` | can point that field at any file |
-| `force_terminate_server` | Native type with no connection: ends any process listening on the configured port of this machine |
-| `render_animation` with `overwrite` | renders over the frame files at the output paths; deletes the rest after the first frame renders |
-| `migrate_pc2_cache` | copies or moves the `.blend` file's `data/` folder |
-| `populate_example` | runs an add-on example script as Python |
-| `save_profile` with `path`, `export_usd`, `export_alembic`, `export_statistics_csv`, `export_jupyter_notebook`, `capture_viewport_image` | write to the path you name, rewriting an existing file |
+| `git_pull_local` | runs `git pull` in the add-on folder | <!-- [feature] tool:git_pull_local -->
+| `git_pull_remote`, `compile_project` | run `git pull` and a release build on the connected host | <!-- [feature] tool:git_pull_remote --> <!-- [feature] tool:compile_project -->
+| `install_paramiko`, `install_docker`, `install_cbor2` | run `pip` with Blender's Python | <!-- [feature] tool:install_paramiko --> <!-- [feature] tool:install_docker --> <!-- [feature] tool:install_cbor2 -->
+| `delete_log_file` | deletes only the file in the Console Log Export field, like the Debug panel's Delete Log | <!-- [feature] tool:delete_log_file -->
+| `set_console_log_path` | can point that field at any file | <!-- [feature] tool:set_console_log_path -->
+| `force_terminate_server` | Native type with no connection: ends any process listening on the configured port of this machine | <!-- [feature] tool:force_terminate_server -->
+| `render_animation` with `overwrite` | renders over the frame files at the output paths; deletes the rest after the first frame renders | <!-- [feature] tool:render_animation -->
+| `migrate_pc2_cache` | copies or moves the `.blend` file's `data/` folder | <!-- [feature] tool:migrate_pc2_cache -->
+| `populate_example` | runs an add-on example script as Python | <!-- [feature] tool:populate_example -->
+| `save_profile` with `path`, `export_usd`, `export_alembic`, `export_statistics_csv`, `export_jupyter_notebook`, `capture_viewport_image` | write to the path you name, rewriting an existing file | <!-- [feature] tool:export_jupyter_notebook --> <!-- [feature] tool:save_profile --> <!-- [feature] tool:export_usd --> <!-- [feature] tool:export_alembic --> <!-- [feature] tool:export_statistics_csv --> <!-- [feature] tool:capture_viewport_image -->
 
 None of these is marked open-world, and only `delete_log_file` is marked
 destructive. Keep your client's approval prompts on for them and for the
@@ -179,11 +180,11 @@ when to ask you:
 - `remove_*`, `delete_*` and `clear_*`: destructive (`clear_*` also
   idempotent).
 - `resolve_all_intersections`: destructive, because it rewrites vertex
-  coordinates.
+  coordinates. <!-- [feature] tool:resolve_all_intersections -->
 - `run_python_script` and `execute_shell_command`: destructive and open-world.
-- `scan_meshes` and `detect_isolated_static_vertices`: read-only.
+- `scan_meshes` and `detect_isolated_static_vertices`: read-only. <!-- [feature] tool:scan_meshes --> <!-- [feature] tool:detect_isolated_static_vertices -->
 - Some tools that only add (`create_group`, `add_invisible_wall` and the like): not
-  destructive.
+  destructive. <!-- [feature] tool:create_group --> <!-- [feature] tool:add_invisible_wall -->
 - Most `set_*` tools: idempotent.
 - Every other tool carries no annotation, so it may write and may destroy.
 
@@ -191,22 +192,24 @@ when to ask you:
 
 | Tool | Returns |
 | --- | --- |
-| `get_latest_error` | `local_error`, `remote_error`, `has_errors` |
-| `get_remote_status` | also `crash_kind` (solver crash cause) and `violations` (what a refused Transfer found, as the overlay draws them) |
-| `get_cache_status` | the Solver panel's warnings under the bake buttons |
-| `get_console_lines` | the add-on console: `console_lines`, `line_count` |
+| `get_latest_error` | `local_error`, `remote_error`, `has_errors` | <!-- [feature] tool:get_latest_error -->
+| `get_remote_status` | also `crash_kind` (solver crash cause) and `violations` (what a refused Transfer found, as the overlay draws them) | <!-- [feature] tool:get_remote_status -->
+| `get_cache_status` | the Solver panel's warnings under the bake buttons | <!-- [feature] tool:get_cache_status -->
+| `get_console_lines` | the add-on console: `console_lines`, `line_count` | <!-- [feature] tool:get_console_lines -->
 
 `get_cache_status` covers:
 
 - missing cache files
 - the folder move a renamed `.blend` needs (`migrate_pc2_cache`)
 - cache modifiers on objects in no group, and curves that still play a solve
-  after **Delete Group** (`remove_stale_caches`)
+  after **Delete Group** (`remove_stale_caches`) <!-- [feature] tool:remove_stale_caches -->
 
+<!-- [feature] prop:State.max_console_lines --> <!-- [feature] tool:show_console -->
 `show_console` opens the console window. The console keeps the last
 **Max Console Lines** lines, set by `set_console_max_lines`
 ([Console](../troubleshooting.md#console-max-console-lines-and-console-log-export)).
 
+<!-- [feature] tool:get_ui_element_status -->
 `get_ui_element_status(element_type, element_name, category)` reports whether a
 panel operator can run now, and add-on property values.
 
@@ -219,6 +222,7 @@ panel operator can run now, and add-on property values.
 - `unavailable_reason`: the greyed button's tooltip, when it has one.
 - `poll_error`: the availability check itself raised.
 
+<!-- [feature] tool:refresh_ui -->
 `refresh_ui` redraws the current screen after a script changes state.
 
 Some replies carry what the panel draws beside a control:
@@ -230,14 +234,14 @@ Some replies carry what the panel draws beside a control:
   - `run_simulation`, `resume_simulation`, `resume_simulation_from`,
     `fetch_animation` (mesh topology changed since the last transfer)
   - `add_static_op`, `set_static_op`, `list_static_ops`,
-    `capture_static_deformation` (static ops that a cache or keyframes replace)
+    `capture_static_deformation` (static ops that a cache or keyframes replace) <!-- [feature] tool:add_static_op --> <!-- [feature] tool:set_static_op --> <!-- [feature] tool:list_static_ops -->
 - `capture_available` (`get_pin_deformation_status`): whether
   **Capture Deformation** is enabled. It can be `true` for a pin that
-  `is_deforming` does not name, such as a parent-moved hair pin.
+  `is_deforming` does not name, such as a parent-moved hair pin. <!-- [feature] tool:get_pin_deformation_status -->
 - `missing`: the object was deleted, drawn as **(Missing)**. It flags objects
   in `get_group`, `get_active_groups` and `get_group_objects`, and pairs in
   `list_merge_pairs`. The add-on soon drops such rows and pairs itself. Until
-  then, `remove_object_from_group` removes a row by the reported name.
+  then, `remove_object_from_group` removes a row by the reported name. <!-- [feature] tool:get_group --> <!-- [feature] tool:get_active_groups --> <!-- [feature] tool:remove_object_from_group --> <!-- [feature] tool:get_group_objects --> <!-- [feature] tool:list_merge_pairs -->
 
 A timer or modal operator that raises writes its traceback to Blender's
 console. It also adds `[<site>] failed: <error>` to the add-on console. It then
@@ -257,10 +261,10 @@ ordered steps:
 
 | Prompt              | Arguments                                                   | Workflow                                                        |
 | ------------------- | ----------------------------------------------------------- | --------------------------------------------------------------- |
-| `run_simulation`    | `backend`, `frames` (both optional)                         | Take a scene from unconfigured to fetched results.              |
-| `pin_and_constrain` | `object_name` (required), `intent` (optional)               | Hold or drive part of a mesh with pins, colliders, or merges.   |
-| `tune_parameters`   | `goal` (required)                                           | Choose parameters for a goal and read back what the solver got. |
-| `diagnose_failure`  | `symptom` (required)                                        | Work from a failed or stalled solve's symptom to its cause.     |
+| `run_simulation`    | `backend`, `frames` (both optional)                         | Take a scene from unconfigured to fetched results.              | <!-- [feature] tool:run_simulation -->
+| `pin_and_constrain` | `object_name` (required), `intent` (optional)               | Hold or drive part of a mesh with pins, colliders, or merges.   | <!-- [feature] prompt:pin_and_constrain -->
+| `tune_parameters`   | `goal` (required)                                           | Choose parameters for a goal and read back what the solver got. | <!-- [feature] prompt:tune_parameters -->
+| `diagnose_failure`  | `symptom` (required)                                        | Work from a failed or stalled solve's symptom to its cause.     | <!-- [feature] prompt:diagnose_failure -->
 
 - `prompts/get` refuses a request that omits a required argument. An empty
   argument counts as omitted.
@@ -291,16 +295,17 @@ The tools that open a connection are `connect_ssh`, `connect_docker`,
 Undo does not restore files on disk:
 
 - `clear_pin_deformation`, `clear_static_deformation` and
-  `clear_all_deformations` delete capture files.
+  `clear_all_deformations` delete capture files. <!-- [feature] tool:clear_static_deformation --> <!-- [feature] tool:clear_pin_deformation --> <!-- [feature] tool:clear_all_deformations -->
 - `clear_local_animation`, `clear_solver`, the bake tools and the object
-  removal tools delete playback cache files.
+  removal tools delete playback cache files. <!-- [feature] tool:clear_solver --> <!-- [feature] tool:clear_local_animation -->
 - `merge_by_distance`, `remove_loose_vertices` and `dissolve_degenerate_faces`
-  delete the caches they invalidate, unless `clear_stale_caches` is false.
+  delete the caches they invalidate, unless `clear_stale_caches` is false. <!-- [feature] tool:merge_by_distance --> <!-- [feature] tool:remove_loose_vertices --> <!-- [feature] tool:dissolve_degenerate_faces -->
 - After undo, the records return without the capture or cache, as with the
   panel button.
 - A capture file that an undone call wrote stays, unreferenced, until
   `clear_all_deformations`.
 
+<!-- [feature] tool:select_pin_vertices -->
 While the user is in the middle of an interaction (a transform drag, stroke or
 knife cut), no panel button can be pressed. Every editing tool, bake and
 capture is refused. Also refused are `clear_local_animation`,
@@ -323,25 +328,25 @@ A tool that starts long work returns once the work has started, with a message s
 
 | Tools that start work | Poll with |
 | --- | --- |
-| `connect` and the `connect_*` tools | `get_connection_info`: `connection_status.connected`, or `connection_status.error` for a failed or lost connection. After a port-in-use failure, once our solver server answers on that port, `error` is empty and the message is in `superseded_error` |
-| `start_remote_server`, `stop_remote_server`, `update_remote_status`, `transfer_data`, `run_simulation`, `resume_simulation`, `resume_simulation_from`, `update_params`, `terminate_simulation`, `save_and_quit_simulation`, `kill_other_solvers`, `delete_remote_data`, `debug_transfer_without_build`, `build_remote_scene` | `get_remote_status`: `current_status`, `progress`, `message`, `error` |
+| `connect` and the `connect_*` tools | `get_connection_info`: `connection_status.connected`, or `connection_status.error` for a failed or lost connection. After a port-in-use failure, once our solver server answers on that port, `error` is empty and the message is in `superseded_error` | <!-- [feature] tool:connect -->
+| `start_remote_server`, `stop_remote_server`, `update_remote_status`, `transfer_data`, `run_simulation`, `resume_simulation`, `resume_simulation_from`, `update_params`, `terminate_simulation`, `save_and_quit_simulation`, `kill_other_solvers`, `delete_remote_data`, `debug_transfer_without_build`, `build_remote_scene` | `get_remote_status`: `current_status`, `progress`, `message`, `error` | <!-- [feature] tool:start_remote_server --> <!-- [feature] tool:stop_remote_server --> <!-- [feature] tool:update_remote_status --> <!-- [feature] tool:debug_transfer_without_build --> <!-- [feature] tool:build_remote_scene --> <!-- [feature] tool:transfer_data --> <!-- [feature] tool:resume_simulation --> <!-- [feature] tool:terminate_simulation --> <!-- [feature] tool:kill_other_solvers --> <!-- [feature] tool:save_and_quit_simulation --> <!-- [feature] tool:update_params --> <!-- [feature] tool:delete_remote_data --> <!-- [feature] tool:resume_simulation_from -->
 | `force_terminate_server` while connected | `get_remote_status`: `server_running`, `kill_report` |
-| `refresh_solver_gpus` | `list_solver_gpus`: `probed`, `devices`; `list_solver_builds` for builds |
+| `refresh_solver_gpus` | `list_solver_gpus`: `probed`, `devices`; `list_solver_builds` for builds | <!-- [feature] tool:refresh_solver_gpus -->
 | `install_cbor2`, `install_paramiko`, `install_docker` | `get_install_status`: `installing`, then `last_result`, `last_error` |
 | `render_animation` | `get_render_animation_status`: `running`, `frames_done` of `frames_total`, then `last_run` |
-| `debug_data_send` | `get_remote_status`: `current_status`, `error`; `debug_data_receive` then `get_debug_operation_results` |
-| `execute_shell_command`, `git_pull_remote`, `compile_project` | `get_shell_command_result`: `exit_code`, `stdout`, `stderr` |
-| `fetch_animation` | `get_fetch_status`: frames fetched into Blender |
-| `bake_group_animation`, `bake_all_animation`, `capture_static_deformation`, `capture_pin_deformation`, `recapture_all_deformations` | `get_modal_job_status`: the running bake, capture or panel-started Resolve All Intersections; `get_resolve_intersections_report`: how a Resolve (All) Intersections run ended |
+| `debug_data_send` | `get_remote_status`: `current_status`, `error`; `debug_data_receive` then `get_debug_operation_results` | <!-- [feature] tool:debug_data_send --> <!-- [feature] tool:get_debug_operation_results -->
+| `execute_shell_command`, `git_pull_remote`, `compile_project` | `get_shell_command_result`: `exit_code`, `stdout`, `stderr` | <!-- [feature] tool:execute_shell_command --> <!-- [feature] tool:get_shell_command_result -->
+| `fetch_animation` | `get_fetch_status`: frames fetched into Blender | <!-- [feature] tool:fetch_animation --> <!-- [feature] tool:get_fetch_status -->
+| `bake_group_animation`, `bake_all_animation`, `capture_static_deformation`, `capture_pin_deformation`, `recapture_all_deformations` | `get_modal_job_status`: the running bake, capture or panel-started Resolve All Intersections; `get_resolve_intersections_report`: how a Resolve (All) Intersections run ended | <!-- [feature] tool:bake_group_animation --> <!-- [feature] tool:get_resolve_intersections_report --> <!-- [feature] tool:capture_static_deformation --> <!-- [feature] tool:capture_pin_deformation --> <!-- [feature] tool:recapture_all_deformations --> <!-- [feature] tool:bake_all_animation --> <!-- [feature] tool:get_modal_job_status -->
 
 To stop work, call the matching tool and poll the same status until it stops:
 
 | Work | Stop with |
 | --- | --- |
 | Transfer, fetch, build, panel-started upload preparation (**Cancel**) | `abort_operation` |
-| Keyframe bake | `abort_bake` |
-| Capture | `abort_static_deformation_capture`, `abort_pin_deformation_capture` |
-| Panel's Resolve All Intersections | `abort_resolve_intersections` |
+| Keyframe bake | `abort_bake` | <!-- [feature] tool:abort_bake -->
+| Capture | `abort_static_deformation_capture`, `abort_pin_deformation_capture` | <!-- [feature] tool:abort_static_deformation_capture --> <!-- [feature] tool:abort_pin_deformation_capture -->
+| Panel's Resolve All Intersections | `abort_resolve_intersections` | <!-- [feature] tool:abort_resolve_intersections -->
 | Debug Render | `stop_render_animation` |
 | Server start still launching | `stop_remote_server` |
 | Solve, at once | `terminate_simulation` |
@@ -402,7 +407,7 @@ python blender_addon/debug/main.py resources
 
 | URI                       | Content                                                                                           |
 | ------------------------- | ------------------------------------------------------------------------------------------------- |
-| `blender://scene/current` | Objects, frame range and solver-relevant properties of the scene open in Blender, read on demand. |
+| `blender://scene/current` | Objects, frame range and solver-relevant properties of the scene open in Blender, read on demand. | <!-- [feature] resource:scene -->
 
 An unknown URI returns JSON-RPC error `-32602`, naming it in `data.uri`
 (`-32002` on a `2025-11-25` or `2025-06-18` session). The CLI's

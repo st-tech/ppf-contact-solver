@@ -280,3 +280,125 @@ def test_a_scene_handed_a_copy_does_not_keep_the_originals_fetched_record():
     # Noted for the new UUIDs the scene now names, before its pins are looked at.
     assert given < note < fn.index("for group in iterate_object_groups(scene):")
     assert "for new in given:" in fn[given:note]
+
+
+def test_a_bake_the_unregister_finished_is_not_recorded_as_cut_short():
+    from pathlib import Path
+
+    src = (Path(__file__).resolve().parents[1] / "blender_addon" / "ui" / "dynamics" / "bake_ops.py").read_text(encoding="utf-8")
+    cancel = src[src.index("    def cancel(self, context):\n        runner = _bake_job"):]
+    cancel = cancel[:cancel.index("    def _teardown")]
+    assert 'live = runner is not None or _bake_job["active"]' in cancel
+    assert cancel.index("if live:\n            record_canceled(BAKE)") > cancel.index("_abort_job()")
+    assert cancel.count("record_canceled(BAKE)") == 1
+
+
+def test_recapture_all_keeps_the_phases_it_skipped_in_its_outcome():
+    from pathlib import Path
+
+    src = (Path(__file__).resolve().parents[1] / "blender_addon" / "ui" / "solver.py").read_text(encoding="utf-8")
+    cls = src[src.index("class SOLVER_OT_RecaptureAllDeformations"):]
+    start = cls[cls.index("def _start_next"):cls.index("def modal")]
+    assert "self._skipped.append(err)" in start
+    finish = cls[cls.index("def _finish"):cls.index("def _end_timer")]
+    assert '"WARNING" if skipped else "INFO"' in finish and "not captured: {why}" in finish
+    assert "self._skipped = []" in cls[:cls.index("def _start_next")]
+
+
+def test_a_capture_failure_is_recorded_though_its_own_teardown_raises():
+    from pathlib import Path
+
+    ui = Path(__file__).resolve().parents[1] / "blender_addon" / "ui"
+    for rel, kind in (("dynamics/static_deform_ops.py", "STATIC_CAPTURE"), ("dynamics/pin_capture_ops.py", "PIN_CAPTURE")):
+        src = (ui / rel).read_text(encoding="utf-8")
+        handler = src[src.index("except Exception as exc:  # noqa: BLE001"):]
+        handler = handler[:handler.index("def cancel")]
+        assert "            try:\n                self._teardown(context)\n            finally:" in handler
+        assert handler.index("finally:") < handler.index(f"report_outcome(self, {kind}, \"ERROR\"")
+    src = (ui / "solver.py").read_text(encoding="utf-8")
+    cls = src[src.index("class SOLVER_OT_RecaptureAllDeformations"):]
+    cls = cls[:cls.index("@refuse_when_unavailable")]
+    assert "phase, self._phase = self._phase, None" in cls
+    modal_except = cls[cls.index("except Exception as exc:  # noqa: BLE001"):cls.index("def _cleanup_active")]
+    assert modal_except.index("self._cleanup_active(context)") < modal_except.index("finally:") < modal_except.index("report_outcome(")
+    assert modal_except.index("report_outcome(") < modal_except.rindex("self._end_timer")
+    abort = cls[cls.index("def _abort"):cls.index("def _finish")]
+    assert abort.index("finally:") < abort.index("report_outcome(") < abort.index("self._end_timer")
+    cancel = cls[cls.index("    def cancel(self, context):"):]
+    assert "finally:\n            self._end_timer(context" in cancel
+
+
+def test_an_apply_abandoned_between_ticks_puts_the_playhead_back():
+    from pathlib import Path
+
+    src = (Path(__file__).resolve().parents[1] / "blender_addon" / "core" / "client.py").read_text(encoding="utf-8")
+    fn = src[src.index("def _apply_animation_steps"):]
+    fn = fn[:fn.index("\ndef ", 10)] if "\ndef " in fn[10:] else fn
+    handler = fn[fn.index("    except GeneratorExit:"):fn.index("    except Exception as e:")]
+    assert "restore_mark(context.scene, original_frame)" in handler
+    assert handler.rstrip().endswith("raise")
+    assert "except" not in handler.split(":", 1)[1], "a failed restore is seen, not swallowed"
+
+
+def test_converting_a_second_object_keeps_the_first_ones_particle_node_group():
+    from pathlib import Path
+
+    src = (Path(__file__).resolve().parents[1] / "blender_addon" / "ui" / "dynamics" / "sand_ops.py").read_text(encoding="utf-8")
+    group = src[src.index("def _build_particle_mesh_node_group"):src.index("def build_and_commit_particle_mesh")]
+    # A group of its own per conversion: nothing removes one another object's modifier uses.
+    # Only a group nothing uses is cleared away: removing one in use unlinks it.
+    assert group.count("node_groups.remove(") == 1 and "g.users == 0" in group
+    assert 'node_groups.new("ParticleMesh"' in group
+    fn = src[src.index("def build_and_commit_particle_mesh"):src.index("def _is_convertible_solid_mesh")]
+    # Material and group are built before the mesh is swapped, and a failure puts it back.
+    assert fn.index("_build_particle_mesh_node_group(") < fn.index("obj.data = nm")
+    assert "except BaseException:\n        obj.data = old" in fn
+    assert "previous_group.users == 0" in fn
+
+
+def test_the_docs_capture_swaps_restore_when_their_redraw_raises():
+    from pathlib import Path
+
+    src = (Path(__file__).resolve().parents[1] / "blender_addon" / "ui" / "capture.py").read_text(encoding="utf-8")
+    for name in ("def stub_panel_draw", "def swap_property_value", "def _install_patched_draw", "def swap_operator_label"):
+        fn = src[src.index(name):]
+        body = fn[:fn.index("        yield")]
+        assert "force_redraw(" in body[body.index("try:"):], name
+
+
+def test_auto_expand_sections_restores_the_sections_when_its_setup_raises():
+    from pathlib import Path
+
+    src = (Path(__file__).resolve().parents[1] / "blender_addon" / "ui" / "capture.py").read_text(encoding="utf-8")
+    fn = src[src.index("    def auto_expand_sections"):]
+    fn = fn[:fn.index("    def panel_bbox")]
+    body = fn[fn.index("restores: list[tuple] = []"):]
+    assert body.index("        try:\n") < body.index("walk(root.get(")
+    assert body.index("screenshot(self.baseline_png)") < body.index("            yield") < body.index("        finally:")
+    assert body.count("        try:\n") == 1
+
+
+def test_tools_that_fail_after_writing_still_leave_their_undo_step():
+    from pathlib import Path
+
+    handlers = Path(__file__).resolve().parents[1] / "blender_addon" / "mcp" / "handlers"
+
+    def text(name):
+        return (handlers / name).read_text(encoding="utf-8")
+
+    def before(src, anchor, call="mark_written()"):
+        # The call stands within a few lines before the refusal that follows the write.
+        at = src.index(anchor)
+        assert call in src[max(0, at - 400):at], anchor
+
+    presets = text("presets.py")
+    fn = presets[presets.index("def apply_material_preset"):]
+    fn = fn[:fn.index("\n@mcp_handler", 10)] if "\n@mcp_handler" in fn[10:] else fn
+    assert "except RuntimeError:\n        # The group holds the part of the preset written before it failed.\n        mark_written()" in fn
+    before(fn, "        raise MCPError(\n            f\"Preset '{preset_name}' wrote ")
+    before(text("group.py"), "        raise MCPError(\n            f\"Pin '{obj_name}::{kept}' was renamed, but")
+    sim = text("simulation.py")
+    before(sim, "        raise MCPError(\n            f\"Removed the stale cache from {len(removed)} object(s), but ")
+    obj = text("object_ops.py")
+    fn = obj[obj.index("    bpy.ops.solver.clear_all_deformations()") - 20:]
+    assert "except RuntimeError:" in fn[:200] and "mark_written()" in fn[:400]

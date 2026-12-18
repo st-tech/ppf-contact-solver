@@ -179,6 +179,10 @@ OBJECT_GROUP_DEFAULTS = {
     "enable_skin": False,
     "skin_young_modulus": 1000.0,
     "skin_poisson_ratio": 0.35,
+    # A solid skin's own strain limit, as a percentage like `strain_limit_percent`.
+    # Off ships 0.0, which is no limit.
+    "enable_skin_strain_limit": False,
+    "skin_strain_limit_percent": 5.0,
     "force_field_weight": 1.0,
     "enable_plasticity": False,
     "plasticity": 0.5,

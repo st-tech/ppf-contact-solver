@@ -178,6 +178,7 @@ def _solver_bound_to_caller(process: subprocess.Popen):
             signal.signal(signum, previous)
 
 
+# [feature] frontend:SessionManager
 class SessionManager:
     """Class to manage simulation sessions.
 
@@ -208,6 +209,7 @@ class SessionManager:
         self._data_dirpath = data_dirpath
         self._sessions = {}
 
+    # [feature] frontend:SessionManager.list
     def list(self):
         """List all sessions.
 
@@ -222,6 +224,7 @@ class SessionManager:
         """
         return self._sessions
 
+    # [feature] frontend:SessionManager.select
     def select(self, name: str = "session"):
         """Select an existing session by name.
 
@@ -243,6 +246,7 @@ class SessionManager:
         _rust.scene_validate_session_exists(name in self._sessions, name)
         return self._sessions[name]
 
+    # [feature] frontend:SessionManager.create
     def create(self, scene: FixedScene, name: str = "") -> "Session":
         """Create a new session.
 
@@ -311,6 +315,7 @@ class SessionManager:
             else:
                 raise ValueError("Solver is running. Terminate first.")
 
+    # [feature] frontend:SessionManager.delete
     def delete(self, name: str, force: bool = True):
         """Delete a session.
 
@@ -329,6 +334,7 @@ class SessionManager:
             self._sessions[name].delete()
             del self._sessions[name]
 
+    # [feature] frontend:SessionManager.clear
     def clear(self, force: bool = True):
         """Clear all sessions.
 
@@ -347,6 +353,7 @@ class SessionManager:
         self._sessions = {}
 
 
+# [feature] frontend:SessionInfo
 class SessionInfo:
     """Class to store session information.
 
@@ -370,6 +377,7 @@ class SessionInfo:
         self._name = name
         self._path = ""
 
+    # [feature] frontend:SessionInfo.set_path
     def set_path(self, path: str) -> "SessionInfo":
         """Set the path to the session directory.
 
@@ -392,6 +400,7 @@ class SessionInfo:
         self._path = path
         return self
 
+    # [feature] frontend:SessionInfo.name
     @property
     def name(self) -> str:
         """Get the name of the session.
@@ -404,6 +413,7 @@ class SessionInfo:
         """
         return self._name
 
+    # [feature] frontend:SessionInfo.path
     @property
     def path(self) -> str:
         """Get the path to the session directory.
@@ -417,6 +427,7 @@ class SessionInfo:
         return self._path
 
 
+# [feature] frontend:FixedSession
 class FixedSession:
     """Class to manage a fixed simulation session.
 
@@ -506,6 +517,7 @@ class FixedSession:
         state["_process"] = None
         return state
 
+    # [feature] frontend:FixedSession.info
     @property
     def info(self) -> SessionInfo:
         """Get the session information.
@@ -518,6 +530,7 @@ class FixedSession:
         """
         return self._info
 
+    # [feature] frontend:FixedSession.export
     @property
     def export(self) -> SessionExport:
         """Get the session export object.
@@ -530,6 +543,7 @@ class FixedSession:
         """
         return self._export
 
+    # [feature] frontend:FixedSession.get
     @property
     def get(self) -> SessionGet:
         """Get the session get object.
@@ -542,6 +556,7 @@ class FixedSession:
         """
         return self._get
 
+    # [feature] frontend:FixedSession.output
     @property
     def output(self) -> SessionOutput:
         """Get the session output object.
@@ -554,6 +569,7 @@ class FixedSession:
         """
         return self._output
 
+    # [feature] frontend:FixedSession.session
     @property
     def session(self) -> "Session":
         """Get the session object.
@@ -566,6 +582,7 @@ class FixedSession:
         """
         return self._session
 
+    # [feature] frontend:FixedSession.print
     def print(self, message):
         """Print a message.
 
@@ -584,6 +601,7 @@ class FixedSession:
         else:
             print(message)
 
+    # [feature] frontend:FixedSession.is_running
     def is_running(self) -> bool:
         """Check if the solver process is running.
 
@@ -614,6 +632,7 @@ class FixedSession:
         # Fall back to Utils.busy() for cases where process was started externally
         return Utils.busy()
 
+    # [feature] frontend:FixedSession.other_solvers
     def other_solvers(self) -> list[int]:
         """List the solvers running on this host that are not this session's.
 
@@ -633,6 +652,7 @@ class FixedSession:
         """
         return list(_rust.other_solver_pids(self.output.path))
 
+    # [feature] frontend:FixedSession.terminate_other_solvers
     def terminate_other_solvers(self) -> int:
         """Stop the solvers running on this host that are not this session's.
 
@@ -725,6 +745,7 @@ class FixedSession:
             display(button)
         return True
 
+    # [feature] frontend:FixedSession.run
     def run(self, blocking: Optional[bool] = None) -> "FixedSession":
         """Idempotent launcher: ensure the solver is running.
 
@@ -772,6 +793,7 @@ class FixedSession:
         """
         return _rust.analyze_solver_error(list(log_lines), list(err_lines))
 
+    # [feature] frontend:FixedSession.delete
     def delete(self, preserve_output: bool = False):
         """Delete the session.
 
@@ -813,6 +835,7 @@ class FixedSession:
                 print(line)
         return _rust.marker_exists(self.output.path, marker_name)
 
+    # [feature] frontend:FixedSession.finished
     def finished(self) -> bool:
         """Check if the session has finished.
 
@@ -830,6 +853,7 @@ class FixedSession:
         """
         return self._marker_with_stderr("finished.txt")
 
+    # [feature] frontend:FixedSession.initialize_finished
     def initialize_finished(self) -> bool:
         """Check if the session initialization has finished.
 
@@ -847,6 +871,7 @@ class FixedSession:
         """
         return self._marker_with_stderr("initialize_finish.txt")
 
+    # [feature] frontend:FixedSession.resume
     def resume(
         self,
         frame: int = -1,
@@ -878,6 +903,7 @@ class FixedSession:
             return self
         return self.start(force, blocking, int(target))
 
+    # [feature] frontend:FixedSession.start
     def start(
         self,
         force: bool = False,
@@ -1232,6 +1258,7 @@ class FixedSession:
         else:
             return None
 
+    # [feature] frontend:FixedSession.save_and_quit_file_path
     def save_and_quit_file_path(self) -> str:
         """Get the flag-file path that signals the solver to save and quit.
 
@@ -1246,6 +1273,7 @@ class FixedSession:
         """
         return _rust.save_and_quit_file_path(self.info.path)
 
+    # [feature] frontend:FixedSession.save_and_quit
     def save_and_quit(self):
         """Save the session and quit the solver.
 
@@ -1275,6 +1303,7 @@ class FixedSession:
     # rewrite the force field and the scene-wide `dyn()` schedule, and the
     # solver takes both before its next step.
 
+    # [feature] frontend:FixedSession.held_frame
     def held_frame(self) -> Optional[int]:
         """The frame the solver is held at, or ``None`` when it is not held.
 
@@ -1295,6 +1324,7 @@ class FixedSession:
     def _write_hold(self, frame: int, timeout: float) -> None:
         _rust.write_hold_at_frame(self.output.path, int(frame), float(timeout))
 
+    # [feature] frontend:FixedSession.run_until_frame
     def run_until_frame(
         self, frame: int, timeout: float = 3600.0, poll: float = 0.05
     ) -> "FixedSession":
@@ -1373,6 +1403,7 @@ class FixedSession:
                 )
             time.sleep(poll)
 
+    # [feature] frontend:FixedSession.step_frame
     def step_frame(self, count: int = 1, timeout: float = 3600.0) -> "FixedSession":
         """Advance a held run by ``count`` frames and hold it again.
 
@@ -1404,6 +1435,7 @@ class FixedSession:
         base = held if held is not None else max(self.get.latest_frame(), 0)
         return self.run_until_frame(base + int(count), timeout=timeout)
 
+    # [feature] frontend:FixedSession.release
     def release(self, blocking: Optional[bool] = None) -> "FixedSession":
         """Let a held run continue to its last frame.
 
@@ -1456,6 +1488,7 @@ class FixedSession:
         with _disk_.open(os.path.join(self.output.path, "inputs_updated"), "w") as f:
             f.write("")
 
+    # [feature] frontend:FixedSession.update_force_field
     def update_force_field(self, field) -> "FixedSession":
         """Replace the force field of a held run from the next step on.
 
@@ -1543,6 +1576,7 @@ class FixedSession:
             self._session._save_fixed_session(self)
         return self
 
+    # [feature] frontend:FixedSession.update_params
     def update_params(self) -> "FixedSession":
         """Re-export ``session.param`` for a held run, from the next step on.
 
@@ -1595,6 +1629,7 @@ class FixedSession:
         else:
             return None
 
+    # [feature] frontend:FixedSession.update_options
     def update_options(self, options: dict) -> dict:
         """Return a copy of ``options`` with missing defaults filled in.
 
@@ -1617,6 +1652,7 @@ class FixedSession:
                 options[key] = value
         return options
 
+    # [feature] frontend:FixedSession.preview
     def preview(
         self,
         options: Optional[dict] = None,
@@ -1757,6 +1793,7 @@ class FixedSession:
         else:
             return None
 
+    # [feature] frontend:FixedSession.animate
     def animate(
         self, options: Optional[dict] = None, engine: str = "threejs",
     ) -> "FixedSession":
@@ -1882,6 +1919,7 @@ class FixedSession:
             button.description = "Reload"
             button.disabled = False
 
+    # [feature] frontend:FixedSession.stream
     def stream(self, n_lines=40) -> "FixedSession":
         """Stream the tail of the session stdout log inside a Jupyter notebook.
 
@@ -1990,6 +2028,7 @@ class FixedSession:
 
         return self
 
+    # [feature] frontend:FixedSession.fixed_scene
     @property
     def fixed_scene(self) -> Optional[FixedScene]:
         """Get the fixed scene.
@@ -2003,6 +2042,7 @@ class FixedSession:
         return self._session.fixed_scene
 
 
+# [feature] frontend:Session
 class Session:
     """Class to setup a simulation session.
 
@@ -2051,6 +2091,7 @@ class Session:
         self._fixed_session = None
         self._param = ParamManager()
 
+    # [feature] frontend:Session.param
     @property
     def param(self) -> ParamManager:
         """Get the session parameter manager.
@@ -2063,6 +2104,7 @@ class Session:
         """
         return self._param
 
+    # [feature] frontend:Session.fixed_scene
     @property
     def fixed_scene(self) -> Optional[FixedScene]:
         """Get the fixed scene.
@@ -2078,6 +2120,7 @@ class Session:
         """
         return self._fixed_scene
 
+    # [feature] frontend:Session.fixed_session
     @property
     def fixed_session(self) -> Optional[FixedSession]:
         """Get the fixed session.
@@ -2095,6 +2138,7 @@ class Session:
         """
         return self._fixed_session
 
+    # [feature] frontend:Session.proj_root
     @property
     def proj_root(self) -> str:
         """Get the project root directory.
@@ -2107,6 +2151,7 @@ class Session:
         """
         return self._proj_root
 
+    # [feature] frontend:Session.app_name
     @property
     def app_name(self) -> str:
         """Get the application name.
@@ -2119,6 +2164,7 @@ class Session:
         """
         return self._app_name
 
+    # [feature] frontend:Session.name
     @property
     def name(self) -> str:
         """Get the session name.
@@ -2131,6 +2177,7 @@ class Session:
         """
         return self._name
 
+    # [feature] frontend:Session.app_root
     @property
     def app_root(self) -> str:
         """Get the application root directory.
@@ -2148,6 +2195,7 @@ class Session:
         if self._fixed_scene is None:
             raise ValueError("Scene must be initialized")
 
+    # [feature] frontend:Session.delete
     def delete(self):
         """Delete the on-disk session directory.
 
@@ -2163,6 +2211,7 @@ class Session:
         """
         _rust.delete_session_dir(os.path.join(self._app_root, self._name))
 
+    # [feature] frontend:Session.init
     def init(self, scene: FixedScene) -> "Session":
         """Attach a fixed scene to this session.
 
@@ -2181,6 +2230,7 @@ class Session:
         self._fixed_scene = scene
         return self
 
+    # [feature] frontend:Session.build
     def build(self, preserve_output: bool = False) -> FixedSession:
         """Build and persist a :class:`FixedSession` from this session.
 

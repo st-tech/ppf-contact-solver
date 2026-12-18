@@ -1288,6 +1288,7 @@ def get_active_groups_with_indices(scene):
             yield i, group
 
 
+# [feature] panel:SSH_PT_ObjectGroupsManager
 class MAIN_PT_SceneConfiguration(Panel):
     bl_label = "Scene Configuration"
     bl_idname = "SSH_PT_ObjectGroupsManager"
@@ -1585,6 +1586,7 @@ class MAIN_PT_SceneConfiguration(Panel):
             advanced_box.prop(params, "disable_contact")
 
 
+# [feature] panel:DYNAMICS_PT_Groups
 class DYNAMICS_PT_Groups(Panel):
     bl_label = "Dynamics Groups"
     bl_idname = "DYNAMICS_PT_Groups"
@@ -2249,6 +2251,9 @@ class DYNAMICS_PT_Groups(Panel):
                         if group.enable_skin:
                             _material_prop(skin_box, group, "skin_young_modulus")
                             _material_prop(skin_box, group, "skin_poisson_ratio")
+                            skin_box.prop(group, "enable_skin_strain_limit")
+                            if group.enable_skin_strain_limit:
+                                _material_prop(skin_box, group, "skin_strain_limit_percent")
                         _draw_rest_shape(param_box.box(), group)
                         _draw_velocity_keyframes(param_box, group, actual_index, show_angular=True)
                         _draw_lock_translation(param_box, group, actual_index)
@@ -2460,6 +2465,7 @@ class DYNAMICS_PT_Groups(Panel):
                         _draw_material_maps(param_box, group, actual_index)
 
 
+# [feature] panel:SNAPMERGE_PT_SnapAndMerge
 class SNAPMERGE_PT_SnapAndMerge(Panel):
     bl_label = "Snap and Merge"
     bl_idname = "SNAPMERGE_PT_SnapAndMerge"
@@ -2549,6 +2555,7 @@ class SNAPMERGE_PT_SnapAndMerge(Panel):
         layout.prop(state, "post_snap_exactly")
 
 
+# [feature] panel:UTILITY_PT_UtilityTools
 class UTILITY_PT_UtilityTools(Panel):
     bl_label = "Mesh Repair"
     bl_idname = "UTILITY_PT_UtilityTools"
@@ -2598,6 +2605,7 @@ class UTILITY_PT_UtilityTools(Panel):
         draw_shell_intersection_correction(layout, context)
 
 
+# [feature] panel:VISUALIZATION_PT_Visualization
 class VISUALIZATION_PT_Visualization(Panel):
     bl_label = "Visualization"
     bl_idname = "VISUALIZATION_PT_Visualization"

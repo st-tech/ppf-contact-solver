@@ -87,11 +87,15 @@ from .intersection_ops import (
     get_busy,
     push_undo_before,
     request_abort,
-    run_rigid,
+    run_rigid_steps,
     set_busy,
     volumetric_entries,
 )
 from ..core.availability import refuse_when_unavailable
+from ..core import stepped
+from ..core.stepped import drain
+from ..core.stepped_op import NAVIGATION, history_moves
+from ..core.timer_failures import report_timer_failure
 
 SHELL_TYPE = "SHELL"
 # Held surfaces: they take no part in the deformation and push the cloth.
@@ -110,6 +114,8 @@ _HALF_ULP = 0.5 * float(np.finfo(np.float32).eps)
 
 # How often the modal operator looks at the run, in seconds.
 _POLL_SECONDS = 0.25
+# The setup's own timer: slices follow each other as in every stepped run.
+_SETUP_TICK = 0.01
 
 # How many solves one press may take. Blender triangulates a quad from its shape,
 # so a solve that bent quads can leave a mesh triangulated differently from the
@@ -334,7 +340,15 @@ def _hold_reason(obj, mesh, rest, shipped, world, selected_only):
 
 
 def collect_scene(context, *, selected_only: bool, clearance: float) -> Scene:
-    """Read the shell pass's input in the pose Transfer would ship.
+    """:func:`collect_scene_steps`, run to its end."""
+    return drain(collect_scene_steps(
+        context, selected_only=selected_only, clearance=clearance,
+    ))
+
+
+def collect_scene_steps(context, *, selected_only: bool, clearance: float):
+    """Read the shell pass's input in the pose Transfer would ship, a
+    generator that yields once per object, and returns the `Scene`.
 
     ``clearance`` is the Clearance setting, in multiples of the contact gap of
     the smallest SHELL object that may deform. Two surfaces count as
@@ -365,6 +379,7 @@ def collect_scene(context, *, selected_only: bool, clearance: float) -> Scene:
                 if obj.name_full in seen:
                     continue
                 seen.add(obj.name_full)
+                yield
                 mesh = obj.data
                 tri = _triangles(mesh)
                 if tri is None:
@@ -555,6 +570,7 @@ def untangle_outcome(rep: Report):
     return join("; ", [_UNTANGLE_TEXT[t]().format(**v) for t, v in said])
 
 
+# [feature] op:object.resolve_all_intersections
 @refuse_when_unavailable
 class OBJECT_OT_ResolveAllIntersections(Operator):
     """Open every overlap in the scene so Transfer accepts it. SOLID and PDRD
@@ -568,6 +584,7 @@ class OBJECT_OT_ResolveAllIntersections(Operator):
     bl_label = "Resolve All Intersections"
     bl_options = {"UNDO"}
 
+    # [feature] prop:OBJECT_OT_ResolveAllIntersections.max_iterations
     max_iterations: IntProperty(
         name="Max Iterations",
         description=(
@@ -579,6 +596,7 @@ class OBJECT_OT_ResolveAllIntersections(Operator):
         soft_max=200,
         max=1000,
     )  # pyright: ignore
+    # [feature] prop:OBJECT_OT_ResolveAllIntersections.clearance
     clearance: FloatProperty(
         name="Clearance",
         description=(
@@ -591,6 +609,7 @@ class OBJECT_OT_ResolveAllIntersections(Operator):
         min=0.1,
         max=MAX_INTERSECTION_CLEARANCE,
     )  # pyright: ignore
+    # [feature] prop:OBJECT_OT_ResolveAllIntersections.selected_only
     selected_only: BoolProperty(
         name="Selected Only",
         description=(
@@ -605,10 +624,30 @@ class OBJECT_OT_ResolveAllIntersections(Operator):
         return (context_mode(context) == "OBJECT" and get_busy() is None
                 and _no_scene_job())
 
+    #: While the setup runs in slices the input is held, so nothing edits the
+    #: scene under it (``mcp.undo_steps.user_operator_running``); the run that
+    #: follows leaves the interface free.
+    holds_input = False
+    _setup = None
+    _run = None
+    _timer = None
+    _played = False
+    _history = 0
+    _fired = 0.0
+    _ended = 0.0
+    _away = 0.0
+
     # -- Setup ---------------------------------------------------------------
 
     def _begin(self, context):
-        """The rigid pass, then the shell scene it leaves.
+        """:func:`_begin_steps`, run to its end (a script, the MCP tool)."""
+        return drain(self._begin_steps(context))
+
+    def _begin_steps(self, context, job=None):
+        """The rigid pass, then the shell scene it leaves, a generator that
+        yields between units of work. *job*, when given, is the stepped
+        setup's: it carries the progress and is told when transforms are
+        written.
 
         Returns ``(plan, status)``: ``plan`` is None when there is nothing more
         to run and ``status`` is then what the operator returns.
@@ -621,12 +660,13 @@ class OBJECT_OT_ResolveAllIntersections(Operator):
         clear_rigid_report()
         rigid, stopped = None, None
         try:
-            rigid, stopped = run_rigid(
+            rigid, stopped = yield from run_rigid_steps(
                 context, selected_only=self.selected_only,
                 clearance=self.clearance, max_iterations=self.max_iterations,
+                job=job,
             )
             _wrote_geometry = bool(rigid and rigid["moved"])
-            scene = collect_scene(
+            scene = yield from collect_scene_steps(
                 context, selected_only=self.selected_only,
                 clearance=self.clearance,
             )
@@ -781,9 +821,52 @@ class OBJECT_OT_ResolveAllIntersections(Operator):
         if window is None:
             return self.execute(context)
         push_undo_before("Resolve All Intersections (before)")
-        plan, status = self._begin(context)
-        if plan is None:
-            return status
+        # The setup (the rigid pass and the read of the shells) runs in slices
+        # from this modal, as every stepped operator does, so the interface
+        # keeps turning while a large scene is read. A scene small enough to
+        # be set up in the first slice never shows it.
+        job = stepped.Job(iface_(type(self).bl_label))
+        runner = stepped.Runner(self._begin_steps(context, job), job)
+        done, result = runner.advance()
+        if done:
+            plan, status = result
+            if plan is None:
+                return status
+            return self._start_run(context, plan)
+        return self._start_setup(context, runner)
+
+    def _start_setup(self, context, runner):
+        self._setup = runner
+        self._history = history_moves()
+        self._ended = time.monotonic()
+        self._away = 0.0
+        self._fired = 0.0
+        self._started = time.monotonic()
+        # The steps read and key at the starting frame, which playback would
+        # move between two slices.
+        self._played = False
+        if context.screen.is_animation_playing:
+            bpy.ops.screen.animation_cancel(restore_frame=False)
+            self._played = True
+        stepped.claim(runner.job)
+        self.holds_input = True
+        clear_abort()
+        wm = context.window_manager
+        try:
+            self._timer = wm.event_timer_add(_SETUP_TICK, window=context.window)
+            wm.modal_handler_add(self)
+        except BaseException:
+            self._leave_setup(context)
+            runner.cancel()
+            raise
+        wm.progress_begin(0, 100)
+        self._publish_setup(context)
+        return {"RUNNING_MODAL"}
+
+    def _start_run(self, context, plan, attached=False):
+        """Start the child process that untangles *plan*'s scene, and the modal
+        that watches it."""
+        window = context.window
         try:
             self._run = Run(plan.scene.surfaces, plan.settings)
             self._run.start()
@@ -795,6 +878,8 @@ class OBJECT_OT_ResolveAllIntersections(Operator):
                     "running in the foreground"
                 ).format(error=error),
             )
+            set_busy(None)
+            clear_abort()
             return self._run_in_line(context, plan)
         self._plan = plan
         self._started = time.monotonic()
@@ -803,9 +888,125 @@ class OBJECT_OT_ResolveAllIntersections(Operator):
         clear_abort()
         wm = context.window_manager
         self._timer = wm.event_timer_add(_POLL_SECONDS, window=window)
-        wm.modal_handler_add(self)
+        if not attached:
+            wm.modal_handler_add(self)
         self._publish(context)
         return {"RUNNING_MODAL"}
+
+    def _publish_setup(self, context):
+        """Show where the setup is: the status bar, and the panel through `set_busy`."""
+        job = self._setup.job
+        percent = int(100 * max(0.0, min(1.0, job.progress)))
+        context.window_manager.progress_update(percent)
+        set_busy({
+            "stage": "",
+            "iteration": 0,
+            "pairs": 0,
+            "initial": 0,
+            "started": self._started,
+            "canceling": abort_requested(),
+            "place": {},
+            "passes": 1,
+        })
+        context.workspace.status_text_set(
+            iface_("{operation}: setting up, {percent}% (Esc to cancel)").format(
+                operation=job.label, percent=percent
+            )
+        )
+        _redraw(context)
+
+    def _leave_setup(self, context):
+        """Put back what the setup stage took: the claim, the timer, the input
+        it held, the progress bar and the status text."""
+        stepped.release(self._setup.job)
+        self.holds_input = False
+        wm = context.window_manager
+        if self._timer is not None:
+            wm.event_timer_remove(self._timer)
+            self._timer = None
+        wm.progress_end()
+        if context.workspace is not None:
+            context.workspace.status_text_set(None)
+
+    def _resume_playback(self, context):
+        if self._played:
+            self._played = False
+            if not context.screen.is_animation_playing:
+                bpy.ops.screen.animation_play()
+
+    def _end_setup(self, context, result):
+        """Leave the setup stage for good, with *result*."""
+        self._leave_setup(context)
+        self._resume_playback(context)
+        self._setup = None
+        set_busy(None)
+        clear_abort()
+        _redraw(context)
+        return result
+
+    def _setup_modal(self, context, event):
+        runner = self._setup
+        job = runner.job
+        if history_moves() != self._history:
+            # The data the steps hold is gone, with what they had written.
+            job.stale = True
+            return self._stop_setup(context)
+        if event.type == "TIMER" and self._timer.time_duration != self._fired:
+            self._fired = self._timer.time_duration
+            if abort_requested():
+                return self._stop_setup(context)
+            away = time.monotonic() - self._ended
+            budget = stepped.slice_budget(away, self._away)
+            self._away = away
+            try:
+                done, result = runner.advance(budget)
+            except Exception as error:  # noqa: BLE001 - reported below
+                self._end_setup(context, None)
+                report_timer_failure(
+                    f"{type(self).__name__} modal", error, repeating=False)
+                self.report({"ERROR"}, iface_("{operation} failed: {error}").format(
+                    operation=job.label, error=error))
+                # What was written before the failure needs its undo step.
+                return {"FINISHED"} if job.wrote else {"CANCELLED"}
+            if done:
+                plan, status = result
+                self._leave_setup(context)
+                self._resume_playback(context)
+                self._setup = None
+                if plan is None:
+                    set_busy(None)
+                    clear_abort()
+                    _redraw(context)
+                    return status
+                # The modal handler stays: the run's timer takes the setup's
+                # place in the same one.
+                return self._start_run(context, plan, attached=True)
+            self._publish_setup(context)
+            self._ended = time.monotonic()
+            return {"PASS_THROUGH"}
+        if event.type in {"ESC", "RIGHTMOUSE"} and event.value == "PRESS":
+            return self._stop_setup(context)
+        if event.type in NAVIGATION or event.type.startswith("TIMER"):
+            return {"PASS_THROUGH"}
+        return {"RUNNING_MODAL"}
+
+    def _stop_setup(self, context):
+        """Cancel the setup: what it had written stays, and gets its undo step."""
+        runner = self._setup
+        try:
+            result = runner.cancel()
+        finally:
+            self._end_setup(context, None)
+        if runner.job.stale:
+            result = {"CANCELLED"}
+        message = iface_("{operation} canceled.").format(operation=runner.job.label)
+        if "FINISHED" in result:
+            message = iface_(
+                "{operation} canceled. What it had already done stays; "
+                "undo takes it back."
+            ).format(operation=runner.job.label)
+        self.report({"WARNING"}, message)
+        return result
 
     def _publish(self, context):
         """Show where the run is: the status bar, and the panel through `set_busy`."""
@@ -855,6 +1056,17 @@ class OBJECT_OT_ResolveAllIntersections(Operator):
         _redraw(context)
 
     def modal(self, context, event):
+        if self._setup is None and self._run is None:
+            # The setup ended itself (Esc, an undo, a failure) before Blender
+            # was told: the modal ends with the next event.
+            return {"CANCELLED"}
+        if self._setup is not None:
+            try:
+                return self._setup_modal(context, event)
+            except BaseException:
+                self._setup.cancel()
+                self._end_setup(context, None)
+                raise
         try:
             return self._modal(context, event)
         except BaseException:
@@ -900,6 +1112,15 @@ class OBJECT_OT_ResolveAllIntersections(Operator):
     def cancel(self, context):
         # Blender ended the modal from outside (the file was closed or loaded
         # over): nothing will read the result.
+        if self._setup is not None:
+            if history_moves() != self._history:
+                # An undo no modal event has followed yet.
+                self._setup.job.stale = True
+            try:
+                self._setup.cancel()
+            finally:
+                self._end_setup(context, None)
+            return
         self._run.kill()
         self._release(context)
 
@@ -1085,6 +1306,7 @@ def draw_shell_intersection_correction(layout, context):
         )
 
 
+# [feature] op:object.resolve_all_intersections_abort
 @refuse_when_unavailable
 class OBJECT_OT_ResolveAllIntersectionsAbort(Operator):
     """Stop Resolve All Intersections. In the first step the shells stay as they

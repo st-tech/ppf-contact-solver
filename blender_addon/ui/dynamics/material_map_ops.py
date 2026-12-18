@@ -41,6 +41,7 @@ def _holds_only_hair(group) -> bool:
     return bool(objects) and all(is_hair_curves(obj) for obj in objects)
 
 
+# [feature] op:object.ppf_add_material_map
 class OBJECT_OT_AddMaterialMap(Operator):
     """Add a spatial material map to this group"""
 
@@ -48,6 +49,7 @@ class OBJECT_OT_AddMaterialMap(Operator):
     bl_label = "Add Material Map"
     bl_options = {"REGISTER", "UNDO"}
 
+    # [feature] prop:OBJECT_OT_AddMaterialMap.slot
     slot: IntProperty(default=0, options={"HIDDEN"})  # pyright: ignore
 
     def execute(self, context):
@@ -64,6 +66,7 @@ class OBJECT_OT_AddMaterialMap(Operator):
         return {"FINISHED"}
 
 
+# [feature] op:object.ppf_remove_material_map
 class OBJECT_OT_RemoveMaterialMap(Operator):
     """Remove the selected spatial material map"""
 
@@ -71,6 +74,7 @@ class OBJECT_OT_RemoveMaterialMap(Operator):
     bl_label = "Remove Material Map"
     bl_options = {"REGISTER", "UNDO"}
 
+    # [feature] prop:OBJECT_OT_RemoveMaterialMap.slot
     slot: IntProperty(default=0, options={"HIDDEN"})  # pyright: ignore
 
     def execute(self, context):
@@ -100,6 +104,7 @@ def _selected_map(context, slot: int):
     return group.material_maps[i]
 
 
+# [feature] op:object.ppf_add_material_map_sample
 @refuse_when_unavailable
 class OBJECT_OT_AddMaterialMapSample(Operator):
     """Add a later weight source to the selected material map"""
@@ -108,6 +113,7 @@ class OBJECT_OT_AddMaterialMapSample(Operator):
     bl_label = "Add Map Sample"
     bl_options = {"REGISTER", "UNDO"}
 
+    # [feature] prop:OBJECT_OT_AddMaterialMapSample.slot
     slot: IntProperty(default=0, options={"HIDDEN"})  # pyright: ignore
 
     @classmethod
@@ -152,6 +158,7 @@ class OBJECT_OT_AddMaterialMapSample(Operator):
         return {"FINISHED"}
 
 
+# [feature] op:object.ppf_remove_material_map_sample
 class OBJECT_OT_RemoveMaterialMapSample(Operator):
     """Remove the selected weight source from the material map"""
 
@@ -159,6 +166,7 @@ class OBJECT_OT_RemoveMaterialMapSample(Operator):
     bl_label = "Remove Map Sample"
     bl_options = {"REGISTER", "UNDO"}
 
+    # [feature] prop:OBJECT_OT_RemoveMaterialMapSample.slot
     slot: IntProperty(default=0, options={"HIDDEN"})  # pyright: ignore
 
     def execute(self, context):

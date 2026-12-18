@@ -15,6 +15,7 @@ from ...i18n.text import iface_
 # Pin proxy
 # ---------------------------------------------------------------------------
 
+# [feature] api:_Pin
 @blender_api
 class _Pin:
     """A pinned vertex group bound to a dynamics group.
@@ -46,6 +47,7 @@ class _Pin:
             object_uuid = get_or_create_object_uuid(obj) if obj else ""
         object.__setattr__(self, "_object_uuid", object_uuid)
 
+    # [feature] api:_Pin.object_name
     @property
     @blender_api
     def object_name(self) -> str:
@@ -65,6 +67,7 @@ class _Pin:
             return obj.name
         return object.__getattribute__(self, "_object_name")
 
+    # [feature] api:_Pin.vertex_group_name
     @property
     @blender_api
     def vertex_group_name(self) -> str:
@@ -154,6 +157,7 @@ class _Pin:
         )
         return self
 
+    # [feature] api:_Pin.pull
     @blender_api
     def pull(self, strength: float = 1.0) -> "_Pin":
         """Use a pull force instead of a hard pin.
@@ -183,6 +187,7 @@ class _Pin:
         pin_item.pull_strength = strength
         return self
 
+    # [feature] api:_Pin.spin
     @blender_api
     def spin(self, axis: tuple[float, float, float] = (1, 0, 0),
              angular_velocity: float = 360.0,
@@ -240,6 +245,7 @@ class _Pin:
                 None if center_direction is None else list(center_direction)),
         )
 
+    # [feature] api:_Pin.scale
     @blender_api
     def scale(self, factor: float = 1.0,
               center: tuple[float, float, float] | None = None,
@@ -289,6 +295,7 @@ class _Pin:
                 None if center_direction is None else list(center_direction)),
         )
 
+    # [feature] api:_Pin.torque
     @blender_api
     def torque(self, magnitude: float = 1.0,
                axis_component: str = "PC3",
@@ -324,6 +331,7 @@ class _Pin:
             torque_flip=flip,
         )
 
+    # [feature] api:_Pin.move_by
     @blender_api
     def move_by(self, delta: tuple[float, float, float] = (0, 0, 0),
                 frame_start: int = 1, frame_end: int = 60,
@@ -357,6 +365,7 @@ class _Pin:
             transition=transition, delta=list(delta),
         )
 
+    # [feature] api:_Pin.set_animation
     @blender_api
     def set_animation(self, positions) -> "_Pin":
         """Drive this pin with per-frame mesh vertex positions.
@@ -409,6 +418,7 @@ class _Pin:
         )
         return self
 
+    # [feature] api:_Pin.unpin
     @blender_api
     def unpin(self, frame: int) -> "_Pin":
         """Release this pin after the given number of frames.
@@ -436,6 +446,7 @@ class _Pin:
         pin_item.pin_duration = frame
         return self
 
+    # [feature] api:_Pin.delete
     @blender_api
     def delete(self) -> None:
         """Remove this pin from its group.

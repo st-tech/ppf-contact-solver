@@ -38,32 +38,18 @@ UNDOCUMENTED_OPERATORS: dict[str, str] = {
     "scene.select_statistics_object": "internal: the row click of a list",
 }
 # Property UI names no page needs to use, each with why.
-UNDOCUMENTED_PROPERTIES: dict[str, str] = {
-    "Cross Stitch JSON": "hidden storage: a merge pair's stitch points",
-    "Current Group UUID": "hidden storage: set by Create Group, never drawn",
-    "Fetched Frame": "hidden storage: the record of fetched frames",
-    "GPU Index": "hidden storage behind the dropdown the panel shows as GPU",
-    "GPU UUID": "hidden storage behind the dropdown the panel shows as GPU",
-    "JupyterLab Port": "drawn as Port",
-    "MCP Port": "drawn as Port",
-    "Reload Port": "drawn as Port",
-    "Last Export Path": "hidden storage: where Export last wrote",
-    "Last Export Server": "hidden storage: the server Export wrote through",
-    "Last Session": "hidden storage: the last connection's session id",
-    "Mesh Hash JSON": "hidden storage: hashes of the transferred meshes",
-    "Pending Mesh Hash JSON": "hidden storage: hashes awaiting the upload",
-    "Transfer World Matrices JSON": "hidden storage: transforms at Transfer",
-    "Pending Transfer World Matrices JSON": "hidden storage: transforms awaiting the upload",
-    "Statistics Object": "hidden storage behind the menu drawn as Object",
-    "Log Path": "drawn with no text, under the heading Console Log Export",
-    "MCP Settings": "drawn as a triangle beside the MCP Server header",
-    "Show Group": "drawn as the triangle on a group's header row",
-    "Show Overlay": "drawn as an eye icon",
-    "Material Preset": "drawn as Preset",
-    "Pin Size": "drawn as Size",
-    "Reference Source": "drawn as Source",
-    "UUID Migration Result": "drawn as its value, the line under Run UUID Migration",
-}
+def _feature_marker_tool():
+    import importlib.util
+    import sys
+    spec = importlib.util.spec_from_file_location("feature_markers", ADDON / "debug" / "feature_markers.py")
+    module = sys.modules.get(spec.name) or importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+# Kept with the feature markers, which skip the same properties.
+UNDOCUMENTED_PROPERTIES: dict[str, str] = _feature_marker_tool().EXEMPT_PROPERTY_LABELS
 
 
 # MCP tools no page needs to name, each with why.

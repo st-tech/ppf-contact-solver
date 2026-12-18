@@ -12,6 +12,7 @@ from ...models.groups import GROUP_TYPE_ICONS
 from ..state import decode_vertex_group_identifier
 
 
+# [feature] list:OBJECT_UL_AssignedObjectsList
 class OBJECT_UL_AssignedObjectsList(UIList):
     """UI List for assigned objects"""
 
@@ -40,6 +41,7 @@ class OBJECT_UL_AssignedObjectsList(UIList):
             layout.label(text="", icon=object_icon)
 
 
+# [feature] list:OBJECT_UL_IntersectionAllowanceObjectsList
 class OBJECT_UL_IntersectionAllowanceObjectsList(UIList):
     """UI List for the objects one intersection allowance is narrowed to.
 
@@ -80,6 +82,7 @@ class OBJECT_UL_IntersectionAllowanceObjectsList(UIList):
             layout.label(text="", icon="OBJECT_DATA")
 
 
+# [feature] list:OBJECT_UL_PinVertexGroupsList
 class OBJECT_UL_PinVertexGroupsList(UIList):
     """UI List for pin vertex groups"""
 
@@ -121,6 +124,7 @@ class OBJECT_UL_PinVertexGroupsList(UIList):
             layout.label(text="", icon="GROUP_VERTEX")
 
 
+# [feature] list:OBJECT_UL_PinOperationsList
 class OBJECT_UL_PinOperationsList(bpy.types.UIList):
     def draw_item(self, context, layout, data, item, icon, active_data, active_property, index):
         row = layout.row(align=True)
@@ -155,6 +159,7 @@ class OBJECT_UL_PinOperationsList(bpy.types.UIList):
         row.prop(item, "show_overlay", text="", icon=eye_icon, emboss=False)
 
 
+# [feature] list:OBJECT_UL_StaticOpsList
 class OBJECT_UL_StaticOpsList(bpy.types.UIList):
     """UIList for UI-assigned static ops (move/spin/scale)."""
 
@@ -186,6 +191,7 @@ class OBJECT_UL_StaticOpsList(bpy.types.UIList):
         row.prop(item, "show_overlay", text="", icon=eye_icon, emboss=False)
 
 
+# [feature] list:OBJECT_UL_MaterialMapsList
 class OBJECT_UL_MaterialMapsList(UIList):
     """UI List for a group's spatial material maps."""
 
@@ -215,6 +221,7 @@ class OBJECT_UL_MaterialMapsList(UIList):
             layout.label(text="")
 
 
+# [feature] list:OBJECT_UL_MaterialMapSamplesList
 class OBJECT_UL_MaterialMapSamplesList(UIList):
     """UI List for one material map's later weight sources."""
 
@@ -232,6 +239,7 @@ class OBJECT_UL_MaterialMapSamplesList(UIList):
             layout.label(text="")
 
 
+# [feature] list:OBJECT_UL_MergePairsList
 class OBJECT_UL_MergePairsList(bpy.types.UIList):
     def draw_item(
         self, context, layout, data, item, icon, active_data, active_property, index
@@ -266,6 +274,7 @@ _DYN_PARAM_LABELS = {
 }
 
 
+# [feature] list:SCENE_UL_DynParamsList
 class SCENE_UL_DynParamsList(bpy.types.UIList):
     def draw_item(self, context, layout, data, item, icon, active_data, active_property, index):
         if self.layout_type in {"DEFAULT", "COMPACT"}:
@@ -278,6 +287,7 @@ class SCENE_UL_DynParamsList(bpy.types.UIList):
             layout.label(text="", icon="PREFERENCES")
 
 
+# [feature] list:SCENE_UL_DynParamKeyframesList
 class SCENE_UL_DynParamKeyframesList(bpy.types.UIList):
     def draw_item(self, context, layout, data, item, icon, active_data, active_property, index):
         if self.layout_type in {"DEFAULT", "COMPACT"}:
@@ -290,6 +300,7 @@ class SCENE_UL_DynParamKeyframesList(bpy.types.UIList):
             layout.label(text="", icon="KEYFRAME")
 
 
+# [feature] list:SOLVER_UL_CheckpointFrames
 class SOLVER_UL_CheckpointFrames(bpy.types.UIList):
     """Saved-checkpoint frames offered in the Resume-From dialog."""
 
@@ -303,6 +314,7 @@ class SOLVER_UL_CheckpointFrames(bpy.types.UIList):
             layout.label(text="", icon="KEYFRAME")
 
 
+# [feature] list:SCENE_UL_SaveCheckpointFrames
 class SCENE_UL_SaveCheckpointFrames(bpy.types.UIList):
     """User-requested frames at which the solver saves a resumable state."""
 
@@ -317,6 +329,7 @@ class SCENE_UL_SaveCheckpointFrames(bpy.types.UIList):
             layout.label(text="", icon="KEYFRAME")
 
 
+# [feature] list:SCENE_UL_InvisibleCollidersList
 class SCENE_UL_InvisibleCollidersList(bpy.types.UIList):
     def draw_item(self, context, layout, data, item, icon, active_data, active_property, index):
         if self.layout_type in {"DEFAULT", "COMPACT"}:
@@ -342,6 +355,7 @@ class SCENE_UL_InvisibleCollidersList(bpy.types.UIList):
             layout.label(text="", icon="MESH_UVSPHERE")
 
 
+# [feature] list:SCENE_UL_ColliderKeyframesList
 class SCENE_UL_ColliderKeyframesList(bpy.types.UIList):
     def draw_item(self, context, layout, data, item, icon, active_data, active_property, index):
         if self.layout_type in {"DEFAULT", "COMPACT"}:
@@ -374,6 +388,7 @@ def _velocity_keyframe_label(item):
     )
 
 
+# [feature] list:OBJECT_UL_VelocityKeyframesList
 class OBJECT_UL_VelocityKeyframesList(bpy.types.UIList):
     def draw_item(self, context, layout, data, item, icon, active_data, active_property, index):
         if self.layout_type in {"DEFAULT", "COMPACT"}:
@@ -386,6 +401,7 @@ class OBJECT_UL_VelocityKeyframesList(bpy.types.UIList):
             layout.label(text="", icon="KEYFRAME")
 
 
+# [feature] list:OBJECT_UL_CollisionWindowsList
 class OBJECT_UL_CollisionWindowsList(bpy.types.UIList):
     def draw_item(self, context, layout, data, item, icon, active_data, active_property, index):
         if self.layout_type in {"DEFAULT", "COMPACT"}:

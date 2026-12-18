@@ -36,7 +36,7 @@ Purple dashed arrows carry TCP to `ppf-cts-server` through an SSH tunnel.
 1. Set **Type** to **Docker over SSH**.
 2. Fill **Host**, **Port**, **User**, and **SSH Key** for the Docker host, as in
    [SSH Custom mode](ssh.md#setup---custom-mode). Behind a bastion, also fill
-   **Proxy Jump** (see {ref}`Jump Hosts <jump-hosts>`).
+   **Proxy Jump** (see {ref}`Jump Hosts <jump-hosts>`). <!-- [feature] prop:ZOZO_CTS_OT_Set.key --> <!-- [feature] prop:SSHState.host --> <!-- [feature] prop:SSHState.port --> <!-- [feature] prop:SSHState.username --> <!-- [feature] prop:SSHState.key_path --> <!-- [feature] prop:SSHState.proxy_jump -->
 3. Set **Container** to its name on the *remote* daemon (default
    `ppf-contact-solver`).
 4. Set **Container Path** to the solver root **inside** the container, for
@@ -74,7 +74,7 @@ Remote**. See {ref}`Choosing the build <choosing-the-build>` and
 2. Paste into **SSH Command**, for example
    `ssh -p 2222 -i ~/.ssh/gpu_key alice@gpu01.example.com`. For a bastion, add
    `-J` (see {ref}`Jump Hosts <jump-hosts>`). Parser rules are in
-   [SSH Command](ssh.md#setup---command-mode).
+   [SSH Command](ssh.md#setup---command-mode). <!-- [feature] prop:SSHState.command -->
 3. Set **Container** and **Container Path**, as in Custom mode. Neither is read
    from the command.
 4. Set **Project Name** and **Docker Port**.
@@ -91,6 +91,7 @@ Only the host, port, user, key path, and jump hosts come from the command.
 
 ## Installing paramiko
 
+<!-- [feature] op:ssh.install_paramiko -->
 Only `paramiko` is needed, not docker-py. While it is missing, **Connect** is
 grayed out. Click **Install Paramiko to Add-on Directory**.
 

@@ -215,10 +215,14 @@ def _build_sand_material():
 
 
 def _build_particle_mesh_node_group(grain_radius, material):
-    """Create (or rebuild) the ParticleMesh geometry node group."""
-    ng = bpy.data.node_groups.get("ParticleMesh")
-    if ng is not None:
-        bpy.data.node_groups.remove(ng)
+    """Create a ParticleMesh geometry node group for one conversion."""
+    # A group of its own per conversion: the grain radius is baked into it,
+    # and another object's modifier may use the group an earlier conversion
+    # made, which removing it would unlink. Only the groups nothing uses (an
+    # earlier conversion's object is gone) are cleared away first.
+    for old_ng in [g for g in bpy.data.node_groups
+                   if g.name.startswith("ParticleMesh") and g.users == 0 and not g.use_fake_user]:
+        bpy.data.node_groups.remove(old_ng)
     ng = bpy.data.node_groups.new("ParticleMesh", "GeometryNodeTree")
     ng.interface.new_socket("Geometry", in_out="INPUT", socket_type="NodeSocketGeometry")
     ng.interface.new_socket("Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry")
@@ -263,22 +267,31 @@ def build_and_commit_particle_mesh(obj, radius, extra_spacing=0.0, rng_seed=0):
     nm.vertices.add(n)
     nm.vertices.foreach_set("co", cloud.ravel())
     nm.update()
-    old = obj.data
-    obj.data = nm
-    if old.users == 0:
-        bpy.data.meshes.remove(old)
-
+    # Built before the object's mesh is replaced: a failure here leaves the
+    # object as it was, and one after the swap puts its mesh back.
     mat = _build_sand_material()
     ng = _build_particle_mesh_node_group(grain_radius, mat)
     from ...core.pc2 import PARTICLE_MESH_MODIFIER_NAME
-    mod = obj.modifiers.get(PARTICLE_MESH_MODIFIER_NAME)
-    if mod is None or mod.type != "NODES":
-        mod = obj.modifiers.new(PARTICLE_MESH_MODIFIER_NAME, "NODES")
-    mod.node_group = ng
-
-    obj["particle_mesh"] = 1
-    obj["seed_count"] = n
-    obj["grain_radius"] = grain_radius
+    old = obj.data
+    obj.data = nm
+    try:
+        mod = obj.modifiers.get(PARTICLE_MESH_MODIFIER_NAME)
+        if mod is None or mod.type != "NODES":
+            mod = obj.modifiers.new(PARTICLE_MESH_MODIFIER_NAME, "NODES")
+        previous_group = mod.node_group
+        mod.node_group = ng
+        obj["particle_mesh"] = 1
+        obj["seed_count"] = n
+        obj["grain_radius"] = grain_radius
+    except BaseException:
+        obj.data = old
+        bpy.data.meshes.remove(nm)
+        raise
+    if old.users == 0:
+        bpy.data.meshes.remove(old)
+    # The group this object's own modifier used before, when nothing else does.
+    if previous_group is not None and previous_group is not ng and previous_group.users == 0:
+        bpy.data.node_groups.remove(previous_group)
     return n
 
 
@@ -352,6 +365,7 @@ def particle_mesh_refusal(obj, grain_radius=None, extra_spacing=0.0):
     return None
 
 
+# [feature] op:ppf.convert_to_particle_mesh
 @refuse_when_unavailable
 class OBJECT_OT_ConvertToParticleMesh(Operator):
     """Replace this solid mesh with a faceless cloud of loose vertices
@@ -362,6 +376,7 @@ class OBJECT_OT_ConvertToParticleMesh(Operator):
     bl_label = "Convert To Solid Particle Mesh"
     bl_options = {"REGISTER", "UNDO"}
 
+    # [feature] prop:OBJECT_OT_ConvertToParticleMesh.grain_radius
     grain_radius: bpy.props.FloatProperty(
         name="Grain Radius",
         description=(
@@ -374,6 +389,7 @@ class OBJECT_OT_ConvertToParticleMesh(Operator):
         precision=5,
         unit="LENGTH",
     )  # pyright: ignore
+    # [feature] prop:OBJECT_OT_ConvertToParticleMesh.extra_spacing
     extra_spacing: bpy.props.FloatProperty(
         name="Extra Spacing",
         description=(
@@ -387,6 +403,7 @@ class OBJECT_OT_ConvertToParticleMesh(Operator):
         precision=5,
         unit="LENGTH",
     )  # pyright: ignore
+    # [feature] prop:OBJECT_OT_ConvertToParticleMesh.rng
     rng: bpy.props.IntProperty(
         name="Random Seed",
         default=0,

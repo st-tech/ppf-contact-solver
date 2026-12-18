@@ -18,6 +18,7 @@ from ._param_ import ParamHolder, app_param
 from ._utils_ import Utils
 
 
+# [feature] frontend:ParamManager
 class ParamManager:
     """Class to manage simulation parameters.
 
@@ -42,6 +43,7 @@ class ParamManager:
         self._time = 0.0
         self._dyn_param = {}
 
+    # [feature] frontend:ParamManager.copy
     def copy(self) -> "ParamManager":
         """Copy the ParamManager object.
 
@@ -56,6 +58,7 @@ class ParamManager:
         """
         return copy.deepcopy(self)
 
+    # [feature] frontend:ParamManager.set
     def set(self, key: str, value: Optional[Any] = None) -> "ParamManager":
         """Set a parameter value.
 
@@ -93,6 +96,7 @@ class ParamManager:
         self._param.set(key, value)
         return self
 
+    # [feature] frontend:ParamManager.clear_all
     def clear_all(self):
         """Clear all parameters to their default values.
 
@@ -106,6 +110,7 @@ class ParamManager:
         self._param = self._default_param.copy()
         self._dyn_param = {}
 
+    # [feature] frontend:ParamManager.clear
     def clear(self, key: str) -> "ParamManager":
         """Reset a parameter to its default value and drop any dynamic entries for it.
 
@@ -127,6 +132,7 @@ class ParamManager:
             del self._dyn_param[key]
         return self
 
+    # [feature] frontend:ParamManager.dyn
     def dyn(self, key: str) -> "ParamManager":
         """Select the current dynamic parameter key and move the time cursor to its end.
 
@@ -161,6 +167,7 @@ class ParamManager:
         self._key = key
         return self
 
+    # [feature] frontend:ParamManager.change
     def change(self, value: Any) -> "ParamManager":
         """Change the value of the dynamic parameter at the current time.
 
@@ -200,6 +207,7 @@ class ParamManager:
                 ]
             return self
 
+    # [feature] frontend:ParamManager.hold
     def hold(self) -> "ParamManager":
         """Hold the current value of the dynamic parameter at the current time.
 
@@ -229,6 +237,7 @@ class ParamManager:
                 self.change(val)
         return self
 
+    # [feature] frontend:ParamManager.export
     def export(self, path: str):
         """Export the parameters to ``param.toml`` (and ``dyn_param.txt`` when present).
 
@@ -251,6 +260,7 @@ class ParamManager:
             Utils.is_fast_check(),
         )
 
+    # [feature] frontend:ParamManager.time
     def time(self, time: float) -> "ParamManager":
         """Advance the current time cursor for the dynamic parameter.
 
@@ -277,6 +287,7 @@ class ParamManager:
         self._time = time
         return self
 
+    # [feature] frontend:ParamManager.get
     def get(self, key: Optional[str] = None) -> Any:
         """Get the value of a parameter.
 
@@ -301,6 +312,7 @@ class ParamManager:
         else:
             return self._param.get(key)
 
+    # [feature] frontend:ParamManager.values
     def values(self, key: str) -> list[Any]:
         """Every value ``key`` takes over the run.
 
@@ -325,6 +337,7 @@ class ParamManager:
             return [self._param.get(key)]
         return [value for _, value in scheduled]
 
+    # [feature] frontend:ParamManager.items
     def items(self):
         """Get all parameter items.
 

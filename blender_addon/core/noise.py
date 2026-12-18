@@ -156,6 +156,7 @@ def _arrays(x, y, z, time):
     return [np.atleast_1d(a).astype(np.float64) for a in arrays], scalar
 
 
+# [feature] frontend:noise
 def noise(x, y, z, octaves=1, seed=0, time=0.0, frequency=1.0, decay=0.0):
     """Smooth scalar noise in about [-1, 1] at ``(x, y, z)``, evolved to
     ``time * frequency`` and faded by ``exp(-decay * time)``."""
@@ -165,6 +166,7 @@ def noise(x, y, z, octaves=1, seed=0, time=0.0, frequency=1.0, decay=0.0):
     return float(value[0]) if scalar else value
 
 
+# [feature] frontend:curl_noise
 def curl_noise(x, y, z, octaves=1, seed=0, time=0.0, frequency=1.0, decay=0.0):
     """The curl of three noise potentials at ``(x, y, z)``: ``(cx, cy, cz)``."""
     (x, y, z, time), scalar = _arrays(x, y, z, time)

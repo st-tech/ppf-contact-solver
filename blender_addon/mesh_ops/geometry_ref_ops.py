@@ -51,6 +51,7 @@ def _resolve_target_assigned(self, context):
     return group, assigned
 
 
+# [feature] op:object.pick_bend_reference
 @refuse_when_unavailable
 class OBJECT_OT_PickBendReference(Operator):
     """Set the reference object (from the active selection) used to compute
@@ -62,7 +63,9 @@ class OBJECT_OT_PickBendReference(Operator):
     bl_label = "Pick Reference Object"
     bl_options = {"UNDO"}
 
+    # [feature] prop:OBJECT_OT_PickBendReference.group_index
     group_index: IntProperty(options={"HIDDEN"})  # pyright: ignore
+    # [feature] prop:OBJECT_OT_PickBendReference.object_uuid
     object_uuid: StringProperty(options={"HIDDEN"})  # pyright: ignore
 
     @classmethod
@@ -119,6 +122,7 @@ class OBJECT_OT_PickBendReference(Operator):
         return {"FINISHED"}
 
 
+# [feature] op:object.clear_bend_reference
 class OBJECT_OT_ClearBendReference(Operator):
     """Clear the bending reference object for the focused object."""
 
@@ -126,7 +130,9 @@ class OBJECT_OT_ClearBendReference(Operator):
     bl_label = "Clear Reference Object"
     bl_options = {"UNDO"}
 
+    # [feature] prop:OBJECT_OT_ClearBendReference.group_index
     group_index: IntProperty(options={"HIDDEN"})  # pyright: ignore
+    # [feature] prop:OBJECT_OT_ClearBendReference.object_uuid
     object_uuid: StringProperty(options={"HIDDEN"})  # pyright: ignore
 
     def execute(self, context):

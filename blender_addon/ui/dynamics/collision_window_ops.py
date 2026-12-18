@@ -16,6 +16,7 @@ def _get_selected_assigned(group):
     return get_assigned_by_selection_uuid(group, "collision_window_object_selection")
 
 
+# [feature] op:object.add_collision_window
 class OBJECT_OT_AddCollisionWindow(Operator):
     """Add a collision active window"""
 
@@ -23,6 +24,7 @@ class OBJECT_OT_AddCollisionWindow(Operator):
     bl_label = "Add"
     bl_options = {"REGISTER", "UNDO"}
 
+    # [feature] prop:OBJECT_OT_AddCollisionWindow.group_index
     group_index: bpy.props.IntProperty(options={'HIDDEN'})  # pyright: ignore
 
     def execute(self, context):
@@ -57,6 +59,7 @@ class OBJECT_OT_AddCollisionWindow(Operator):
         return {"FINISHED"}
 
 
+# [feature] op:object.remove_collision_window
 class OBJECT_OT_RemoveCollisionWindow(Operator):
     """Remove the selected collision window"""
 
@@ -64,6 +67,7 @@ class OBJECT_OT_RemoveCollisionWindow(Operator):
     bl_label = "Remove"
     bl_options = {"REGISTER", "UNDO"}
 
+    # [feature] prop:OBJECT_OT_RemoveCollisionWindow.group_index
     group_index: bpy.props.IntProperty(options={'HIDDEN'})  # pyright: ignore
 
     def execute(self, context):

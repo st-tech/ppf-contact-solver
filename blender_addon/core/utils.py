@@ -1047,6 +1047,19 @@ def has_deforming_modifier_stack(obj) -> bool:
     return False
 
 
+def _evaluates_to_base_mesh(obj, excluded) -> bool:
+    """True when evaluating the mesh *obj* with the modifiers named in
+    *excluded* hidden gives exactly its base vertices: it is not in Edit Mode
+    (the evaluation would read the edit mesh), has no shape keys (the
+    evaluation would read their mix) and every modifier is either hidden in
+    the viewport or in *excluded*."""
+    if obj.mode == "EDIT" or obj.data.shape_keys is not None:
+        return False
+    return all(
+        m.name in excluded or not m.show_viewport for m in obj.modifiers
+    )
+
+
 def eval_deform_local_positions(obj, context=None, exclude_modifier_name=None,
                                 exclude_modifier_names=()):
     """Return ``(N, 3)`` float32 local-space vertex positions of *obj* in the
@@ -1106,6 +1119,14 @@ def eval_deform_local_positions(obj, context=None, exclude_modifier_name=None,
     excluded = set(exclude_modifier_names)
     if exclude_modifier_name:
         excluded.add(exclude_modifier_name)
+    if _evaluates_to_base_mesh(obj, excluded):
+        # Nothing but the hidden modifiers would run, so the evaluated mesh is
+        # the base mesh. Reading it directly avoids two modifier toggles, each
+        # of which makes Blender re-evaluate every object of the scene (and
+        # runs every depsgraph handler): 250 rods in 1000 objects took 1.7 s.
+        co = np.empty(n_base * 3, dtype=np.float32)
+        obj.data.vertices.foreach_get("co", co)
+        return co.reshape(n_base, 3)
     toggled = []
 
     def hide(modifiers):
@@ -1767,11 +1788,17 @@ class HeldReads:
         self._outer = (_group_reads, _pin_reads)
         _group_reads = self.vertex_groups
         _pin_reads = {}
+        # Objects are found by UUID from one walk of the file for the slice:
+        # a lookup by name walks the object list, and an encode makes about
+        # six per object. A slice adds, removes and renames no object.
+        from .uuid_registry import object_index
+        self._index = object_index()
+        self._index.__enter__()
 
     def __exit__(self, *exc):
         global _group_reads, _pin_reads
         _group_reads, _pin_reads = self._outer
-        return False
+        return self._index.__exit__(*exc) and False
 
 
 @contextlib.contextmanager
@@ -1791,8 +1818,10 @@ def vertex_group_reads():
         return
     _group_reads = {}
     _pin_reads = {}
+    from .uuid_registry import object_index
     try:
-        yield
+        with object_index():
+            yield
     finally:
         _group_reads = None
         _pin_reads = None

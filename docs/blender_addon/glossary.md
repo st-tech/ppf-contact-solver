@@ -448,6 +448,7 @@ alphabetized within each group.
 : A connection type that runs the solver as a child process on an Apple-silicon
   Mac. See {ref}`macOS Native <macos-native>`.
 
+<!-- [feature] prompt:run_simulation -->
 **MCP prompt**
 : A workflow starting point offered by the MCP server, such as
   `run_simulation`. See

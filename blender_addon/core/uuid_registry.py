@@ -55,8 +55,10 @@ def restore_identifiers(before: dict) -> None:
             continue
         if uid is None:
             del obj[_OBJ_UUID_KEY]
+            _index.objects = None
         else:
             obj[_OBJ_UUID_KEY] = uid
+            _index.objects = None
 
 
 def resolve_uuid_owner(
@@ -380,6 +382,7 @@ def get_or_create_object_uuid(obj: bpy.types.Object) -> str:
                 continue
             new_uid = str(_uuid.uuid4())
             other[_OBJ_UUID_KEY] = new_uid
+            _index.objects = None
             _cache[new_uid] = other.name
             adopt_copy_in_scenes(other, owner, uid, new_uid)
             # If the object we were handed is itself a non-owner, return
@@ -391,6 +394,7 @@ def get_or_create_object_uuid(obj: bpy.types.Object) -> str:
         return ""
     uid = str(_uuid.uuid4())
     obj[_OBJ_UUID_KEY] = uid
+    _index.objects = None
     if not obj.is_evaluated:
         _cache[uid] = obj.name
     return uid
@@ -826,10 +830,12 @@ def _adopt_stripped_copy(copy, owner, uid: str) -> None:
     when a scene that holds it and not *owner* names that UUID."""
     new_uid = str(_uuid.uuid4())
     copy[_OBJ_UUID_KEY] = new_uid
+    _index.objects = None
     if adopt_copy_in_scenes(copy, owner, uid, new_uid):
         _cache[new_uid] = copy.name
         return
     del copy[_OBJ_UUID_KEY]
+    _index.objects = None
 
 
 def _split_shared_uuids() -> "dict[str, bpy.types.Object]":
@@ -889,6 +895,7 @@ def _split_shared_uuids() -> "dict[str, bpy.types.Object]":
                 continue
             if _is_writable(o):
                 del o[_OBJ_UUID_KEY]
+                _index.objects = None
                 _duplicate_detected[0] = True
                 stripped.append((o, owner, uid, str(_uuid.uuid4())))
     # A copy takes a fresh UUID only where a scene that holds it and not its
@@ -897,6 +904,7 @@ def _split_shared_uuids() -> "dict[str, bpy.types.Object]":
     for copy, _, _, new_uid in stripped:
         if copy.as_pointer() in handed:
             copy[_OBJ_UUID_KEY] = new_uid
+            _index.objects = None
             _cache[new_uid] = copy.name
     return uuid_index
 
@@ -1021,6 +1029,7 @@ def _on_depsgraph_update(scene, depsgraph):
         if owner is not None and owner is not obj:
             if _is_writable(obj):
                 del obj[_OBJ_UUID_KEY]
+                _index.objects = None
                 _duplicate_detected[0] = True
                 _adopt_stripped_copy(obj, owner, uid)
             continue

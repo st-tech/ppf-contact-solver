@@ -659,11 +659,11 @@ pub unsafe fn advance<D: Device>(
     // backend's determinism rests on every fold having one stated shape;
     // `DeviceFold::max`'s floor argument is the identity the fold opens with, which
     // is how the shell and rod folds chain into one verdict.
-    if state.sizes.shell_faces > 0 || state.sizes.rods > 0 {
+    if state.sizes.limited_faces > 0 || state.sizes.rods > 0 {
         assemble::stretch_indicator(device, data, state)?;
         let mut max_sigma = 0.0f32;
         {
-            let faces = state.sizes.shell_faces as u32;
+            let faces = state.sizes.limited_faces as u32;
             let rods = state.sizes.rods as u32;
             let shell = state.stretch.ratio.handle();
             let rod = state.stretch.rod_ratio.handle();
@@ -2792,9 +2792,9 @@ pub unsafe fn advance<D: Device>(
         // array the walk wrote, so the answer does not depend on how the range
         // was cut.
         let mut sl_toi = 1.0f32;
-        if state.sizes.shell_faces > 0 {
+        if state.sizes.limited_faces > 0 {
             assemble::shell_strain_toi(device, data, state, prm.line_search_max_t)?;
-            let faces = state.sizes.shell_faces;
+            let faces = state.sizes.limited_faces;
             let toi_array = state.face_strain.toi.handle();
             // Safety: the buffer outlives the call and names `faces` floats.
             let smallest = unsafe {

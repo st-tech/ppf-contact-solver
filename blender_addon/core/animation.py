@@ -28,8 +28,9 @@ def clear_animation_data(context, move_to_frame: bool = True):
     from .statistics_cache import clear_statistics_cache
     clear_statistics_cache()
     from ..models.groups import iterate_object_groups
-    from .pc2 import group_pointers, held_outside
+    from .pc2 import group_pointers, held_outside, uuids_held_outside
     mine = group_pointers(iterate_object_groups(context.scene))
+    held = uuids_held_outside(mine)
     for group in iterate_active_object_groups(context.scene):
         for assigned in group.assigned_objects:
             from .uuid_registry import resolve_assigned
@@ -38,7 +39,7 @@ def clear_animation_data(context, move_to_frame: bool = True):
                 continue
             # A Linked Copy shares its objects: a group of another scene that
             # still holds this one keeps playing its cache.
-            if held_outside(assigned.uuid, mine):
+            if held_outside(assigned.uuid, mine, held):
                 continue
             if group.object_type == "STATIC":
                 # UI-op static objects get MESH_CACHE when they're

@@ -342,6 +342,7 @@ def _compact(report: dict) -> dict:
     return {**report, "defects": defects}
 
 
+# [feature] tool:scan_meshes
 @mcp_handler
 def scan_meshes(
     object_names: list[str],
@@ -428,6 +429,7 @@ def scan_meshes(
     }
 
 
+# [feature] tool:merge_by_distance
 @mcp_handler
 def merge_by_distance(
     object_names: list[str],
@@ -465,6 +467,7 @@ def merge_by_distance(
     )
 
 
+# [feature] tool:remove_loose_vertices
 @mcp_handler
 def remove_loose_vertices(
     object_names: list[str],
@@ -501,6 +504,7 @@ def remove_loose_vertices(
     )
 
 
+# [feature] tool:dissolve_degenerate_faces
 @mcp_handler
 def dissolve_degenerate_faces(
     object_names: list[str],
@@ -538,6 +542,7 @@ def dissolve_degenerate_faces(
     )
 
 
+# [feature] tool:delete_duplicate_faces
 @mcp_handler
 def delete_duplicate_faces(object_names: list[str]):
     """Delete faces that repeat an existing face's vertex set.
@@ -560,6 +565,7 @@ def delete_duplicate_faces(object_names: list[str]):
     )
 
 
+# [feature] tool:triangulate_for_solver
 @mcp_handler
 def triangulate_for_solver(object_names: list[str]):
     """Triangulate n-gons and quads with a single diagonal per face.
@@ -583,6 +589,7 @@ def triangulate_for_solver(object_names: list[str]):
     )
 
 
+# [feature] tool:recalculate_normals_outside
 @mcp_handler
 def recalculate_normals_outside(object_names: list[str]):
     """Make face winding consistent and outward.
@@ -607,6 +614,7 @@ def recalculate_normals_outside(object_names: list[str]):
     )
 
 
+# [feature] tool:symmetric_triangulate
 @mcp_handler
 def symmetric_triangulate(object_names: list[str]):
     """Triangulate by poking each face, keeping the mesh mirror-symmetric.
@@ -697,6 +705,7 @@ def _rigid_report_result(report: dict) -> dict:
     }
 
 
+# [feature] tool:resolve_intersections
 @mcp_handler
 def resolve_intersections(
     object_names: Optional[list[str]] = None,
@@ -849,6 +858,7 @@ def _all_report_result(report: dict) -> dict:
     return result
 
 
+# [feature] tool:get_resolve_intersections_report
 @mcp_handler
 def get_resolve_intersections_report():
     """Read what the last Resolve Intersections and Resolve All Intersections
@@ -878,6 +888,7 @@ def get_resolve_intersections_report():
     }
 
 
+# [feature] tool:get_mesh_scan_reports
 @mcp_handler
 def get_mesh_scan_reports(object_names: list[str]):
     """Read the Mesh Repair panel's stored scan reports without scanning.
@@ -912,6 +923,7 @@ def get_mesh_scan_reports(object_names: list[str]):
 
 # The name implies no hint, and this one rewrites the artist's cloth geometry
 # (one undo takes it back, which a client cannot know), so it says so.
+# [feature] tool:resolve_all_intersections
 @mcp_handler(annotations={"destructiveHint": True})
 def resolve_all_intersections(
     object_names: Optional[list[str]] = None,
@@ -1045,6 +1057,7 @@ def _assigned_group_types() -> dict:
     return {data: sorted(found) for data, found in types.items()}
 
 
+# [feature] tool:triangulate_degenerate_faces
 @mcp_handler
 def triangulate_degenerate_faces():
     """Re-split only the faces whose tessellation leaves the solver no rest shape.

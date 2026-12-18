@@ -63,12 +63,13 @@ def _remove_pin_vertex_keys(groups, mine) -> None:
     no group outside *mine* holds. Any other animation of the mesh stays.
     """
     from ...core.encoder.pin import _get_pin_indices
-    from ...core.pc2 import held_outside
+    from ...core.pc2 import held_outside, uuids_held_outside
     from ...core.utils import remove_id_fcurves
     from ...core.uuid_registry import get_object_by_uuid
     from ...models.groups import decode_vertex_group_identifier
 
     doomed: dict = {}
+    held = uuids_held_outside(mine)
     for group in groups:
         for pin_item in group.pin_vertex_groups:
             if pin_item.has_captured_anim or not pin_item.object_uuid or not any(
@@ -77,7 +78,7 @@ def _remove_pin_vertex_keys(groups, mine) -> None:
                 continue
             obj = get_object_by_uuid(pin_item.object_uuid)
             if (obj is None or obj.type != "MESH" or obj.data.library is not None
-                    or held_outside(pin_item.object_uuid, mine)):
+                    or held_outside(pin_item.object_uuid, mine, held)):
                 continue
             _, vg_name = decode_vertex_group_identifier(pin_item.name)
             if not vg_name:
@@ -93,6 +94,7 @@ def _remove_pin_vertex_keys(groups, mine) -> None:
         )
 
 
+# [feature] api:_Solver
 @blender_api
 class _Solver:
     """Top-level entry point for ZOZO's Contact Solver.
@@ -124,6 +126,7 @@ class _Solver:
 
     # -- Group lifecycle -----------------------------------------------------
 
+    # [feature] api:_Solver.create_group
     @blender_api
     def create_group(self, name: str = "", type: str = "SOLID") -> _Group:
         """Create a new dynamics group.
@@ -155,6 +158,7 @@ class _Solver:
         )["group_uuid"]
         return _Group(uuid)
 
+    # [feature] api:_Solver.get_group
     @blender_api
     def get_group(self, group_uuid: str) -> _Group:
         """Look up a group by UUID.
@@ -180,6 +184,7 @@ class _Solver:
             raise KeyError(f"Group '{group_uuid}' not found")
         return _Group(group_uuid)
 
+    # [feature] api:_Solver.get_groups
     @blender_api
     def get_groups(self) -> list[_Group]:
         """Return :class:`Group` proxies for every active group.
@@ -196,6 +201,7 @@ class _Solver:
             result.append(_Group(group.uuid))
         return result
 
+    # [feature] api:_Solver.delete_all_groups
     @blender_api
     def delete_all_groups(self) -> "_Solver":
         """Delete every active group and the pins they own.
@@ -210,6 +216,7 @@ class _Solver:
         bpy.ops.zozo_contact_solver.delete_all_groups()
         return self
 
+    # [feature] api:_Solver.clear
     @blender_api
     def clear(self) -> "_Solver":
         """Reset the solver state to defaults.
@@ -260,16 +267,17 @@ class _Solver:
         # display state is taken back while it is still a member; once
         # the group is reset the object is the user's again and the
         # add-on may not write to it.
-        from ...core.pc2 import group_pointers, held_outside
+        from ...core.pc2 import group_pointers, held_outside, uuids_held_outside
         from ...models.groups import iterate_object_groups
         mine = group_pointers(iterate_object_groups(bpy.context.scene))
+        held = uuids_held_outside(mine)
         _remove_pin_vertex_keys(
             iterate_active_object_groups(bpy.context.scene), mine)
         for group in iterate_active_object_groups(bpy.context.scene):
             for assigned in group.assigned_objects:
                 member = resolve_assigned(assigned)
                 # An object a group of another scene holds keeps its tint.
-                if member is not None and not held_outside(assigned.uuid, mine):
+                if member is not None and not held_outside(assigned.uuid, mine, held):
                     reset_object_display(member)
             group.reset_to_defaults()
 
@@ -356,7 +364,7 @@ class _Solver:
         from ...core.uuid_registry import get_object_uuid
         for obj in bpy.data.objects:
             # Another scene's group still plays this object's cache.
-            if held_outside(get_object_uuid(obj), mine):
+            if held_outside(get_object_uuid(obj), mine, held):
                 continue
             if obj.library is not None:
                 continue
@@ -384,6 +392,7 @@ class _Solver:
 
     # -- Curve construction --------------------------------------------------
 
+    # [feature] api:_Solver.set_force_field_targets
     @blender_api
     def set_force_field_targets(self, source: str, groups=None) -> "_Solver":
         """Point a force field source at every group, or at chosen groups.
@@ -419,6 +428,7 @@ class _Solver:
         )
         return self
 
+    # [feature] api:_Solver.get_force_field_targets
     @blender_api
     def get_force_field_targets(self, source: str):
         """The group uuids a force field source is narrowed to, or None for every group.
@@ -435,6 +445,7 @@ class _Solver:
         state = get_addon_data(bpy.context.scene).state
         return targets.target_group_uuids(state, targets.resolve_source(state, source))
 
+    # [feature] api:_Solver.get_force_fields
     @blender_api
     def get_force_fields(self) -> list[dict]:
         """Every force field object Transfer considers, and whether it would be sent.
@@ -480,6 +491,7 @@ class _Solver:
         scene = bpy.context.scene
         return status.field_rows(scene, get_addon_data(scene).state)
 
+    # [feature] api:_Solver.get_force_field_builtins
     @blender_api
     def get_force_field_builtins(self) -> list:
         """Every function and constant a force field script may use.
@@ -490,6 +502,7 @@ class _Solver:
 
         return ff.builtins_reference()
 
+    # [feature] api:_Solver.check_force_field_script
     @blender_api
     def check_force_field_script(self, timeout: float = 60.0) -> dict:
         """Compile the force field script on the server and wait for the answer.
@@ -539,6 +552,7 @@ class _Solver:
             time.sleep(0.05)
         return dict(ff.check_state()["result"] or {})
 
+    # [feature] api:_Solver.create_curve
     @blender_api
     def create_curve(self, name: str, *, bevel_depth: float = 0.0,
                      bevel_resolution: int = 2, resolution_u: int = 4,
@@ -585,6 +599,7 @@ class _Solver:
 
     # -- Snap ----------------------------------------------------------------
 
+    # [feature] api:_Solver.snap
     @blender_api
     def snap(self, object_a: str, object_b: str) -> "_Solver":
         """Move *object_a* next to *object_b* and stitch them, as Snap does.
@@ -626,6 +641,7 @@ class _Solver:
     # there is no such parameter. "clear_stale_caches" is a parameter, because
     # it decides what becomes of the caches the count change invalidates.
 
+    # [feature] api:_Solver.scan_meshes
     @blender_api
     def scan_meshes(self, *object_names: str, merge_threshold: float = 1e-4,
                     area_eps: float = 0.0) -> dict[str, dict]:
@@ -707,6 +723,7 @@ class _Solver:
             reports[name] = report
         return reports
 
+    # [feature] api:_Solver.merge_by_distance
     @blender_api
     def merge_by_distance(self, *object_names: str,
                           merge_threshold: float = 1e-4,
@@ -749,6 +766,7 @@ class _Solver:
         )
         return self
 
+    # [feature] api:_Solver.remove_loose_vertices
     @blender_api
     def remove_loose_vertices(self, *object_names: str,
                               clear_stale_caches: bool = True) -> "_Solver":
@@ -789,6 +807,7 @@ class _Solver:
         )
         return self
 
+    # [feature] api:_Solver.dissolve_degenerate_faces
     @blender_api
     def dissolve_degenerate_faces(self, *object_names: str,
                                   merge_threshold: float = 1e-4,
@@ -830,6 +849,7 @@ class _Solver:
         )
         return self
 
+    # [feature] api:_Solver.delete_duplicate_faces
     @blender_api
     def delete_duplicate_faces(self, *object_names: str) -> "_Solver":
         """Delete faces that repeat an existing face's vertex set.
@@ -860,6 +880,7 @@ class _Solver:
         )
         return self
 
+    # [feature] api:_Solver.triangulate_for_solver
     @blender_api
     def triangulate_for_solver(self, *object_names: str) -> "_Solver":
         """Triangulate every face with more than three corners.
@@ -891,6 +912,7 @@ class _Solver:
         )
         return self
 
+    # [feature] api:_Solver.recalculate_normals_outside
     @blender_api
     def recalculate_normals_outside(self, *object_names: str) -> "_Solver":
         """Make face winding consistent and outward.
@@ -920,6 +942,7 @@ class _Solver:
         )
         return self
 
+    # [feature] api:_Solver.symmetric_triangulate
     @blender_api
     def symmetric_triangulate(self, *object_names: str) -> "_Solver":
         """Triangulate by poking each face, keeping the mesh symmetric.
@@ -951,6 +974,7 @@ class _Solver:
         )
         return self
 
+    # [feature] api:_Solver.resolve_intersections
     @blender_api
     def resolve_intersections(
         self,
@@ -1001,6 +1025,7 @@ class _Solver:
             clearance=clearance,
         )
 
+    # [feature] api:_Solver.resolve_all_intersections
     @blender_api
     def resolve_all_intersections(
         self,
@@ -1056,6 +1081,7 @@ class _Solver:
 
     # -- Particle mesh -------------------------------------------------------
 
+    # [feature] api:_Solver.convert_to_particle_mesh
     @blender_api
     def convert_to_particle_mesh(self, object_name: str, grain_radius: float,
                                  extra_spacing: float = 0.0,
@@ -1102,6 +1128,7 @@ class _Solver:
 
     # -- Merge pairs ---------------------------------------------------------
 
+    # [feature] api:_Solver.add_merge_pair
     @blender_api
     def add_merge_pair(self, object_a: str, object_b: str) -> "_Solver":
         """Register a merge pair, without moving or stitching the objects.
@@ -1130,6 +1157,7 @@ class _Solver:
             raise ValueError(str(e))
         return self
 
+    # [feature] api:_Solver.remove_merge_pair
     @blender_api
     def remove_merge_pair(self, object_a: str, object_b: str) -> "_Solver":
         """Remove a previously added merge pair.
@@ -1158,6 +1186,7 @@ class _Solver:
             raise ValueError(str(e))
         return self
 
+    # [feature] api:_Solver.get_merge_pairs
     @blender_api
     def get_merge_pairs(self) -> list[tuple[str, str]]:
         """Return every merge pair as a list of ``(object_a, object_b)`` tuples.
@@ -1170,6 +1199,7 @@ class _Solver:
         from ...core.mutation import _raw_get_merge_pairs
         return _raw_get_merge_pairs()
 
+    # [feature] api:_Solver.clear_merge_pairs
     @blender_api
     def clear_merge_pairs(self) -> "_Solver":
         """Remove every merge pair.
@@ -1187,6 +1217,7 @@ class _Solver:
 
     # -- Invisible colliders -------------------------------------------------
 
+    # [feature] api:_Solver.add_wall
     @blender_api
     def add_wall(self, position, normal) -> _InvisibleWallBuilder:
         """Add an invisible infinite-plane wall collider.
@@ -1215,6 +1246,7 @@ class _Solver:
             raise ValueError(str(e))
         return _InvisibleWallBuilder.attach_to_last()
 
+    # [feature] api:_Solver.add_sphere
     @blender_api
     def add_sphere(self, position, radius) -> _InvisibleSphereBuilder:
         """Add an invisible sphere collider.
@@ -1243,6 +1275,7 @@ class _Solver:
             raise ValueError(str(e))
         return _InvisibleSphereBuilder.attach_to_last()
 
+    # [feature] api:_Solver.get_invisible_colliders
     @blender_api
     def get_invisible_colliders(self) -> list:
         """Return every invisible collider as a list of ``(type, name)`` tuples.
@@ -1257,6 +1290,7 @@ class _Solver:
         state = get_addon_data(bpy.context.scene).state
         return [(c.collider_type, c.name) for c in state.invisible_colliders]
 
+    # [feature] api:_Solver.clear_invisible_colliders
     @blender_api
     def clear_invisible_colliders(self) -> "_Solver":
         """Remove every invisible collider.
@@ -1274,6 +1308,7 @@ class _Solver:
 
     # -- Deformation caches --------------------------------------------------
 
+    # [feature] api:_Solver.recapture_all_deformations
     @blender_api
     def recapture_all_deformations(self) -> "_Solver":
         """Re-capture every deforming STATIC collider and every animated pin.
@@ -1312,6 +1347,7 @@ class _Solver:
         _handler_result(object_ops.recapture_all_deformations)
         return self
 
+    # [feature] api:_Solver.clear_all_deformations
     @blender_api
     def clear_all_deformations(self) -> "_Solver":
         """Delete every captured deformation cache in the scene.
@@ -1335,6 +1371,7 @@ class _Solver:
         _handler_result(object_ops.clear_all_deformations)
         return self
 
+    # [feature] api:_Solver.is_capture_running
     @blender_api
     def is_capture_running(self) -> bool:
         """True while a STATIC or pin deformation capture is in flight.
@@ -1362,6 +1399,7 @@ class _Solver:
 
     # -- Cache export --------------------------------------------------------
 
+    # [feature] api:_Solver.export_usd
     @blender_api
     def export_usd(self, filepath: str) -> "_Solver":
         """Export the simulated mesh sequence as a USD cache.
@@ -1392,6 +1430,7 @@ class _Solver:
         _handler_result(simulation.export_usd, filepath=filepath)
         return self
 
+    # [feature] api:_Solver.export_alembic
     @blender_api
     def export_alembic(self, filepath: str) -> "_Solver":
         """Export the simulated mesh sequence as an Alembic (ABC) cache.
@@ -1421,6 +1460,7 @@ class _Solver:
         _handler_result(simulation.export_alembic, filepath=filepath)
         return self
 
+    # [feature] api:_Solver.get_unexportable_curves
     @blender_api
     def get_unexportable_curves(self) -> list[str]:
         """Names of simulated curves that USD and Alembic export omit.

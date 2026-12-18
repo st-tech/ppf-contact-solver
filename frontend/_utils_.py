@@ -54,6 +54,7 @@ def _tree_root() -> str:
     return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
+# [feature] frontend:get_cache_dir
 def get_cache_dir() -> str:
     """Get the ppf-cts cache directory."""
     path = _rust.get_cache_dir(_tree_root())
@@ -98,6 +99,7 @@ def apply_tree_env() -> None:
     tempfile.tempdir = os.environ["TMPDIR"]
 
 
+# [feature] frontend:fetch_asset
 def fetch_asset(
     url: str,
     dest_path: str,
@@ -185,6 +187,7 @@ def dict_to_html_table(data: dict, classes: str = "table") -> str:
     return _rust.dict_to_html_table(columns, classes)
 
 
+# [feature] frontend:Utils
 class Utils:
     """Utility class for frontend.
 
@@ -199,6 +202,7 @@ class Utils:
             print("gpus:", Utils.get_gpu_count())
     """
 
+    # [feature] frontend:Utils.in_jupyter_notebook
     @staticmethod
     def in_jupyter_notebook() -> bool:
         """Determine if the code is running in a Jupyter notebook."""
@@ -213,17 +217,20 @@ class Utils:
         except (NameError, ImportError):
             return False
 
+    # [feature] frontend:Utils.ci_name
     @staticmethod
     def ci_name() -> Optional[str]:
         """Determine if the code is running in a CI environment."""
         dirpath = os.path.dirname(os.path.abspath(__file__))
         return _rust.ci_name(dirpath)
 
+    # [feature] frontend:Utils.is_fast_check
     @staticmethod
     def is_fast_check() -> bool:
         """Determine if fast check mode is enabled."""
         return _rust.is_fast_check()
 
+    # [feature] frontend:Utils.platform_which
     @staticmethod
     def platform_which() -> str:
         """Return the platform discriminator ('windows' or 'unix') used by the Rust launcher helpers."""
@@ -231,16 +238,19 @@ class Utils:
 
         return "windows" if platform.system() == "Windows" else "unix"
 
+    # [feature] frontend:Utils.set_fast_check
     @staticmethod
     def set_fast_check(enabled: bool = True):
         """Set fast check mode."""
         _rust.set_fast_check(enabled)
 
+    # [feature] frontend:Utils.get_ci_root
     @staticmethod
     def get_ci_root() -> str:
         """Get the path to the CI directory."""
         return _rust.get_ci_root(_tree_root())
 
+    # [feature] frontend:Utils.get_ci_dir
     @staticmethod
     def get_ci_dir() -> str:
         """Get the path to the CI local directory."""
@@ -248,6 +258,7 @@ class Utils:
         assert ci_name is not None
         return _rust.get_ci_dir(_tree_root(), ci_name)
 
+    # [feature] frontend:Utils.get_gpu_count
     @staticmethod
     def get_gpu_count() -> int:
         """Number of NVIDIA GPUs visible to nvidia-smi."""
@@ -270,6 +281,7 @@ class Utils:
             print("nvidia-smi not found. Is NVIDIA driver installed?")
             return 0
 
+    # [feature] frontend:Utils.get_driver_version
     @staticmethod
     def get_driver_version() -> Optional[int]:
         """Major NVIDIA driver version, or None if nvidia-smi is unavailable."""
@@ -289,6 +301,7 @@ class Utils:
             print("nvidia-smi not found. Is NVIDIA driver installed?")
             return None
 
+    # [feature] frontend:Utils.check_gpu
     @staticmethod
     def check_gpu():
         """Check that the backend a run uses can run on this machine.

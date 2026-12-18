@@ -6,12 +6,14 @@
 
 Pick one from **Preset** in **Material Params**, above the profile row. It applies at once, and the dropdown returns to **Select Preset...**.
 
+<!-- [feature] prop:ObjectGroup.young_mod_density_normalized -->
 A preset sets only the rows in the tables below and turns on **Density-Normalized (Pa/ρ)**. It never changes **Type**. [Padlocked](material.md#padlocks) rows keep their value.
 
 The MCP tools `list_material_presets` and `apply_material_preset` do the same; see [MCP Scene Setup](../../integrations/mcp_scene_setup.md). A preset for another **Type** is refused. The result lists applied rows under `written` and padlocked rows under `kept_locked`.
 
 ## Shell Presets
 
+<!-- [feature] prop:ObjectGroup.solid_model --> <!-- [feature] prop:ObjectGroup.shell_model --> <!-- [feature] prop:ObjectGroup.rod_model --> <!-- [feature] prop:ObjectGroup.enable_strain_limit -->
 Every fabric sets **Model** to **Baraff-Witkin**, **Density** to 1.0 kg/m², **Enable Strain Limit** on, and:
 
 | Preset      | Young's Modulus (Pa/ρ) | Poisson's Ratio | Bend Stiffness | Friction | Strain Limit (%) |
@@ -30,6 +32,7 @@ Every fabric sets **Model** to **Baraff-Witkin**, **Density** to 1.0 kg/m², **E
 
 Moduli are calibrated membrane stiffnesses, not textbook values in Pa. While **Density-Normalized (Pa/ρ)** is on, **Density** changes inertia and contact, not the draped shape.
 
+<!-- [feature] prop:ObjectGroup.shrink_x --> <!-- [feature] prop:ObjectGroup.shrink_y -->
 A **Shrink X** or **Shrink Y** other than `1` disables the preset's strain limit. The panel shows *Shrink/extend disables strain limiting*.
 
 ## Solid Presets

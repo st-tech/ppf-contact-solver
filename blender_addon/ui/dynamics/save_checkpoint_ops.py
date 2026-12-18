@@ -12,6 +12,7 @@ from ...models.groups import get_addon_data
 from ...core.utils import redraw_all_areas
 
 
+# [feature] op:scene.add_save_checkpoint
 @refuse_when_unavailable
 class SCENE_OT_AddSaveCheckpoint(Operator):
     """Add a save checkpoint at the current timeline frame"""
@@ -55,6 +56,7 @@ class SCENE_OT_AddSaveCheckpoint(Operator):
         return {"FINISHED"}
 
 
+# [feature] op:scene.remove_save_checkpoint
 class SCENE_OT_RemoveSaveCheckpoint(Operator):
     """Remove the selected save checkpoint"""
 

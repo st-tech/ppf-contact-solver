@@ -155,6 +155,7 @@ _COMPARE = {
 }
 
 
+# [feature] frontend:ForceFieldScriptError
 class ForceFieldScriptError(ValueError):
     """A script the compiler refuses. ``lineno`` is 1-based in the source."""
 
@@ -1428,6 +1429,7 @@ def _per_axis_cell(cell, n: int):
     )
 
 
+# [feature] frontend:FluidVolume
 class FluidVolume:
     """A fluid's velocity, and optionally its density, on a grid, frame by
     frame: what a ``"fluid"`` field reads.
@@ -1568,6 +1570,7 @@ class FluidVolume:
         self._set(resolution, tables, bricks, cell, corner, axes, start, step,
                   has_density=density is not None)
 
+    # [feature] frontend:FluidVolume.from_bricks
     @classmethod
     def from_bricks(cls, resolution, tables, bricks, *, cell, has_density: bool,
                     corner=(0.0, 0.0, 0.0), axes=None, start: float = 0.0,
@@ -1730,11 +1733,13 @@ class FluidVolume:
         self.has_density = bool(has_density)
         self._frames = _FluidFrames(tables, bricks)
 
+    # [feature] frontend:FluidVolume.frames
     @property
     def frames(self) -> int:
         """The number of frames."""
         return len(self._frames)
 
+    # [feature] frontend:FluidVolume.tables
     @property
     def tables(self) -> _FrameColumn:
         """Per frame, the brick table, indexed by frame: read-only uint32,
@@ -1742,6 +1747,7 @@ class FluidVolume:
         brick or ``FLUID_EMPTY``."""
         return _FrameColumn(self._frames, 0)
 
+    # [feature] frontend:FluidVolume.bricks
     @property
     def bricks(self) -> _FrameColumn:
         """Per frame, the kept bricks, indexed by frame: read-only float32
@@ -1749,6 +1755,7 @@ class FluidVolume:
         density."""
         return _FrameColumn(self._frames, 1)
 
+    # [feature] frontend:FluidVolume.as_dict
     def as_dict(self) -> dict:
         """The volume as ``frontend._field_eval_`` reads it."""
         return {"resolution": self.resolution, "cell": self.cell, "corner": self.corner,
@@ -2003,6 +2010,7 @@ def make_field(kind: str, *, position=(0.0, 0.0, 0.0), axes=None, strength=1.0,
 # --- the public holder ----------------------------------------------------
 
 
+# [feature] frontend:ForceField
 class ForceField:
     """A scene's external force field, reached as ``scene.force_field``.
 
@@ -2048,6 +2056,7 @@ class ForceField:
         self._fields: list = []
         self._scripts: list = []
 
+    # [feature] frontend:ForceField.add
     def add(self, kind: str, *, position=(0.0, 0.0, 0.0), axes=None, strength=1.0,
             shape: str = "point", falloff: str = "sphere", z_direction: str = "both",
             power=0.0, min_distance=None, max_distance=None, radial_power=0.0,
@@ -2203,11 +2212,13 @@ class ForceField:
             groups=groups, fluid=fluid, flow=flow, use_density=use_density))
         return self
 
+    # [feature] frontend:ForceField.builtins
     @staticmethod
     def builtins() -> None:
         """Print every function, constant and construct a script may use."""
         print(_script_api.reference_text())
 
+    # [feature] frontend:ForceField.script
     def script(self, source, *, z_up: bool = False, groups=None) -> "ForceField":
         """Add an exact script, a function ``eval(x, y, z, t)`` returning
         ``(ax, ay, az)``, given as source text or as the function itself.
@@ -2232,21 +2243,26 @@ class ForceField:
         self._scripts.append((compiled, _groups(groups)))
         return self
 
+    # [feature] frontend:ForceField.clear
     def clear(self) -> "ForceField":
         """Remove every field object and every script."""
         self._fields = []
         self._scripts = []
         return self
 
+    # [feature] frontend:ForceField.empty
     @property
     def empty(self) -> bool:
+        """``True`` when no field and no script was added."""
         return not self._fields and not self._scripts
 
+    # [feature] frontend:ForceField.fields
     @property
     def fields(self) -> list:
         """The field object records, as ``frontend._field_eval_`` takes them."""
         return list(self._fields)
 
+    # [feature] frontend:ForceField.scripts
     @property
     def scripts(self) -> list:
         """``[(CompiledScript, groups or None), ...]``."""

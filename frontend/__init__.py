@@ -392,6 +392,7 @@ def _resolve(profile):
     return answer.backend, built[answer.backend]
 
 
+# [feature] frontend:list_backends
 def list_backends():
     """The backends built into this tree or distribution, as ``{name: directory}``.
 
@@ -410,6 +411,7 @@ def list_backends():
     return _backends_.builds(_candidate_target_dirs(), _run_profile())
 
 
+# [feature] frontend:probe_backend
 def probe_backend(name):
     """Ask backend *name*'s own solver whether it can run on this machine.
 
@@ -434,6 +436,7 @@ def probe_backend(name):
     return _probe_directory(built[name])
 
 
+# [feature] frontend:set_backend
 def set_backend(name):
     """Choose the backend this process's runs use.
 
@@ -462,6 +465,7 @@ def set_backend(name):
     _BACKEND_CHOICE = name
 
 
+# [feature] frontend:get_backend
 def get_backend():
     """The backend this process's next run uses.
 

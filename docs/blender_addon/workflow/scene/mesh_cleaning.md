@@ -33,6 +33,7 @@ All work in **Object Mode**:
 | **Intersection Correction** | **Solid** and **PDRD** group objects. |
 | **Resolve All Intersections** | Also **Shell** group objects. |
 
+<!-- [feature] prop:OBJECT_OT_ResolveIntersections.selected_only --> <!-- [feature] prop:OBJECT_OT_ResolveAllIntersections.selected_only --> <!-- [feature] prop:State.intersection_fix_selected_only -->
 With **Selected Only**, the two intersection boxes move only selected objects.
 In Edit Mode or with no mesh selected, scan and triangulate buttons are gray. A
 label says *Switch to Object Mode* or *Select one or more mesh objects*.
@@ -60,8 +61,8 @@ The panel uses these defaults; use a [script](#python--mcp-api) for others.
 
 | Field               | Default  | Unit                | What it does |
 | ------------------- | -------- | ------------------- | ------------ |
-| **Merge Distance**  | `0.0001` | local mesh units    | Vertex pairs closer than this are near-coincident. Matches Blender's **Merge by Distance** default. |
-| **Degenerate Area** | `0`      | local units squared | Faces at or below this area are degenerate. |
+| **Merge Distance**  | `0.0001` | local mesh units    | Vertex pairs closer than this are near-coincident. Matches Blender's **Merge by Distance** default. | <!-- [feature] prop:MESH_OT_PPFScanMeshes.merge_threshold --> <!-- [feature] prop:MESH_OT_PPFMergeByDistance.merge_threshold -->
+| **Degenerate Area** | `0`      | local units squared | Faces at or below this area are degenerate. | <!-- [feature] prop:MESH_OT_PPFScanMeshes.area_eps -->
 
 A **Merge Distance** wider than the vertex spacing is refused (*Merge Distance N
 is wider than the spacing of the mesh's vertices*). Pass a smaller one by script
@@ -194,6 +195,7 @@ Kept:
 
 ### Dissolve Degenerate
 
+<!-- [feature] prop:MESH_OT_PPFDissolveDegenerate.merge_threshold -->
 Collapses zero-area faces and edges shorter than the **Collapse Distance**.
 **Changes the vertex count.** **Transfer** ignores short edges and a
 **Degenerate Area** above zero.
@@ -281,8 +283,8 @@ overlapping.
 
 | Setting | Default | What it does |
 | ------- | ------- | ------------ |
-| **Max Iterations** | `50` | Passes to spend. Range 1 to 1000 (slider stops at 200). |
-| **Clearance** | `1.0` | Separation beyond contact offsets, in contact gaps. Closer than half counts as overlapping. Range 0.1 to 10. |
+| **Max Iterations** | `50` | Passes to spend. Range 1 to 1000 (slider stops at 200). | <!-- [feature] prop:OBJECT_OT_ResolveIntersections.max_iterations --> <!-- [feature] prop:OBJECT_OT_ResolveAllIntersections.max_iterations --> <!-- [feature] prop:State.intersection_fix_iterations -->
+| **Clearance** | `1.0` | Separation beyond contact offsets, in contact gaps. Closer than half counts as overlapping. Range 0.1 to 10. | <!-- [feature] prop:OBJECT_OT_ResolveIntersections.clearance --> <!-- [feature] prop:OBJECT_OT_ResolveAllIntersections.clearance --> <!-- [feature] prop:State.intersection_fix_clearance -->
 | **Selected Only** | off | Moves only selected objects, around the others. |
 
 The button needs Object Mode and two or more **Solid** or **PDRD** objects. The
@@ -436,8 +438,8 @@ The three count-changing repairs show:
    affected."*
 3. **Merge Distance** (Merge by Distance) or **Collapse Distance** (Dissolve
    Degenerate).
-4. **Clear invalidated caches** (only if needed, **on by default**).
-5. **I understand, apply anyway** (off by default; required).
+4. **Clear invalidated caches** (only if needed, **on by default**). <!-- [feature] prop:_CountChangingRepair.clear_stale_caches -->
+5. **I understand, apply anyway** (off by default; required). <!-- [feature] prop:_CountChangingRepair.acknowledge -->
 
 Keep **Clear invalidated caches** on. Stale caches can slow the viewport and
 persist in the `.blend`. Only objects whose count changed are cleared.
@@ -452,6 +454,7 @@ persist in the `.blend`. Only objects whose count changed are cleared.
 
 ## Python / MCP API
 
+<!-- [feature] tool:delete_duplicate_faces --> <!-- [feature] tool:triangulate_for_solver --> <!-- [feature] tool:recalculate_normals_outside --> <!-- [feature] tool:symmetric_triangulate -->
 MCP has thirteen tools. Eight take object names instead of the selection:
 `scan_meshes`, `merge_by_distance`, `remove_loose_vertices`,
 `dissolve_degenerate_faces`, `delete_duplicate_faces`, `triangulate_for_solver`,
@@ -460,7 +463,7 @@ MCP has thirteen tools. Eight take object names instead of the selection:
 - `scan_meshes` returns the panel's report, including what a count change would
   invalidate.
 - The ninth, `get_mesh_scan_reports`, reads held reports without rescanning, listing
-  unscanned meshes in `unscanned`.
+  unscanned meshes in `unscanned`. <!-- [feature] tool:get_mesh_scan_reports -->
 - Over MCP, the three count-changing repairs require `acknowledge: true`, or are
   refused, naming what would be invalidated.
 
@@ -468,12 +471,15 @@ The report's `defects` table has every finding above plus
 `degenerate_tessellation`: `count`, thin `polygons` and `repairable_polygons`
 (fixable by **Triangulate Faces**). It counts toward `n_errors`.
 
+<!-- [feature] tool:triangulate_degenerate_faces -->
 The tenth, `triangulate_degenerate_faces`, is **Triangulate Faces**. It takes no
 object list, and is refused if nothing is repairable.
 
+<!-- [feature] tool:resolve_intersections -->
 The eleventh, `resolve_intersections`, is **Resolve Intersections** (see
 [Intersection Correction](#intersection-correction)):
 
+<!-- [feature] api:_Solver.resolve_intersections -->
 - Arguments: `object_names` (movable objects; omit for all free ones),
   `max_iterations` (default `50`, at least 1), `clearance` (default `1.0`, at
   least 0.1).
@@ -490,6 +496,7 @@ The eleventh, `resolve_intersections`, is **Resolve Intersections** (see
 The twelfth, `resolve_all_intersections`, is
 [Resolve All Intersections](#resolve-all-intersections):
 
+<!-- [feature] api:_Solver.resolve_all_intersections -->
 - Arguments as `resolve_intersections`; with names given, all others are held.
 - Python:
   `solver.resolve_all_intersections(*object_names, max_iterations=50, clearance=1.0)`.
@@ -534,6 +541,7 @@ report = solver.scan_meshes("Cloth", merge_threshold=1e-3, area_eps=1e-8)
 # sized for the old vertex count until the next Transfer rewrites it.
 solver.merge_by_distance("Cloth", clear_stale_caches=False)
 ```
+<!-- [feature] api:_Solver.scan_meshes --> <!-- [feature] api:_Solver.merge_by_distance --> <!-- [feature] api:_Solver.remove_loose_vertices --> <!-- [feature] api:_Solver.dissolve_degenerate_faces --> <!-- [feature] api:_Solver.delete_duplicate_faces --> <!-- [feature] api:_Solver.triangulate_for_solver --> <!-- [feature] api:_Solver.recalculate_normals_outside --> <!-- [feature] api:_Solver.symmetric_triangulate -->
 
 `scan_meshes` takes `merge_threshold` and `area_eps` over MCP too, as does
 `bpy.ops.object.scan_mesh_defects(merge_threshold=..., area_eps=...)`.

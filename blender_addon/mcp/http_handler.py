@@ -1587,6 +1587,7 @@ class MCPRequestHandler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError, OSError):
             return False
 
+    # [feature] resource:scene
     def _resources_list(self, params: dict, era: str) -> dict:
         reject_unknown_cursor(params)
         resources = [

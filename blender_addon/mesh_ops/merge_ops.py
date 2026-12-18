@@ -193,6 +193,7 @@ def pair_has_stitch(pair) -> bool:
     return pair_stitch_row_count(pair) > 0
 
 
+# [feature] op:object.remove_merge_pair
 class OBJECT_OT_RemoveMergePair(Operator):
     """Remove the selected merge pair"""
 

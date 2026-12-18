@@ -78,6 +78,7 @@ def _check_value(param: catalog.Param, value):
     raise MCPError(f"parameter '{param.name}' takes {expected}, got {value!r}")
 
 
+# [feature] tool:list_examples
 @mcp_handler
 def list_examples():
     """List the example scenes the Examples panel can populate.
@@ -116,6 +117,7 @@ def list_examples():
     }
 
 
+# [feature] tool:populate_example
 @mcp_handler
 def populate_example(
     example: str,

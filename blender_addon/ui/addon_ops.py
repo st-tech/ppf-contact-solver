@@ -11,6 +11,7 @@ from bpy.types import Operator  # pyright: ignore
 from ..models.groups import get_addon_data
 
 
+# [feature] op:addon.start_reload_server
 class ADDON_OT_StartReloadServer(Operator):
     """Start the addon reload server."""
 
@@ -40,6 +41,7 @@ class ADDON_OT_StartReloadServer(Operator):
         return {"FINISHED"}
 
 
+# [feature] op:addon.stop_reload_server
 class ADDON_OT_StopReloadServer(Operator):
     """Stop the addon reload server."""
 
@@ -62,6 +64,7 @@ class ADDON_OT_StopReloadServer(Operator):
         return {"FINISHED"}
 
 
+# [feature] op:addon.trigger_reload
 class ADDON_OT_TriggerReload(Operator):
     """Trigger addon reload immediately."""
 
@@ -84,6 +87,7 @@ class ADDON_OT_TriggerReload(Operator):
         return {"FINISHED"}
 
 
+# [feature] op:addon.trigger_full_reload
 class ADDON_OT_TriggerFullReload(Operator):
     """Full addon reload — splits disable and enable across event-loop
     ticks so Blender rebuilds RNA for classes with nested CollectionProperty

@@ -41,8 +41,9 @@ Install the add-on, then point it at a solver (see
   hand-copied add-on):
   - The **Solver** panel shows *cbor2 is missing; Transfer and Run cannot
     encode*.
-  - Click **Install cbor2 to Add-on Directory** atop **Backend Communicator**.
+  - Click **Install cbor2 to Add-on Directory** atop **Backend Communicator**. <!-- [feature] op:ssh.install_cbor2 -->
 
+<!-- [feature] tool:get_install_status -->
   [MCP](../integrations/mcp.md) agents can use `install_paramiko`,
   `install_docker` and `install_cbor2`. Poll `get_install_status` until
   `installing` is false.
@@ -66,7 +67,7 @@ only under your path, in the
 1. Open **Edit > Preferences > Get Extensions**.
 2. Click **Repositories** at the top right, then **+** and **Add Remote
    Repository**.
-3. Paste this into **URL** and click **Create**:
+3. Paste this into **URL** and click **Create**: <!-- [feature] op:object.create_pin_vertex_group -->
 
    ```
    https://github.com/st-tech/ppf-contact-solver/releases/download/addon-latest/index.json

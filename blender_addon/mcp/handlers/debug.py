@@ -16,6 +16,7 @@ from ..decorators import (
 )
 
 
+# [feature] tool:debug_data_send
 @mcp_handler
 def debug_data_send(data_size_mb: int = 1):
     """Send test data to remote server for debugging data transfer.
@@ -40,6 +41,7 @@ def debug_data_send(data_size_mb: int = 1):
     }
 
 
+# [feature] tool:debug_data_receive
 @mcp_handler
 def debug_data_receive():
     """Receive test data from remote server and verify integrity.
@@ -61,6 +63,7 @@ def debug_data_receive():
     return {"message": "Test data receive initiated"}
 
 
+# [feature] tool:execute_server_command
 @debug_handler
 def execute_server_command(server_script: str):
     """Execute a server command/script.
@@ -95,6 +98,7 @@ def execute_server_command(server_script: str):
     }
 
 
+# [feature] tool:execute_shell_command
 @debug_handler(
     annotations={
         "readOnlyHint": False,
@@ -135,6 +139,7 @@ def execute_shell_command(shell_command: str, use_shell: bool = True):
     }
 
 
+# [feature] tool:git_pull_remote
 @debug_handler
 def git_pull_remote():
     """Pull the latest changes from the Git repository on remote server.
@@ -147,6 +152,7 @@ def git_pull_remote():
     }
 
 
+# [feature] tool:compile_project
 @debug_handler
 def compile_project():
     """Compile the project on remote server.
@@ -159,6 +165,7 @@ def compile_project():
     }
 
 
+# [feature] tool:delete_log_file
 @debug_handler
 def delete_log_file(log_file_path: str):
     """Delete the console log file, as the Debug panel's Delete Log does.
@@ -189,6 +196,7 @@ def delete_log_file(log_file_path: str):
     }
 
 
+# [feature] tool:git_pull_local
 @debug_handler
 def git_pull_local():
     """Pull the latest changes from the local Git repository.
@@ -226,6 +234,7 @@ def _require_poll(op_cls, action: str, statuses=(), needs=()) -> None:
         )
 
 
+# [feature] tool:debug_transfer_without_build
 @debug_handler
 def debug_transfer_without_build():
     """Upload the scene's data and parameters without starting a build.
@@ -254,6 +263,7 @@ def debug_transfer_without_build():
     }
 
 
+# [feature] tool:build_remote_scene
 @debug_handler
 def build_remote_scene():
     """Build the scene the server already holds, without uploading it again.
@@ -274,6 +284,7 @@ def build_remote_scene():
     }
 
 
+# [feature] tool:run_uuid_migration
 @debug_handler
 def run_uuid_migration():
     """Move legacy name-based add-on data to UUID-based identification.
@@ -289,6 +300,7 @@ def run_uuid_migration():
     return {"message": state.uuid_migration_result or "UUID migration ran"}
 
 
+# [feature] tool:render_animation
 @debug_handler
 def render_animation(overwrite: bool = False):
     """Render the scene's frame range one frame at a time, as Debug Render does.
@@ -351,6 +363,7 @@ def render_animation(overwrite: bool = False):
     }
 
 
+# [feature] tool:stop_render_animation
 @debug_handler
 def stop_render_animation():
     """Stop a running Debug Render after the frame in flight.
@@ -366,6 +379,7 @@ def stop_render_animation():
     return {"message": "Debug Render stop requested; the frame in flight finishes first"}
 
 
+# [feature] tool:get_render_animation_status
 @debug_handler
 def get_render_animation_status():
     """Report whether a Debug Render is running and how far it has got.
@@ -396,6 +410,7 @@ def get_render_animation_status():
     }
 
 
+# [feature] tool:get_debug_operation_results
 @debug_handler
 def get_debug_operation_results():
     """Report the outcomes the Debug panel shows only in Blender's status bar.
@@ -416,6 +431,7 @@ def get_debug_operation_results():
     }
 
 
+# [feature] tool:get_shell_command_result
 @debug_handler
 def get_shell_command_result():
     """Report the last shell command's exit code and output.

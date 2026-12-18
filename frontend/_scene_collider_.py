@@ -50,6 +50,7 @@ class WallParam(ColliderParam):
     """A class to hold wall parameters."""
 
 
+# [feature] frontend:Wall
 class Wall:
     """An invisible wall class.
 
@@ -69,6 +70,7 @@ class Wall:
         self._transition = "linear"
         self._param = WallParam()
 
+    # [feature] frontend:Wall.get_entry
     def get_entry(self) -> list[tuple[list[float], float]]:
         """Get a list of time-dependent wall entries.
 
@@ -85,6 +87,7 @@ class Wall:
         """
         return self._entry
 
+    # [feature] frontend:Wall.is_static_collider
     def is_static_collider(self) -> bool:
         """Return whether this wall is a static collider.
 
@@ -97,6 +100,7 @@ class Wall:
         """
         return len(self._entry) == 1
 
+    # [feature] frontend:Wall.add
     def add(self, pos: list[float], normal: list[float]) -> "Wall":
         """Add the initial wall entry.
 
@@ -125,6 +129,7 @@ class Wall:
         """
         _rust.scene_validate_collider_time(float(self._entry[-1][1]), float(time))
 
+    # [feature] frontend:Wall.move_by
     def move_by(self, delta: list[float], time: float) -> "Wall":
         """Move the wall by a positional delta at a specific time.
 
@@ -150,6 +155,7 @@ class Wall:
         self._entry.append((pos, time))
         return self
 
+    # [feature] frontend:Wall.move_to
     def move_to(self, pos: list[float], time: float) -> "Wall":
         """Move the wall to an absolute position at a specific time.
 
@@ -170,6 +176,7 @@ class Wall:
         self._entry.append((pos, time))
         return self
 
+    # [feature] frontend:Wall.interp
     def interp(self, transition: str) -> "Wall":
         """Set the transition type for the wall.
 
@@ -187,6 +194,7 @@ class Wall:
         self._transition = transition
         return self
 
+    # [feature] frontend:Wall.normal
     @property
     def normal(self) -> list[float]:
         """Get the wall normal.
@@ -199,6 +207,7 @@ class Wall:
         """
         return self._normal
 
+    # [feature] frontend:Wall.entry
     @property
     def entry(self) -> list[tuple[list[float], float]]:
         """Get the wall entries.
@@ -212,6 +221,7 @@ class Wall:
         """
         return self._entry
 
+    # [feature] frontend:Wall.transition
     @property
     def transition(self) -> str:
         """Get the wall transition.
@@ -224,6 +234,7 @@ class Wall:
         """
         return self._transition
 
+    # [feature] frontend:Wall.param
     @property
     def param(self) -> WallParam:
         """Get the wall parameters.
@@ -241,6 +252,7 @@ class SphereParam(ColliderParam):
     """A class to hold sphere parameters."""
 
 
+# [feature] frontend:Sphere
 class Sphere:
     """An invisible sphere class.
 
@@ -258,6 +270,7 @@ class Sphere:
         self._transition = "linear"
         self._param = SphereParam()
 
+    # [feature] frontend:Sphere.hemisphere
     def hemisphere(self) -> "Sphere":
         """Turn the sphere into a hemisphere, so the top half becomes empty, like a bowl.
 
@@ -269,6 +282,7 @@ class Sphere:
         self._hemisphere = True
         return self
 
+    # [feature] frontend:Sphere.invert
     def invert(self) -> "Sphere":
         """Invert the sphere, so the inside becomes empty and the outside becomes solid.
 
@@ -280,6 +294,7 @@ class Sphere:
         self._invert = True
         return self
 
+    # [feature] frontend:Sphere.interp
     def interp(self, transition: str) -> "Sphere":
         """Set the transition type for the sphere.
 
@@ -298,6 +313,7 @@ class Sphere:
         self._transition = transition
         return self
 
+    # [feature] frontend:Sphere.get_entry
     def get_entry(self) -> list[tuple[list[float], float, float]]:
         """Get the time-dependent sphere entries.
 
@@ -311,6 +327,7 @@ class Sphere:
         """
         return self._entry
 
+    # [feature] frontend:Sphere.is_static_collider
     def is_static_collider(self) -> bool:
         """Return whether this sphere is a static collider.
 
@@ -323,6 +340,7 @@ class Sphere:
         """
         return len(self._entry) == 1
 
+    # [feature] frontend:Sphere.add
     def add(self, pos: list[float], radius: float) -> "Sphere":
         """Add an invisible sphere information.
 
@@ -350,6 +368,7 @@ class Sphere:
         """
         _rust.scene_validate_collider_time(float(self._entry[-1][2]), float(time))
 
+    # [feature] frontend:Sphere.transform_to
     def transform_to(self, pos: list[float], radius: float, time: float) -> "Sphere":
         """Change the sphere to a new position and radius at a specific time.
 
@@ -371,6 +390,7 @@ class Sphere:
         self._entry.append((pos, radius, time))
         return self
 
+    # [feature] frontend:Sphere.move_by
     def move_by(self, delta: list[float], time: float) -> "Sphere":
         """Move the sphere by a positional delta at a specific time.
 
@@ -398,6 +418,7 @@ class Sphere:
         self._entry.append((list(new_pos), new_radius, time))
         return self
 
+    # [feature] frontend:Sphere.move_to
     def move_to(self, pos: list[float], time: float) -> "Sphere":
         """Move the sphere to an absolute position at a specific time.
 
@@ -419,6 +440,7 @@ class Sphere:
         self._entry.append((pos, radius, time))
         return self
 
+    # [feature] frontend:Sphere.radius
     def radius(self, radius: float, time: float) -> "Sphere":
         """Change the radius of the sphere at a specific time.
 
@@ -440,6 +462,7 @@ class Sphere:
         self._entry.append((pos, radius, time))
         return self
 
+    # [feature] frontend:Sphere.entry
     @property
     def entry(self) -> list[tuple[list[float], float, float]]:
         """Get the sphere entries.
@@ -453,6 +476,7 @@ class Sphere:
         """
         return self._entry
 
+    # [feature] frontend:Sphere.is_hemisphere
     @property
     def is_hemisphere(self) -> bool:
         """Get whether sphere is hemisphere.
@@ -465,6 +489,7 @@ class Sphere:
         """
         return self._hemisphere
 
+    # [feature] frontend:Sphere.is_inverted
     @property
     def is_inverted(self) -> bool:
         """Get whether sphere is inverted.
@@ -477,6 +502,7 @@ class Sphere:
         """
         return self._invert
 
+    # [feature] frontend:Sphere.transition
     @property
     def transition(self) -> str:
         """Get the sphere transition.
@@ -489,6 +515,7 @@ class Sphere:
         """
         return self._transition
 
+    # [feature] frontend:Sphere.param
     @property
     def param(self) -> SphereParam:
         """Get the sphere parameters.

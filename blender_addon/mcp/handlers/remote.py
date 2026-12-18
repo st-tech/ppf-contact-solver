@@ -123,6 +123,7 @@ def _refuse_greyed_scene_fields(scene, state, param_map: dict) -> None:
             )
 
 
+# [feature] tool:abort_operation
 @remote_handler
 def abort_operation():
     """Abort the current in-progress operation.
@@ -150,6 +151,7 @@ def abort_operation():
     return "Operation abort initiated"
 
 
+# [feature] tool:install_paramiko
 @remote_handler
 def install_paramiko():
     """Install the Paramiko library.
@@ -168,6 +170,7 @@ def install_paramiko():
     return "Paramiko installation initiated"
 
 
+# [feature] tool:install_docker
 @remote_handler
 def install_docker():
     """Install the Docker library.
@@ -233,6 +236,7 @@ def _parameter_report(state) -> dict:
     }
 
 
+# [feature] tool:set_scene_parameters
 @mcp_handler
 def set_scene_parameters(
     step_size: Optional[float] = None,
@@ -521,6 +525,7 @@ def set_scene_parameters(
     }
 
 
+# [feature] tool:get_scene_parameters
 @mcp_handler
 def get_scene_parameters():
     """Get current scene parameters.
@@ -576,6 +581,7 @@ def get_scene_parameters():
     }
 
 
+# [feature] tool:set_save_checkpoint_frames
 @mcp_handler
 def set_save_checkpoint_frames(frames: list[int]):
     """Set the explicit frames at which to save a resumable checkpoint.
@@ -616,6 +622,7 @@ def set_save_checkpoint_frames(frames: list[int]):
     return {"message": f"Set {len(cleaned)} checkpoint frames", "frames": cleaned}
 
 
+# [feature] tool:clear_save_checkpoint_frames
 @mcp_handler
 def clear_save_checkpoint_frames():
     """Clear all explicit Save Checkpoints frames."""
@@ -626,6 +633,7 @@ def clear_save_checkpoint_frames():
     return {"message": f"Cleared {count} checkpoint frames"}
 
 
+# [feature] tool:list_save_checkpoint_frames
 @mcp_handler
 def list_save_checkpoint_frames():
     """List the explicit Save Checkpoints frames configured for the next run."""
@@ -634,6 +642,7 @@ def list_save_checkpoint_frames():
     return {"frames": frames, "count": len(frames)}
 
 
+# [feature] tool:install_cbor2
 @remote_handler
 def install_cbor2():
     """Install the cbor2 library into the add-on's module directory.
@@ -654,6 +663,7 @@ def install_cbor2():
     return "cbor2 installation initiated"
 
 
+# [feature] tool:get_install_status
 @mcp_handler
 def get_install_status():
     """Report the optional Python libraries and the last install of one.

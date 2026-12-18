@@ -256,6 +256,8 @@ _MATERIAL_PARAM_FIELDS = {
     "enable_skin": "enable_skin",
     "skin_young_modulus": "skin_young_modulus",
     "skin_poisson_ratio": "skin_poisson_ratio",
+    "enable_skin_strain_limit": "enable_skin_strain_limit",
+    "skin_strain_limit_percent": "skin_strain_limit_percent",
     "enable_soft_constraint": "enable_soft_constraint",
     "soft_constraint_stiffness": "soft_constraint_stiffness",
     "stitch_stiffness": "stitch_stiffness",
