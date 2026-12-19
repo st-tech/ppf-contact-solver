@@ -362,31 +362,34 @@ class _Solver:
 
         from ...core.pc2 import CACHE_FOLDER_KEY, MODIFIER_NAME
         from ...core.uuid_registry import get_object_uuid
-        for obj in bpy.data.objects:
-            # Another scene's group still plays this object's cache.
-            if held_outside(get_object_uuid(obj), mine, held):
-                continue
-            if obj.library is not None:
-                continue
-            if obj.type == "MESH":
-                # A mesh that never took part has no UUID, no modifier and no
-                # cache folder: cleaning it would only stamp a UUID on it.
-                if (get_object_uuid(obj) or obj.modifiers.get(MODIFIER_NAME)
-                        or CACHE_FOLDER_KEY in obj):
+        # A cache file that cannot be deleted raises out of the loop, after the
+        # groups and settings are reset: the overlays are invalidated all the same.
+        try:
+            for obj in bpy.data.objects:
+                # Another scene's group still plays this object's cache.
+                if held_outside(get_object_uuid(obj), mine, held):
+                    continue
+                if obj.library is not None:
+                    continue
+                if obj.type == "MESH":
+                    # A mesh that never took part has no UUID, no modifier and no
+                    # cache folder: cleaning it would only stamp a UUID on it.
+                    if (get_object_uuid(obj) or obj.modifiers.get(MODIFIER_NAME)
+                            or CACHE_FOLDER_KEY in obj):
+                        cleanup_mesh_cache(obj)
+                elif obj.type in ("CURVE", "CURVES") and (
+                        has_mesh_cache(obj) or CACHE_FOLDER_KEY in obj):
+                    # A Curve or Hair Curves object carrying a solve: take back
+                    # its playback, file and cache. One that never ran is left
+                    # untouched, UUID included.
                     cleanup_mesh_cache(obj)
-            elif obj.type in ("CURVE", "CURVES") and (
-                    has_mesh_cache(obj) or CACHE_FOLDER_KEY in obj):
-                # A Curve or Hair Curves object carrying a solve: take back
-                # its playback, file and cache. One that never ran is left
-                # untouched, UUID included.
-                cleanup_mesh_cache(obj)
-
-        # Collection .clear()/.remove() calls above (assigned_objects and
-        # pin_vertex_groups via reset_to_defaults, plus merge_pairs,
-        # invisible_colliders, dyn_params here) do not trigger update
-        # callbacks, so invalidate the overlay cache once now.
-        from ...models.groups import invalidate_overlays
-        invalidate_overlays()
+        finally:
+            # Collection .clear()/.remove() calls above (assigned_objects and
+            # pin_vertex_groups via reset_to_defaults, plus merge_pairs,
+            # invisible_colliders, dyn_params here) do not trigger update
+            # callbacks, so invalidate the overlay cache once now.
+            from ...models.groups import invalidate_overlays
+            invalidate_overlays()
 
         return self
 

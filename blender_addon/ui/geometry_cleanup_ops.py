@@ -119,6 +119,7 @@ class MESH_OT_RemoveIsolatedVertices(bpy.types.Operator):
 
         offenders = _static_isolated_offenders(context)
         if not offenders:
+            # [feature] msg:MESH_OT_RemoveIsolatedVertices.no_isolated_vertices_found_on_static
             self.report(
                 {"INFO"}, iface_("No isolated vertices found on STATIC colliders.")
             )
@@ -137,6 +138,7 @@ class MESH_OT_RemoveIsolatedVertices(bpy.types.Operator):
 
         com.set_error("")
         redraw_all_areas(context)
+        # [feature] msg:MESH_OT_RemoveIsolatedVertices.removed_isolated_vertex_es_from_transfer
         self.report(
             {"INFO"},
             iface_(
@@ -211,6 +213,7 @@ class MESH_OT_TriangulateDegenerateFaces(bpy.types.Operator):
                 # bmesh writes the mesh datablock, which Blender discards on
                 # leaving Edit Mode, so a repair applied from there is lost
                 # and reported as done. Refuse instead.
+                # [feature] msg:MESH_OT_TriangulateDegenerateFaces.switch_to_object_mode_before_repairing
                 self.report(
                     {"ERROR"},
                     iface_(
@@ -221,6 +224,7 @@ class MESH_OT_TriangulateDegenerateFaces(bpy.types.Operator):
 
         offenders = _degenerate_tessellation_offenders(context)
         if not offenders:
+            # [feature] msg:MESH_OT_TriangulateDegenerateFaces.no_degenerate_tessellation_found_on_the
             self.report(
                 {"INFO"},
                 iface_("No degenerate tessellation found on the assigned meshes."),
@@ -294,6 +298,7 @@ class MESH_OT_TriangulateDegenerateFaces(bpy.types.Operator):
             )
             return {"FINISHED"} if total else {"CANCELLED"}
 
+        # [feature] msg:MESH_OT_TriangulateDegenerateFaces.triangulated_face_s_on_transfer_again
         self.report(
             {"INFO"},
             iface_(

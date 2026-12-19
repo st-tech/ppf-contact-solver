@@ -279,6 +279,7 @@ alice@bastion.example.com gpu01.example.com`, the `alice@...` is a jump host.
 Options may cluster (`-Cv`) or attach arguments (`-p2222`). Unknown letters are
 refused.
 
+<!-- [feature] msg:REMOTE_OT_Connect.failed_to_parse_command_ensure_it -->
 It keeps destination, port, login, identity file, and jump hosts. With no host,
 it reports `Failed to parse command. Ensure it includes host.`. It never runs
 `ssh`; values go straight to paramiko.

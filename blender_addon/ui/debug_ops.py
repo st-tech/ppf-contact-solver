@@ -133,6 +133,7 @@ class DEBUG_OT_ExecuteServer(AsyncOperator):
         for key, value in result.items():
             console.write(f"{key}: {value}\n")
         console.write("------")
+        # [feature] msg:DEBUG_OT_ExecuteServer.python_script_result_ready
         self.report({"INFO"}, iface_("Python script result ready."))
 
 
@@ -158,6 +159,7 @@ class DEBUG_OT_ExecuteShell(Operator):
             if not com.exec(command, shell=state.use_shell):
                 return not_taken_up(self)
         else:
+            # [feature] msg:DEBUG_OT_ExecuteShell.shell_command_is_empty
             self.report({"ERROR"}, iface_("Shell command is empty."))
         return {"FINISHED"}
 
@@ -185,6 +187,7 @@ class DEBUG_OT_DataSend(AsyncOperator):
         # Remote is always Linux; build a POSIX path regardless of local OS.
         remote_root = com.normalized_remote_root()
         if not remote_root:
+            # [feature] msg:DEBUG_OT_DataSend.not_connected_cannot_send_test_data
             self.report({"ERROR"}, iface_("Not connected; cannot send test data"))
             return {"CANCELLED"}
         if not com.data_send(
@@ -203,6 +206,7 @@ class DEBUG_OT_DataSend(AsyncOperator):
 
     def on_complete(self, context):
         if not com.is_server_running():
+            # [feature] msg:DEBUG_OT_DataSend.connection_lost_during_data_transfer
             self.report({"ERROR"}, iface_("Connection lost during data transfer"))
         redraw_all_areas(context)
 
@@ -252,11 +256,14 @@ class DEBUG_OT_DataReceive(AsyncOperator):
             "matches": matches,
             "error": "" if arrived else (com.error or iface_("aborted or disconnected"))}
         if not arrived:
+            # [feature] msg:DEBUG_OT_DataReceive.data_was_not_received
             self.report({"ERROR"}, iface_("Data was not received: {reason}").format(
                 reason=debug_results["data_receive"]["error"]))
         elif matches:
+            # [feature] msg:DEBUG_OT_DataReceive.data_received_matches_test_data
             self.report({"INFO"}, iface_("Data received matches test data."))
         else:
+            # [feature] msg:DEBUG_OT_DataReceive.data_received_does_not_match_test
             self.report({"ERROR"}, iface_("Data received does not match test data."))
 
 
@@ -340,6 +347,7 @@ class DEBUG_OT_TransferWithoutBuild(TransferRequestMixin, AsyncOperator):
         self._error_before = com.error
         self._server_error_before = com.server_error
         if com.info.status in (RemoteStatus.READY, RemoteStatus.RESUMABLE):
+            # [feature] msg:DEBUG_OT_TransferWithoutBuild.remote_data_already_exists_deleting_first
             self.report(
                 {"INFO"},
                 iface_("Remote data already exists. Deleting first."),
@@ -372,9 +380,11 @@ class DEBUG_OT_TransferWithoutBuild(TransferRequestMixin, AsyncOperator):
         if not self._landed:
             self._report_unfinished()
             return
+        # [feature] msg:DEBUG_OT_TransferWithoutBuild.transfer_completed_successfully
         self.report({"INFO"}, iface_("Transfer completed successfully."))
 
     def _report_unfinished(self):
+        # [feature] msg:DEBUG_OT_TransferWithoutBuild.transfer_did_not_finish
         self.report({"ERROR"}, iface_("Transfer did not finish: {reason}").format(
             reason=com.error or com.server_error
             or iface_("aborted or disconnected")))
@@ -423,6 +433,7 @@ class DEBUG_OT_TransferWithoutBuild(TransferRequestMixin, AsyncOperator):
                     self.cleanup_modal(context)
                     redraw_all_areas(context)
                     return not_taken_up(self)
+                # [feature] msg:DEBUG_OT_TransferWithoutBuild.remote_data_deleted_successfully
                 self.report({"INFO"}, iface_("Remote data deleted successfully."))
 
         if self.is_complete():
@@ -491,6 +502,7 @@ class DEBUG_OT_GitPull(Operator):
     def execute(self, _):
         if not com.exec("git pull"):
             return not_taken_up(self)
+        # [feature] msg:DEBUG_OT_GitPull.git_pull_executed
         self.report({"INFO"}, iface_("Git pull executed."))
         return {"FINISHED"}
 
@@ -585,16 +597,19 @@ class DEBUG_OT_DeleteLog(Operator):
         if log_path and os.path.exists(log_path):
             try:
                 os.remove(log_path)
+                # [feature] msg:DEBUG_OT_DeleteLog.deleted_log_file
                 self.report(
                     {"INFO"},
                     iface_("Deleted log file: {path}").format(path=log_path),
                 )
             except Exception as e:
+                # [feature] msg:DEBUG_OT_DeleteLog.failed_to_delete_log
                 self.report(
                     {"ERROR"},
                     iface_("Failed to delete log: {error}").format(error=e),
                 )
         else:
+            # [feature] msg:DEBUG_OT_DeleteLog.log_file_does_not_exist
             self.report({"WARNING"}, iface_("Log file does not exist."))
         return {"FINISHED"}
 
@@ -637,6 +652,7 @@ class DEBUG_OT_GitPullLocal(AsyncOperator):
             debug_results["local_git_pull"] = {
                 "running": True, "exit_code": None, "error": ""}
             self.setup_modal(context)
+            # [feature] msg:DEBUG_OT_GitPullLocal.local_git_pull_started
             self.report({"INFO"}, iface_("Local git pull started..."))
             return {"RUNNING_MODAL"}
         except Exception as e:
@@ -664,8 +680,10 @@ class DEBUG_OT_GitPullLocal(AsyncOperator):
             "running": False, "exit_code": retcode,
             "error": "" if retcode == 0 else stderr.strip()}
         if retcode == 0:
+            # [feature] msg:DEBUG_OT_GitPullLocal.local_git_pull_succeeded
             self.report({"INFO"}, iface_("Local git pull succeeded."))
         else:
+            # [feature] msg:DEBUG_OT_GitPullLocal.local_git_pull_failed
             self.report(
                 {"ERROR"},
                 iface_("Local git pull failed: {error}").format(
@@ -685,6 +703,7 @@ class DEBUG_OT_GitPullLocal(AsyncOperator):
             debug_results["local_git_pull"] = {
                 "running": False, "exit_code": None,
                 "error": "Local git pull timed out"}
+        # [feature] msg:DEBUG_OT_GitPullLocal.local_git_pull_timed_out
         self.report({"ERROR"}, iface_("Local git pull timed out"))
 
     def on_failure(self, context, message):
@@ -1101,7 +1120,9 @@ class DEBUG_OT_RenderAnimation(Operator):
             ).format(count=self._existing_count),
             icon="ERROR",
         )
+        # [feature] hint:DEBUG_OT_RenderAnimation.they_will_be_deleted_once_the
         layout.label(text="They will be deleted once the first frame has rendered.")
+        # [feature] hint:DEBUG_OT_RenderAnimation.click_ok_to_proceed_or_cancel
         layout.label(text="Click OK to proceed, or Cancel to abort.")
 
     def execute(self, context):
@@ -1135,6 +1156,7 @@ class DEBUG_OT_RenderAnimation(Operator):
         _render_anim_state["deleted"] = 0
         _render_anim_state["undeleted"] = []
 
+        # [feature] msg:DEBUG_OT_RenderAnimation.render_animation_frames_step_frames
         self.report(
             {"INFO"},
             iface_(
@@ -1166,6 +1188,7 @@ class DEBUG_OT_StopRender(Operator):
 
     def execute(self, _):
         _render_anim_state["cancel"] = True
+        # [feature] msg:DEBUG_OT_StopRender.stop_requested_in_flight_frame_will
         self.report(
             {"INFO"},
             iface_("Stop requested; in-flight frame will finish, then halt"),

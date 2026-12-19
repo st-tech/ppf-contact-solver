@@ -30,6 +30,7 @@ def refuse_when_unavailable(cls):
         # A subclass that only overrides poll is judged by its own poll.
         owner = type(self) if isinstance(self, cls) else cls
         if not owner.poll(context):
+            # [feature] msg:refuse_when_unavailable.is_not_available_in_the_current
             self.report(
                 {"ERROR"},
                 iface_("{name} is not available in the current state").format(

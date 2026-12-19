@@ -973,6 +973,7 @@ class _RepairBase(SteppedOperator, Operator):
 
     def draw(self, context):
         layout = self.layout
+        # [feature] hint:_RepairBase.this_repair_changes_the_vertex_count
         layout.label(text="This repair changes the vertex count.", icon="ERROR")
         pending = getattr(self, "_pending", [])
         if pending:
@@ -981,8 +982,10 @@ class _RepairBase(SteppedOperator, Operator):
             box.label(text="Applying it invalidates:")
             for entry in pending:
                 box.label(text=entry, icon="DOT")
+            # [feature] hint:_RepairBase.re_run_transfer_afterward_pins_are
             box.label(text="Re-run Transfer afterward. Pins are kept.")
         else:
+            # [feature] hint:_RepairBase.no_capture_cache_display_cache_or
             layout.label(
                 text="No capture cache, display cache, or pin is affected.",
                 icon="INFO",
@@ -1005,11 +1008,13 @@ class _RepairBase(SteppedOperator, Operator):
         # Object Mode only, and the MCP tools leave other modes before they
         # call, so a repair never starts in one.
         if context_mode(context) != "OBJECT":
+            # [feature] msg:_RepairBase.repairs_run_in_object_mode
             self.report({"ERROR"}, iface_("Repairs run in Object Mode"))
             return {"CANCELLED"}
 
         targets = _unique_mesh_targets(selected_meshes(context))
         if not targets:
+            # [feature] msg:_RepairBase.select_one_or_more_mesh_objects
             self.report({"WARNING"}, iface_("Select one or more mesh objects"))
             return {"CANCELLED"}
         refusal = edit_mode_refusal(targets)
@@ -1018,6 +1023,7 @@ class _RepairBase(SteppedOperator, Operator):
             return {"CANCELLED"}
 
         if self.changes_vertex_count and not self.acknowledge:
+            # [feature] msg:_RepairBase.this_repair_changes_the_vertex_count
             self.report(
                 {"ERROR"},
                 iface_(
@@ -1072,6 +1078,7 @@ class _RepairBase(SteppedOperator, Operator):
 
     def _report_repair(self, context, total, parts, cleared, kept) -> None:
         if total == 0:
+            # [feature] msg:_RepairBase.nothing_to_repair_on_the_selected
             self.report(
                 {"INFO"}, iface_("Nothing to repair on the selected meshes.")
             )
@@ -1085,6 +1092,7 @@ class _RepairBase(SteppedOperator, Operator):
         com.set_error("")
         redraw_all_areas(context)
 
+        # [feature] msg:_RepairBase.on_re_scan_to_confirm
         self.report(
             {"INFO"},
             iface_("{verb} {count} on {objects}. Re-scan to confirm.").format(
@@ -1094,6 +1102,7 @@ class _RepairBase(SteppedOperator, Operator):
             ),
         )
         if cleared:
+            # [feature] msg:_RepairBase.cleared_invalidated_re_run_transfer
             self.report(
                 {"WARNING"},
                 iface_("Cleared invalidated: {items}. Re-run Transfer.").format(
@@ -1101,6 +1110,7 @@ class _RepairBase(SteppedOperator, Operator):
                 ),
             )
         if kept:
+            # [feature] msg:_RepairBase.these_caches_no_longer_match_the
             self.report(
                 {"ERROR"},
                 iface_(
@@ -1279,6 +1289,7 @@ class MESH_OT_PPFScanMeshes(SteppedOperator, Operator):
     def steps(self, context, job):
         objects = selected_meshes(context)
         if not objects:
+            # [feature] msg:MESH_OT_PPFScanMeshes.select_one_or_more_mesh_objects
             self.report({"WARNING"}, iface_("Select one or more mesh objects"))
             return {"CANCELLED"}
 
@@ -1314,6 +1325,7 @@ class MESH_OT_PPFScanMeshes(SteppedOperator, Operator):
         redraw_all_areas(context)
 
         if n_dirty == 0:
+            # [feature] msg:MESH_OT_PPFScanMeshes.scanned_mesh_object_s_no_defects
             self.report(
                 {"INFO"},
                 iface_(
@@ -1321,6 +1333,7 @@ class MESH_OT_PPFScanMeshes(SteppedOperator, Operator):
                 ).format(count=len(objects)),
             )
         else:
+            # [feature] msg:MESH_OT_PPFScanMeshes.scanned_mesh_object_s_need_attention
             self.report(
                 {"WARNING"},
                 iface_(
@@ -1625,7 +1638,9 @@ def _draw_surface(box, defect, report):
                 ),
                 icon="INFO",
             )
+        # [feature] hint:_draw_surface.fine_for_a_shell_solid_and
         sub.label(text="Fine for a SHELL; SOLID and PDRD need a closed surface.")
+        # [feature] hint:_draw_surface.not_repaired_automatically_closing_a_boundary
         sub.label(text="Not repaired automatically: closing a boundary is modeling.")
 
 
@@ -1643,6 +1658,7 @@ def _draw_resplittable(box, defect, report):
             count=defect.get("past_flip", 0),
         )
     )
+    # [feature] hint:_draw_resplittable.blender_may_split_these_differently_than
     sub.label(text="Blender may split these differently than the simulation.")
     box.operator(
         "object.triangulate_for_solver",
@@ -1659,6 +1675,7 @@ def _draw_linked_duplicate(box, defect, report):
         icon="ERROR",
     )
     sub = box.column(align=True)
+    # [feature] hint:_draw_linked_duplicate.transfer_refuses_a_shared_mesh_datablock
     sub.label(text="Transfer refuses a shared mesh datablock.")
     sub.label(text="Use Object > Relations > Make Single User > Object & Data.")
 
@@ -1765,8 +1782,10 @@ def _draw_object_report(layout, obj, report):
             warn.label(text="Changing the vertex count invalidates:", icon="ERROR")
             for entry in dependents:
                 warn.label(text=entry, icon="DOT")
+            # [feature] hint:_draw_object_report.each_fix_asks_for_confirmation_first
             warn.label(text="Each fix asks for confirmation first.")
         else:
+            # [feature] hint:_draw_object_report.no_cache_or_pin_depends_on
             warn.label(
                 text="No cache or pin depends on this vertex count.",
                 icon="INFO",
@@ -1782,6 +1801,7 @@ def draw_mesh_cleaning(layout, context):
     """
     box = layout.box()
     box.label(text="Mesh Cleaning")
+    # [feature] hint:draw_mesh_cleaning.find_geometry_the_solver_rejects_or
     box.label(text="Find geometry the solver rejects or chokes on.")
 
     objects = selected_meshes(context)
@@ -1797,6 +1817,7 @@ def draw_mesh_cleaning(layout, context):
         box.label(text="Switch to Object Mode", icon="INFO")
         return
     if not objects:
+        # [feature] hint:draw_mesh_cleaning.select_one_or_more_mesh_objects
         box.label(text="Select one or more mesh objects", icon="INFO")
         return
 

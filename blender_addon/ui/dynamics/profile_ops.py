@@ -100,6 +100,7 @@ def write_profile_entry(op, path: str, entry_name: str, data: dict) -> bool:
     try:
         save_profile_entry(bpy.path.abspath(path), entry_name, data)
     except (ProfileFileError, OSError) as e:
+        # [feature] msg:write_profile_entry.nothing_was_saved
         op.report({"ERROR"}, iface_("Nothing was saved: {error}").format(error=e))
         return False
     return True
@@ -389,6 +390,7 @@ class OBJECT_OT_CopyMaterialParams(Operator):
         copy_scalar_props(group, wm.material_clipboard, exclude=MATERIAL_CLIPBOARD_EXCLUDE)
         wm.material_clipboard_src_type = group.object_type
         wm.material_clipboard_valid = True
+        # [feature] msg:OBJECT_OT_CopyMaterialParams.material_params_copied
         self.report({"INFO"}, iface_("Material params copied"))
         return {"FINISHED"}
 
@@ -446,12 +448,14 @@ class OBJECT_OT_PasteMaterialParams(Operator):
             # Say what was NOT pasted. A silent skip looks identical to a
             # paste that did nothing, and the artist cannot see which values
             # the clipboard held.
+            # [feature] msg:OBJECT_OT_PasteMaterialParams.material_params_pasted_locked_value_s
             self.report(
                 {"INFO"},
                 iface_("Material params pasted; %d locked value(s) kept")
                 % len(kept),
             )
         else:
+            # [feature] msg:OBJECT_OT_PasteMaterialParams.material_params_pasted
             self.report({"INFO"}, iface_("Material params pasted"))
         return {"FINISHED"}
 
@@ -573,6 +577,7 @@ class OBJECT_OT_SavePinProfile(Operator):
 
         group, pin_item = _get_selected_pin(context, self.group_index)
         if pin_item is None:
+            # [feature] msg:OBJECT_OT_SavePinProfile.no_pin_vertex_group_selected
             self.report({"WARNING"}, iface_("No pin vertex group selected"))
             return {"CANCELLED"}
         # As MCP save_profile refuses it: the panel draws no pin profile row
@@ -588,6 +593,7 @@ class OBJECT_OT_SavePinProfile(Operator):
             abs_path = bpy.path.abspath(group.pin_profile_path)
             if not write_profile_entry(self, abs_path, group.pin_profile_selection, data):
                 return {"CANCELLED"}
+            # [feature] msg:OBJECT_OT_SavePinProfile.saved_operations_to
             self.report({"INFO"}, iface_("Saved operations to '{name}'").format(name=group.pin_profile_selection))
         else:
             entry = self.entry_name.strip()
@@ -639,6 +645,7 @@ class OBJECT_OT_CopyPinOps(Operator):
     def execute(self, context):
         group, pin_item = _get_selected_pin(context, self.group_index)
         if pin_item is None:
+            # [feature] msg:OBJECT_OT_CopyPinOps.no_pin_vertex_group_selected
             self.report({"WARNING"}, iface_("No pin vertex group selected"))
             return {"CANCELLED"}
         refusal = _rigid_pin_ops_refusal(group)
@@ -671,6 +678,7 @@ class OBJECT_OT_PastePinOps(Operator):
     def execute(self, context):
         group, pin_item = _get_selected_pin(context, self.group_index)
         if pin_item is None:
+            # [feature] msg:OBJECT_OT_PastePinOps.no_pin_vertex_group_selected
             self.report({"WARNING"}, iface_("No pin vertex group selected"))
             return {"CANCELLED"}
         refusal = _rigid_pin_ops_refusal(group)
@@ -689,6 +697,7 @@ class OBJECT_OT_PastePinOps(Operator):
         _copy_operations_collection(wm.pin_ops_clipboard.operations, pin_item.operations)
         invalidate_overlays()
         redraw_all_areas(context)
+        # [feature] msg:OBJECT_OT_PastePinOps.pin_operations_pasted
         self.report({"INFO"}, iface_("Pin operations pasted"))
         return {"FINISHED"}
 

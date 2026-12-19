@@ -357,6 +357,7 @@ class _ExportSimCacheBase(ExportHelper):
             self.report({"ERROR"}, iface_("Export failed: {error}").format(error=export_error))
             return {"CANCELLED"}
         if "FINISHED" not in result:
+            # [feature] msg:_ExportSimCacheBase.export_wrote_nothing
             self.report({"ERROR"}, iface_("Export wrote nothing"))
             return {"CANCELLED"}
 
@@ -379,6 +380,7 @@ class _ExportSimCacheBase(ExportHelper):
                 msg, iface_(" (shorter caches hold their final pose past their length)")])
         self.report({"INFO"}, msg)
         if invisible:
+            # [feature] msg:_ExportSimCacheBase.object_s_hidden_in_the_viewport
             self.report(
                 {"WARNING"},
                 iface_(
@@ -387,6 +389,7 @@ class _ExportSimCacheBase(ExportHelper):
                 ).format(count=len(invisible), names=', '.join(invisible)),
             )
         if cacheless:
+            # [feature] msg:_ExportSimCacheBase.mesh_es_with_a_solver_cache
             self.report(
                 {"WARNING"},
                 iface_(
@@ -396,6 +399,7 @@ class _ExportSimCacheBase(ExportHelper):
                 ).format(count=len(cacheless), names=', '.join(cacheless)),
             )
         if excluded_curves:
+            # [feature] msg:_ExportSimCacheBase.rod_curve_object_s_not_exported
             self.report(
                 {"WARNING"},
                 iface_(

@@ -6,19 +6,40 @@
 import os
 import platform
 import runpy
+import shlex
 import shutil
 import subprocess
 import sys
 import time
 
 
-def run(command, cwd="/tmp", use_sudo=False, check=True):
+def run(command, cwd="/tmp", use_sudo=False, check=True, attempts=1, limit=None):
+    """Run a shell command. *attempts* tries it that many times, waiting longer
+    between each, and *limit* ends one try after that many seconds.
+
+    A step that downloads from the internet takes both: a connection that
+    never completes sat for five minutes inside one `git clone`, and the one
+    attempt failed the whole provisioning (run 50415591448, the nvm clone,
+    "SSL connection timeout"). A short limit and a few tries turn that into a
+    short delay.
+    """
     if not os.path.exists("warmup.py"):
         print("Please run this script in the same directory as warmup.py")
         sys.exit(1)
     if use_sudo and shutil.which("sudo"):
         command = f"sudo {command}"
-    result = subprocess.run(command, shell=True, cwd=cwd, check=check)
+    if limit is not None:
+        command = f"timeout {int(limit)} bash -c {shlex.quote(command)}"
+    for attempt in range(1, attempts + 1):
+        result = subprocess.run(command, shell=True, cwd=cwd, check=False)
+        if result.returncode == 0 or not check:
+            return result
+        if attempt == attempts:
+            raise subprocess.CalledProcessError(result.returncode, command)
+        wait = 15 * attempt
+        print(f"Attempt {attempt} of {attempts} failed (exit {result.returncode}); "
+              f"trying again in {wait} s")
+        time.sleep(wait)
     return result
 
 
@@ -610,12 +631,13 @@ def setup():
     # Node.js installation (user-level)
     print("Installing Node.js via nvm (Node Version Manager)...")
     run(
-        "curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.39.0/install.sh | bash"
+        "curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.39.0/install.sh | bash",
+        attempts=4, limit=240,
     )
 
     # Rust installation (user-level)
     print("Installing Rust...")
-    run("curl https://sh.rustup.rs -sSf | sh -s -- -y")
+    run("curl https://sh.rustup.rs -sSf | sh -s -- -y", attempts=4, limit=600)
     # Note: rustup installer automatically adds . "$HOME/.cargo/env" to .bashrc
 
     # Update .bashrc with necessary paths (but NOT .venv)

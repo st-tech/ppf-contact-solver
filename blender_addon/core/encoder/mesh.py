@@ -711,9 +711,79 @@ def _encode_bend_reference_verts(group, assigned, source_obj, context):
     return np.ascontiguousarray(ref_local, dtype=np.float32)
 
 
+def _sample_mix_frames(source_obj, context, state):
+    """The shape-key mix of *source_obj* at every solve frame, one array per
+    frame, by a sweep of its own. Used when the object was not sampled with
+    the scene's shared sweep (:func:`_shape_key_mix_objects`)."""
+    from ..utils import shape_key_mix_local_positions
+    from . import resolve_start_frame
+
+    scene = context.scene
+    start = resolve_start_frame(state)
+    count = max(1, int(state.frame_count))
+    saved = frame_mark(scene)
+    frames = []
+    try:
+        for k in range(count):
+            scene.frame_set(start + k)
+            frames.append(shape_key_mix_local_positions(source_obj))
+            yield
+    finally:
+        restore_frame(scene, *saved)
+    return frames
+
+
+# Credit: PhysicalTesting noticed Transfer walking the animation several times
+# for solids with an animated rest shape (GitHub discussion 176).
+def _shape_key_mix_objects(scene):
+    """The objects whose shape-key mix the encoder reads at every solve frame:
+    a rest shape that follows the mix, or a bending reference that does and
+    whose mix is animated. Only objects the mix can be read from are listed;
+    one it cannot be read from is left for the encoder that needs it to
+    refuse by name, as before. Each object once, in scene order.
+
+    The scene samples them all in the one sweep it makes for moving colliders
+    (``transform_animation_steps``), so a scene walks its timeline once however
+    many objects follow a mix."""
+    from ..utils import (
+        bend_reference_configured, shape_key_mix_animated,
+        validate_bend_shape_key_mix,
+    )
+    from ..uuid_registry import resolve_assigned
+
+    found, seen = [], set()
+    for group in iterate_object_groups(scene):
+        if not group.active:
+            continue
+        for assigned in group.assigned_objects:
+            if not assigned.included:
+                continue
+            wants_rest = (
+                group.object_type in ("SHELL", "SOLID")
+                and rest_shape_configured(group, assigned)
+            )
+            wants_bend = (
+                bend_reference_configured(group, assigned)
+                and assigned.bend_ref_source == "SHAPE_KEY_MIX"
+            )
+            if not (wants_rest or wants_bend):
+                continue
+            obj = resolve_assigned(assigned)
+            if obj is None or obj.name in seen:
+                continue
+            if wants_bend and not wants_rest and not shape_key_mix_animated(obj):
+                continue
+            if not validate_bend_shape_key_mix(obj)[0]:
+                continue
+            seen.add(obj.name)
+            found.append(obj)
+    return found
+
+
 # Credit: Rest angles from shape keys were requested by olliebarbs (GitHub
 # issue #158).
-def _encode_bend_reference_anim(group, assigned, source_obj, context, state):
+def _encode_bend_reference_anim(group, assigned, source_obj, context, state,
+                                sampled=None):
     """The animated bending reference of an object whose rest angle follows
     its shape-key mix, or ``None`` when the mix does not change over the solve.
 
@@ -730,8 +800,6 @@ def _encode_bend_reference_anim(group, assigned, source_obj, context, state):
     meet it: its gate is closed under From Reference Geometry (``gate_open``).
     """
     from ..utils import bend_reference_configured, shape_key_mix_animated
-    from ..utils import shape_key_mix_local_positions
-    from . import resolve_start_frame
 
     if not bend_reference_configured(group, assigned):
         return None
@@ -740,18 +808,10 @@ def _encode_bend_reference_anim(group, assigned, source_obj, context, state):
     if not shape_key_mix_animated(source_obj):
         return None
 
-    scene = context.scene
-    start = resolve_start_frame(state)
     count = max(1, int(state.frame_count))
-    saved = frame_mark(scene)
-    frames = []
-    try:
-        for k in range(count):
-            scene.frame_set(start + k)
-            frames.append(shape_key_mix_local_positions(source_obj))
-            yield
-    finally:
-        restore_frame(scene, *saved)
+    frames = (sampled or {}).get(source_obj.name)
+    if frames is None:
+        frames = yield from _sample_mix_frames(source_obj, context, state)
     if all(np.array_equal(f, frames[0]) for f in frames[1:]):
         return None
 
@@ -788,7 +848,8 @@ def rest_shape_configured(group, assigned) -> bool:
     return getattr(assigned, "rest_shape_source", "INITIAL") == "SHAPE_KEY_MIX"
 
 
-def _encode_rest_shape_anim(group, assigned, source_obj, context, state):
+def _encode_rest_shape_anim(group, assigned, source_obj, context, state,
+                            sampled=None):
     """The animated rest shape of an object whose rest shape follows its
     shape-key mix, or ``None`` when its rest shape is its starting pose.
 
@@ -811,8 +872,7 @@ def _encode_rest_shape_anim(group, assigned, source_obj, context, state):
     same rest shape). Plasticity elsewhere and a keyframed shrink are refused by the
     scene build, which sees every object of the scene.
     """
-    from ..utils import shape_key_mix_local_positions, validate_bend_shape_key_mix
-    from . import resolve_start_frame
+    from ..utils import validate_bend_shape_key_mix
 
     if not rest_shape_configured(group, assigned):
         return None
@@ -846,18 +906,10 @@ def _encode_rest_shape_anim(group, assigned, source_obj, context, state):
             ).format(label=label)
         )
 
-    scene = context.scene
-    start = resolve_start_frame(state)
     count = max(1, int(state.frame_count))
-    saved = frame_mark(scene)
-    frames = []
-    try:
-        for k in range(count):
-            scene.frame_set(start + k)
-            frames.append(shape_key_mix_local_positions(source_obj))
-            yield
-    finally:
-        restore_frame(scene, *saved)
+    frames = (sampled or {}).get(source_obj.name)
+    if frames is None:
+        frames = yield from _sample_mix_frames(source_obj, context, state)
     keep = [
         k for k in range(count)
         if k in (0, count - 1)
@@ -1288,8 +1340,20 @@ def _encode_obj_inner(context, scene, state, data):
                 continue
             if _may_move(_obj):
                 _moving_statics.append(_obj)
+    # The shape-key mixes that rest shapes and bending references follow are
+    # read in that same sweep, so the timeline is walked once however many
+    # objects follow one.
+    from ..utils import shape_key_mix_local_positions
+    _mix_objs = _shape_key_mix_objects(scene)
+    mix_frames = {_o.name: [] for _o in _mix_objs}
+
+    def _sample_mixes(_k):
+        for _o in _mix_objs:
+            mix_frames[_o.name].append(shape_key_mix_local_positions(_o))
+
     static_motion = yield from transform_animation_steps(
         _moving_statics, context, start_frame, state.frame_count,
+        per_frame=_sample_mixes if _mix_objs else None,
     )
 
     # Track canonical meshes for deduplication: (group type, hash) -> the
@@ -1767,7 +1831,7 @@ def _encode_obj_inner(context, scene, state, data):
                     )
                 info["bend_rest_vert"] = bend_ref_verts
                 bend_ref_anim = yield from _encode_bend_reference_anim(
-                    group, assigned, obj, context, state,
+                    group, assigned, obj, context, state, mix_frames,
                 )
                 if bend_ref_anim is not None:
                     info["bend_rest_vert_anim"] = bend_ref_anim
@@ -1775,7 +1839,7 @@ def _encode_obj_inner(context, scene, state, data):
             # Per-object animated rest shape (SHELL): the shape-key mix over
             # the solve, which the elastic rest shape follows with no pin.
             rest_anim = yield from _encode_rest_shape_anim(
-                group, assigned, obj, context, state,
+                group, assigned, obj, context, state, mix_frames,
             )
             if rest_anim is not None:
                 if vert is None:

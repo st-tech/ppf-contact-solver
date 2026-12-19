@@ -646,6 +646,7 @@ class OBJECT_OT_CapturePinDeformation(Operator):
         if group is not None and 0 <= self.pin_index < len(group.pin_vertex_groups):
             pin_item = group.pin_vertex_groups[self.pin_index]
             if _pin_has_vertex_co_fcurves(pin_item):
+                # [feature] msg:OBJECT_OT_CapturePinDeformation.pin_has_manual_keyframes_vertex_co
                 self.report(
                     {"WARNING"},
                     iface_(
@@ -666,6 +667,7 @@ class OBJECT_OT_CapturePinDeformation(Operator):
             except ValueError:
                 _pin_obj = None
             if _pin_obj is None or not pin_object_supports_capture(_pin_obj):
+                # [feature] msg:OBJECT_OT_CapturePinDeformation.pin_object_has_no_deforming_modifier
                 self.report(
                     {"WARNING"},
                     iface_(
@@ -816,9 +818,11 @@ class OBJECT_OT_ClearPinDeformation(Operator):
         scene = context.scene
         group = get_group_from_index(scene, self.group_index)
         if group is None:
+            # [feature] msg:OBJECT_OT_ClearPinDeformation.group_not_found
             self.report({"ERROR"}, iface_("Group not found"))
             return {"CANCELLED"}
         if not (0 <= self.pin_index < len(group.pin_vertex_groups)):
+            # [feature] msg:OBJECT_OT_ClearPinDeformation.pin_index_out_of_range
             self.report({"ERROR"}, iface_("Pin index out of range"))
             return {"CANCELLED"}
         pin_item = group.pin_vertex_groups[self.pin_index]
@@ -828,10 +832,12 @@ class OBJECT_OT_ClearPinDeformation(Operator):
             self.report({"ERROR"}, str(exc))
             return {"CANCELLED"}
         if obj is None or obj.type not in _CAPTURABLE_TYPES:
+            # [feature] msg:OBJECT_OT_ClearPinDeformation.pin_object_not_found
             self.report({"ERROR"}, iface_("Pin object not found"))
             return {"CANCELLED"}
         _, vg_name = decode_vertex_group_identifier(pin_item.name)
         if not vg_name:
+            # [feature] msg:OBJECT_OT_ClearPinDeformation.invalid_pin_identifier
             self.report({"ERROR"}, iface_("Invalid pin identifier"))
             return {"CANCELLED"}
         # The file is the object's and the vertex group's, so a pin of the
@@ -841,6 +847,7 @@ class OBJECT_OT_ClearPinDeformation(Operator):
             try:
                 remove_pin_anim_pc2(obj, vg_name)
             except OSError as exc:
+                # [feature] msg:OBJECT_OT_ClearPinDeformation.the_captured_deformation_of_pin_on
                 self.report({"ERROR"}, iface_(
                     "The captured deformation of pin '{pin}' on '{object}' "
                     "could not be deleted and is still used: {error}"
@@ -855,6 +862,7 @@ class OBJECT_OT_ClearPinDeformation(Operator):
         redraw_all_areas(context)
         from ...models.groups import invalidate_overlays
         invalidate_overlays()
+        # [feature] msg:OBJECT_OT_ClearPinDeformation.cleared_captured_deformation_for_pin_on
         self.report(
             {"INFO"},
             iface_("Cleared captured deformation for pin '{pin}' on '{object}'").format(
@@ -976,9 +984,11 @@ class OBJECT_OT_RefreshFullPinState(Operator):
         scene = context.scene
         group = get_group_from_index(scene, self.group_index)
         if group is None:
+            # [feature] msg:OBJECT_OT_RefreshFullPinState.group_not_found
             self.report({"ERROR"}, iface_("Group not found"))
             return {"CANCELLED"}
         if not (0 <= self.pin_index < len(group.pin_vertex_groups)):
+            # [feature] msg:OBJECT_OT_RefreshFullPinState.pin_index_out_of_range
             self.report({"ERROR"}, iface_("Pin index out of range"))
             return {"CANCELLED"}
         pin_item = group.pin_vertex_groups[self.pin_index]

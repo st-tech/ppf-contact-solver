@@ -33,6 +33,8 @@ All work in **Object Mode**:
 | **Intersection Correction** | **Solid** and **PDRD** group objects. |
 | **Resolve All Intersections** | Also **Shell** group objects. |
 
+<!-- [feature] msg:_RepairBase.select_one_or_more_mesh_objects --> <!-- [feature] msg:MESH_OT_PPFScanMeshes.select_one_or_more_mesh_objects --> <!-- [feature] msg:OBJECT_OT_SymmetricTriangulate.select_one_or_more_mesh_objects -->
+<!-- [feature] hint:draw_mesh_cleaning.select_one_or_more_mesh_objects --> <!-- [feature] hint:UTILITY_PT_UtilityTools.select_one_or_more_mesh_objects -->
 <!-- [feature] prop:OBJECT_OT_ResolveIntersections.selected_only --> <!-- [feature] prop:OBJECT_OT_ResolveAllIntersections.selected_only --> <!-- [feature] prop:State.intersection_fix_selected_only -->
 With **Selected Only**, the two intersection boxes move only selected objects.
 In Edit Mode or with no mesh selected, scan and triangulate buttons are gray. A
@@ -46,9 +48,12 @@ whose report it sits under.** To fix one object, select it alone.
 
 ## Scanning a Selection
 
+**Mesh Cleaning** finds geometry the solver rejects or chokes on. <!-- [feature] hint:draw_mesh_cleaning.find_geometry_the_solver_rejects_or -->
+
 1. In **Object Mode**, select meshes.
 2. Press **Scan Selected Meshes**.
 
+<!-- [feature] msg:MESH_OT_PPFScanMeshes.scanned_mesh_object_s_no_defects --> <!-- [feature] msg:MESH_OT_PPFScanMeshes.scanned_mesh_object_s_need_attention -->
 The status line reads *Scanned N mesh object(s): no defects found* or *Scanned N
 mesh object(s): M need attention*. The panel shows one box per object, and *N
 object(s) not scanned yet* for the rest. Only
@@ -99,7 +104,7 @@ Errors, with a fix button where safe:
 | **Inconsistently wound edge(s)**     | Neighboring faces traverse a shared edge in the same direction. | **Recalculate Outside** | unchanged |
 
 For a **Linked Duplicate**, use **Object > Relations > Make Single User > Object
-& Data**.
+& Data**. The box says so, and that **Transfer** refuses a shared mesh datablock. <!-- [feature] hint:_draw_linked_duplicate.transfer_refuses_a_shared_mesh_datablock -->
 
 :::{note}
 **Degenerate tessellation counts but has no row.** **Transfer** refuses faces
@@ -111,7 +116,7 @@ Notes (info icon):
 
 | Finding                                | What it means |
 | -------------------------------------- | ------------- |
-| **Boundary edge(s), surface is open**  | Open border. Fine for **Shell**; **Solid** and **PDRD** need a closed surface. |
+| **Boundary edge(s), surface is open**  | Open border. Fine for **Shell**; **Solid** and **PDRD** need a closed surface. No repair button: closing a border is modeling. | <!-- [feature] hint:_draw_surface.fine_for_a_shell_solid_and --> <!-- [feature] hint:_draw_surface.not_repaired_automatically_closing_a_boundary -->
 | **Non-manifold edge(s)**               | More than two faces meet along one edge. |
 | **Face(s) with more than 3 corners**   | Quads and n-gons, with the largest fold across the diagonal and how many pass the flip boundary. Offers **Triangulate**. |
 
@@ -152,6 +157,7 @@ non-geometry faults, such as an object in two groups (see
 
 ## The Repairs
 
+<!-- [feature] msg:_RepairBase.nothing_to_repair_on_the_selected -->
 Each repair acts on selected meshes and reports per object (*Merged 12 on Shirt
 (12). Re-scan to confirm.*). With nothing to do, it says *Nothing to repair on
 the selected meshes.* and cancels. Shared mesh data is repaired once. Three
@@ -255,8 +261,9 @@ vertex, or use **Merge by Distance** or **Dissolve Degenerate**.
 
 ## Symmetric Triangulate
 
+<!-- [feature] msg:OBJECT_OT_SymmetricTriangulate.symmetric_triangulated_object_s_mesh_data -->
 **Symmetric Triangulate Selected** adds a center vertex to every face and fans
-it: a quad becomes four triangles, a triangle three. The status bar reads
+it: a quad becomes four triangles, a triangle three. The mirror-symmetric fan is what the button's line says. <!-- [feature] hint:UTILITY_PT_UtilityTools.poke_each_quad_into_a_4 --> The status bar reads
 *Symmetric-triangulated N object(s) (M mesh data-block(s))*. Shared mesh data
 changes once.
 
@@ -272,6 +279,7 @@ colliders that had one (see
 
 ## Intersection Correction
 
+The box reads *Push apart SOLID and PDRD objects that overlap.* <!-- [feature] hint:draw_intersection_correction.push_apart_solid_and_pdrd_objects -->
 **Resolve Intersections** moves overlapping objects rigidly apart, without the
 solver or a connection. Surfaces closer than their contact offsets also count as
 overlapping.
@@ -287,6 +295,8 @@ overlapping.
 | **Clearance** | `1.0` | Separation beyond contact offsets, in contact gaps. Closer than half counts as overlapping. Range 0.1 to 10. | <!-- [feature] prop:OBJECT_OT_ResolveIntersections.clearance --> <!-- [feature] prop:OBJECT_OT_ResolveAllIntersections.clearance --> <!-- [feature] prop:State.intersection_fix_clearance -->
 | **Selected Only** | off | Moves only selected objects, around the others. |
 
+<!-- [feature] msg:OBJECT_OT_ResolveIntersections.needs_two_or_more_closed_objects -->
+<!-- [feature] hint:draw_intersection_correction.needs_two_or_more_objects_in --> <!-- [feature] hint:draw_shell_intersection_correction.needs_a_shell_object_or_two -->
 The button needs Object Mode and two or more **Solid** or **PDRD** objects. The
 panel says *Switch to Object Mode*, *Needs two or more objects in SOLID or PDRD
 groups*, or *N SOLID or PDRD object(s)*.
@@ -295,11 +305,12 @@ After a run:
 
 | Line | What it means |
 | ---- | ------------- |
-| *Last run: no overlapping objects found* | Nothing needed to move. |
+| *Last run: no overlapping objects found* | Nothing needed to move. | <!-- [feature] hint:draw_intersection_correction.last_run_no_overlapping_objects_found --> <!-- [feature] msg:OBJECT_OT_ResolveIntersections.no_overlapping_objects_found -->
 | *Last run: N overlapping pair(s) opened in P pass(es)* | All found pairs are separated. |
 | *Last run: M of N pair(s) still overlap* | `M` of `N` pairs still overlap. |
 | *N object(s) moved, by at most D* | `D` is the largest vertex travel, in scene units. |
 | *N object(s) held in place* | See **What stays in place**. |
+| *N object(s) left out: surface not closed* | Scan them with **Mesh Cleaning** above, then use **Recalculate Outside**. | <!-- [feature] hint:draw_intersection_correction.scan_them_with_mesh_cleaning_above -->
 | *N object(s) left out: surface not closed* | See **What it leaves out**. |
 
 **What takes part.** Included meshes of active **Solid** and **PDRD** groups. For
@@ -316,6 +327,7 @@ are untouched. A run that moves anything clears violation highlights.
 - Objects linked from another file.
 - With **Selected Only**, unselected objects.
 
+<!-- [feature] msg:OBJECT_OT_ResolveIntersections.every_solid_or_pdrd_object_is -->
 If all are held, you see *Every SOLID or PDRD object is held in place*.
 Overlapping held pairs stay reported.
 
@@ -338,6 +350,9 @@ An object squeezed between two held objects cannot be freed.
 
 ### Resolve All Intersections
 
+The box reads *Push apart SOLID and PDRD objects, then deform SHELL meshes.* <!-- [feature] hint:draw_shell_intersection_correction.push_apart_solid_and_pdrd_objects -->
+It changes the cloth's vertex coordinates, and **Ctrl+Z** undoes it. <!-- [feature] hint:draw_shell_intersection_correction.the_cloth_s_vertex_coordinates_change -->
+
 This does what **Resolve Intersections** does. It then reshapes **Shell** cloth
 passing through itself, other cloth, or **Solid**, **PDRD** or **Static**
 objects.
@@ -346,6 +361,7 @@ objects.
 2. Optionally adjust **Max Iterations**, **Clearance** and **Selected Only**,
    shared with the box above. **Max Iterations** limits only the rigid step.
 3. Click **Resolve All Intersections**, then **Transfer** again.
+   While it works, the box reads *Resolve All Intersections is running*. <!-- [feature] hint:draw_intersection_correction.resolve_all_intersections_is_running -->
 
 **What it does.** **Solid** and **PDRD** objects move apart first. Then **Shell**
 vertices are edited until no triangle is inside another's, or its own, contact
@@ -364,13 +380,14 @@ order, groups, pins and UVs are kept.
 - Do not edit cloth meanwhile. An edited mesh is skipped: *NAME was edited while
   the run was going, so the result was not written. Run again*.
 
+<!-- [feature] msg:OBJECT_OT_ResolveAllIntersections.opened_overlapping_pair_s_shell_object -->
 **Results.** The status bar says *Opened N overlapping pair(s); K shell object(s)
 moved by at most D. Run Transfer again*, or *Shells not resolved:* plus a reason.
 The box shows:
 
 | Line | What it means |
 | ---- | ------------- |
-| *Last run: no overlapping surfaces found* | Nothing needed to move. |
+| *Last run: no overlapping surfaces found* | Nothing needed to move. | <!-- [feature] hint:draw_shell_intersection_correction.last_run_no_overlapping_surfaces_found --> <!-- [feature] msg:OBJECT_OT_ResolveAllIntersections.no_overlapping_surfaces_found -->
 | *Last run: N overlapping pair(s) opened in S s* | All found pairs are separated. |
 | *Last run: M of N pair(s) still inside their margin* | `M` of `N` pairs are still closer than their contact offsets allow. |
 | *Last run: aborted* | You pressed **Abort**. |
@@ -404,6 +421,7 @@ cleared highlights.
 
 ## What a Vertex-Count Change Invalidates
 
+<!-- [feature] hint:_draw_object_report.no_cache_or_pin_depends_on -->
 **Merge by Distance**, **Remove Loose Vertices**, **Dissolve Degenerate** and
 **Symmetric Triangulate** change the vertex count. The report lists what depends
 on it under *"Changing the vertex count invalidates:"*, or says *"No cache or pin
@@ -433,24 +451,27 @@ one follows Blender's merge rules. Check your pins after a large weld. See
 
 The three count-changing repairs show:
 
-1. **This repair changes the vertex count.**
+1. **This repair changes the vertex count.** <!-- [feature] hint:_RepairBase.this_repair_changes_the_vertex_count -->
 2. What it invalidates, or *"No capture cache, display cache, or pin is
-   affected."*
+   affected."* <!-- [feature] hint:_RepairBase.no_capture_cache_display_cache_or -->
 3. **Merge Distance** (Merge by Distance) or **Collapse Distance** (Dissolve
    Degenerate).
 4. **Clear invalidated caches** (only if needed, **on by default**). <!-- [feature] prop:_CountChangingRepair.clear_stale_caches -->
 5. **I understand, apply anyway** (off by default; required). <!-- [feature] prop:_CountChangingRepair.acknowledge -->
+
+The object's scan report warns first, listing what a vertex-count change invalidates, then *Each fix asks for confirmation first.* <!-- [feature] hint:_draw_object_report.each_fix_asks_for_confirmation_first -->
+The dialog ends with *Re-run Transfer afterward. Pins are kept.* <!-- [feature] hint:_RepairBase.re_run_transfer_afterward_pins_are -->
 
 Keep **Clear invalidated caches** on. Stale caches can slow the viewport and
 persist in the `.blend`. Only objects whose count changed are cleared.
 
 ### When a Repair Changes Nothing
 
-- *Switch ... to Object Mode before repairing*: leave Edit Mode on those objects.
+- *Switch ... to Object Mode before repairing*: leave Edit Mode on those objects. <!-- [feature] msg:MESH_OT_TriangulateDegenerateFaces.switch_to_object_mode_before_repairing -->
 - *... is linked from another .blend*: make the objects local first.
 - *'...' changed while it was being repaired*: run the repair again.
 - *These caches no longer match the mesh and could not be deleted*: close what
-  holds the files and clear them before **Transfer**.
+  holds the files and clear them before **Transfer**. <!-- [feature] msg:_RepairBase.these_caches_no_longer_match_the -->
 
 ## Python / MCP API
 
@@ -566,6 +587,8 @@ exempt. On a **Static** collider the build stops instead. Other faceless
 
 Blender splits a quad `(0,1,2) + (0,2,3)`, flipping to `(0,1,3) + (1,2,3)` past
 90 degrees between normals. The solver keeps the split captured at **Transfer**.
+The scan notes this under folded quads: Blender may split them differently
+than the simulation. <!-- [feature] hint:_draw_resplittable.blender_may_split_these_differently_than -->
 
 **Why winding is an error while an open boundary is a note**
 

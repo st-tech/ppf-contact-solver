@@ -521,7 +521,16 @@ jobs:
       # A silent reporting channel is worse than a loud one that is wrong, and
       # a channel that is unattached or private is exactly that: every gate
       # stays green while the non-penetration checks report nothing.
+      #
+      # BOUNDED AND TRACEABLE. Run 50275921916 hung here for 51 minutes (19 when
+      # it passes) and then lost its runner, so GitHub kept no log and nothing
+      # said why. Now the step times out on its own (the remote `timeout` ends
+      # the container first, the step limit is the backstop), the container has
+      # a name and a log file on the instance, a heartbeat shows whether the
+      # tunnel and ssh are alive, and the diagnostics step below reads the
+      # instance before it is terminated.
       - name: Run fast_check on built image
+        timeout-minutes: 50
         run: |
           echo "Running warmup.py fast_check in the built image (GPU)..."
           INSTANCE_ID=$(cat /tmp/instance_id.txt)
@@ -532,18 +541,26 @@ jobs:
           TUNNEL_PID=$!
           sleep 5
 
+          START=$(date +%s)
+          ( while sleep 120; do
+              echo "[heartbeat] $(( $(date +%s) - START )) s in; tunnel $(kill -0 $TUNNEL_PID 2>/dev/null && echo alive || echo DEAD)"
+            done ) &
+          HEARTBEAT_PID=$!
+          trap 'kill $HEARTBEAT_PID $TUNNEL_PID 2>/dev/null || true' EXIT
+
           # Three examples at once (--jobs 3): most of a fast check is CPU-side
           # mesh setup before the first frame, which overlaps; warmup.py's
           # fast_check says why.
+          RC=0
           ssh -i /tmp/ec2key -p 2222 \
             -o StrictHostKeyChecking=no \
             -o UserKnownHostsFile=/dev/null \
             -o ServerAliveInterval=60 \
             -o ServerAliveCountMax=10 \
             ubuntu@localhost \
-            "sudo -n docker run --rm --gpus all -e PPF_DIAG_SELFTEST=1 ${IMAGE} /bin/sh -c 'cd /root/ppf-contact-solver && /root/.local/share/ppf-cts/venv/bin/python warmup.py fast_check --jobs 3 && /root/.local/share/ppf-cts/venv/bin/python warmup.py clear_all'"
-
-          kill $TUNNEL_PID 2>/dev/null || true
+            "set -o pipefail; sudo -n timeout -k 60 2400 docker run --rm --name ppf-fast-check --gpus all -e PPF_DIAG_SELFTEST=1 ${IMAGE} /bin/sh -c 'cd /root/ppf-contact-solver && /root/.local/share/ppf-cts/venv/bin/python warmup.py fast_check --jobs 3 && /root/.local/share/ppf-cts/venv/bin/python warmup.py clear_all' 2>&1 | tee /tmp/fast_check.log" || RC=$?
+          echo "fast_check exit code: $RC (124 = the 40-minute limit ended it)"
+          exit $RC
 
       - name: Verify the image carries both backends
         run: |
@@ -622,6 +639,40 @@ jobs:
             "nvidia-smi" || echo "Failed to get GPU info"
 
           kill $TUNNEL_PID 2>/dev/null || true
+
+      # Reads the instance while it still exists: it is terminated two steps
+      # below. Runs after a failure, a timeout or a cancel. The report is
+      # printed and kept as an artifact, so a lost runner log is not the only
+      # record. Never fails the job.
+      - name: Instance diagnostics
+        if: failure() || cancelled()
+        continue-on-error: true
+        timeout-minutes: 5
+        run: |
+          INSTANCE_ID=$(cat /tmp/instance_id.txt)
+          aws ec2-instance-connect open-tunnel \
+            --instance-id "$INSTANCE_ID" \
+            --local-port 2222 &
+          TUNNEL_PID=$!
+          sleep 5
+          timeout 120 ssh -i /tmp/ec2key -p 2222 \
+            -o StrictHostKeyChecking=no \
+            -o UserKnownHostsFile=/dev/null \
+            -o ConnectTimeout=20 \
+            ubuntu@localhost 'bash -s' \
+            < .github/workflows/scripts/instance-diagnostics.sh \
+            2>&1 | tee /tmp/instance-diagnostics.log || echo "instance unreachable: no diagnostics"
+          kill $TUNNEL_PID 2>/dev/null || true
+
+      - name: Upload instance diagnostics
+        if: failure() || cancelled()
+        continue-on-error: true
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: docker-build-diagnostics-${{ github.run_id }}
+          path: /tmp/instance-diagnostics.log
+          if-no-files-found: ignore
+          retention-days: 14
 
       - name: Cleanup - SSH keys
         if: always()

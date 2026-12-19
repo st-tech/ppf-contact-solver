@@ -417,13 +417,16 @@ def draw_overlay_callback():
         if depsgraph is None:
             depsgraph = context.evaluated_depsgraph_get()
 
+        # [feature] overlay:rods
         def _rebuild_rod():
             _overlay_cache["rod_batches"] = _build_rod_batches(scene, depsgraph)
 
+        # [feature] overlay:pins
         def _rebuild_pin():
             _overlay_cache["pin_data"] = _build_pin_data(
                 scene, depsgraph, defer=True)
 
+        # [feature] overlay:snaps
         def _rebuild_snap():
             # Snap batches: prefer the PC2 cache, else sample the evaluated
             # mesh (via depsgraph) so stitch endpoints track modifier
@@ -466,6 +469,7 @@ def draw_overlay_callback():
     if pin_data and not hide_pins:
         _draw_point_overlay("pin", pin_data, clip_matrix)
 
+    # [feature] overlay:direction_previews
     # --- Direction previews (gravity, wind, etc.) ---
     try:
         if view_needs_rebuild:
@@ -536,6 +540,7 @@ def draw_overlay_callback():
     except Exception:
         _overlay_cache["direction_labels"] = []
 
+    # [feature] overlay:operation_overlays
     # --- Operation overlays (spin circle, move_by/scale trajectories) ---
     if view_needs_rebuild or members_changed:
         _overlay_cache["members_epoch"] = read_epoch
@@ -571,6 +576,7 @@ def draw_overlay_callback():
     if op_batches:
         _draw_mixed_batches(op_batches, _OP_POINT_SIZE)
 
+    # [feature] overlay:invisible_collider_previews
     # --- Invisible collider previews ---
     if view_needs_rebuild:
         try:
@@ -582,6 +588,7 @@ def draw_overlay_callback():
     if collider_batches:
         _draw_batches_without_depth_write(collider_batches, "LESS_EQUAL")
 
+    # [feature] overlay:violation_highlights
     # --- Violation highlights ---
     #
     # Keyed on the state's own violations list, held here so its identity
@@ -610,6 +617,7 @@ def draw_overlay_callback():
     except Exception:
         pass
 
+    # [feature] overlay:allow_existing_intersections
     # --- Allow Existing Intersections: what the build exempted ---
     #
     # The pairs are START-POSE geometry, so they are drawn only while the
@@ -646,6 +654,7 @@ def draw_overlay_callback():
     if violation_batches:
         _draw_mixed_batches(violation_batches, _VIOLATION_POINT_SIZE)
 
+    # [feature] overlay:per_object_initial_velocity_arrows
     # --- Per-object initial velocity arrows ---
     if view_needs_rebuild:
         try:
@@ -675,6 +684,7 @@ def draw_overlay_callback():
         _overlay_cache["view_distance"] = view_distance
         _overlay_cache["view_version"] = version
         _overlay_cache["view_frame"] = frame
+    # [feature] overlay:force_field_arrows
     # --- Force field arrows (Visualize) ---
     # Keyed on everything the arrows depend on rather than on the overlay
     # version, because moving a field object in the viewport changes the field
@@ -725,6 +735,7 @@ def draw_overlay_callback():
         _overlay_cache["rotation_lock_batches"] = []
 
 
+# [feature] overlay:labels
 def _draw_overlay_labels():
     """Draw text labels for direction previews, operations, and velocity (POST_PIXEL handler)."""
     draw_overlay_labels(_overlay_cache)

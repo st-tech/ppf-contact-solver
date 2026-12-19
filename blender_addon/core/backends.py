@@ -1216,12 +1216,21 @@ def _native_stop_server(self) -> KillReport:
     """
     if self._process and self._process.poll() is None:
         pid = self._process.pid
-        self._process.terminate()
-        try:
-            self._process.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            self._process.kill()
-        report = KillReport("this machine", self._port, killed=(pid,))
+        if os.name == "nt":
+            # A terminate ends the server alone, and the solver it spawned
+            # inherited the listen socket and keeps the port bound: the tree
+            # goes with it, as for a server this process did not start.
+            report = kill_local_server(self._port)
+            if self._process.poll() is None:
+                self._process.kill()
+                self._process.wait(timeout=5)
+        else:
+            self._process.terminate()
+            try:
+                self._process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                self._process.kill()
+            report = KillReport("this machine", self._port, killed=(pid,))
     else:
         # None spawned here, or ours has exited: what listens on the port now
         # is what the artist asks to stop.

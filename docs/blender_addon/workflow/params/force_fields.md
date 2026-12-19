@@ -1,5 +1,6 @@
 # 🌀 Force Fields
 
+<!-- [feature] hint:_draw_force_fields.no_force_field_objects -->
 Blender force field objects can act on simulated objects: **Force**, **Wind**,
 **Vortex**, **Turbulence**, **Magnetic**, **Harmonic**, **Drag**, image
 **Texture**, and **Fluid Flow**. The solver evaluates each exactly at every
@@ -242,7 +243,7 @@ script and a connected, running server. Otherwise it is gray, saying why:
 
 The status line shows:
 
-- **Checking...**, or **Not checked since the last edit**;
+- **Checking...**, or **Not checked since the last edit**; <!-- [feature] hint:_draw_force_fields.not_checked_since_the_last_edit -->
 - **OK** plus a summary;
 - the problem and line, such as `Line 3: 'Import' statements are not supported;
   see the force field script subset`. A bad import reads `only 'import math' is
@@ -269,7 +270,7 @@ Renames and deletions update the lists. **Static** groups cannot be added.
 
 | Case | Box shows | **Transfer** |
 |---|---|---|
-| Unticked, empty list | **Choose at least one group** | Stops, naming the field. |
+| Unticked, empty list | **Choose at least one group** | Stops, naming the field. | <!-- [feature] hint:_draw_force_field_targets.choose_at_least_one_group -->
 | Listed group became Static | `group 'Floor' is Static, and colliders ignore force fields` | Refuses until you remove the row. |
 | Reached groups hold no object | *Pushes no object: assign objects to the groups it reaches* | `Force field 'Wind' pushes no object: assign objects to the groups it reaches` |
 

@@ -117,7 +117,7 @@ One warning, not an error, can show under the toggle:
 - It appears when long paths are off and a cache path would reach 260
   characters, counting **Project Name**.
 - It does not block, but a later Transfer fails with a cache write error.
-- Use a shorter path, or enable Windows long paths.
+- Use a shorter path, or enable Windows long paths. <!-- [feature] hint:_draw_long_path_warning.use_a_shorter_solver_path_or -->
 
 (windows-under-the-hood)=
 

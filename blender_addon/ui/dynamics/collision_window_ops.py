@@ -30,15 +30,18 @@ class OBJECT_OT_AddCollisionWindow(Operator):
     def execute(self, context):
         group = get_group_from_index(context.scene, self.group_index)
         if group is None:
+            # [feature] msg:OBJECT_OT_AddCollisionWindow.group_not_found
             self.report({"ERROR"}, iface_("Group not found"))
             return {"CANCELLED"}
 
         assigned = _get_selected_assigned(group)
         if assigned is None:
+            # [feature] msg:OBJECT_OT_AddCollisionWindow.no_object_selected
             self.report({"ERROR"}, iface_("No object selected"))
             return {"CANCELLED"}
 
         if len(assigned.collision_windows) >= MAX_COLLISION_WINDOWS:
+            # [feature] msg:OBJECT_OT_AddCollisionWindow.maximum_collision_windows_per_object
             self.report({"ERROR"}, iface_("Maximum {count} collision windows per object").format(count=MAX_COLLISION_WINDOWS))
             return {"CANCELLED"}
 
@@ -73,11 +76,13 @@ class OBJECT_OT_RemoveCollisionWindow(Operator):
     def execute(self, context):
         group = get_group_from_index(context.scene, self.group_index)
         if group is None:
+            # [feature] msg:OBJECT_OT_RemoveCollisionWindow.group_not_found
             self.report({"ERROR"}, iface_("Group not found"))
             return {"CANCELLED"}
 
         assigned = _get_selected_assigned(group)
         if assigned is None:
+            # [feature] msg:OBJECT_OT_RemoveCollisionWindow.no_object_selected
             self.report({"ERROR"}, iface_("No object selected"))
             return {"CANCELLED"}
 

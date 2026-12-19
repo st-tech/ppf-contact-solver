@@ -483,14 +483,18 @@ pub(crate) async fn project_solvers_gone(root: &str) -> Result<(), String> {
             format!("whether a solver still holds the session {} is not known: {e}", output_dir.display())
         })?;
         let solvers = own_solvers(root);
-        if !held && solvers.is_empty() {
+        // The launcher this server spawned runs in the project folder and
+        // holds its logs: on Windows a folder that is a process's working
+        // directory, or holds an open file, cannot be removed.
+        let launcher = exit_watch::unreaped_launcher(root);
+        if !held && solvers.is_empty() && launcher.is_none() {
             return Ok(());
         }
         if tokio::time::Instant::now() >= deadline {
             if killed {
                 return Err(format!(
-                    "a solver of this project (pids {solvers:?}) is still running, or still holds \
-                     its session, after it was killed"
+                    "a solver of this project (pids {solvers:?}, launcher {launcher:?}) is still running, \
+                     or still holds its session, after it was killed"
                 ));
             }
             kill_project_solvers(root);
@@ -513,7 +517,7 @@ fn kill_project_solvers(root: &str) {
             libc::kill(pid as libc::pid_t, libc::SIGKILL);
         }
     }
-    #[cfg(windows)]
+    // The launcher and what it started, which a solver kill leaves running.
     terminate_project_run(root);
 }
 

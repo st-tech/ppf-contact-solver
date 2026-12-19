@@ -32,6 +32,7 @@ def _resolve_target_assigned(self, context):
     ``(None, None)`` after reporting a warning."""
     group = get_group_from_index(context.scene, self.group_index)
     if group is None:
+        # [feature] msg:_resolve_target_assigned.object_group_not_found
         self.report({"WARNING"}, iface_("Object group not found."))
         return None, None
     # Prefer the explicit operator argument; fall back to the pulldown.
@@ -44,6 +45,7 @@ def _resolve_target_assigned(self, context):
     else:
         assigned = get_assigned_by_selection_uuid(group, "bend_ref_object_selection")
     if assigned is None:
+        # [feature] msg:_resolve_target_assigned.select_a_shell_object_in_the
         self.report(
             {"WARNING"}, iface_("Select a shell object in the pulldown first.")
         )
@@ -88,6 +90,7 @@ class OBJECT_OT_PickBendReference(Operator):
 
         source_obj = get_object_by_uuid(assigned.uuid)
         if source_obj is None:
+            # [feature] msg:OBJECT_OT_PickBendReference.source_object_could_not_be_resolved
             self.report({"WARNING"}, iface_("Source object could not be resolved."))
             return {"CANCELLED"}
 
@@ -103,6 +106,7 @@ class OBJECT_OT_PickBendReference(Operator):
 
         ref_uuid = get_or_create_object_uuid(ref_obj)
         if not ref_uuid:
+            # [feature] msg:OBJECT_OT_PickBendReference.is_not_writable_library_linked
             self.report(
                 {"WARNING"},
                 iface_("'{name}' is not writable (library-linked).").format(
@@ -113,6 +117,7 @@ class OBJECT_OT_PickBendReference(Operator):
 
         assigned.bend_ref_uuid = ref_uuid
         assigned.bend_ref_name = ref_obj.name
+        # [feature] msg:OBJECT_OT_PickBendReference.reference_rest_angle_for_set_to
         self.report(
             {"INFO"},
             iface_("Reference rest angle for '{source}' set to '{name}'.").format(
@@ -141,6 +146,7 @@ class OBJECT_OT_ClearBendReference(Operator):
             return {"CANCELLED"}
         assigned.bend_ref_uuid = ""
         assigned.bend_ref_name = ""
+        # [feature] msg:OBJECT_OT_ClearBendReference.reference_rest_angle_cleared
         self.report({"INFO"}, iface_("Reference rest angle cleared."))
         return {"FINISHED"}
 

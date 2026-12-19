@@ -191,11 +191,13 @@ where
     use tokio::io::AsyncReadExt as _;
     let mut file = file.take(size);
     let mut buf = vec![0u8; 32 * 1024];
+    let mut sent: u64 = 0;
     loop {
         let n = file.read(&mut buf).await?;
         if n == 0 {
             break;
         }
+        sent += n as u64;
         // A client that stops reading is given up on, as one that stops
         // sending is: held open, it also holds off the idle stop.
         tokio::time::timeout(crate::protocol::READ_IDLE, writer.write_all(&buf[..n]))
@@ -203,6 +205,14 @@ where
             .map_err(|_| {
                 std::io::Error::new(std::io::ErrorKind::TimedOut, "the client stopped reading")
             })??;
+    }
+    // A file cut short after the header promised its size: the connection
+    // drops, so the body is not closed as if it were whole.
+    if sent < size {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::UnexpectedEof,
+            format!("the file shrank while it was sent: {sent} of {size} bytes"),
+        ));
     }
     Ok(())
 }

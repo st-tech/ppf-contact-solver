@@ -55,7 +55,7 @@ From top to bottom:
      [Console](../troubleshooting.md#console-max-console-lines-and-console-log-export)).
    - **Debug Options** unlocks [Debug Tools](#debug-tools).
    - After a solver failure, **Open Session Folder** appears below (see <!-- [feature] op:solver.open_session_folder -->
-     [Simulation Failed](../troubleshooting.md#status-simulation-failed)).
+     [Simulation Failed](../troubleshooting.md#status-simulation-failed)). <!-- [feature] msg:SOLVER_OT_OpenSessionFolder.no_session_folder_to_open -->
 7. As available: **Remote Hardware**, a progress bar, **Realtime Statistics**
    (**Average Statistics** after a run) and **Scene Info**. The bar has
    **Abort** where the operation can stop. Runs add **Save and Quit** and **Terminate**. <!-- [feature] prop:State.show_scene_info -->
@@ -75,6 +75,7 @@ Buttons:
 - **Bake Animation**, **Bake Single Frame** <!-- [feature] op:object.bake_animation --> <!-- [feature] op:object.bake_single_frame --> <!-- [feature] op:solver.bake_all_animation --> <!-- [feature] op:solver.bake_all_single_frame -->
 - **Clear Local Animation**
 
+<!-- [feature] hint:SOLVER_PT_SolverPanel.click_transfer_to_upload_data -->
 A line below names the next step, such as *Click "Transfer" to upload data*.
 See [Running the Simulation](../workflow/sim/simulating.md) and
 [Baking Animation](../workflow/sim/baking.md).
@@ -162,6 +163,7 @@ See [Object Groups](../workflow/scene/object_groups.md),
 The empty Dynamics Groups panel.
 ```
 
+<!-- [feature] msg:OBJECT_OT_ConvertToParticleMesh.active_object_must_be_a_solid -->
 <!-- [feature] prop:OBJECT_OT_ConvertToParticleMesh.grain_radius -->
 A **Sand** group simulates grain centers. Its **Convert To Solid Particle
 Mesh** button fills the active solid mesh with grains and discards the faces.
@@ -225,7 +227,7 @@ The Mesh Repair panel before a scan.
 Collapsed by default. Builds [Gallery](../gallery.md#scenes-built-by-a-python-script)
 example scenes, with no download. Pick one by name from the menu; a sentence
 below describes it. **Refresh Examples**
-reads the scripts again.
+reads the scripts again. With none found, the panel says *No example scripts found*. <!-- [feature] hint:EXAMPLES_PT_Examples.no_example_scripts_found -->
 
 ```{figure} ../images/tour/examples.png
 :alt: Examples panel with House of cards selected, its description, the Parameters box with one field per setting, the Target buttons New Scene and Current Scene, and the Populate button
@@ -242,7 +244,10 @@ reads the scripts again.
   - **Current Scene**: [resets](../integrations/python_api.md#reset) its add-on
     setup, then builds there.
 - **Populate** confirms, then builds. Same-named objects and meshes are <!-- [feature] op:examples.populate -->
-  replaced in every scene, so the dialog offers **Save As...**.
+  replaced in every scene, so the dialog offers **Save As...**. It says the example is then built into this scene. <!-- [feature] hint:EXAMPLES_OT_Populate.the_example_is_then_built_into -->
+  A file never saved reads *This file has never been saved.* <!-- [feature] hint:EXAMPLES_OT_Populate.this_file_has_never_been_saved -->
+  Unsaved edits read *This file has unsaved changes.* <!-- [feature] hint:EXAMPLES_OT_Populate.this_file_has_unsaved_changes -->
+  Both add *Save the file first to keep a copy of it as it is now.* <!-- [feature] hint:EXAMPLES_OT_Populate.save_the_file_first_to_keep -->
 
 ```{figure} ../images/tour/examples_populate.png
 :alt: Populate confirmation dialog that names the new scene, warns that objects and meshes with the example's names are replaced in every scene, says whether the file is saved, and offers Save As, Populate and Cancel
@@ -250,6 +255,7 @@ reads the scripts again.
 
 The **Populate** confirmation.
 ```
+<!-- [feature] hint:EXAMPLES_OT_Populate.objects_and_meshes_with_the_example -->
 
 - Before building, values are refused with a reason if out of range, unbuildable, or over the
   example's vertex or curve point limit.
@@ -276,6 +282,24 @@ all pin operations**.
 
 The Visualization panel.
 ```
+
+### Viewport Overlays
+
+The add-on draws these in the 3D viewport. The checkboxes above hide them.
+
+| Overlay | What it shows | Switch |
+| --- | --- | --- |
+| Pins | A dot on each vertex of a pin vertex group. | **Hide all pins**. <!-- [feature] overlay:pins --> |
+| Rods | The overlay of each rod object. | No checkbox. <!-- [feature] overlay:rods --> |
+| Snaps | Yellow points on snap and merge vertices, with dashed lines between each pair. | **Hide all snaps**. <!-- [feature] overlay:snaps --> |
+| Direction previews | An arrow for gravity and one for wind, labeled with the strength. | **Preview Direction** on each; **Hide all directional arrows**. <!-- [feature] overlay:direction_previews --> |
+| Pin operations | The spin circle and the move-by and scale trajectories of a pin. Static ops with **Show Overlay** draw too. PDRD hinge axles draw even when this is hidden. | **Hide all pin operations**. <!-- [feature] overlay:operation_overlays --> |
+| Invisible colliders | A wall as a blue grid with a normal arrow and dashed outlines, or a sphere, for each invisible collider. | **Preview** on each collider. <!-- [feature] overlay:invisible_collider_previews --> |
+| Violations | The geometry the solver reported as violating a constraint. | Shown while the solver reports them. <!-- [feature] overlay:violation_highlights --> |
+| Exempted intersections | The pairs **Allow Existing Intersections** let through. Drawn only on the frame the simulation starts from. | Go to the start frame. <!-- [feature] overlay:allow_existing_intersections --> |
+| Initial velocity arrows | An arrow per object with an initial velocity, and glyphs for **Lock Translation** and **Lock Rotation**. | **Hide all directional arrows**. <!-- [feature] overlay:per_object_initial_velocity_arrows --> |
+| Force field arrows | The arrows of a force field. | **Visualize** on the force field; **Hide all directional arrows**. <!-- [feature] overlay:force_field_arrows --> |
+| Labels | Text beside direction previews, pin operations and velocity arrows. | Follows the overlay it labels. <!-- [feature] overlay:labels --> |
 
 ## Object Statistics
 

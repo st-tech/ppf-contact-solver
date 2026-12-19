@@ -51,12 +51,14 @@ class OBJECT_OT_AddStaticOp(Operator):
             return {"CANCELLED"}
         assigned = _get_selected_assigned(group)
         if assigned is None:
+            # [feature] msg:OBJECT_OT_AddStaticOp.no_assigned_object_selected
             self.report({"ERROR"}, iface_("No assigned object selected"))
             return {"CANCELLED"}
 
         from ...core.uuid_registry import get_object_by_uuid
         obj = get_object_by_uuid(assigned.uuid) if assigned.uuid else None
         if has_static_deform_animation(obj):
+            # [feature] msg:OBJECT_OT_AddStaticOp.object_has_a_deformation_cache_ops
             self.report(
                 {"WARNING"},
                 iface_("Object has a deformation cache — ops will be ignored at simulate time"),
@@ -64,6 +66,7 @@ class OBJECT_OT_AddStaticOp(Operator):
         elif obj is not None and has_transform_fcurves(obj):
             # UI and warning label tell the user the op will be ignored;
             # allow adding so the data survives removing the fcurves.
+            # [feature] msg:OBJECT_OT_AddStaticOp.object_has_blender_keyframes_ops_will
             self.report(
                 {"WARNING"},
                 iface_("Object has Blender keyframes — ops will be ignored at simulate time"),

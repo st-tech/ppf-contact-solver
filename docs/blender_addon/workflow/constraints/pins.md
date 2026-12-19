@@ -357,7 +357,7 @@ or the **Starting Frame**.
 For **Vertex** mode:
 
 - **Pick Vertex** (the eyedropper) reads the one vertex selected in Edit Mode. <!-- [feature] op:object.pick_vertex_center -->
-  It warns *Select exactly one vertex* otherwise.
+  It warns *Select exactly one vertex* otherwise. <!-- [feature] msg:OBJECT_OT_PickVertexCenter.select_exactly_one_vertex -->
 - It is gray outside Edit Mode on a mesh, and refuses another object's vertex.
 - With no vertex picked, **Transfer** refuses the operation, naming the pin.
 
@@ -696,6 +696,7 @@ pin also loses the contact pushing against its pull.
 - A pair loses contact if **one** element is wholly held by allowing pins. A
   flagged cuff passes through an unpinned wrist.
 
+<!-- [feature] hint:_draw_pdrd_pins.fully_pinned_faces_pass_through_partly --> <!-- [feature] hint:DYNAMICS_PT_Groups.fully_pinned_faces_pass_through_partly -->
 The checkbox note reads *Fully pinned faces pass through; partly pinned ones
 still collide*.
 
@@ -723,7 +724,7 @@ Open **Pins & Motion** with the triangle. Differences from
 
 - **Add** and **Create** share the selector row; **Remove** and **Rename** are
   below. List, **Size**, **▲** / **▼**, **Select** / **Deselect** are unchanged.
-- Hint: *1 vertex = pivot, edge (2) = axis, 3+ = fully locked*.
+- Hint: *1 vertex = pivot, edge (2) = axis, 3+ = fully locked*. <!-- [feature] hint:_draw_pdrd_pins.1_vertex_pivot_edge_2_axis -->
 - Release is **Release** with **After (frames)**, counted from the **Starting
   Frame**, like **Duration**.
 - [**Allow Intersections Here**](#allow-intersections-here) sits below the hint,
@@ -731,7 +732,7 @@ Open **Pins & Motion** with the triangle. Differences from
 - **Motion steps (optional):** holds the motion.
   - **Translate** adds a **Move By** step; **Rotate** adds a **Spin** step.
   - **Remove** and **▲** / **▼** work as for operations.
-  - Empty, it shows *No steps: the pin holds fixed*.
+  - Empty, it shows *No steps: the pin holds fixed*. <!-- [feature] hint:_draw_pdrd_pins.no_steps_the_pin_holds_fixed -->
 - Selecting a step opens its editor. Fields match
   [Operations Reference](#operations-reference):
   - **Translate**: **Delta (m)**, **Start**, **End**, **Transition**.

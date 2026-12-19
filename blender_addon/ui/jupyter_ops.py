@@ -330,6 +330,7 @@ class JUPYTER_OT_Export(Operator):
         except NotebookError as exc:
             self.report({"ERROR"}, str(exc))
             return {"CANCELLED"}
+        # [feature] msg:JUPYTER_OT_Export.exported_via_solver_server
         self.report({"INFO"}, iface_("Exported {path} via solver server").format(path=filepath))
         redraw_all_areas(context)
         return {"FINISHED"}

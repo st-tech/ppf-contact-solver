@@ -1053,7 +1053,7 @@ if "!PPF_WIN_ARCH!"=="x64" (
 ) else (
     set PE_EXEMPT=!PE_EXEMPT! --exempt "python/Lib/site-packages/debugpy/_vendored/pydevd/pydevd_attach_to_process/*_x86.*=debugpy helpers for attaching to a 32-bit x86 process, which the bundled interpreter is not"
     set PE_EXEMPT=!PE_EXEMPT! --exempt "python/Lib/site-packages/debugpy/_vendored/pydevd/pydevd_attach_to_process/*_amd64.*=debugpy helpers for attaching to an x64 process, which the bundled interpreter is not"
-    set PE_EXEMPT=!PE_EXEMPT! --exempt "python/Lib/site-packages/debugpy/_vendored/pydevd/_pydevd_*/*.cp39-win_amd64.pyd=debugpy's x64 Cython speedups for CPython 3.9, which this interpreter never imports"
+    set PE_EXEMPT=!PE_EXEMPT! --exempt "python/Lib/site-packages/debugpy/_vendored/pydevd/_pydevd_*/*.cp310-win_amd64.pyd=debugpy's x64 Cython speedups for CPython 3.10, which this CPython 3.12 interpreter never imports, as debugpy 1.8.23 dropped the 3.9 ones"
     set PE_EXEMPT=!PE_EXEMPT! --exempt "python/vcruntime140_1.dll=an x64-only runtime DLL python-build-standalone ships beside its ARM64 interpreter, which no ARM64 process can load"
     set PE_EXEMPT=!PE_EXEMPT! --exempt "mingit/usr/bin/*=Git for Windows' MSYS2 POSIX layer, which MinGit's ARM64 build ships as x64 and Windows runs under x64 emulation"
     set PE_EXEMPT=!PE_EXEMPT! --exempt "mingit/usr/lib/ssh/*=the ssh helpers of Git for Windows' x64 MSYS2 layer, run under x64 emulation"

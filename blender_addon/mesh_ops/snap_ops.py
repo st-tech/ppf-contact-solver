@@ -528,6 +528,7 @@ def _snap_pair_steps(operator, context, obj_a, obj_b, job):
     state = get_addon_data(context.scene).state
 
     if not obj_a or not obj_b:
+        # [feature] msg:_snap_pair_steps.one_or_both_objects_not_found
         operator.report({"ERROR"}, iface_("One or both objects not found"))
         return {"CANCELLED"}
 
@@ -546,6 +547,7 @@ def _snap_pair_steps(operator, context, obj_a, obj_b, job):
     depsgraph = context.evaluated_depsgraph_get()
     for obj in (obj_a, obj_b):
         if not obj.evaluated_get(depsgraph).is_evaluated:
+            # [feature] msg:_snap_pair_steps.is_disabled_in_viewports_or_excluded
             operator.report({"ERROR"}, iface_(
                 "'{name}' is disabled in viewports or excluded from the view "
                 "layer, so where it is cannot be read. Enable it first."
@@ -565,6 +567,7 @@ def _snap_pair_steps(operator, context, obj_a, obj_b, job):
         return {"CANCELLED"}
 
     if not points_a or not points_b:
+        # [feature] msg:_snap_pair_steps.could_not_find_snap_points_on
         operator.report({"ERROR"}, iface_("Could not find snap points on one or both objects"))
         return {"CANCELLED"}
 
@@ -580,6 +583,7 @@ def _snap_pair_steps(operator, context, obj_a, obj_b, job):
         context.scene, obj_a, obj_b,
     )
     if source_obj is None:
+        # [feature] msg:_snap_pair_steps.this_object_pair_does_not_support
         operator.report(
             {"ERROR"}, iface_("This object pair does not support stitching"),
         )
@@ -596,6 +600,7 @@ def _snap_pair_steps(operator, context, obj_a, obj_b, job):
     job.progress = 0.55
     yield
     if source_point is None or target_point is None:
+        # [feature] msg:_snap_pair_steps.could_not_find_a_closest_source
         operator.report({"ERROR"}, iface_("Could not find a closest source/target feature"))
         return {"CANCELLED"}
 
@@ -627,6 +632,7 @@ def _snap_pair_steps(operator, context, obj_a, obj_b, job):
     # Playback, or a script, can move the frame between two steps, and the
     # positions read so far are of the frame the run began on.
     if context.scene.frame_current != frame:
+        # [feature] msg:_snap_pair_steps.the_frame_changed_nothing_was_moved
         operator.report({"ERROR"}, iface_("The frame changed; nothing was moved"))
         return {"CANCELLED"}
     before = move_obj.location.copy()
@@ -678,6 +684,7 @@ def _snap_pair_steps(operator, context, obj_a, obj_b, job):
         uuid_b = get_or_create_object_uuid(obj_b)
         if not uuid_a or not uuid_b:
             written = True
+            # [feature] msg:_snap_pair_steps.cannot_snap_one_or_both_objects
             operator.report(
                 {"ERROR"},
                 iface_("Cannot snap: one or both objects are library-linked (unwritable)"),
@@ -801,6 +808,7 @@ class OBJECT_OT_ResnapMergePair(SteppedOperator, Operator):
         state = get_addon_data(context.scene).state
         idx = state.merge_pairs_index
         if not (0 <= idx < len(state.merge_pairs)):
+            # [feature] msg:OBJECT_OT_ResnapMergePair.no_merge_pair_selected
             self.report({"ERROR"}, iface_("No merge pair selected"))
             return {"CANCELLED"}
         pair = state.merge_pairs[idx]
@@ -835,10 +843,12 @@ class OBJECT_OT_PickSnapObject(Operator):
         # given one, and nothing is stamped on an object that is refused.
         valid = {item[0] for item in get_snap_objects(state, context)}
         if obj.type != "MESH" and get_object_uuid(obj) not in valid:
+            # [feature] msg:OBJECT_OT_PickSnapObject.is_not_a_snap_eligible_object
             self.report({"WARNING"}, iface_("'{name}' is not a snap-eligible object").format(name=obj.name))
             return {"CANCELLED"}
         identifier = get_or_create_object_uuid(obj)
         if not identifier:
+            # [feature] msg:OBJECT_OT_PickSnapObject.is_not_writable_library_linked
             self.report({"WARNING"}, iface_("'{name}' is not writable (library-linked)").format(name=obj.name))
             return {"CANCELLED"}
         if self.target == "A":

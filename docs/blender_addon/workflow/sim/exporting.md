@@ -55,7 +55,7 @@ only from [Python or MCP](#python--mcp-api), since the buttons gray out instead.
 | *Cannot export 'Cloth' (cache file ...): ...* | The cache does not fit its mesh (vertices changed) or is damaged. Restore the object or fetch again. |
 | *No simulated mesh sequence to export* | No view-layer mesh has a modifier with a cache file holding a frame. Run **Transfer → Run → Fetch All Animation**. |
 | *Export failed: ...* | Blender's exporter reported this error. The scene is restored. |
-| *Export wrote nothing* | Blender's exporter ended without finishing. |
+| *Export wrote nothing* | Blender's exporter ended without finishing. | <!-- [feature] msg:_ExportSimCacheBase.export_wrote_nothing -->
 
 ## What Gets Exported
 
@@ -64,6 +64,7 @@ file with a frame. Your selection does not matter and is restored afterward.
 Other viewport-visible modifiers affect the output; turn off their viewport
 display to exclude them.
 
+<!-- [feature] msg:_ExportSimCacheBase.rod_curve_object_s_not_exported -->
 :::{warning}
 **Rod curves are not carried.** The add-on animates **Rod** curves without a modifier,
 which Blender's exporters do not reliably pick up. A warning names them: *"N
@@ -78,12 +79,12 @@ Also left out:
 
 - **Meshes with a missing or empty cache file.** A warning reads: *"N mesh(es)
   with a solver cache modifier were not exported, since the cache file is missing
-  or holds no frame: names"*.
+  or holds no frame: names"*. <!-- [feature] msg:_ExportSimCacheBase.mesh_es_with_a_solver_cache -->
 - **Hidden objects.** Hiding on the object (eye icon or **Disable in Viewports**)
   is overridden and then restored. Collection hiding cannot be overridden:
   *"N object(s) hidden in the viewport were not exported: names"*. Collections
   excluded from the view layer are omitted without warning, so check the success
-  line's mesh count.
+  line's mesh count. <!-- [feature] msg:_ExportSimCacheBase.object_s_hidden_in_the_viewport -->
 - **Materials.** Only deforming geometry is written; USD material export is off.
 
 ## The Frame Range

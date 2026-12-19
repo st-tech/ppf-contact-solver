@@ -218,7 +218,9 @@ def _draw_intersection_allowance(box, group, spec, actual_index):
         row.enabled = False
         row.label(text=spec.label, icon="CHECKBOX_HLT")
         col = box.column(align=True)
+        # [feature] hint:_draw_intersection_allowance.always_allowed_self_intersections_and
         col.label(text="Always allowed: self-intersections and", icon="INFO")
+        # [feature] hint:_draw_intersection_allowance.intersections_with_other_static_objects
         col.label(text="intersections with other static objects", icon="BLANK1")
         return
 
@@ -312,12 +314,14 @@ def _draw_intersection_allowances(param_box, group, actual_index):
     if any(getattr(group, spec.enable_prop)
            for spec in INTERSECTION_ALLOWANCES
            if spec is not EXISTING_ALLOWANCE):
+        # [feature] hint:_draw_intersection_allowances.allowed_pairs_pass_through_with_no
         box.label(
             text="Allowed pairs pass through, with no contact",
             icon="INFO",
         )
     if allowance_offered(group, EXISTING_ALLOWANCE) and getattr(
             group, EXISTING_ALLOWANCE.enable_prop):
+        # [feature] hint:_draw_intersection_allowances.only_pairs_tangled_at_the_start
         box.label(
             text="Only pairs tangled at the start pass through",
             icon="INFO",
@@ -329,6 +333,7 @@ def _draw_intersection_allowances(param_box, group, actual_index):
         box.prop(group, "allow_rest_proximity")
         if group.allow_rest_proximity:
             box.prop(group, "rest_proximity_distance")
+            # [feature] hint:_draw_intersection_allowances.pairs_this_close_at_the_start
             box.label(
                 text="Pairs this close at the start pass through",
                 icon="INFO",
@@ -347,6 +352,7 @@ def _draw_intersection_allowances(param_box, group, actual_index):
             row = box.row()
             row.alert = True
             row.prop(group, name)
+            # [feature] hint:_draw_intersection_allowances.not_supported_on_sand_turn_it
             box.label(text="Not supported on sand: turn it off", icon="ERROR")
     note = status_notes.inter_object_note(group)
     if note is not None:
@@ -392,6 +398,7 @@ def _draw_force_field_targets(layout, context, params, source, source_name):
     op.source = source_name
     op.is_script = source == targets.SCRIPT
     if len(groups) == 0:
+        # [feature] hint:_draw_force_field_targets.choose_at_least_one_group
         layout.label(text="Choose at least one group", icon="ERROR")
 
 
@@ -494,6 +501,7 @@ def _draw_force_fields(layout, context, params):
         for obj in objs:
             _draw_force_field_row(box, context, params, obj)
     else:
+        # [feature] hint:_draw_force_fields.no_force_field_objects
         box.label(text="No force field objects", icon="INFO")
 
     script_box = box.box()
@@ -519,6 +527,7 @@ def _draw_force_fields(layout, context, params):
         if state["running"]:
             script_box.label(text="Checking...", icon="TIME")
         elif result is None:
+            # [feature] hint:_draw_force_fields.not_checked_since_the_last_edit
             script_box.label(text="Not checked since the last edit", icon="INFO")
         elif result.get("ok"):
             status.draw_wrapped(
@@ -618,6 +627,7 @@ def _draw_material_maps(param_box, group, actual_index):
         "object.ppf_remove_material_map", text="", icon="REMOVE"
     ).slot = actual_index
     if group.object_type == "SOLID":
+        # [feature] hint:_draw_material_maps.interior_values_are_extended_from_the
         box.label(
             text="Interior values are extended from the painted surface",
             icon="INFO",
@@ -629,6 +639,7 @@ def _draw_material_maps(param_box, group, actual_index):
         detail.prop(selected, "source_name")
         detail.prop(selected, "target_value")
         box.separator()
+        # [feature] hint:_draw_material_maps.the_source_above_is_the_map
         box.label(text="The source above is the map at the start frame")
         sample_row = box.row()
         sample_row.template_list(
@@ -717,7 +728,9 @@ def _draw_collision_windows(param_box, group, actual_index):
         row.prop(entry, "frame_start")
         row.prop(entry, "frame_end")
 
+    # [feature] hint:_draw_collision_windows.invisible_colliders_always_active
     cw_box.label(text="Invisible colliders always active", icon="INFO")
+    # [feature] hint:_draw_collision_windows.no_entries_contact_always_active
     cw_box.label(text="No entries = contact always active", icon="INFO")
 
 
@@ -733,6 +746,7 @@ def _draw_static_ops(pin_box, group, actual_index):
     """
     idx = group.assigned_objects_index
     if idx < 0 or idx >= len(group.assigned_objects):
+        # [feature] hint:_draw_static_ops.select_an_assigned_object_above
         pin_box.label(text="Select an assigned object above", icon="INFO")
         return
     assigned = group.assigned_objects[idx]
@@ -745,11 +759,13 @@ def _draw_static_ops(pin_box, group, actual_index):
     if obj is None:
         pin_box.label(text="Object unresolved", icon="ERROR")
     elif has_static_deform_animation(obj):
+        # [feature] hint:_draw_static_ops.object_has_a_deformation_cache_these
         pin_box.label(
             text="Object has a deformation cache — these ops will be ignored",
             icon="ERROR",
         )
     elif has_transform_fcurves(obj):
+        # [feature] hint:_draw_static_ops.object_has_blender_keyframes_these_ops
         pin_box.label(
             text="Object has Blender keyframes — these ops will be ignored",
             icon="ERROR",
@@ -885,6 +901,7 @@ def _draw_pdrd_pins(pin_box, group, actual_index, context):
     sub = row.row()
     sub.enabled = pin_item.use_pin_duration
     sub.prop(pin_item, "pin_duration", text="After (frames)")
+    # [feature] hint:_draw_pdrd_pins.1_vertex_pivot_edge_2_axis
     col.label(
         text="1 vertex = pivot, edge (2) = axis, 3+ = fully locked",
         icon="INFO",
@@ -897,6 +914,7 @@ def _draw_pdrd_pins(pin_box, group, actual_index, context):
     row = col.row(align=True)
     row.prop(pin_item, "allow_intersection")
     if pin_item.allow_intersection:
+        # [feature] hint:_draw_pdrd_pins.fully_pinned_faces_pass_through_partly
         col.label(
             text="Fully pinned faces pass through; "
                  "partly pinned ones still collide",
@@ -934,6 +952,7 @@ def _draw_pdrd_pins(pin_box, group, actual_index, context):
     dnop.group_index = actual_index
     dnop.direction = 1
     if not pin_item.operations:
+        # [feature] hint:_draw_pdrd_pins.no_steps_the_pin_holds_fixed
         col.label(text="No steps: the pin holds fixed", icon="PINNED")
 
     op_idx = pin_item.operations_index
@@ -1115,6 +1134,7 @@ def _draw_stitch_stiffness(layout, group):
     col.enabled = has
     _material_prop(col, group, "stitch_stiffness")
     if not has:
+        # [feature] hint:_draw_stitch_stiffness.no_loose_edge_stitches_in_this
         layout.label(text="No loose-edge stitches in this group", icon="INFO")
 
 
@@ -1168,6 +1188,7 @@ def _draw_bend_reference(layout, group, actual_index):
     ref_box.prop(group, "bend_ref_object_selection", text="")
     assigned = get_assigned_by_selection_uuid(group, "bend_ref_object_selection")
     if assigned is None:
+        # [feature] hint:_draw_bend_reference.no_objects_in_this_group
         ref_box.label(text="No objects in this group", icon="INFO")
         return
 
@@ -1207,6 +1228,7 @@ def _draw_rest_shape(layout, group):
     layout.prop(group, "rest_shape_object_selection", text="")
     assigned = get_assigned_by_selection_uuid(group, "rest_shape_object_selection")
     if assigned is None:
+        # [feature] hint:_draw_rest_shape.no_objects_in_this_group
         layout.label(text="No objects in this group", icon="INFO")
         return
     layout.prop(assigned, "rest_shape_source", text="Source")
@@ -1556,6 +1578,7 @@ class MAIN_PT_SceneConfiguration(Panel):
                     kf = ic_item.keyframes[kf_idx]
                     kf_box = ic_box.box()
                     if kf_idx == 0:
+                        # [feature] hint:MAIN_PT_SceneConfiguration.uses_base_properties_above
                         kf_box.label(text="Uses base properties above", icon="INFO")
                     else:
                         kf_box.prop(kf, "frame")
@@ -1751,6 +1774,7 @@ class DYNAMICS_PT_Groups(Panel):
                             for a in group.assigned_objects
                         )
                         if any_deforms:
+                            # [feature] hint:DYNAMICS_PT_Groups.deformable_object_s_detected_select_one
                             box.label(
                                 text="Deformable object(s) detected; "
                                      "select one from the list above to enable capture",
@@ -1776,12 +1800,15 @@ class DYNAMICS_PT_Groups(Panel):
                     )
                     if not _convertible:
                         if _sand_obj is None or _sand_obj.type != "MESH" or not _sand_obj.select_get():
+                            # [feature] hint:DYNAMICS_PT_Groups.select_a_solid_mesh_to_convert
                             conv_box.label(text="Select a solid mesh to convert", icon="INFO")
                         elif _sand_obj.get("particle_mesh"):
+                            # [feature] hint:DYNAMICS_PT_Groups.active_object_is_already_a_particle
                             conv_box.label(
                                 text="Active object is already a particle mesh", icon="INFO"
                             )
                         else:
+                            # [feature] hint:DYNAMICS_PT_Groups.active_mesh_has_no_faces_to
                             conv_box.label(text="Active mesh has no faces to convert", icon="INFO")
 
                 # Third row: Delete Group button
@@ -2045,6 +2072,7 @@ class DYNAMICS_PT_Groups(Panel):
                         row = col.row(align=True)
                         row.prop(pin_item, "allow_intersection")
                         if pin_item.allow_intersection:
+                            # [feature] hint:DYNAMICS_PT_Groups.fully_pinned_faces_pass_through_partly
                             col.label(
                                 text="Fully pinned faces pass through; "
                                      "partly pinned ones still collide",
@@ -2413,6 +2441,7 @@ class DYNAMICS_PT_Groups(Panel):
                             )
                         else:
                             radius_row.prop(group, "sand_grain_radius")
+                        # [feature] hint:DYNAMICS_PT_Groups.grain_radius_is_locked_at_convert
                         param_box.label(
                             text="Grain radius is locked at convert", icon="INFO"
                         )
@@ -2426,6 +2455,7 @@ class DYNAMICS_PT_Groups(Panel):
                         # barrier activation distance on top.
                         contact_box = param_box.box()
                         _material_prop(contact_box, group, "contact_gap")
+                        # [feature] hint:DYNAMICS_PT_Groups.grain_radius_is_the_contact_offset
                         contact_box.label(
                             text="Grain radius is the contact offset", icon="INFO"
                         )
@@ -2581,6 +2611,7 @@ class UTILITY_PT_UtilityTools(Panel):
 
         tri_box = layout.box()
         tri_box.label(text="Symmetric Triangulate")
+        # [feature] hint:UTILITY_PT_UtilityTools.poke_each_quad_into_a_4
         tri_box.label(
             text="Poke each quad into a 4-triangle fan (mirror-symmetric)."
         )
@@ -2597,6 +2628,7 @@ class UTILITY_PT_UtilityTools(Panel):
         if context_mode(context) != "OBJECT":
             tri_box.label(text="Switch to Object Mode", icon="INFO")
         elif n_mesh == 0:
+            # [feature] hint:UTILITY_PT_UtilityTools.select_one_or_more_mesh_objects
             tri_box.label(text="Select one or more mesh objects", icon="INFO")
         else:
             tri_box.label(text=iface_("{count} mesh object(s) selected").format(count=n_mesh), icon="CHECKMARK")

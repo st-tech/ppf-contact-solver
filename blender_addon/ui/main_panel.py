@@ -344,6 +344,7 @@ def _draw_native_device(layout, props, root, resolver, builds=None) -> None:
         # artist to a command that either stops at that refusal or, on a
         # cleaned tree, replaces the GPU build they still want.
         layout.label(text=iface_("CPU build not found. To add one:"), icon="INFO")
+        # [feature] hint:_draw_native_device.cargo_target_dir_target_cpu_cargo
         layout.label(
             text="CARGO_TARGET_DIR=target/cpu cargo build --release --features cpu"
         )
@@ -427,6 +428,7 @@ def _draw_connection_advanced(layout, state, props) -> None:
         box.label(text=str(exc), icon="ERROR")
         return
     if ping_outlasts_idle_stop(idle, props.ping_interval):
+        # [feature] hint:_draw_connection_advanced.ping_interval_must_be_shorter_than
         box.label(
             text="Ping Interval must be shorter than the idle time",
             icon="ERROR",
@@ -811,6 +813,7 @@ def _draw_long_path_warning(layout, path, project_name) -> bool:
         ),
         icon="ERROR",
     )
+    # [feature] hint:_draw_long_path_warning.use_a_shorter_solver_path_or
     layout.label(text="Use a shorter solver path, or enable Windows long paths")
     return True
 
@@ -1085,6 +1088,7 @@ class MAIN_PT_RemotePanel(Panel):
 
             if not com.is_connected() and not com.is_connecting():
                 row = box.row()
+                # [feature] hint:MAIN_PT_RemotePanel.fill_entries_and_click_connect
                 row.label(text="Fill entries and click \"Connect\"", icon="INFO")
             elif com.is_connected() and not com.is_server_running() and not com.is_server_launching():
                 row = box.row()

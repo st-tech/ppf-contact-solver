@@ -84,6 +84,7 @@ from . import rig_autosave_resume
 from . import rig_sand_rod_point_edge
 from . import rig_collider_vertex_rigid_body
 from . import rig_degenerate_rest_shape
+from . import bl_encode_walks_timeline_once
 from . import bl_fetch_asks_for_frames_once
 from . import bl_fetch_frame_discovery
 from . import rig_degenerate_tet_rest_shape
@@ -1028,6 +1029,7 @@ REGISTRY = {
     # rigid body FACE is the kind that carries no mass of its own.
     "rig_collider_vertex_rigid_body": rig_collider_vertex_rigid_body,
     "rig_degenerate_rest_shape": rig_degenerate_rest_shape,
+    "bl_encode_walks_timeline_once": bl_encode_walks_timeline_once,
     "bl_fetch_asks_for_frames_once": bl_fetch_asks_for_frames_once,
     "bl_fetch_frame_discovery": bl_fetch_frame_discovery,
     "rig_degenerate_tet_rest_shape": rig_degenerate_tet_rest_shape,

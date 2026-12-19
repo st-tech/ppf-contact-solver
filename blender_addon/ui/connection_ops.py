@@ -296,6 +296,7 @@ class REMOTE_OT_Connect(Operator):
                 self.report({"ERROR"}, str(exc))
                 return {"CANCELLED"}
             if not parsed.host:
+                # [feature] msg:REMOTE_OT_Connect.failed_to_parse_command_ensure_it
                 self.report(
                     {"ERROR"},
                     iface_("Failed to parse command. Ensure it includes host."),
@@ -345,6 +346,7 @@ class REMOTE_OT_Connect(Operator):
         elif props.server_type == "WIN_NATIVE":
             win_path = resolve_local_path(props.win_native_path)
             if not win_path:
+                # [feature] msg:REMOTE_OT_Connect.solver_path_is_not_set
                 self.report({"ERROR"}, iface_("Solver path is not set"))
                 return {"CANCELLED"}
             com.connect_win_native(
@@ -414,6 +416,7 @@ class REMOTE_OT_Connect(Operator):
             # only from OFFLINE, so every later click is dropped without a word
             # and the panel reads "Connecting..." until Blender is restarted.
             com.disconnect()
+            # [feature] msg:REMOTE_OT_Connect.connection_timed_out
             self.report({"ERROR"}, iface_("Connection timed out"))
             redraw_all_areas(context)
             return {"CANCELLED"}
@@ -550,6 +553,7 @@ class REMOTE_OT_StartServer(AsyncOperator):
         # A server stopping sooner than the next ping would stop under a
         # connected Blender, which reads as a crash rather than a setting.
         if ping_outlasts_idle_stop(props.server_idle_timeout, props.ping_interval):
+            # [feature] msg:REMOTE_OT_StartServer.ping_interval_s_must_be_shorter
             self.report({"ERROR"}, iface_(
                 "Ping Interval ({ping} s) must be shorter than Stop Idle Server "
                 "After ({idle} s), or the server stops while connected"
@@ -800,11 +804,13 @@ class SOLVER_OT_ForceTerminatePort(AsyncOperator):
             if not com.is_server_stopping():
                 # The transition guard refused it: something started between
                 # the poll and the click.
+                # [feature] msg:SOLVER_OT_ForceTerminatePort.force_terminate_process_the_connection_is
                 self.report({"WARNING"}, iface_("Force Terminate Process: the connection is busy, try again"))
                 return {"CANCELLED"}
             self.setup_modal(context)
             return {"RUNNING_MODAL"}
         if not is_local_server_type(props.server_type):
+            # [feature] msg:SOLVER_OT_ForceTerminatePort.force_terminate_process_needs_a_connection
             self.report(
                 {"ERROR"},
                 iface_("Force Terminate Process needs a connection for this server type"),
@@ -821,6 +827,7 @@ class SOLVER_OT_ForceTerminatePort(AsyncOperator):
     def on_complete(self, context):
         report = com.last_kill_report
         if report is None:
+            # [feature] msg:SOLVER_OT_ForceTerminatePort.force_terminate_process_finished_without_a
             self.report({"WARNING"}, iface_("Force Terminate Process finished without a report"))
         else:
             self._report(
@@ -832,6 +839,7 @@ class SOLVER_OT_ForceTerminatePort(AsyncOperator):
         """Say what was killed (pid, port, where) or why nothing was."""
         pids = ", ".join(str(p) for p in report.killed)
         if not report.checked:
+            # [feature] msg:SOLVER_OT_ForceTerminatePort.could_not_inspect_port
             self.report(
                 {"ERROR"},
                 iface_("Could not inspect port {port} ({where}): {error}").format(
@@ -915,6 +923,7 @@ class REMOTE_OT_OpenProfile(Operator):
         # live connection was made with.
         reason = _connection_setting_lock("server_type")
         if reason is not None:
+            # [feature] msg:REMOTE_OT_OpenProfile.connection_settings_cannot_change_now
             self.report(
                 {"ERROR"},
                 iface_("Connection settings cannot change now: {reason}").format(
@@ -978,6 +987,7 @@ class REMOTE_OT_RefreshGpuDevices(Operator):
         # backend it is, and that command belongs on the worker thread that
         # owns it. The list lands in the cache and the panel redraws with it.
         if not com.is_connected():
+            # [feature] msg:REMOTE_OT_RefreshGpuDevices.connect_first_the_gpu_list_is
             self.report(
                 {"ERROR"},
                 iface_("Connect first: the GPU list is read from the solver host"),

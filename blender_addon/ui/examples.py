@@ -357,6 +357,7 @@ class EXAMPLES_OT_Populate(Operator):
         state = get_state(context)
         example = find_example(state.example)
         if example is None:
+            # [feature] msg:EXAMPLES_OT_Populate.no_example_selected
             self.report({"ERROR"}, iface_("No example selected"))
             return {"CANCELLED"}
         return context.window_manager.invoke_props_dialog(
@@ -376,16 +377,21 @@ class EXAMPLES_OT_Populate(Operator):
             col.label(text=iface_("Scene '{scene}' loses its solver setup: groups, pins and "
                                   "parameters reset.").format(scene=context.scene.name),
                       icon="ERROR")
+            # [feature] hint:EXAMPLES_OT_Populate.the_example_is_then_built_into
             col.label(text="The example is then built into this scene.")
+        # [feature] hint:EXAMPLES_OT_Populate.objects_and_meshes_with_the_example
         col.label(text="Objects and meshes with the example's names are replaced, in every scene.",
                   icon="INFO")
 
         layout.separator()
         col = layout.column(align=True)
         if not bpy.data.filepath:
+            # [feature] hint:EXAMPLES_OT_Populate.this_file_has_never_been_saved
             col.label(text="This file has never been saved.", icon="ERROR")
         elif bpy.data.is_dirty:
+            # [feature] hint:EXAMPLES_OT_Populate.this_file_has_unsaved_changes
             col.label(text="This file has unsaved changes.", icon="ERROR")
+        # [feature] hint:EXAMPLES_OT_Populate.save_the_file_first_to_keep
         col.label(text="Save the file first to keep a copy of it as it is now.")
         layout.row().operator("wm.save_as_mainfile", text="Save As...", icon="FILE_TICK")
 
@@ -396,6 +402,7 @@ class EXAMPLES_OT_Populate(Operator):
         except Exception as exc:
             self.report({"ERROR"}, f"{type(exc).__name__}: {exc}")
             return {"CANCELLED"}
+        # [feature] msg:EXAMPLES_OT_Populate.populated_into_scene
         self.report(
             {"INFO"},
             iface_("Populated '{example}' into scene '{scene}'").format(
@@ -490,6 +497,7 @@ class EXAMPLES_PT_Examples(Panel):
 
         row = layout.row(align=True)
         if not examples:
+            # [feature] hint:EXAMPLES_PT_Examples.no_example_scripts_found
             row.label(text="No example scripts found", icon="ERROR")
             row.operator(EXAMPLES_OT_Refresh.bl_idname, text="", icon="FILE_REFRESH")
             return
@@ -553,9 +561,12 @@ def register():
 
 
 def unregister():
-    global _LOADED
+    global _LOADED, _SYNC_PENDING
     if bpy.app.timers.is_registered(_sync_params):
         bpy.app.timers.unregister(_sync_params)
+    # The timer that would have cleared it is gone: left set, a re-enabled
+    # add-on's draw never schedules the sync again.
+    _SYNC_PENDING = False
     del bpy.types.WindowManager.ppf_examples
     for cls in reversed(classes):
         bpy.utils.unregister_class(cls)

@@ -981,20 +981,24 @@ class OBJECT_OT_ClearStaticDeformation(Operator):
         scene = context.scene
         group = get_group_from_index(scene, self.group_index)
         if group is None:
+            # [feature] msg:OBJECT_OT_ClearStaticDeformation.group_not_found
             self.report({"ERROR"}, iface_("Group not found"))
             return {"CANCELLED"}
         idx = group.assigned_objects_index
         if not (0 <= idx < len(group.assigned_objects)):
+            # [feature] msg:OBJECT_OT_ClearStaticDeformation.no_object_selected
             self.report({"ERROR"}, iface_("No object selected"))
             return {"CANCELLED"}
         assigned = group.assigned_objects[idx]
         obj = resolve_assigned(assigned)
         if obj is None or obj.type != "MESH":
+            # [feature] msg:OBJECT_OT_ClearStaticDeformation.object_not_found
             self.report({"ERROR"}, iface_("Object not found"))
             return {"CANCELLED"}
         try:
             remove_static_deform_pc2(obj)
         except OSError as exc:
+            # [feature] msg:OBJECT_OT_ClearStaticDeformation.the_deformation_cache_of_could_not
             self.report({"ERROR"}, iface_(
                 "The deformation cache of '{name}' could not be deleted and is "
                 "still used: {error}"
@@ -1003,6 +1007,7 @@ class OBJECT_OT_ClearStaticDeformation(Operator):
         from .overlay import apply_object_overlays
         apply_object_overlays()
         redraw_all_areas(context)
+        # [feature] msg:OBJECT_OT_ClearStaticDeformation.cleared_deformation_cache_for
         self.report({"INFO"}, iface_("Cleared deformation cache for '{name}'").format(name=obj.name))
         return {"FINISHED"}
 

@@ -25,6 +25,7 @@ class ADDON_OT_StartReloadServer(Operator):
 
         try:
             start_reload_server(state.reload_port)
+            # [feature] msg:ADDON_OT_StartReloadServer.reload_server_started_on_port
             self.report(
                 {"INFO"},
                 iface_("Reload server started on port {port}").format(
@@ -32,6 +33,7 @@ class ADDON_OT_StartReloadServer(Operator):
                 ),
             )
         except Exception as e:
+            # [feature] msg:ADDON_OT_StartReloadServer.failed_to_start_reload_server
             self.report(
                 {"ERROR"},
                 iface_("Failed to start reload server: {error}").format(error=e),
@@ -53,8 +55,10 @@ class ADDON_OT_StopReloadServer(Operator):
 
         try:
             stop_reload_server()
+            # [feature] msg:ADDON_OT_StopReloadServer.reload_server_stopped
             self.report({"INFO"}, iface_("Reload server stopped"))
         except Exception as e:
+            # [feature] msg:ADDON_OT_StopReloadServer.failed_to_stop_reload_server
             self.report(
                 {"ERROR"},
                 iface_("Failed to stop reload server: {error}").format(error=e),
@@ -76,8 +80,10 @@ class ADDON_OT_TriggerReload(Operator):
 
         try:
             trigger_reload_now()
+            # [feature] msg:ADDON_OT_TriggerReload.add_on_reload_triggered
             self.report({"INFO"}, iface_("Add-on reload triggered"))
         except Exception as e:
+            # [feature] msg:ADDON_OT_TriggerReload.failed_to_trigger_reload
             self.report(
                 {"ERROR"},
                 iface_("Failed to trigger reload: {error}").format(error=e),
@@ -102,8 +108,10 @@ class ADDON_OT_TriggerFullReload(Operator):
 
         try:
             trigger_full_reload_now()
+            # [feature] msg:ADDON_OT_TriggerFullReload.add_on_full_reload_triggered
             self.report({"INFO"}, iface_("Add-on full reload triggered"))
         except Exception as e:
+            # [feature] msg:ADDON_OT_TriggerFullReload.failed_to_trigger_full_reload
             self.report(
                 {"ERROR"},
                 iface_("Failed to trigger full reload: {error}").format(error=e),

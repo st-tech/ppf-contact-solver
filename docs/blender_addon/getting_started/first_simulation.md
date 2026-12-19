@@ -130,8 +130,9 @@ The defaults simulate 180 frames at 60 FPS (3 seconds). See
     *Initializing...*, then *Simulation Running...*. **Realtime Statistics** appear. **Save and Quit** and
     **Terminate** end the run early. The newest frame shows in the viewport;
     the rest wait for step 11. See
-    [Running the Simulation](../workflow/sim/simulating.md). <!-- [feature] prop:State.show_statistics -->
+    [Running the Simulation](../workflow/sim/simulating.md). <!-- [feature] prop:State.show_statistics --> <!-- [feature] msg:SOLVER_OT_SaveAndQuit.no_simulation_is_running_to_save -->
 
+<!-- [feature] hint:SOLVER_PT_SolverPanel.clear_local_animation_before_running -->
 <!-- [feature] op:solver.clear_animation -->
     :::{note}
     If **Run** is grayed out with *Clear local animation before running*, click

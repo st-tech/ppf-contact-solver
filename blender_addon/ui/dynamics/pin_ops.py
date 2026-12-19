@@ -184,12 +184,14 @@ class OBJECT_OT_CreatePinVertexGroup(Operator):
 
         obj = context_edit_object(context)
         if obj is None:
+            # [feature] msg:OBJECT_OT_CreatePinVertexGroup.no_active_edit_object
             self.report({"ERROR"}, iface_("No active edit object"))
             return {"CANCELLED"}
 
         scene = context.scene
         group = get_group_from_index(scene, self.group_index)
         if group is None:
+            # [feature] msg:OBJECT_OT_CreatePinVertexGroup.group_not_found
             self.report({"ERROR"}, iface_("Group not found"))
             return {"CANCELLED"}
 
@@ -197,11 +199,13 @@ class OBJECT_OT_CreatePinVertexGroup(Operator):
         from ...core.uuid_registry import get_object_uuid as _get_uuid
         _obj_uid = _get_uuid(obj)
         if not _obj_uid or not any(a.uuid == _obj_uid for a in group.assigned_objects):
+            # [feature] msg:OBJECT_OT_CreatePinVertexGroup.is_not_in_this_group
             self.report({"ERROR"}, iface_("'{name}' is not in this group").format(name=obj.name))
             return {"CANCELLED"}
 
         name = self.vg_name.strip()
         if not name:
+            # [feature] msg:OBJECT_OT_CreatePinVertexGroup.name_cannot_be_empty
             self.report({"ERROR"}, iface_("Name cannot be empty"))
             return {"CANCELLED"}
         stored = (
@@ -220,6 +224,7 @@ class OBJECT_OT_CreatePinVertexGroup(Operator):
         selected, hair_weights = edit_selection(obj)
 
         if not selected:
+            # [feature] msg:OBJECT_OT_CreatePinVertexGroup.no_vertices_selected
             self.report({"ERROR"}, iface_("No vertices selected"))
             return {"CANCELLED"}
 
@@ -269,6 +274,7 @@ class OBJECT_OT_CreatePinVertexGroup(Operator):
         obj_uuid = get_or_create_object_uuid(obj)
         if not obj_uuid:
             reenter_mode(sharing, "EDIT")
+            # [feature] msg:OBJECT_OT_CreatePinVertexGroup.is_not_writable_library_linked
             self.report({"ERROR"}, iface_("'{name}' is not writable (library-linked)").format(name=obj.name))
             return {"CANCELLED"}
         new_hash = str(compute_vg_hash(obj, name))
@@ -284,6 +290,7 @@ class OBJECT_OT_CreatePinVertexGroup(Operator):
 
         reenter_mode(sharing, "EDIT")
         apply_object_overlays()
+        # [feature] msg:OBJECT_OT_CreatePinVertexGroup.created_pin_with_points
         self.report({"INFO"}, iface_("Created pin '{name}' with {count} points").format(name=name, count=len(selected)))
         return {"FINISHED"}
 
@@ -305,6 +312,7 @@ class OBJECT_OT_AddPinVertexGroup(Operator):
         scene = context.scene
         group = get_group_from_index(scene, self.group_index)
         if group is None:
+            # [feature] msg:OBJECT_OT_AddPinVertexGroup.group_not_found
             self.report({"ERROR"}, iface_("Group not found"))
             return {"CANCELLED"}
 
@@ -348,11 +356,13 @@ class OBJECT_OT_AddPinVertexGroup(Operator):
                     if candidate.name == obj_name:
                         break  # exact name still matches — prefer it
         if not obj:
+            # [feature] msg:OBJECT_OT_AddPinVertexGroup.could_not_resolve_pin_object_by
             self.report({"ERROR"}, iface_("Could not resolve pin object by UUID"))
             return {"CANCELLED"}
 
         resolved_uuid = get_or_create_object_uuid(obj)
         if not resolved_uuid:
+            # [feature] msg:OBJECT_OT_AddPinVertexGroup.is_not_writable_library_linked
             self.report({"ERROR"}, iface_("'{name}' is not writable (library-linked)").format(name=obj.name))
             return {"CANCELLED"}
 
@@ -389,6 +399,7 @@ class OBJECT_OT_RemovePinVertexGroup(Operator):
         scene = context.scene
         group = get_group_from_index(scene, self.group_index)
         if group is None:
+            # [feature] msg:OBJECT_OT_RemovePinVertexGroup.group_not_found
             self.report({"ERROR"}, iface_("Group not found"))
             return {"CANCELLED"}
 
@@ -470,11 +481,13 @@ class OBJECT_OT_RenamePinVertexGroup(Operator):
         scene = context.scene
         group = get_group_from_index(scene, self.group_index)
         if group is None:
+            # [feature] msg:OBJECT_OT_RenamePinVertexGroup.group_not_found
             self.report({"ERROR"}, iface_("Group not found"))
             return {"CANCELLED"}
 
         idx = group.pin_vertex_groups_index
         if idx < 0 or idx >= len(group.pin_vertex_groups):
+            # [feature] msg:OBJECT_OT_RenamePinVertexGroup.no_pin_vertex_group_selected
             self.report({"WARNING"}, iface_("No pin vertex group selected"))
             return {"CANCELLED"}
 
@@ -482,6 +495,7 @@ class OBJECT_OT_RenamePinVertexGroup(Operator):
         obj = resolve_pin(pin_item)
         obj_name, old_vg = decode_vertex_group_identifier(pin_item.name)
         if not obj or not old_vg:
+            # [feature] msg:OBJECT_OT_RenamePinVertexGroup.cannot_resolve_pin
             self.report({"ERROR"}, iface_("Cannot resolve pin"))
             return {"CANCELLED"}
 
@@ -553,11 +567,13 @@ def _pin_select(operator, context, select):
     scene = context.scene
     group = get_group_from_index(scene, operator.group_index)
     if group is None:
+        # [feature] msg:_pin_select.group_not_found
         operator.report({"ERROR"}, iface_("Group not found"))
         return {"CANCELLED"}
 
     idx = group.pin_vertex_groups_index
     if idx < 0 or idx >= len(group.pin_vertex_groups):
+        # [feature] msg:_pin_select.no_pin_vertex_group_selected
         operator.report({"WARNING"}, iface_("No pin vertex group selected"))
         return {"CANCELLED"}
 
@@ -566,6 +582,7 @@ def _pin_select(operator, context, select):
     resolve_pin(pin_item)
     _, vg_name = decode_vertex_group_identifier(pin_item.name)
     if not pin_item.object_uuid or not vg_name:
+        # [feature] msg:_pin_select.invalid_pin_identifier
         operator.report({"ERROR"}, iface_("Invalid pin identifier"))
         return {"CANCELLED"}
 
@@ -573,6 +590,7 @@ def _pin_select(operator, context, select):
     if obj is None or get_object_uuid(obj) != pin_item.object_uuid:
         expected = get_object_by_uuid(pin_item.object_uuid)
         expected_name = expected.name if expected else "<unknown>"
+        # [feature] msg:_pin_select.edit_object_must_be
         operator.report({"ERROR"}, iface_("Edit object must be '{name}'").format(name=expected_name))
         return {"CANCELLED"}
 
@@ -583,10 +601,12 @@ def _pin_select(operator, context, select):
         obj.update_from_editmode()
     pin_indices = pin_member_indices(obj, vg_name)
     if pin_indices is None:
+        # [feature] msg:_pin_select.vertex_group_not_found
         operator.report({"ERROR"}, iface_("Vertex group '{name}' not found").format(name=vg_name))
         return {"CANCELLED"}
 
     if not pin_indices:
+        # [feature] msg:_pin_select.no_pin_vertices_found
         operator.report({"WARNING"}, iface_("No pin vertices found"))
         return {"CANCELLED"}
 
@@ -689,11 +709,13 @@ class OBJECT_OT_MakePinKeyframe(SteppedOperator, Operator):
         scene = context.scene
         group = get_group_from_index(scene, self.group_index)
         if group is None:
+            # [feature] msg:OBJECT_OT_MakePinKeyframe.group_not_found
             self.report({"ERROR"}, iface_("Group not found"))
             return {"CANCELLED"}
 
         idx = group.pin_vertex_groups_index
         if idx < 0 or idx >= len(group.pin_vertex_groups):
+            # [feature] msg:OBJECT_OT_MakePinKeyframe.no_pin_vertex_group_selected
             self.report({"WARNING"}, iface_("No pin vertex group selected"))
             return {"CANCELLED"}
 
@@ -702,20 +724,24 @@ class OBJECT_OT_MakePinKeyframe(SteppedOperator, Operator):
         resolve_pin(pin_item)
         _, vg_name = decode_vertex_group_identifier(pin_item.name)
         if not pin_item.object_uuid or not vg_name:
+            # [feature] msg:OBJECT_OT_MakePinKeyframe.invalid_pin_identifier
             self.report({"ERROR"}, iface_("Invalid pin identifier"))
             return {"CANCELLED"}
 
         obj = get_object_by_uuid(pin_item.object_uuid)
         if not obj or obj.type not in ("MESH", "CURVE", "CURVES"):
+            # [feature] msg:OBJECT_OT_MakePinKeyframe.pin_object_not_found
             self.report({"ERROR"}, iface_("Pin object not found"))
             return {"CANCELLED"}
 
         if obj.type in ("CURVE", "CURVES"):
+            # [feature] msg:OBJECT_OT_MakePinKeyframe.keyframing_not_supported_for_curve_pins
             self.report({"INFO"}, iface_("Keyframing not supported for curve pins"))
             return {"FINISHED"}
 
         vg = obj.vertex_groups.get(vg_name)
         if not vg:
+            # [feature] msg:OBJECT_OT_MakePinKeyframe.vertex_group_not_found
             self.report({"ERROR"}, iface_("Vertex group '{name}' not found").format(name=vg_name))
             return {"CANCELLED"}
 
@@ -732,6 +758,7 @@ class OBJECT_OT_MakePinKeyframe(SteppedOperator, Operator):
             if op.op_type != "EMBEDDED_MOVE"
         ]
         if non_embedded:
+            # [feature] msg:OBJECT_OT_MakePinKeyframe.pin_has_move_spin_scale_torque
             self.report(
                 {"ERROR"},
                 iface_(
@@ -746,6 +773,7 @@ class OBJECT_OT_MakePinKeyframe(SteppedOperator, Operator):
         # keyframes added on top would be silently ignored; force
         # the user to Clear the capture first to avoid that confusion.
         if getattr(pin_item, "has_captured_anim", False):
+            # [feature] msg:OBJECT_OT_MakePinKeyframe.pin_is_captured_from_the_depsgraph
             self.report(
                 {"ERROR"},
                 iface_(
@@ -818,6 +846,7 @@ class OBJECT_OT_MakePinKeyframe(SteppedOperator, Operator):
                 if sharing:
                     reenter_mode(sharing, "EDIT")
 
+        # [feature] msg:OBJECT_OT_MakePinKeyframe.inserted_keyframes_on_pin_vertices_at
         self.report(
             {"INFO"},
             iface_("Inserted keyframes on {count} pin vertices at frame {frame}").format(
@@ -847,11 +876,13 @@ class OBJECT_OT_DeletePinKeyframes(SteppedOperator, Operator):
         scene = context.scene
         group = get_group_from_index(scene, self.group_index)
         if group is None:
+            # [feature] msg:OBJECT_OT_DeletePinKeyframes.group_not_found
             self.report({"ERROR"}, iface_("Group not found"))
             return {"CANCELLED"}
 
         idx = group.pin_vertex_groups_index
         if idx < 0 or idx >= len(group.pin_vertex_groups):
+            # [feature] msg:OBJECT_OT_DeletePinKeyframes.no_pin_vertex_group_selected
             self.report({"WARNING"}, iface_("No pin vertex group selected"))
             return {"CANCELLED"}
 
@@ -860,15 +891,18 @@ class OBJECT_OT_DeletePinKeyframes(SteppedOperator, Operator):
         resolve_pin(pin_item)
         _, vg_name = decode_vertex_group_identifier(pin_item.name)
         if not pin_item.object_uuid or not vg_name:
+            # [feature] msg:OBJECT_OT_DeletePinKeyframes.invalid_pin_identifier
             self.report({"ERROR"}, iface_("Invalid pin identifier"))
             return {"CANCELLED"}
 
         obj = get_object_by_uuid(pin_item.object_uuid)
         if not obj or obj.type not in ("MESH", "CURVE", "CURVES"):
+            # [feature] msg:OBJECT_OT_DeletePinKeyframes.pin_object_not_found
             self.report({"ERROR"}, iface_("Pin object not found"))
             return {"CANCELLED"}
 
         if obj.type in ("CURVE", "CURVES"):
+            # [feature] msg:OBJECT_OT_DeletePinKeyframes.keyframe_deletion_not_applicable_for_curve
             self.report({"INFO"}, iface_("Keyframe deletion not applicable for curve pins"))
             return {"FINISHED"}
 
@@ -921,6 +955,7 @@ class OBJECT_OT_DeletePinKeyframes(SteppedOperator, Operator):
                 else:
                     before.restore()
 
+        # [feature] msg:OBJECT_OT_DeletePinKeyframes.removed_pin_vertex_fcurves_embedded_move
         self.report({"INFO"},
                     iface_("Removed {removed} pin-vertex fcurves, "
                            "{ops_removed} EMBEDDED_MOVE ops").format(
@@ -1147,6 +1182,7 @@ class OBJECT_OT_AddPinOperation(Operator):
         # ops would need to compose with that and pub-main's contract
         # is one-or-the-other on a pin.
         if any(op.op_type == "EMBEDDED_MOVE" for op in pin_item.operations):
+            # [feature] msg:OBJECT_OT_AddPinOperation.pin_is_keyframed_remove_its_keyframed
             self.report(
                 {"ERROR"},
                 iface_(
@@ -1158,9 +1194,11 @@ class OBJECT_OT_AddPinOperation(Operator):
         # Torque cannot be mixed with other operation types
         existing_types = {o.op_type for o in pin_item.operations}
         if self.op_type == "TORQUE" and existing_types - {"TORQUE"}:
+            # [feature] msg:OBJECT_OT_AddPinOperation.torque_cannot_be_mixed_with_move
             self.report({"ERROR"}, iface_("Torque cannot be mixed with Move/Spin/Scale operations"))
             return {"CANCELLED"}
         if self.op_type != "TORQUE" and "TORQUE" in existing_types:
+            # [feature] msg:OBJECT_OT_AddPinOperation.cannot_add_move_spin_scale_to
             self.report({"ERROR"}, iface_("Cannot add Move/Spin/Scale to a pin that has Torque"))
             return {"CANCELLED"}
         op = pin_item.operations.add()
@@ -1286,6 +1324,7 @@ class OBJECT_OT_PickCenterFromSelected(Operator):
         reenter_mode(sharing, "EDIT")
 
         if not selected:
+            # [feature] msg:OBJECT_OT_PickCenterFromSelected.no_vertices_selected
             self.report({"WARNING"}, iface_("No vertices selected"))
             return {"CANCELLED"}
 
@@ -1310,6 +1349,7 @@ class OBJECT_OT_PickCenterFromSelected(Operator):
         elif self.target == "scale":
             op.scale_center = tuple(centroid)
 
+        # [feature] msg:OBJECT_OT_PickCenterFromSelected.center_set_from_vertices
         self.report({"INFO"}, iface_("Center set from {count} vertices").format(count=len(selected)))
         return {"FINISHED"}
 
@@ -1345,6 +1385,7 @@ class OBJECT_OT_PickVertexCenter(Operator):
         reenter_mode(sharing, "EDIT")
 
         if len(selected) != 1:
+            # [feature] msg:OBJECT_OT_PickVertexCenter.select_exactly_one_vertex
             self.report({"WARNING"}, iface_("Select exactly one vertex"))
             return {"CANCELLED"}
 
@@ -1363,6 +1404,7 @@ class OBJECT_OT_PickVertexCenter(Operator):
         from ...core.uuid_registry import get_object_by_uuid, get_object_uuid
         if get_object_uuid(obj) != pin_item.object_uuid:
             owner = get_object_by_uuid(pin_item.object_uuid)
+            # [feature] msg:OBJECT_OT_PickVertexCenter.the_vertex_must_be_picked_on
             self.report({"ERROR"}, iface_(
                 "The vertex must be picked on the pin's object '{name}': "
                 "enter its Edit Mode"
@@ -1378,6 +1420,7 @@ class OBJECT_OT_PickVertexCenter(Operator):
         elif self.target == "scale":
             op.scale_center_vertex = vi
 
+        # [feature] msg:OBJECT_OT_PickVertexCenter.center_vertex_set_to
         self.report({"INFO"}, iface_("Center vertex set to {index}").format(index=vi))
         return {"FINISHED"}
 

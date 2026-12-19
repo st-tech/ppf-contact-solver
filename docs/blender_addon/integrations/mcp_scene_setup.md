@@ -72,7 +72,7 @@ Use `run_python_script` only for what no dedicated tool covers:
 | Connection settings (including **Compute Device**, **Stop Idle Server After**, **Ping Interval**) | `get_connection_settings`, `set_connection_settings` |
 | Viewport drawing (**Visualization** panel, gravity and wind previews) | `get_visualization_settings`, `set_visualization_settings` | <!-- [feature] tool:get_visualization_settings --> <!-- [feature] tool:set_visualization_settings -->
 | Eye icons and Show checkboxes (velocity, locks, pins, operations, colliders) | `get_viewport_previews`, `set_viewport_preview` | <!-- [feature] tool:get_viewport_previews -->
-| Force fields | `set_force_field_settings`, `get_force_field_settings`, `set_force_field_targets`, `check_force_field_script` | <!-- [feature] tool:get_force_field_settings --> <!-- [feature] tool:set_force_field_settings --> <!-- [feature] tool:check_force_field_script --> <!-- [feature] tool:set_force_field_targets -->
+| Force fields | `set_force_field_settings`, `get_force_field_settings`, `set_force_field_targets`, `check_force_field_script` | <!-- [feature] tool:get_force_field_settings --> <!-- [feature] tool:set_force_field_settings --> <!-- [feature] tool:check_force_field_script --> <!-- [feature] tool:set_force_field_targets --> <!-- [feature] msg:SOLVER_OT_ForceFieldCheck.force_field_script_ok --> <!-- [feature] msg:SOLVER_OT_ForceFieldCheck.force_field_script -->
 | Pins | `create_vertex_group`, `add_pin_vertex_group`, `add_pin_operation` | <!-- [feature] tool:create_vertex_group --> <!-- [feature] tool:add_pin_vertex_group --> <!-- [feature] tool:add_pin_operation -->
 | Colliders | `add_static_op` (moving static), `add_invisible_wall`, `add_invisible_sphere` | <!-- [feature] tool:add_invisible_sphere -->
 | Merges | `snap_to_vertices`, `add_merge_pair`, `resnap_merge_pair`, `list_merge_pairs`, `set_merge_pair_properties`, `remove_merge_pair` | <!-- [feature] tool:add_merge_pair --> <!-- [feature] tool:remove_merge_pair --> <!-- [feature] tool:snap_to_vertices --> <!-- [feature] tool:set_merge_pair_properties --> <!-- [feature] tool:resnap_merge_pair -->
@@ -181,7 +181,7 @@ A **Rod** group simulates curve objects:
 1. `create_curve(name, bevel_depth, bevel_resolution, resolution_u, dimensions, clear_existing)`
    starts a pending curve; `name` cannot be empty. `clear_existing` (default
    true) deletes an existing curve of that name. A grouped curve or other object
-   is refused.
+   is refused. <!-- [feature] msg:OBJECT_OT_CreatePinVertexGroup.name_cannot_be_empty -->
 2. `add_curve_spline(name, points, closed)` appends a Bezier spline of at least
    two `[x, y, z]` points and returns `spline_index`. Call once per strand.
 3. Optional: `set_curve_material(name, spline_index, material_name, create_if_missing)`.

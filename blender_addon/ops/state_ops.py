@@ -143,6 +143,7 @@ class ZOZO_CTS_OT_Set(bpy.types.Operator):
         value_str = self.value
 
         if not key:
+            # [feature] msg:ZOZO_CTS_OT_Set.key_is_required
             self.report({"ERROR"}, iface_("key is required"))
             return {"CANCELLED"}
 
@@ -152,6 +153,7 @@ class ZOZO_CTS_OT_Set(bpy.types.Operator):
 
             group = get_group_by_uuid(scene, self.group_uuid)
             if not group:
+                # [feature] msg:ZOZO_CTS_OT_Set.group_with_uuid_not_found
                 self.report({"ERROR"}, iface_("Group with UUID '{uuid}' not found").format(uuid=self.group_uuid))
                 return {"CANCELLED"}
             try:
@@ -163,9 +165,11 @@ class ZOZO_CTS_OT_Set(bpy.types.Operator):
                 self._refresh_ui(context)
                 return {"FINISHED"}
             except KeyError:
+                # [feature] msg:ZOZO_CTS_OT_Set.property_not_found_on_objectgroup
                 self.report({"ERROR"}, iface_("Property '{key}' not found on ObjectGroup").format(key=key))
                 return {"CANCELLED"}
             except Exception as e:
+                # [feature] msg:ZOZO_CTS_OT_Set.failed_to_set_group_property
                 self.report({"ERROR"}, iface_("Failed to set group property '{key}': {error}").format(key=key, error=e))
                 return {"CANCELLED"}
 
@@ -189,6 +193,7 @@ class ZOZO_CTS_OT_Set(bpy.types.Operator):
                     self._refresh_ui(context)
                     return {"FINISHED"}
                 except Exception as e:
+                    # [feature] msg:ZOZO_CTS_OT_Set.failed_to_set_state
                     self.report({"ERROR"}, iface_("Failed to set state.{key}: {error}").format(key=key, error=e))
                     return {"CANCELLED"}
 
@@ -208,6 +213,7 @@ class ZOZO_CTS_OT_Set(bpy.types.Operator):
                 if _CONNECTION_SETTINGS_ELSEWHERE.get(key) != "set_solver_gpu":
                     reason = _connection_setting_lock(key)
                     if reason is not None:
+                        # [feature] msg:ZOZO_CTS_OT_Set.failed_to_set_ssh_state
                         self.report(
                             {"ERROR"},
                             iface_("Failed to set ssh_state.{key}: {error}").format(
@@ -227,6 +233,7 @@ class ZOZO_CTS_OT_Set(bpy.types.Operator):
                     self.report({"ERROR"}, iface_("Failed to set ssh_state.{key}: {error}").format(key=key, error=e))
                     return {"CANCELLED"}
 
+        # [feature] msg:ZOZO_CTS_OT_Set.property_not_found_in_addon_state
         self.report(
             {"ERROR"},
             iface_("Property '{key}' not found in addon state or ssh_state").format(key=key),

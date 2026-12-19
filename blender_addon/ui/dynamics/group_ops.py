@@ -43,6 +43,7 @@ class OBJECT_OT_CreateGroup(Operator):
         scene = context.scene
         slot_index = find_available_group_slot(scene)
         if slot_index is None:
+            # [feature] msg:OBJECT_OT_CreateGroup.maximum_number_of_groups_reached
             self.report({"WARNING"}, iface_("Maximum number of groups reached"))
             return {"CANCELLED"}
 
@@ -92,6 +93,7 @@ class OBJECT_OT_DeleteGroup(Operator):
         scene = context.scene
         group = get_group_from_index(scene, self.group_index)
         if group is None:
+            # [feature] msg:OBJECT_OT_DeleteGroup.group_not_found_or_not_active
             self.report({"ERROR"}, iface_("Group not found or not active"))
             return {"CANCELLED"}
 
@@ -143,11 +145,13 @@ class OBJECT_OT_DuplicateGroup(Operator):
         scene = context.scene
         src = get_group_from_index(scene, self.group_index)
         if src is None:
+            # [feature] msg:OBJECT_OT_DuplicateGroup.source_group_not_found
             self.report({"ERROR"}, iface_("Source group not found"))
             return {"CANCELLED"}
 
         slot_index = find_available_group_slot(scene)
         if slot_index is None:
+            # [feature] msg:OBJECT_OT_DuplicateGroup.maximum_number_of_groups_reached
             self.report({"WARNING"}, iface_("Maximum number of groups reached"))
             return {"CANCELLED"}
 
@@ -300,6 +304,7 @@ class OBJECT_OT_AddObjectsToGroup(SteppedOperator, Operator):
         scene = context.scene
         group = get_group_from_index(scene, self.group_index)
         if group is None:
+            # [feature] msg:OBJECT_OT_AddObjectsToGroup.group_not_found
             self.report({"ERROR"}, iface_("Group not found"))
             return {"CANCELLED"}
 
@@ -323,6 +328,7 @@ class OBJECT_OT_AddObjectsToGroup(SteppedOperator, Operator):
                 # A linked object keeps nothing written on it (its solve's
                 # cache modifier included), whatever identifier it came with.
                 if obj.library is not None or not obj_uid:
+                    # [feature] msg:OBJECT_OT_AddObjectsToGroup.object_is_library_linked_and_cannot
                     self.report(
                         {"WARNING"},
                         iface_("Object '{name}' is library-linked and cannot be assigned").format(name=obj.name),
@@ -361,6 +367,7 @@ class OBJECT_OT_AddObjectsToGroup(SteppedOperator, Operator):
                         if a.uuid
                     }
                 if obj_uid in other_members:
+                    # [feature] msg:OBJECT_OT_AddObjectsToGroup.object_is_already_in_another_group
                     self.report(
                         {"WARNING"},
                         iface_("Object '{name}' is already in another group").format(name=obj.name),
@@ -524,6 +531,7 @@ class OBJECT_OT_RemoveObjectFromGroup(Operator):
             apply_object_overlays()
             return {"FINISHED"}
 
+        # [feature] msg:OBJECT_OT_RemoveObjectFromGroup.group_not_found
         self.report({"ERROR"}, iface_("Group not found"))
         return {"CANCELLED"}
 

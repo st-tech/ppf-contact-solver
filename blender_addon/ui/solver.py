@@ -582,8 +582,10 @@ def report_build_outcome(op) -> None:
             iface_("Build failed: {error}").format(error=headline),
         )
     elif status in (RemoteStatus.READY, RemoteStatus.RESUMABLE):
+        # [feature] msg:report_build_outcome.build_completed_successfully
         op.report({"INFO"}, iface_("Build completed successfully."))
     else:
+        # [feature] msg:report_build_outcome.build_ended_without_a_result
         op.report(
             {"WARNING"},
             iface_("Build ended without a result: {status}").format(
@@ -602,6 +604,7 @@ def report_build_outcome_if_landed(op) -> None:
     operator itself from the report's callback: the report can come after the
     modal ended, when Blender has freed the operator and touching it raises."""
     if not op._landed.is_set():
+        # [feature] msg:report_build_outcome_if_landed.canceled_before_the_scene_was_uploaded
         op.report({"INFO"}, iface_("Canceled before the scene was uploaded."))
         return
     report_build_outcome(op)
@@ -758,10 +761,12 @@ class SOLVER_PT_SolverPanel(Panel):
             row.label(text=iface_("{count} frames unfetched. Press \"Fetch All Animation\".").format(count=n_missing), icon="ERROR")
 
         if not has_dynamic:
+            # [feature] hint:SOLVER_PT_SolverPanel.no_dynamics_to_simulate
             layout.label(text="No dynamics to simulate", icon="ERROR")
 
         if com.info.status == RemoteStatus.WAITING_FOR_DATA and has_dynamic and SOLVER_OT_Transfer.poll(context):
             row = box.row()
+            # [feature] hint:SOLVER_PT_SolverPanel.click_transfer_to_upload_data
             row.label(text="Click \"Transfer\" to upload data", icon="INFO")
 
         # Warn when local animation is the only blocker for Run
@@ -782,6 +787,7 @@ class SOLVER_PT_SolverPanel(Panel):
             )
             if run_ready:
                 row = box.row()
+                # [feature] hint:SOLVER_PT_SolverPanel.clear_local_animation_before_running
                 row.label(text="Clear local animation before running", icon="INFO")
 
         # Deformation caches: batch re-capture / clear of every STATIC-collider
@@ -813,6 +819,7 @@ class SOLVER_PT_SolverPanel(Panel):
         row.label(text="JupyterLab", icon="FILE_SCRIPT")
         if state.show_jupyter:
             if not com.is_connected():
+                # [feature] hint:SOLVER_PT_SolverPanel.connect_to_server_to_export_delete
                 box.label(text="Connect to server to export/delete", icon="INFO")
             row = box.row(align=True)
             row.operator("solver.jupyter_export", icon="EXPORT")
@@ -1510,6 +1517,7 @@ class SOLVER_OT_ResumeFrom(AsyncOperator):
                 rows=4,
             )
         else:
+            # [feature] hint:SOLVER_OT_ResumeFrom.no_saved_checkpoints_available
             layout.label(text="No saved checkpoints available.", icon="ERROR")
 
     def execute(self, context):
@@ -2003,8 +2011,10 @@ class SOLVER_OT_RemoveStaleCaches(Operator):
             if remove_orphan_solver_cache(obj) or remove_orphan_curve_playback(obj)
         ]
         if not removed:
+            # [feature] msg:SOLVER_OT_RemoveStaleCaches.no_stale_caches_to_remove
             self.report({"INFO"}, iface_("No stale caches to remove."))
             return {"CANCELLED"}
+        # [feature] msg:SOLVER_OT_RemoveStaleCaches.removed_stale_cache_from
         self.report(
             {"INFO"},
             iface_("Removed stale cache from {names}.").format(
@@ -2068,12 +2078,14 @@ class SOLVER_OT_RecaptureAllDeformations(Operator):
         if collect_capturable_pins(context):
             self._queue.append((self._PHASE_PIN, None))
         if not self._queue:
+            # [feature] msg:SOLVER_OT_RecaptureAllDeformations.no_deformations_to_capture
             self.report({"WARNING"}, iface_("No deformations to capture"))
             return {"CANCELLED"}
         self._phase = None
         self._summary = {"objs": 0, "pins": 0}
         self._skipped = []
         if not self._start_next(context):
+            # [feature] msg:SOLVER_OT_RecaptureAllDeformations.nothing_to_capture
             self.report({"WARNING"}, iface_("Nothing to capture"))
             return {"CANCELLED"}
         clear_outcome(RECAPTURE_ALL)
@@ -2329,11 +2341,13 @@ class SOLVER_OT_ClearAllDeformations(Operator):
             parts.append(iface_("{count} orphaned cache(s)").format(count=n_orphans))
         target = join(", ", parts) if parts else iface_("nothing")
         if failed:
+            # [feature] msg:SOLVER_OT_ClearAllDeformations.cleared_deformation_cache_for_these_could
             self.report({"ERROR"}, iface_(
                 "Cleared deformation cache for {target}; these could not be "
                 "deleted and are still used: {failed}"
             ).format(target=target, failed="; ".join(failed)))
             return {"FINISHED"} if parts else {"CANCELLED"}
+        # [feature] msg:SOLVER_OT_ClearAllDeformations.cleared_deformation_cache_for
         self.report({"INFO"}, iface_("Cleared deformation cache for {target}").format(target=target))
         return {"FINISHED"}
 
@@ -2396,6 +2410,7 @@ class SOLVER_OT_MigratePC2Folder(Operator):
             return {"CANCELLED"}
         mismatch = _detect_pc2_basename_mismatch(context)
         if mismatch is None:
+            # [feature] msg:SOLVER_OT_MigratePC2Folder.no_migration_target_detected
             self.report({"ERROR"}, iface_("No migration target detected."))
             return {"CANCELLED"}
         old_name, new_name = mismatch
@@ -2413,6 +2428,7 @@ class SOLVER_OT_MigratePC2Folder(Operator):
                 and old_dir.casefold() == new_dir.casefold()
                 and os.path.samefile(old_dir, new_dir))
         if same and self.keep_copy:
+            # [feature] msg:SOLVER_OT_MigratePC2Folder.data_and_data_are_one_folder
             self.report(
                 {"ERROR"},
                 iface_("data/{old_name}/ and data/{new_name}/ are one folder on "
@@ -2431,6 +2447,7 @@ class SOLVER_OT_MigratePC2Folder(Operator):
                 and not is_capture_cache_name(name)
                 for name in own
             ):
+                # [feature] msg:SOLVER_OT_MigratePC2Folder.target_already_exists_and_is_non
                 self.report(
                     {"ERROR"},
                     iface_("Target already exists and is non-empty, "
@@ -2444,6 +2461,7 @@ class SOLVER_OT_MigratePC2Folder(Operator):
             try:
                 os.rmdir(new_dir)
             except OSError as exc:
+                # [feature] msg:SOLVER_OT_MigratePC2Folder.could_not_remove_empty_target
                 self.report(
                     {"ERROR"},
                     iface_("Could not remove empty target {path}: {error}").format(path=new_dir, error=exc),
@@ -2521,6 +2539,7 @@ class SOLVER_OT_MigratePC2Folder(Operator):
             pass
 
         action = iface_("copied") if self.keep_copy else iface_("moved")
+        # [feature] msg:SOLVER_OT_MigratePC2Folder.migrated_modifier_path_s_data_to
         self.report(
             {"INFO"},
             iface_("Migrated {count} modifier path(s); "
@@ -2689,6 +2708,7 @@ class SOLVER_OT_DeleteRemoteData(AsyncOperator):
         if response is None or response.get("data", None) != "NO_DATA":
             self.report({"ERROR"}, com.server_error or iface_("The server did not delete the data."))
             return
+        # [feature] msg:SOLVER_OT_DeleteRemoteData.remote_data_deleted_successfully
         self.report({"INFO"}, iface_("Remote data deleted successfully."))
 
 

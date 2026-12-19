@@ -106,6 +106,7 @@ class SCENE_OT_AddColliderKeyframe(Operator):
         # Reject duplicate frames
         for kf in item.keyframes:
             if kf.frame == current_frame:
+                # [feature] msg:SCENE_OT_AddColliderKeyframe.keyframe_at_frame_already_exists
                 self.report({"WARNING"}, iface_("Keyframe at frame {frame} already exists").format(frame=current_frame))
                 return {"CANCELLED"}
         kf = item.keyframes.add()
@@ -136,6 +137,7 @@ class SCENE_OT_RemoveColliderKeyframe(Operator):
         item = state.invisible_colliders[idx]
         kf_idx = item.keyframes_index
         if kf_idx <= 0:
+            # [feature] msg:SCENE_OT_RemoveColliderKeyframe.cannot_remove_the_initial_keyframe
             self.report({"WARNING"}, iface_("Cannot remove the initial keyframe"))
             return {"CANCELLED"}
         if kf_idx >= len(item.keyframes):

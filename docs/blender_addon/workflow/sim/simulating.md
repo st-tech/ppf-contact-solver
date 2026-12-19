@@ -32,7 +32,7 @@ The notices are:
 | *Data path: ... does not exist.* | The fetched animation folder is missing, usually after renaming or copying the `.blend`. **Missing files (N):** lists the files. A button such as **Migrate data/project/ → data/project_baked/** appears when the old folder can be copied; see [Baking Animation](baking.md). |
 | *Cannot list the data folder: ...* | The data folder exists but cannot be read (for example, permissions). The line gives the system's reason. |
 | *Stale cache on 'Cube' (not in any group)* | A duplicate of a simulated object kept its `ContactSolverCache` modifier, or a curve still plays a solve after **Delete Group**. **Remove Stale Cache** deletes the modifiers and keeps their cache files. A curve's own cache file goes with its playback. |
-| *No dynamics to simulate* | No active dynamic group holds an object, so **Transfer** is grayed out. Drawn below the button box. |
+| *No dynamics to simulate* | No active dynamic group holds an object, so **Transfer** is grayed out. Drawn below the button box. | <!-- [feature] hint:SOLVER_PT_SolverPanel.no_dynamics_to_simulate -->
 
 ## The Buttons
 
@@ -87,12 +87,12 @@ Blender's status bar reports:
 | Action | Report |
 | ------ | ------ |
 | **Fetch All Animation** | *Animation data fetch finished.* |
-| **Delete Remote Data** | *Remote data deleted successfully.* |
-| **Save and Quit** | *Save and Quit requested.* |
-| **Remove Stale Cache** | *Removed stale cache from Cube.*, naming each object, or *No stale caches to remove.* |
+| **Delete Remote Data** | *Remote data deleted successfully.* | <!-- [feature] msg:DEBUG_OT_TransferWithoutBuild.remote_data_deleted_successfully --> <!-- [feature] msg:SOLVER_OT_DeleteRemoteData.remote_data_deleted_successfully -->
+| **Save and Quit** | *Save and Quit requested.* | <!-- [feature] msg:SOLVER_OT_SaveAndQuit.save_and_quit_requested -->
+| **Remove Stale Cache** | *Removed stale cache from Cube.*, naming each object, or *No stale caches to remove.* | <!-- [feature] msg:SOLVER_OT_RemoveStaleCaches.removed_stale_cache_from -->
 | **Re-capture All Deformations** | *Re-captured deformation for 2 object(s), 1 pin(s)*, naming only captured parts. Otherwise *Re-capture aborted* (after **Abort**), *No deformations to capture*, *Nothing to capture*, or *Re-capture failed:* with the reason. |
-| **Clear All Deformations** | *Cleared deformation cache for 2 object(s), 1 pin(s), 1 orphaned cache(s)*, naming only what was cleared. |
-| **Migrate data/old/ → data/new/** | *Migrated N modifier path(s); data/old/ copied to data/new/* (*moved* with **Keep Copy** off). *Target already exists and is non-empty, resolve manually:* with the path, if `data/new/` holds files. *Migration failed:* with the reason, if copying or moving fails. |
+| **Clear All Deformations** | *Cleared deformation cache for 2 object(s), 1 pin(s), 1 orphaned cache(s)*, naming only what was cleared. | <!-- [feature] msg:OBJECT_OT_ClearStaticDeformation.cleared_deformation_cache_for --> <!-- [feature] msg:SOLVER_OT_ClearAllDeformations.cleared_deformation_cache_for -->
+| **Migrate data/old/ → data/new/** | *Migrated N modifier path(s); data/old/ copied to data/new/* (*moved* with **Keep Copy** off). *Target already exists and is non-empty, resolve manually:* with the path, if `data/new/` holds files. *Migration failed:* with the reason, if copying or moving fails. | <!-- [feature] msg:SOLVER_OT_MigratePC2Folder.target_already_exists_and_is_non --> <!-- [feature] msg:SOLVER_OT_MigratePC2Folder.migrated_modifier_path_s_data_to -->
 
 ## Visual Feedback During Each Stage
 
@@ -180,10 +180,10 @@ and **Transfer** again, or use **Update Params on Remote** after parameter edits
 
 **Transfer**, **Update Params on Remote** and **Build** report in the status bar:
 
-- *Build completed successfully.* when the scene is ready.
+- *Build completed successfully.* when the scene is ready. <!-- [feature] msg:report_build_outcome.build_completed_successfully -->
 - *Build failed: ...* as above.
 - *Build ended without a result: ...* plus the status text, for other stops such
-  as a lost connection or stopped server. No built scene exists.
+  as a lost connection or stopped server. No built scene exists. <!-- [feature] msg:report_build_outcome.build_ended_without_a_result -->
 
 ### Run
 
@@ -423,6 +423,7 @@ After **Fetch All Animation**, MCP clients read statistics with three tools:
 Without statistics, tools refuse with *Statistics unavailable; rerun the
 simulation*.
 
+<!-- [feature] msg:SOLVER_OT_ExportStatisticsCSV.name_the_statistics_value_to_export -->
 `export_statistics_csv(object_name, value, filepath)` writes the **Export CSV**
 file. `value` is a menu value such as `SPEED`, `SURFACE_AREA` or
 `CONTACT_COUNT`. `VELOCITY` is one value here, not three channels. `filepath`
@@ -477,7 +478,7 @@ project with your scene.
 3. The picker, *Resume from saved checkpoint:*, lists *Frame N* rows (Blender
    frames, as in **Last Saved**), latest preselected. With none, it reads *No
    saved checkpoints available.* Confirming without a selection reports *Select a
-   checkpoint frame to resume from.*
+   checkpoint frame to resume from.* <!-- [feature] hint:SOLVER_OT_ResumeFrom.no_saved_checkpoints_available -->
 4. Confirm. Earlier frames are kept; later frames are overwritten.
 
 ## Recovery Scenarios

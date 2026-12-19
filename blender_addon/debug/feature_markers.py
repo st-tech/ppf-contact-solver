@@ -16,6 +16,22 @@ prompt or resource, a ``@blender_api`` class or member, or a name in the
     # [feature] resource:scene
     # [feature] api:Solver.run
     # [feature] frontend:Scene.add
+    # [feature] hint:ObjectGroupPanel.destructive_original_faces_are_discarded
+    # [feature] msg:OBJECT_OT_AddPinVertexGroup.no_vertices_selected
+
+A ``hint:`` is a line of explanation, warning or state the UI draws with
+``layout.label(text="...")``: four or more words, in the add-on. Its id is the
+class (or function) that draws it and the first words of its text. The docs
+must tell the reader what it says, and what to do about it.
+
+An ``overlay:`` is one thing the viewport overlay draws: a rod, pin or snap
+builder, the text labels, or a ``# --- Name ---`` section of the draw callback in
+``ui/dynamics/overlay.py``. The docs must say what it shows and what hides it.
+
+A ``msg:`` is a literal text of a ``self.report(...)`` call (three or more words,
+inside ``iface_`` or an f-string). It is the message the user reads in the status
+bar. The docs list it with when it appears and what to do. A message built
+only from an exception (``str(exc)``) has no literal text and is not a feature.
 
 and the doc text that covers it carries the same id::
 
@@ -136,6 +152,7 @@ def inventory() -> tuple[list[Feature], list[str]]:
     """Every feature the code defines, and the problems met finding them."""
     found: list[Feature] = []
     problems: list[str] = []
+    _hint_ids: dict[tuple, int] = {}
 
     def add(fid, path, node, label="", doc=False, no_doc="", line=None, pattern=""):
         found.append(Feature(fid, path, line or _start(node), _indent(path, line or node.lineno),
@@ -195,6 +212,36 @@ def inventory() -> tuple[list[Feature], list[str]]:
             label = {k.arg: _str(k.value) for k in node.value.keywords}.get("name")
             add(f"prop:{owner}.{pattern}", path, node, label or "", pattern=pattern,
                 no_doc=GENERATED_NO_DOC.get(f"{owner}.{pattern}", ""))
+    for path, tree in parsed:
+        for owner, node, text in _hints(tree):
+            slug = "_".join(re.findall(r"[a-z0-9]+", re.sub(r"\{[^}]*\}|%[sdr]", " ", text.lower()))[:6])
+            n = _hint_ids.setdefault((path, owner, slug), 0) + 1
+            _hint_ids[(path, owner, slug)] = n
+            add(f"hint:{owner}.{slug}" + (f"_{n}" if n > 1 else ""), path, node, text)
+        if path.as_posix().endswith("ui/dynamics/overlay.py"):
+            lines = path.read_text(encoding="utf-8").split("\n")
+            for node in ast.walk(tree):
+                if isinstance(node, ast.FunctionDef) and node.name in OVERLAY_BUILDERS:
+                    add(f"overlay:{OVERLAY_BUILDERS[node.name]}", path, node, OVERLAY_BUILDERS[node.name])
+                if isinstance(node, ast.FunctionDef) and node.name == "draw_overlay_callback":
+                    for number in range(node.lineno, node.end_lineno):
+                        hit = re.match(r"\s{4}# --- (.+?) ---\s*$", lines[number - 1])
+                        if not hit:
+                            continue
+                        name = re.split(r"[(:]", hit.group(1))[0].strip()
+                        if name.lower() in OVERLAY_NOT_DRAWN:
+                            continue
+                        slug = "_".join(re.findall(r"[a-z0-9]+", name.lower()))
+                        add(f"overlay:{slug}", path, node, name, line=number)
+        seen_msg: set[tuple[str, str]] = set()
+        for owner, node, text in _messages(tree):
+            if (owner, text) in seen_msg:
+                continue  # the same message twice in one class is one feature
+            seen_msg.add((owner, text))
+            slug = "_".join(re.findall(r"[a-z0-9]+", re.sub(r"\{[^}]*\}|%[sdr]", " ", text.lower()))[:6])
+            n = _hint_ids.setdefault((path, "msg", owner, slug), 0) + 1
+            _hint_ids[(path, "msg", owner, slug)] = n
+            add(f"msg:{owner}.{slug}" + (f"_{n}" if n > 1 else ""), path, node, text)
     for path in _handler_files():
         for node in ast.parse(path.read_text(encoding="utf-8")).body:
             if isinstance(node, ast.FunctionDef) and any(
@@ -257,6 +304,88 @@ def _class_kinds(trees: list[ast.Module]) -> dict[str, set[str]]:
                     seen.add(base)
                     todo.append(base)
     return kinds
+
+
+HINT_MIN_WORDS = 4
+# Builders in ui/dynamics/overlay.py that each draw one kind of overlay.
+OVERLAY_BUILDERS = {"_rebuild_rod": "rods", "_rebuild_pin": "pins", "_rebuild_snap": "snaps",
+                    "_draw_overlay_labels": "labels"}
+OVERLAY_NOT_DRAWN = {"cache invalidation"}  # a section of the callback that draws nothing
+MESSAGE_MIN_WORDS = 3
+
+
+def _is_hint(text: str) -> bool:
+    """A sentence of explanation, not a caption: caption text is Title Case or ends in a colon."""
+    words = re.findall(r"[A-Za-z][A-Za-z']+", re.sub(r"\{[^}]*\}", "", text))
+    if len(words) < HINT_MIN_WORDS or text.rstrip().endswith(":"):
+        return False
+    return sum(w[0].islower() for w in words) >= 2
+
+
+def _message_text(node) -> str | None:
+    """The literal text of a report message, with ``{}`` where a value is filled in."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    if isinstance(node, ast.JoinedStr):
+        return "".join(v.value if isinstance(v, ast.Constant) else "{}" for v in node.values)
+    if isinstance(node, ast.Call):
+        func = node.func
+        name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
+        if name in ("iface_", "_", "tr") and node.args:
+            return _message_text(node.args[0])
+        if name == "format" and isinstance(func, ast.Attribute):
+            return _message_text(func.value)
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        left = _message_text(node.left)
+        if left is not None:
+            return left + (_message_text(node.right) or "{}")
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mod):
+        return _message_text(node.left)
+    return None
+
+
+def _is_message(text: str) -> bool:
+    words = re.findall(r"[A-Za-z][A-Za-z']+", re.sub(r"\{[^}]*\}", "", text))
+    return len(words) >= MESSAGE_MIN_WORDS
+
+
+def _statements(tree: ast.Module):
+    """``(owner, statement)`` for every statement. The owner is the innermost class
+    around it, else the outermost function."""
+    def walk(node, owner):
+        for child in ast.iter_child_nodes(node):
+            here = owner
+            if isinstance(child, ast.ClassDef):
+                here = child.name
+            elif isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)) and not owner:
+                here = child.name
+            if isinstance(child, ast.stmt):
+                yield owner or "module", child
+            yield from walk(child, here)
+    yield from walk(tree, "")
+
+
+def _hints(tree: ast.Module):
+    """``(owner, statement, text)`` for each label statement that explains something."""
+    for owner, stmt in _statements(tree):
+        call = stmt.value if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call) else None
+        if call and isinstance(call.func, ast.Attribute) and call.func.attr == "label":
+            text = next((_str(k.value) for k in call.keywords if k.arg == "text"), None)
+            if text is None and call.args:
+                text = _str(call.args[0])
+            if text and _is_hint(text):
+                yield owner, stmt, text
+
+
+def _messages(tree: ast.Module):
+    """``(owner, statement, text)`` for each ``report`` call whose text is literal."""
+    for owner, stmt in _statements(tree):
+        value = stmt.value if isinstance(stmt, (ast.Expr, ast.Return)) else None
+        if (isinstance(value, ast.Call) and isinstance(value.func, ast.Attribute)
+                and value.func.attr == "report" and len(value.args) >= 2):
+            text = _message_text(value.args[1])
+            if text and _is_message(text):
+                yield owner, stmt, text
 
 
 def _property(member, in_group: bool = False) -> tuple[str, str | None] | None:
@@ -449,6 +578,8 @@ def _find(feature: Feature, pages: dict[Path, list[str]]) -> tuple[Path, int] | 
     # The glossary defines terms; it is where a feature is found last.
     ordered = sorted(pages.items(), key=lambda item: item[0].name == "glossary.md")
     scopes += [(p, range(len(lines))) for p, lines in ordered]
+    if kind in ("hint", "msg"):
+        return _find_hint(feature, pages)
     needles = _needles(feature)
 
     def hit(path: Path, i: int, needle: re.Pattern) -> bool:
@@ -473,6 +604,40 @@ def _find(feature: Feature, pages: dict[Path, list[str]]) -> tuple[Path, int] | 
                 if hit(path, i, needle):
                     return path, i
     return None
+
+
+HINT_MATCH = 0.8  # share of a hint's words a paragraph must use to count as saying it
+
+
+def _words(text: str) -> set[str]:
+    return set(re.findall(r"[a-z0-9]{4,}", re.sub(r"\{[^}]*\}", " ", text.lower())))
+
+
+def _find_hint(feature: Feature, pages: dict[Path, list[str]]) -> tuple[Path, int] | None:
+    """The paragraph, row or item whose words best cover a hint's text."""
+    want = _words(feature.label)
+    if len(want) < 3:
+        return None
+    best, spot = 0.0, None
+    for path, lines in pages.items():
+        block: list[int] = []
+        for i, line in enumerate(lines + [""]):
+            row = line.lstrip().startswith("|")
+            if line.strip() and not line.lstrip().startswith("#") and not row and not (
+                    block and ITEM.match(line)):
+                block.append(i)
+                continue
+            if block:
+                got = len(want & _words(" ".join(lines[j] for j in block))) / len(want)
+                if got > best:
+                    best, spot = got, (path, block[0])
+            block = [i] if (row or ITEM.match(line)) and line.strip() else []
+            if row:  # a table row is a block of its own
+                got = len(want & _words(line)) / len(want)
+                if got > best:
+                    best, spot = got, (path, i)
+                block = []
+    return spot if best >= HINT_MATCH else None
 
 
 ITEM = re.compile(r"\s*([-*+]|\d+[.)])\s")

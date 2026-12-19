@@ -201,7 +201,7 @@ Set these on the group after applying a profile.
 The **Copy Material Params** and **Paste Material Params** icons move material values between groups without a file.
 
 - **Copy** takes every material value, including the **Allow Intersections** checkboxes. It skips name, **Type**, overlay color, padlocks, profile and preset selection, **Apply to All Objects** switches and all lists.
-- **Paste** skips padlocked rows and reports, for example, *Material params pasted; 2 locked value(s) kept*.
+- **Paste** skips padlocked rows and reports, for example, *Material params pasted; 2 locked value(s) kept*. <!-- [feature] msg:OBJECT_OT_PasteMaterialParams.material_params_pasted_locked_value_s --> <!-- [feature] msg:OBJECT_OT_PasteMaterialParams.material_params_pasted -->
 - **Paste** applies type-specific rows (density, moduli, Poisson's Ratio and so on) only from the copied group's own **Type**. Pasting a **Shell** onto a **Solid** leaves the Solid's density and moduli alone.
 - **Paste** is disabled until you have copied.
 - The clipboard is emptied when you open another file or quit Blender.
@@ -329,6 +329,7 @@ A map row takes no keyframe: one on its fields stops **Transfer**, which points 
 
 A map can change over the solve. The row's source applies at the start frame. Each *map sample* names another source that applies at its own frame. Weights interpolate linearly between consecutive entries, and the last one holds. To hold one source over an interval, name it in both bounding entries.
 
+<!-- [feature] hint:_draw_material_maps.the_source_above_is_the_map -->
 The sample list sits under *The source above is the map at the start frame*. Each row reads **Frame N** beside a source name. The selected sample shows **Frame**, **Source** and **Name**.
 
 - **+** (**Add Map Sample**) adds one at the playhead with the row's **Source** type, sorted by frame. At or before the start frame, it goes to the next frame, with a message. <!-- [feature] op:object.ppf_add_material_map_sample -->
@@ -345,6 +346,7 @@ You can keyframe a parameter and map it at once. The map then blends from the ke
 
 ### What Happens at Transfer
 
+<!-- [feature] hint:_draw_material_maps.interior_values_are_extended_from_the -->
 **Transfer** reads every source at the **Starting Frame** and ships one weight per vertex. Each triangle, tetrahedron or strand segment uses its vertices' average. On a **Solid**, you paint the visible mesh, and the interior takes values extended from it. The box notes *Interior values are extended from the painted surface*. Every element lands between the slider and the target.
 
 A row with **Enable** off is skipped. **Transfer** stops with a message for:
@@ -664,6 +666,7 @@ A **Shell** group (cloth) draws these rows, plus the [shared rows](#rows-by-grou
 
 Every key works in the panel, `group.param`, material profiles and `set_group_material_properties`. Without a UV map, a directional value shows a *has no UV map* warning, and the scene build rejects the object.
 
+<!-- [feature] hint:_draw_stitch_stiffness.no_loose_edge_stitches_in_this -->
 Loose edges (edges on no face) become stitch constraints. **Stitch Stiffness**, on **Shell** and **Solid**, sets their stiffness. It is grayed out with *No loose-edge stitches in this group* when no mesh has one. **Rod** has no such field. A seam between two objects is a merge pair; see [Snap and Merge](../constraints/snap_merge.md).
 
 A stitch seam must join two vertices that belong to faces. **Transfer** refuses an unpinned faceless vertex partway along a loose edge. See [Transfer or build rejects the mesh](../../troubleshooting.md#transfer-or-build-rejects-the-mesh).
@@ -855,11 +858,11 @@ A **Sand** group is a cloud of grain centers, each a sphere of one shared radius
 
 The keys work in the panel, `group.param` and `set_group_material_properties`. Over MCP, `sand_grain_radius` is reported with `"fixed": true` and refused on writing. Profiles store `contact_gap`, `sand_particle_mass` and `sand_friction`, not the radius.
 
-**Grain Radius (m)** is grayed out, with *Grain radius is locked at convert*. The **Convert To Solid Particle Mesh** dialog sets it, and grain spacing derives from it. To change radius, convert the source mesh again.
+**Grain Radius (m)** is grayed out, with *Grain radius is locked at convert*. <!-- [feature] hint:DYNAMICS_PT_Groups.grain_radius_is_locked_at_convert --> The **Convert To Solid Particle Mesh** dialog sets it, and grain spacing derives from it. To change radius, convert the source mesh again.
 
 All objects in a **Sand** group must share one radius. Otherwise the box shows *Grains were converted at different radii; Transfer will refuse*. **Transfer** names one object per radius. Convert at one radius, or use separate groups.
 
-The grain radius is the contact offset, so there is no **Contact Offset** row (*Grain radius is the contact offset*).
+The grain radius is the contact offset, so there is no **Contact Offset** row (*Grain radius is the contact offset*). <!-- [feature] hint:DYNAMICS_PT_Groups.grain_radius_is_the_contact_offset -->
 
 ### Creating a Sand Body
 
@@ -871,16 +874,16 @@ The grain radius is the contact offset, so there is no **Contact Offset** row (*
    | Field | Default | Meaning |
    | --- | --- | --- |
    | **Grain Radius** | `0.05` | Radius of one grain, locked onto the object. |
-   | **Extra Spacing** | `0` | Room beyond touching. `0` packs densest. |
+   | **Extra Spacing** | `0` | Room beyond touching. `0` packs densest. Grains fill the volume at radius + spacing, and the count is the result. | <!-- [feature] hint:OBJECT_OT_ConvertToParticleMesh.grains_fill_the_volume_at_radius -->
    | **Random Seed** | `0` | Picks a different arrangement. |
 
 5. Add the object to the group with **Add Selected Objects**.
 
 While the active object cannot be converted, the button is grayed and a line says why:
 
-- *Select a solid mesh to convert* (the active object is not a selected mesh)
-- *Active object is already a particle mesh*
-- *Active mesh has no faces to convert*
+- *Select a solid mesh to convert* (the active object is not a selected mesh) <!-- [feature] hint:DYNAMICS_PT_Groups.select_a_solid_mesh_to_convert -->
+- *Active object is already a particle mesh* <!-- [feature] hint:DYNAMICS_PT_Groups.active_object_is_already_a_particle -->
+- *Active mesh has no faces to convert* <!-- [feature] hint:DYNAMICS_PT_Groups.active_mesh_has_no_faces_to -->
 
 These requests are refused, leaving the mesh unchanged:
 
@@ -891,12 +894,12 @@ These requests are refused, leaving the mesh unchanged:
 | *The object's scale is zero, so it encloses no volume* | Fix the scale. |
 | *The modifiers leave no face to fill* | Fix the modifiers. |
 | *Leave Edit Mode before converting* | Leave Edit Mode. |
-| *No grains fit; reduce the grain radius or the extra spacing* | As stated. |
+| *No grains fit; reduce the grain radius or the extra spacing* | As stated. | <!-- [feature] msg:OBJECT_OT_ConvertToParticleMesh.no_grains_fit_reduce_the_grain -->
 
 The grain count follows from radius and spacing; the report line gives it. Grains get a tan material named **Sand**, shared by all sand bodies, with no effect on simulation. Edit it in the **Material** tab.
 
 :::{warning}
-**The conversion is destructive.** Faces are replaced by loose vertices and a render-only **Particle Mesh** modifier. Keep a copy of the source mesh.
+**The conversion is destructive.** Faces are discarded and replaced by a loose-vertex particle cloud and a render-only **Particle Mesh** modifier. The dialog warns the same. Keep a copy of the source mesh. <!-- [feature] hint:OBJECT_OT_ConvertToParticleMesh.destructive_original_faces_are_discarded --> <!-- [feature] hint:OBJECT_OT_ConvertToParticleMesh.and_replaced_by_a_loose_vertex -->
 :::
 
 <!-- [feature] prop:State.precond -->
@@ -1163,15 +1166,17 @@ By default nothing passes through anything, and overlapping start geometry is re
 
 Every type draws them, except **Sand** has no **Allow Existing Intersections** or **Allow Rest Proximity**.
 
+<!-- [feature] hint:_draw_intersection_allowance.always_allowed_self_intersections_and --> <!-- [feature] hint:_draw_intersection_allowance.intersections_with_other_static_objects -->
 On **Static**, **Allow Self-Intersections** is ticked and grayed, with *Always allowed: self-intersections and intersections with other static objects*. Static surfaces are never checked against each other. Its other four checkboxes still govern contact with simulated objects.
 
+<!-- [feature] hint:_draw_intersection_allowances.not_supported_on_sand_turn_it -->
 A group switched to **Sand** (or pasted or loaded) may keep one of the last two on. The checkbox turns red with *Not supported on sand: turn it off*, and **Transfer** refuses the group. Over MCP, **Sand** accepts only `false` for it.
 
 The box shows these notes:
 
-- First three: *Allowed pairs pass through, with no contact*
-- **Allow Existing Intersections**: *Only pairs tangled at the start pass through*
-- **Allow Rest Proximity**: *Pairs this close at the start pass through*
+- First three: *Allowed pairs pass through, with no contact* <!-- [feature] hint:_draw_intersection_allowances.allowed_pairs_pass_through_with_no -->
+- **Allow Existing Intersections**: *Only pairs tangled at the start pass through* <!-- [feature] hint:_draw_intersection_allowances.only_pairs_tangled_at_the_start -->
+- **Allow Rest Proximity**: *Pairs this close at the start pass through* <!-- [feature] hint:_draw_intersection_allowances.pairs_this_close_at_the_start -->
 
 :::{important}
 An allowed pair has no contact force, may cross and is never reported as an error. All other pairs keep full contact and never intersect. [Invisible walls and spheres](../constraints/colliders.md) always collide.

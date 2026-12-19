@@ -152,6 +152,7 @@ def _build_operator_class(name: str, handler_info: dict[str, Any]) -> type:
                 try:
                     value = json.loads(value)
                 except json.JSONDecodeError:
+                    # [feature] msg:_build_operator_class.invalid_json_for_parameter
                     self.report({"ERROR"}, iface_("Invalid JSON for parameter '{param}': {value}").format(param=p_name, value=value))
                     return {"CANCELLED"}
             elif _get_base_type(p_type) is float:

@@ -182,6 +182,7 @@ Reload purges the add-on's modules from `sys.modules` (children first) and
 re-imports. About one second later, previously running reload and MCP servers
 restart on their old ports. CLI commands in that gap are refused, so wait.
 
+<!-- [feature] msg:ADDON_OT_StopReloadServer.reload_server_stopped -->
 If another program took the MCP port, the MCP server stays stopped. The system
 console prints *MCP restart after reload failed* and the reason. It never moves
 to another port. The running state is kept in `bpy.app.driver_namespace`, which

@@ -436,7 +436,16 @@ async fn land<W>(
 where
     W: AsyncWriteExt + Unpin,
 {
-    let root = project_root.to_str().unwrap_or("");
+    // A root that is not text cannot be named in the state or the answer: the
+    // upload is refused, not landed under an empty root.
+    let Some(root) = project_root.to_str() else {
+        let resp = ServerError::Internal(format!(
+            "the project folder {} is not valid UTF-8, so the server cannot record it",
+            project_root.display()
+        ))
+        .into_response();
+        return write_response(writer, &resp).await;
+    };
     staged.supersede_build(project_root);
     match engine.land_upload_with(name, root, || {
         staged.commit()?;

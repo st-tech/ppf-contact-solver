@@ -187,6 +187,7 @@ def _report_hair_curves_left_on_cache(operator, names) -> None:
     """Tell the artist which Hair Curves objects a bake of everything left."""
     if not names:
         return
+    # [feature] msg:_report_hair_curves_left_on_cache.hair_curves_object_s_were_not
     operator.report(
         {"WARNING"},
         iface_(
@@ -260,6 +261,7 @@ def _refuse_unfetched_frames(op, context) -> bool:
     """Report on *op* and return True when the run has frames not fetched yet,
     which the Bake Animation operators must not commit."""
     if _has_unfetched_frames(context.scene):
+        # [feature] msg:_refuse_unfetched_frames.unfetched_animation_frames_exist_fetch_all
         op.report(
             {"ERROR"},
             iface_(
@@ -1164,9 +1166,11 @@ def _draw_bake_dialog(layout, prompt: str, removable: list) -> None:
             for mod_name in mod_names:
                 box.label(text="     " + mod_name, icon="MODIFIER")
         box.separator()
+        # [feature] hint:_draw_bake_dialog.they_fed_the_captured_deformation_cache
         box.label(
             text="They fed the captured-deformation cache; leaving them in",
         )
+        # [feature] hint:_draw_bake_dialog.would_re_deform_the_baked_shape
         box.label(
             text="would re-deform the baked shape keys at playback.",
         )
@@ -1199,6 +1203,7 @@ class _ModalBakeBase:
             from ...core.uuid_registry import get_object_by_uuid
             for entry in queue:
                 if not _is_bakeable(get_object_by_uuid(entry["obj_uuid"])):
+                    # [feature] msg:_ModalBakeBase.no_animation_data_on
                     self.report({"WARNING"}, iface_("No animation data on '{name}'").format(name=entry["obj_name"]))
                     return None
         misfits = [(e["obj_name"], e["misfit"]) for e in queue if e["misfit"]]
@@ -1534,11 +1539,13 @@ class OBJECT_OT_BakeSingleFrame(Operator):
         scene = context.scene
         group = get_group_from_index(scene, self.group_index)
         if group is None:
+            # [feature] msg:OBJECT_OT_BakeSingleFrame.group_not_found
             self.report({"ERROR"}, iface_("Group not found"))
             return {"CANCELLED"}
 
         index = group.assigned_objects_index
         if not (0 <= index < len(group.assigned_objects)):
+            # [feature] msg:OBJECT_OT_BakeSingleFrame.no_object_selected
             self.report({"ERROR"}, iface_("No object selected"))
             return {"CANCELLED"}
 
@@ -1550,10 +1557,12 @@ class OBJECT_OT_BakeSingleFrame(Operator):
             self.report({"ERROR"}, _hair_curves_cannot_bake(obj_name))
             return {"CANCELLED"}
         if not obj or obj.type not in ("MESH", "CURVE"):
+            # [feature] msg:OBJECT_OT_BakeSingleFrame.object_not_found
             self.report({"ERROR"}, iface_("Object '{name}' not found").format(name=obj_name))
             return {"CANCELLED"}
 
         if not _is_bakeable(obj):
+            # [feature] msg:OBJECT_OT_BakeSingleFrame.no_animation_data_on
             self.report({"WARNING"}, iface_("No animation data on '{name}'").format(name=obj_name))
             return {"CANCELLED"}
 
@@ -1588,6 +1597,7 @@ class OBJECT_OT_BakeSingleFrame(Operator):
                 strip_above=(obj.type == "MESH"),
             )
         except OSError as exc:
+            # [feature] msg:OBJECT_OT_BakeSingleFrame.nothing_was_baked_the_solver_cache
             self.report({"ERROR"}, iface_(
                 "Nothing was baked: the solver cache of '{name}' could not be "
                 "deleted: {error}"
@@ -1608,6 +1618,7 @@ class OBJECT_OT_BakeSingleFrame(Operator):
         group.assigned_objects_index = safe_update_index(index, len(group.assigned_objects))
 
         apply_object_overlays()
+        # [feature] msg:OBJECT_OT_BakeSingleFrame.baked_the_pose_of_frame_as
         self.report({"INFO"}, iface_("Baked the pose of frame {frame} as the shape of '{name}'").format(frame=baked_frame, name=obj_name))
         return {"FINISHED"}
 
@@ -1755,9 +1766,11 @@ class SOLVER_OT_BakeAllSingleFrame(SteppedOperator, Operator):
         # the hair is the reason: refused as Bake Animation refuses it, before
         # the timeline moves.
         if failed:
+            # [feature] msg:SOLVER_OT_BakeAllSingleFrame.uuid_resolve_failed_for
             self.report({"ERROR"}, iface_("UUID resolve failed for: {names}").format(names=', '.join(failed)))
             return {"CANCELLED"}
         if not captured:
+            # [feature] msg:SOLVER_OT_BakeAllSingleFrame.no_bakeable_objects
             self.report({"WARNING"}, iface_("No bakeable objects"))
             _report_hair_curves_left_on_cache(
                 self, _hair_curves_left_on_cache(context),
@@ -1826,6 +1839,7 @@ class SOLVER_OT_BakeAllSingleFrame(SteppedOperator, Operator):
                     scene.frame_set(frame_before[0], subframe=frame_before[1])
 
         if failures and not count:
+            # [feature] msg:SOLVER_OT_BakeAllSingleFrame.nothing_was_baked_no_solver_cache
             self.report({"ERROR"}, iface_(
                 "Nothing was baked: no solver cache could be deleted: "
                 "{failures}"

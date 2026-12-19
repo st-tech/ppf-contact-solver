@@ -39,6 +39,7 @@ class SCENE_OT_AddSaveCheckpoint(Operator):
         # frame would only produce a redundant save at the same index.
         for item in state.save_checkpoint_frames:
             if item.frame == frame:
+                # [feature] msg:SCENE_OT_AddSaveCheckpoint.checkpoint_at_frame_already_exists
                 self.report(
                     {"WARNING"},
                     iface_("Checkpoint at frame {frame} already exists").format(

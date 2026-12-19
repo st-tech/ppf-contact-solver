@@ -55,6 +55,7 @@ class OBJECT_OT_AddMaterialMap(Operator):
     def execute(self, context):
         group = _group_from_slot(context, self.slot)
         if group is None:
+            # [feature] msg:OBJECT_OT_AddMaterialMap.no_group_in_that_slot
             self.report({"ERROR"}, iface_("No group in that slot"))
             return {"CANCELLED"}
         entry = group.material_maps.add()
@@ -80,10 +81,12 @@ class OBJECT_OT_RemoveMaterialMap(Operator):
     def execute(self, context):
         group = _group_from_slot(context, self.slot)
         if group is None:
+            # [feature] msg:OBJECT_OT_RemoveMaterialMap.no_group_in_that_slot
             self.report({"ERROR"}, iface_("No group in that slot"))
             return {"CANCELLED"}
         i = group.material_maps_index
         if not (0 <= i < len(group.material_maps)):
+            # [feature] msg:OBJECT_OT_RemoveMaterialMap.no_material_map_selected
             self.report({"ERROR"}, iface_("No material map selected"))
             return {"CANCELLED"}
         group.material_maps.remove(i)
@@ -127,6 +130,7 @@ class OBJECT_OT_AddMaterialMapSample(Operator):
     def execute(self, context):
         entry = _selected_map(context, self.slot)
         if entry is None:
+            # [feature] msg:OBJECT_OT_AddMaterialMapSample.no_material_map_selected
             self.report({"ERROR"}, iface_("No material map selected"))
             return {"CANCELLED"}
         # A sample at or before the start frame is refused at encode: the map's
@@ -139,6 +143,7 @@ class OBJECT_OT_AddMaterialMapSample(Operator):
         frame = int(context.scene.frame_current)
         if frame <= start_frame:
             frame = start_frame + 1
+            # [feature] msg:OBJECT_OT_AddMaterialMapSample.sample_placed_at_frame_the_map
             self.report(
                 {"INFO"},
                 iface_(
@@ -172,10 +177,12 @@ class OBJECT_OT_RemoveMaterialMapSample(Operator):
     def execute(self, context):
         entry = _selected_map(context, self.slot)
         if entry is None:
+            # [feature] msg:OBJECT_OT_RemoveMaterialMapSample.no_material_map_selected
             self.report({"ERROR"}, iface_("No material map selected"))
             return {"CANCELLED"}
         i = entry.samples_index
         if not (0 <= i < len(entry.samples)):
+            # [feature] msg:OBJECT_OT_RemoveMaterialMapSample.no_map_sample_selected
             self.report({"ERROR"}, iface_("No map sample selected"))
             return {"CANCELLED"}
         entry.samples.remove(i)

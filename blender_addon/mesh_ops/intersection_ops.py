@@ -433,12 +433,14 @@ class OBJECT_OT_ResolveIntersections(SteppedOperator, Operator):
             self.report({"ERROR"}, str(e))
             return {"CANCELLED"}
         if stopped == STOPPED_FEW:
+            # [feature] msg:OBJECT_OT_ResolveIntersections.needs_two_or_more_closed_objects
             self.report(
                 {"WARNING"},
                 iface_("Needs two or more closed objects in SOLID or PDRD groups"),
             )
             return {"CANCELLED"}
         if stopped == STOPPED_HELD:
+            # [feature] msg:OBJECT_OT_ResolveIntersections.every_solid_or_pdrd_object_is
             self.report(
                 {"WARNING"},
                 iface_("Every SOLID or PDRD object is held in place"),
@@ -449,6 +451,7 @@ class OBJECT_OT_ResolveIntersections(SteppedOperator, Operator):
         moved, left = len(report["moved"]), len(report["remaining_pairs"])
         note = clearance_note(report)
         if not report["initial_pairs"]:
+            # [feature] msg:OBJECT_OT_ResolveIntersections.no_overlapping_objects_found
             self.report({"INFO"}, iface_("No overlapping objects found"))
         elif left:
             self.report(
@@ -482,6 +485,7 @@ def draw_intersection_correction(layout, context):
     state = get_addon_data(scene).state
     box = layout.box()
     box.label(text="Intersection Correction")
+    # [feature] hint:draw_intersection_correction.push_apart_solid_and_pdrd_objects
     box.label(text="Push apart SOLID and PDRD objects that overlap.")
 
     col = box.column(align=True)
@@ -503,6 +507,7 @@ def draw_intersection_correction(layout, context):
     op.selected_only = state.intersection_fix_selected_only
 
     if _busy is not None:
+        # [feature] hint:draw_intersection_correction.resolve_all_intersections_is_running
         box.label(text="Resolve All Intersections is running", icon="TIME")
         row = box.row()
         row.enabled = not _busy["canceling"]
@@ -510,6 +515,7 @@ def draw_intersection_correction(layout, context):
     elif context_mode(context) != "OBJECT":
         box.label(text="Switch to Object Mode", icon="INFO")
     elif count < 2:
+        # [feature] hint:draw_intersection_correction.needs_two_or_more_objects_in
         box.label(
             text="Needs two or more objects in SOLID or PDRD groups", icon="INFO"
         )
@@ -524,6 +530,7 @@ def draw_intersection_correction(layout, context):
         return
     result = box.box()
     if not report["initial_pairs"]:
+        # [feature] hint:draw_intersection_correction.last_run_no_overlapping_objects_found
         result.label(text="Last run: no overlapping objects found", icon="CHECKMARK")
     elif report["remaining_pairs"]:
         result.label(
@@ -565,6 +572,7 @@ def draw_intersection_correction(layout, context):
             ),
             icon="INFO",
         )
+        # [feature] hint:draw_intersection_correction.scan_them_with_mesh_cleaning_above
         result.label(text="Scan them with Mesh Cleaning above.")
 
 

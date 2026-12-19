@@ -36,7 +36,9 @@ deleted cache file. For every baked object the add-on:
 
 Every bake button first opens a confirmation dialog, with **Bake** (one object)
 or **Bake All** (**Solver** panel). It lists modifiers to delete under *These
-deforming modifiers will also be removed:*.
+deforming modifiers will also be removed:*. They fed the captured-deformation
+cache. <!-- [feature] hint:_draw_bake_dialog.they_fed_the_captured_deformation_cache -->
+Leaving them in would re-deform the baked shape keys at playback. <!-- [feature] hint:_draw_bake_dialog.would_re_deform_the_baked_shape -->
 
 ```{figure} ../../images/baking/bake_dialog.png
 :alt: Bake Animation confirmation dialog asking "Bake animation for all objects in active groups?", with Cancel and Bake All buttons
@@ -140,6 +142,7 @@ While it runs, Blender stays responsive and the panel shows progress and
 simulated object at once and removes them from their groups.
 ```
 
+<!-- [feature] msg:_refuse_unfetched_frames.unfetched_animation_frames_exist_fetch_all -->
 Both need fetched animation. **Bake Animation** also refuses while frames are
 unfetched (*Unfetched animation frames exist. Fetch all animation frames
 first.*). **Bake Single Frame** does not check this.
@@ -211,14 +214,14 @@ right-click cancels a long run, and objects already baked stay baked.
 | Action | Report |
 | ------ | ------ |
 | **Bake Animation** (one object or all) | *Baked N frame(s) for M object(s)*. *Bake aborted* after **Abort**. |
-| **Bake Single Frame** (one object) | *Baked the pose of frame F as the shape of 'Cloth'*, where F is the frame the playhead was on. *No animation data on 'Cloth'* without fetched animation. *No object selected* or *Object 'Cloth' not found* without a usable list selection. |
-| **Bake Single Frame** (all) | *Baked single frame for N object(s)*. *UUID resolve failed for:* plus names of objects not matched to the add-on's record. |
+| **Bake Single Frame** (one object) | *Baked the pose of frame F as the shape of 'Cloth'*, where F is the frame the playhead was on. *No animation data on 'Cloth'* without fetched animation. *No object selected* or *Object 'Cloth' not found* without a usable list selection. | <!-- [feature] msg:OBJECT_OT_BakeSingleFrame.baked_the_pose_of_frame_as -->
+| **Bake Single Frame** (all) | *Baked single frame for N object(s)*. *UUID resolve failed for:* plus names of objects not matched to the add-on's record. | <!-- [feature] msg:SOLVER_OT_BakeAllSingleFrame.uuid_resolve_failed_for -->
 | Any bake button | *Cannot bake, and nothing was changed:* with each object and why, such as *its cache holds 120 points and the object has 100* (mesh edited), an unreadable cache, or a solve still in a renamed `.blend`'s old `data` folder (migrate first). Otherwise restore the object, fetch again, or **Clear Local Animation**. |
 | Either **Bake Animation** | *No bakeable objects* (no mesh or curve to queue: selection gone or wrong type, or no active group holds one). *Another bake job is in progress*. *Static-collider capture is in progress; wait for it to finish* (or the pin-capture one) during **Capture Deformation**. |
 | Either **Bake Single Frame** | *'...' is disabled in viewports* (enable it) or *evaluates to N vertices where its mesh has M* (disable the modifier that changes the count). |
 | Any bake button | *The object data of ... is linked* or *The mesh of ... is shared*: make it local or single-user. |
 | Either **Bake Animation** | *... is no longer in the group it was queued from* or *Bake stopped by undo*: caches are kept, so bake again. |
-| Any bake button | *Nothing was baked: the solver cache of '...' could not be deleted* or *The solver cache could not be cleaned up, and these objects stay in their groups*: close whatever holds the file, or fix permissions, and bake again. |
+| Any bake button | *Nothing was baked: the solver cache of '...' could not be deleted* or *The solver cache could not be cleaned up, and these objects stay in their groups*: close whatever holds the file, or fix permissions, and bake again. | <!-- [feature] msg:OBJECT_OT_BakeSingleFrame.nothing_was_baked_the_solver_cache --> <!-- [feature] msg:SOLVER_OT_BakeAllSingleFrame.nothing_was_baked_no_solver_cache -->
 
 Per-group buttons need a selected object with fetched animation, and all bake
 buttons gray out during a bake or capture. So *No bakeable objects*, *No
@@ -236,7 +239,7 @@ Mixed groups bake meshes to shape keys and curves to control-point keyframes.
 Hair Curves objects are never baked:
 
 - A bake of everything warns *N Hair Curves object(s) were not baked and keep
-  their solver cache:* plus names.
+  their solver cache:* plus names. <!-- [feature] msg:_report_hair_curves_left_on_cache.hair_curves_object_s_were_not -->
 - If hair is all there is, it stops with *No bakeable objects*. **Bake Single
   Frame** then leaves the playhead where it was.
 - Baking one hair object stops with *'Fur' is a Hair Curves object and cannot be

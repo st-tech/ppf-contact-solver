@@ -122,9 +122,10 @@ linearly between keyframes.
 
 - A playhead before frame 1 counts as 1.
 - A frame that already has a keyframe is refused with a warning. **Initial**
-  occupies frame 1, so adding at frame 1 is always refused.
+  occupies frame 1, so adding at frame 1 is always refused. <!-- [feature] msg:OBJECT_OT_AddVelocityKeyframe.frame_already_has_a_keyframe -->
 - It is grayed during **Render Animation**, bakes, and deformation captures.
 
+<!-- [feature] hint:MAIN_PT_SceneConfiguration.uses_base_properties_above -->
 The first keyframe, **Initial**, is the state at the **Starting Frame** and is
 labeled with it (**Frame 1 (Initial)** by default). It shows *"Uses base
 properties above"* and cannot be removed.

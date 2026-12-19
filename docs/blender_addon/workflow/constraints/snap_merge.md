@@ -48,6 +48,7 @@ default** and holds:
 - **Merge Pairs**, once a pair exists. <!-- [feature] list:OBJECT_UL_MergePairsList -->
 - The **Post Snap Exactly** checkbox.
 
+<!-- [feature] msg:OBJECT_OT_PickSnapObject.is_not_a_snap_eligible_object -->
 <!-- [feature] op:object.pick_snap_object -->
 Each picker's eyedropper (**Pick from Selection**) sets the active object. It is
 gray with none active. It accepts any mesh; an unlisted non-mesh is refused:
@@ -60,14 +61,14 @@ Before you snap:
 - Put both objects in groups forming a
   [supported pair](#which-pairs-can-be-stitched). The pickers list a mesh once
   it is in a group, a curve only in a **Rod** group. Otherwise: *This object pair does not
-  support stitching*.
+  support stitching*. <!-- [feature] msg:_snap_pair_steps.this_object_pair_does_not_support -->
 - Make library-linked objects local; they are rejected.
 - Set the timeline to the **Starting Frame**. Snap reads the current frame's
   shape (modifiers and rig applied); **Transfer** reads the starting frame.
 - Enable both objects in viewports and the view layer. Else: *'name' is disabled
   in viewports or excluded from the view layer*.
 - Do not change frame during a snap. It stops with *The frame changed; nothing
-  was moved*.
+  was moved*. <!-- [feature] msg:_snap_pair_steps.the_frame_changed_nothing_was_moved -->
 
 To snap:
 
@@ -124,6 +125,7 @@ meshes. The gap is too small to see at this scale.
 
 The **Merge Pairs** box with one pair selected.
 ```
+<!-- [feature] msg:OBJECT_OT_ResnapMergePair.no_merge_pair_selected -->
 
 - A list of pairs as *A ↔ B*. The eye (**Show Stitch**) toggles stitch lines. An
   error icon means an object is missing from the file. <!-- [feature] prop:MergePairItem.show_stitch -->

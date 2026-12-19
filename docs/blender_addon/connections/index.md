@@ -181,9 +181,9 @@ Both settings are in the Connection box's collapsed **Advanced** box:
 **Ping Interval** must be shorter than **Stop Idle Server After (s)**, unless
 that is `0`. Otherwise:
 
-- The box shows *Ping Interval must be shorter than the idle time*.
+- The box shows *Ping Interval must be shorter than the idle time*. <!-- [feature] hint:_draw_connection_advanced.ping_interval_must_be_shorter_than -->
 - **Start Server on Remote** refuses with *Ping Interval (N s) must be shorter
-  than Stop Idle Server After (M s), or the server stops while connected*.
+  than Stop Idle Server After (M s), or the server stops while connected*. <!-- [feature] msg:REMOTE_OT_StartServer.ping_interval_s_must_be_shorter -->
 
 (connections-from-mcp)=
 
@@ -326,8 +326,8 @@ Command**).
 | *Killed pid N on port P (where).* followed by *Press Connect to start a new one.* (a native type that is not connected) or *Press Start Server to launch a new one.* (connected) | The listed processes were ended. |
 | *... Still running after the kill: pid N.* (warning) | A listed process survived the forced end. |
 | *No ppf-cts-server was listening on port P (where).* (warning), followed by the same next-step sentence | Nothing matched, so nothing was ended. |
-| *Could not inspect port P (where): reason* (error) | The port could not be checked, for example because `lsof` (macOS, Linux), `netstat` (Windows) or remote `pgrep` is missing. |
-| *Force Terminate Process: the connection is busy, try again* (warning) | Something else started between the click and the kill. |
+| *Could not inspect port P (where): reason* (error) | The port could not be checked, for example because `lsof` (macOS, Linux), `netstat` (Windows) or remote `pgrep` is missing. | <!-- [feature] msg:SOLVER_OT_ForceTerminatePort.could_not_inspect_port -->
+| *Force Terminate Process: the connection is busy, try again* (warning) | Something else started between the click and the kill. | <!-- [feature] msg:SOLVER_OT_ForceTerminatePort.force_terminate_process_the_connection_is -->
 
 (choosing-the-build)=
 
@@ -338,7 +338,7 @@ chooses the **build directory** the server starts from:
 
 | Directory | Holds |
 | --------- | ----- |
-| `target/release/` | A plain `cargo build --release` on a GPU tree, the macOS distribution's Metal build, or a CPU build (`--features cpu`) when no GPU build occupies it. |
+| `target/release/` | A plain `cargo build --release` on a GPU tree, the macOS distribution's Metal build, or a CPU build (`--features cpu`) when no GPU build occupies it. | <!-- [feature] hint:_draw_native_device.cargo_target_dir_target_cpu_cargo -->
 | `target/cuda/release/`, `target/rocm/release/` | One per accelerator in the Windows and Linux distributions. `target/metal/release/` is also accepted. |
 | `target/cpu/release/` | The portable CPU build, built beside a GPU one with `CARGO_TARGET_DIR=target/cpu cargo build --release --features cpu`. |
 

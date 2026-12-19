@@ -139,7 +139,7 @@ These tools also act outside the scene. All work with **Debug Options** off.
 | `install_paramiko`, `install_docker`, `install_cbor2` | run `pip` with Blender's Python | <!-- [feature] tool:install_paramiko --> <!-- [feature] tool:install_docker --> <!-- [feature] tool:install_cbor2 -->
 | `delete_log_file` | deletes only the file in the Console Log Export field, like the Debug panel's Delete Log | <!-- [feature] tool:delete_log_file -->
 | `set_console_log_path` | can point that field at any file | <!-- [feature] tool:set_console_log_path -->
-| `force_terminate_server` | Native type with no connection: ends any process listening on the configured port of this machine | <!-- [feature] tool:force_terminate_server -->
+| `force_terminate_server` | Native type with no connection: ends any process listening on the configured port of this machine | <!-- [feature] tool:force_terminate_server --> <!-- [feature] msg:SOLVER_OT_ForceTerminatePort.force_terminate_process_needs_a_connection -->
 | `render_animation` with `overwrite` | renders over the frame files at the output paths; deletes the rest after the first frame renders | <!-- [feature] tool:render_animation -->
 | `migrate_pc2_cache` | copies or moves the `.blend` file's `data/` folder | <!-- [feature] tool:migrate_pc2_cache -->
 | `populate_example` | runs an add-on example script as Python | <!-- [feature] tool:populate_example -->
@@ -202,7 +202,7 @@ when to ask you:
 - missing cache files
 - the folder move a renamed `.blend` needs (`migrate_pc2_cache`)
 - cache modifiers on objects in no group, and curves that still play a solve
-  after **Delete Group** (`remove_stale_caches`) <!-- [feature] tool:remove_stale_caches -->
+  after **Delete Group** (`remove_stale_caches`) <!-- [feature] tool:remove_stale_caches --> <!-- [feature] msg:SOLVER_OT_RemoveStaleCaches.no_stale_caches_to_remove -->
 
 <!-- [feature] prop:State.max_console_lines --> <!-- [feature] tool:show_console -->
 `show_console` opens the console window. The console keeps the last

@@ -78,8 +78,10 @@ class OBJECT_OT_SymmetricTriangulate(Operator):
                 bm.free()
 
         if n_obj == 0:
+            # [feature] msg:OBJECT_OT_SymmetricTriangulate.select_one_or_more_mesh_objects
             self.report({"WARNING"}, iface_("Select one or more mesh objects"))
             return {"CANCELLED"}
+        # [feature] msg:OBJECT_OT_SymmetricTriangulate.symmetric_triangulated_object_s_mesh_data
         self.report(
             {"INFO"},
             iface_(

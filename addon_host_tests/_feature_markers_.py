@@ -58,11 +58,25 @@ class MAIN_PT_Demo(bpy.types.Panel):
     bl_idname = "MAIN_PT_Demo"
     bl_label = "Demo"
 
+    def draw(self, context):
+        layout = self.layout
+        layout.label(text="Demo Options")
+        # [feature] hint:MAIN_PT_Demo.nothing_runs_until_you_press_run
+        layout.label(text="Nothing runs until you press Run Demo.")
+
 
 # [feature] op:ppf.demo
 class DEMO_OT_run(bpy.types.Operator):
     bl_idname = "ppf.demo"
     bl_label = "Run Demo"
+
+    def execute(self, context):
+        if not context.selected_objects:
+            # [feature] msg:DEMO_OT_run.select_an_object_first_to_run
+            self.report({"ERROR"}, iface_("Select an object first to run the demo."))
+            return {"CANCELLED"}
+        self.report({"ERROR"}, str(context))  # a dynamic text is not a feature
+        return {"FINISHED"}
 
 
 # [feature] api:_Thing
@@ -94,6 +108,10 @@ DOC_SOURCE = """\
 The **Demo** panel. <!-- [feature] panel:MAIN_PT_Demo -->
 
 | **Run Demo** | runs it | <!-- [feature] op:ppf.demo -->
+
+Nothing runs until you press **Run Demo**. <!-- [feature] hint:MAIN_PT_Demo.nothing_runs_until_you_press_run -->
+
+Running it without a selection says *Select an object first to run the demo.* <!-- [feature] msg:DEMO_OT_run.select_an_object_first_to_run -->
 
 <!-- [feature] api:_Thing -->
 <!-- [feature] api:_Thing.go -->
@@ -176,3 +194,70 @@ def test_add_code_marks_a_new_feature(tree):
     _edit(tree.tree_root, "blender_addon/demo.py", "# [feature] op:ppf.demo\n", "")
     assert tree.add_code() == 1
     assert not any(p.startswith("no code marker") for p in tree.check())
+
+
+def test_a_hint_without_a_doc_marker_is_reported(tree):
+    _edit(tree.tree_root, "docs/blender_addon/demo.md",
+          " <!-- [feature] hint:MAIN_PT_Demo.nothing_runs_until_you_press_run -->", "")
+    assert "no doc marker: hint:MAIN_PT_Demo.nothing_runs_until_you_press_run" in tree.check()
+
+
+def test_a_hint_without_a_code_marker_is_reported(tree):
+    _edit(tree.tree_root, "blender_addon/demo.py",
+          "        # [feature] hint:MAIN_PT_Demo.nothing_runs_until_you_press_run\n", "")
+    assert any(p.startswith("no code marker: hint:MAIN_PT_Demo.nothing_runs") for p in tree.check())
+
+
+def test_a_new_hint_is_found_and_a_caption_is_not(tree):
+    _edit(tree.tree_root, "blender_addon/demo.py", 'layout.label(text="Demo Options")',
+          'layout.label(text="Demo Options")\n        layout.label(text="Saving first keeps a copy of the file.")\n'
+          '        layout.label(text="Resume from checkpoint:")')
+    problems = tree.check()
+    assert any(p.startswith("no code marker: hint:MAIN_PT_Demo.saving_first_keeps_a_copy") for p in problems)
+    assert not any("resume_from_checkpoint" in p or "demo_options" in p for p in problems)
+
+
+def test_add_docs_stubs_a_hint_at_the_text_that_says_it(tree):
+    _edit(tree.tree_root, "docs/blender_addon/demo.md",
+          " <!-- [feature] hint:MAIN_PT_Demo.nothing_runs_until_you_press_run -->", "")
+    placed, unplaced = tree.add_docs()
+    assert placed == 1 and unplaced == []
+    assert "hint:MAIN_PT_Demo.nothing_runs_until_you_press_run" in (
+        tree.tree_root / "docs/blender_addon/demo.md").read_text()
+
+
+def test_a_report_message_without_a_doc_marker_is_reported(tree):
+    _edit(tree.tree_root, "docs/blender_addon/demo.md",
+          " <!-- [feature] msg:DEMO_OT_run.select_an_object_first_to_run -->", "")
+    assert "no doc marker: msg:DEMO_OT_run.select_an_object_first_to_run" in tree.check()
+
+
+def test_a_new_report_message_is_found_and_a_dynamic_one_is_not(tree):
+    _edit(tree.tree_root, "blender_addon/demo.py", "return {\"FINISHED\"}",
+          "self.report({\"WARNING\"}, iface_(\"Nothing was moved.\"))\n        return {\"FINISHED\"}")
+    problems = tree.check()
+    assert any(p.startswith("no code marker: msg:DEMO_OT_run.nothing_was_moved") for p in problems)
+    assert not any("str" in p or "context" in p for p in problems)
+
+
+OVERLAY_SOURCE = '''
+def draw_overlay_callback():
+    # --- Cache invalidation ---
+    key = 1
+    # --- Direction previews (gravity, wind) ---
+    draw()
+'''
+
+
+def test_an_overlay_section_needs_a_marker_and_a_doc_marker_but_not_the_cache_one(tree):
+    folder = tree.tree_root / "blender_addon" / "ui" / "dynamics"
+    folder.mkdir(parents=True)
+    (folder / "overlay.py").write_text(OVERLAY_SOURCE)
+    problems = tree.check()
+    assert any(p.startswith("no code marker: overlay:direction_previews") for p in problems)
+    assert "no doc marker: overlay:direction_previews" in problems
+    assert not any("cache_invalidation" in p for p in problems)
+    assert tree.add_code() >= 1
+    _edit(tree.tree_root, "docs/blender_addon/demo.md", "Nothing runs until",
+          "Gravity and wind arrows. <!-- [feature] overlay:direction_previews -->\n\nNothing runs until")
+    assert tree.check() == []

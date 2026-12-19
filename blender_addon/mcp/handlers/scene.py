@@ -46,7 +46,15 @@ def clear_solver():
     refusal = solver_cache_delete_refusal()
     if refusal:
         raise MCPError(f"Cannot clear the solver: {refusal}")
-    solver_api.clear()
+    try:
+        solver_api.clear()
+    except Exception:
+        # Groups, pins and settings are reset before the caches are deleted:
+        # a cache that cannot be deleted leaves the rest done, so the call
+        # leaves the step that takes it back.
+        from ..undo_steps import mark_written
+        mark_written()
+        raise
     return "Solver state cleared"
 
 

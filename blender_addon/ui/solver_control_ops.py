@@ -58,6 +58,7 @@ class SOLVER_OT_OpenSessionFolder(Operator):
     def execute(self, _):
         path = self.session_path()
         if not path:
+            # [feature] msg:SOLVER_OT_OpenSessionFolder.no_session_folder_to_open
             self.report({"WARNING"}, iface_("No session folder to open."))
             return {"CANCELLED"}
         bpy.ops.wm.path_open(filepath=path)
@@ -141,8 +142,10 @@ class SOLVER_OT_SaveAndQuit(Operator):
 
     def execute(self, _):
         if not com.save_and_quit():
+            # [feature] msg:SOLVER_OT_SaveAndQuit.no_simulation_is_running_to_save
             self.report({"ERROR"}, iface_("No simulation is running to save"))
             return {"CANCELLED"}
+        # [feature] msg:SOLVER_OT_SaveAndQuit.save_and_quit_requested
         self.report({"INFO"}, iface_("Save and Quit requested."))
         return {"FINISHED"}
 

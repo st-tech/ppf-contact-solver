@@ -402,3 +402,72 @@ def test_tools_that_fail_after_writing_still_leave_their_undo_step():
     obj = text("object_ops.py")
     fn = obj[obj.index("    bpy.ops.solver.clear_all_deformations()") - 20:]
     assert "except RuntimeError:" in fn[:200] and "mark_written()" in fn[:400]
+
+
+def test_unregistering_the_examples_clears_the_pending_sync_flag():
+    from pathlib import Path
+
+    src = (Path(__file__).resolve().parents[1] / "blender_addon" / "ui" / "examples.py").read_text(encoding="utf-8")
+    fn = src[src.index("def unregister():"):]
+    assert "global _LOADED, _SYNC_PENDING" in fn
+    assert fn.index("timers.unregister(_sync_params)") < fn.index("_SYNC_PENDING = False")
+
+
+def test_an_upload_into_a_root_that_is_not_text_is_refused_not_landed_under_an_empty_one():
+    from pathlib import Path
+
+    src = (Path(__file__).resolve().parents[1] / "crates" / "ppf-cts-server" / "src" / "wire" / "upload.rs").read_text(encoding="utf-8")
+    land = src[src.index("async fn land<W>("):]
+    land = land[:land.index("    match engine.land_upload_with")]
+    assert "let Some(root) = project_root.to_str() else {" in land and 'unwrap_or("")' not in land
+
+
+def test_more_tools_that_fail_after_writing_leave_their_undo_step():
+    from pathlib import Path
+
+    addon = Path(__file__).resolve().parents[1] / "blender_addon"
+    scene = (addon / "mcp" / "handlers" / "scene.py").read_text(encoding="utf-8")
+    fn = scene[scene.index("def clear_solver"):]
+    assert fn.index("solver_api.clear()") < fn.index("mark_written()") < fn.index("raise\n")
+    sim = (addon / "mcp" / "handlers" / "simulation.py").read_text(encoding="utf-8")
+    fn = sim[sim.index("bpy.ops.solver.remove_stale_caches()"):]
+    assert "except Exception:" in fn[:200] and "mark_written()" in fn[:600]
+    obj = (addon / "mcp" / "handlers" / "object_ops.py").read_text(encoding="utf-8")
+    for refusal in ("object.make_pin_keyframe reported success, but frame {frame}",
+                    "object.delete_pin_keyframes reported success, but pin"):
+        at = obj.index(refusal)
+        assert "mark_written()" in obj[at - 500:at], refusal
+    api = (addon / "ops" / "api" / "solver.py").read_text(encoding="utf-8")
+    clear = api[api.index("            for obj in bpy.data.objects:\n                # Another scene's group") - 200:]
+    assert "        try:\n            for obj in bpy.data.objects:" in clear
+    assert clear.index("        finally:") < clear.index("invalidate_overlays()") < clear.index("return self")
+
+
+def test_a_delete_waits_for_the_launcher_it_spawned_and_ends_it_with_the_solvers():
+    from pathlib import Path
+
+    src = (Path(__file__).resolve().parents[1] / "crates" / "ppf-cts-server" / "src" / "executor" / "solver.rs").read_text(encoding="utf-8")
+    gone = src[src.index("pub(crate) async fn project_solvers_gone"):]
+    gone = gone[:gone.index("fn kill_project_solvers")]
+    assert "exit_watch::unreaped_launcher(root)" in gone and "launcher.is_none()" in gone
+    kill = src[src.index("fn kill_project_solvers"):]
+    kill = kill[:kill.index("/// Classify what runs")]
+    assert "    terminate_project_run(root);" in kill and "#[cfg(windows)]\n    terminate_project_run" not in kill
+
+
+def test_stopping_an_owned_native_server_on_windows_ends_the_tree_that_holds_the_port():
+    from pathlib import Path
+
+    src = (Path(__file__).resolve().parents[1] / "blender_addon" / "core" / "backends.py").read_text(encoding="utf-8")
+    stop = src[src.index("    if self._process and self._process.poll() is None:\n        pid = self._process.pid"):]
+    stop = stop[:stop.index("    self._process = None")]
+    assert stop.index('if os.name == "nt":') < stop.index("kill_local_server(self._port)") < stop.index("else:\n            self._process.terminate()")
+
+
+def test_a_data_receive_that_ends_short_of_its_header_drops_the_connection():
+    from pathlib import Path
+
+    src = (Path(__file__).resolve().parents[1] / "crates" / "ppf-cts-server" / "src" / "wire" / "data.rs").read_text(encoding="utf-8")
+    fn = src[src.index("let mut file = file.take(size);"):]
+    fn = fn[:fn.index("pub(super) async fn handle_bdat")]
+    assert "sent += n as u64;" in fn and "if sent < size {" in fn and "UnexpectedEof" in fn

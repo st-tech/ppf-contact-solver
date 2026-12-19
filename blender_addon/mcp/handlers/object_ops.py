@@ -1177,6 +1177,9 @@ def add_pin_keyframe(group_uuid: str, vertex_group_identifier: str):
                 f"object.make_pin_keyframe returned {sorted(result)} for pin "
                 f"'{vertex_group_identifier}'; no keyframe was written"
             )
+        # The operator wrote the keys: a refusal below leaves them in place.
+        from ..undo_steps import mark_written
+        mark_written()
 
         frames, lookup = _collect_pin_vertex_fcurve_frames(obj, vg_name)
         if frame not in frames:
@@ -1253,6 +1256,9 @@ def delete_pin_keyframes(group_uuid: str, vertex_group_identifier: str):
                 f"object.delete_pin_keyframes returned {sorted(result)} for pin "
                 f"'{vertex_group_identifier}'; the keyframes are still there"
             )
+        # The operator removed the keys: a refusal below leaves them gone.
+        from ..undo_steps import mark_written
+        mark_written()
 
         frames_after, _lookup_after = _collect_pin_vertex_fcurve_frames(
             obj, vg_name

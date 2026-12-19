@@ -1396,7 +1396,14 @@ def remove_stale_caches():
     before = [obj.name for obj in find_orphan_solver_caches()]
     if not before:
         return {"message": "No stale caches to remove", "removed": []}
-    bpy.ops.solver.remove_stale_caches()
+    try:
+        bpy.ops.solver.remove_stale_caches()
+    except Exception:
+        # Earlier objects' caches are removed before the one that raised.
+        if {obj.name for obj in find_orphan_solver_caches()} != set(before):
+            from ..undo_steps import mark_written
+            mark_written()
+        raise
     left = {obj.name for obj in find_orphan_solver_caches()}
     removed = [name for name in before if name not in left]
     if left:

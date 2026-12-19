@@ -889,6 +889,8 @@ def _encode_group_params(context, groups, state, fps, start_frame):
             "skin-poiss-rat": np.float32(group.skin_poisson_ratio),
             # The skin's own strain limit (a fraction on the wire, like
             # `strain-limit`): 0.0 is no limit, and only a skin has one.
+            # Credit: Fancy2424 asked for a strain limit on the skin
+            # (GitHub issue #169).
             "skin-strain-limit": np.float32(
                 group.skin_strain_limit_percent / 100.0
                 if group.enable_skin and group.enable_skin_strain_limit else 0.0),

@@ -45,7 +45,8 @@ Purple dashed arrows carry TCP to `ppf-cts-server` through an SSH tunnel.
    `target/release` folder itself.
 5. Set **Project Name**: letters, digits, `.`, `-` and `_`.
 6. Set **Docker Port** to the server port in the container (default `9090`).
-7. Click **Connect**. It checks the container exists and starts it if
+7. Click **Connect**. The panel reads *Fill entries and click "Connect"* until the fields are set. <!-- [feature] hint:MAIN_PT_RemotePanel.fill_entries_and_click_connect -->
+   It checks the container exists and starts it if
    stopped. See
    {ref}`When Connect is unavailable <connect-unavailable>`.
 8. Click **Start Server on Remote**. The button reads **Server Starting...**.

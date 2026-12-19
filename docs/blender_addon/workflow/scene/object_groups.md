@@ -43,6 +43,7 @@ The **Dynamics Groups** panel with one new group.
 
 ## Creating a Group
 
+<!-- [feature] msg:OBJECT_OT_CreateGroup.maximum_number_of_groups_reached --> <!-- [feature] msg:OBJECT_OT_DuplicateGroup.maximum_number_of_groups_reached -->
 Click **Create Group**. A **Solid** group with default materials appears, headed
 **Group 1** (then **Group 2**, and so on) until you type a **Name**. It takes
 the lowest free slot, so it can appear above existing boxes. With all 32 slots
@@ -212,12 +213,13 @@ objects collide all the time.
 
 Contact is muted outside an object's windows.
 
-- **An object with no windows always collides.**
-- **Invisible colliders are not affected.** They have their own **Active
+- **An object with no windows always collides.** The list says *No entries = contact always active*. <!-- [feature] hint:_draw_collision_windows.no_entries_contact_always_active -->
+- **Invisible colliders are not affected.** The box says *Invisible colliders always active*. <!-- [feature] hint:_draw_collision_windows.invisible_colliders_always_active --> They have their own **Active
   Duration** (see [Invisible Colliders](../constraints/colliders.md)).
 - **Static groups have no collision windows.** Use **Transform** ops instead
   (see [Static Objects](./static_objects.md)).
 
+<!-- [feature] msg:OBJECT_OT_AddCollisionWindow.maximum_collision_windows_per_object -->
 Unticking the toggle keeps the windows but ignores them. A ninth window gives
 *Maximum 8 collision windows per object*. Profiles and duplication copy the
 toggle, not the windows.
@@ -388,6 +390,7 @@ so the display number is not the slot index.
 
 **Library-linked rejection**
 
+<!-- [feature] msg:OBJECT_OT_AddObjectsToGroup.object_is_library_linked_and_cannot -->
 The add-on stamps a UUID on each assigned object, which linked objects cannot
 store.
 

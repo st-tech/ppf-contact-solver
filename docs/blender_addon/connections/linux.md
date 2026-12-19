@@ -90,6 +90,7 @@ invalid. Spaces and punctuation are fine in paths, such as
 
 ## Troubleshooting
 
+<!-- [feature] msg:MCP_OT_StartServer.failed_to_start_mcp_server -->
 **Start Server on Remote** errors begin with **Failed to start server:**.
 Build errors are also refused at **Connect**, without that prefix.
 

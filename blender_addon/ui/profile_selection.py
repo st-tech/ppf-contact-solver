@@ -106,6 +106,7 @@ def choose(op, owner, prop: str, name: str) -> None:
     refusal = row_refusal(owner, prop)
     if refusal is not None:
         owner[name_key(prop)] = "NONE"
+        # [feature] msg:choose.was_not_applied
         op.report({"WARNING"}, iface_("'{name}' was not applied: {reason}").format(
             name=name, reason=refusal))
 

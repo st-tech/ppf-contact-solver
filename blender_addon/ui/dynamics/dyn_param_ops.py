@@ -101,6 +101,7 @@ class SCENE_OT_AddDynParamKeyframe(Operator):
         # Reject duplicate frames
         for kf in dyn_item.keyframes:
             if kf.frame == current_frame:
+                # [feature] msg:SCENE_OT_AddDynParamKeyframe.keyframe_at_frame_already_exists
                 self.report({"WARNING"}, iface_("Keyframe at frame {frame} already exists").format(frame=current_frame))
                 return {"CANCELLED"}
         # Add keyframe with default values from global params
@@ -139,6 +140,7 @@ class SCENE_OT_RemoveDynParamKeyframe(Operator):
         dyn_item = state.dyn_params[idx]
         kf_idx = dyn_item.keyframes_index
         if kf_idx <= 0:
+            # [feature] msg:SCENE_OT_RemoveDynParamKeyframe.cannot_remove_the_initial_keyframe
             self.report({"WARNING"}, iface_("Cannot remove the initial keyframe"))
             return {"CANCELLED"}
         if kf_idx >= len(dyn_item.keyframes):

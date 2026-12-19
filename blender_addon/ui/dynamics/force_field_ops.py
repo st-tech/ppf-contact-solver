@@ -164,11 +164,13 @@ class SOLVER_OT_ForceFieldCheck(AsyncOperator):
 
         result = ff.check_state()["result"] or {}
         if result.get("ok"):
+            # [feature] msg:SOLVER_OT_ForceFieldCheck.force_field_script_ok
             self.report({"INFO"}, iface_("Force field script OK: {summary}").format(
                 summary=result.get("summary", "")))
         else:
             line = result.get("line")
             where = iface_("line {line}: ").format(line=line) if line else ""
+            # [feature] msg:SOLVER_OT_ForceFieldCheck.force_field_script
             self.report({"ERROR"}, iface_("Force field script, {where}{error}").format(
                 where=where, error=result.get("error", "")))
         redraw_all_areas(context)
@@ -265,6 +267,7 @@ class SCENE_OT_ForceFieldAddGroup(Operator):
             self.report({"ERROR"}, str(e))
             return {"CANCELLED"}
         if self.group == "NONE":
+            # [feature] msg:SCENE_OT_ForceFieldAddGroup.there_is_no_simulated_group_to
             self.report({"ERROR"}, iface_("There is no simulated group to add"))
             return {"CANCELLED"}
         current = targets.target_group_uuids(state, source) or []

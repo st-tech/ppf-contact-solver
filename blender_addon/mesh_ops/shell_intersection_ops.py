@@ -677,6 +677,7 @@ class OBJECT_OT_ResolveAllIntersections(Operator):
             return None, {"FINISHED"} if rigid else {"CANCELLED"}
         if not scene.movable:
             if stopped is not None:
+                # [feature] msg:OBJECT_OT_ResolveAllIntersections.needs_a_shell_object_that_may
                 self.report(
                     {"WARNING"},
                     iface_(
@@ -762,6 +763,7 @@ class OBJECT_OT_ResolveAllIntersections(Operator):
         if plan.refused:
             self.report({"WARNING"}, plan.refused)
         elif canceled:
+            # [feature] msg:OBJECT_OT_ResolveAllIntersections.aborted_shell_object_s_changed
             self.report(
                 {"INFO"},
                 iface_("Aborted: {count} shell object(s) changed").format(
@@ -769,6 +771,7 @@ class OBJECT_OT_ResolveAllIntersections(Operator):
                 ),
             )
         elif not rep.converged or rep.remaining:
+            # [feature] msg:OBJECT_OT_ResolveAllIntersections.shells_not_resolved
             self.report(
                 {"WARNING"},
                 iface_("Shells not resolved: {message}").format(
@@ -779,8 +782,10 @@ class OBJECT_OT_ResolveAllIntersections(Operator):
             if plan.rigid and plan.rigid["initial_pairs"]:
                 self.report({"INFO"}, self._rigid_line(plan.rigid))
             else:
+                # [feature] msg:OBJECT_OT_ResolveAllIntersections.no_overlapping_surfaces_found
                 self.report({"INFO"}, iface_("No overlapping surfaces found"))
         else:
+            # [feature] msg:OBJECT_OT_ResolveAllIntersections.opened_overlapping_pair_s_shell_object
             self.report(
                 {"INFO"},
                 iface_(
@@ -871,6 +876,7 @@ class OBJECT_OT_ResolveAllIntersections(Operator):
             self._run = Run(plan.scene.surfaces, plan.settings)
             self._run.start()
         except (OSError, RuntimeError) as error:
+            # [feature] msg:OBJECT_OT_ResolveAllIntersections.could_not_start_a_background_process
             self.report(
                 {"WARNING"},
                 iface_(
@@ -1209,7 +1215,9 @@ def draw_shell_intersection_correction(layout, context):
     state = get_addon_data(scene).state
     box = layout.box()
     box.label(text="Resolve All Intersections")
+    # [feature] hint:draw_shell_intersection_correction.push_apart_solid_and_pdrd_objects
     box.label(text="Push apart SOLID and PDRD objects, then deform SHELL meshes.")
+    # [feature] hint:draw_shell_intersection_correction.the_cloth_s_vertex_coordinates_change
     box.label(text="The cloth's vertex coordinates change. Ctrl+Z undoes it.")
 
     col = box.column(align=True)
@@ -1237,6 +1245,7 @@ def draw_shell_intersection_correction(layout, context):
     elif context_mode(context) != "OBJECT":
         box.label(text="Switch to Object Mode", icon="INFO")
     elif shells == 0 and volumetric < 2:
+        # [feature] hint:draw_shell_intersection_correction.needs_a_shell_object_or_two
         box.label(
             text="Needs a SHELL object, or two or more SOLID or PDRD objects",
             icon="INFO",
@@ -1269,6 +1278,7 @@ def draw_shell_intersection_correction(layout, context):
     if shell["canceled"]:
         result.label(text="Last run: aborted", icon="INFO")
     elif not shell["initial"]:
+        # [feature] hint:draw_shell_intersection_correction.last_run_no_overlapping_surfaces_found
         result.label(text="Last run: no overlapping surfaces found", icon="CHECKMARK")
     elif shell["remaining"] or not shell["converged"]:
         result.label(

@@ -485,6 +485,8 @@ an existing group of the same type.
 
 ### "Object '...' is already in another group"
 
+<!-- [feature] msg:OBJECT_OT_AddStaticOp.no_assigned_object_selected -->
+<!-- [feature] hint:_draw_bend_reference.no_objects_in_this_group --> <!-- [feature] hint:_draw_rest_shape.no_objects_in_this_group -->
 An object can belong to one active group. **Add Selected Objects** skips it
 with this warning. **Transfer** reads *Object '...' is assigned to both '...'
 and '...' groups*. Select the object in the wrong group and click **Remove
@@ -518,26 +520,26 @@ Keyframe** and **Delete All Keyframes** in Edit Mode. Others come from **Add
 Operation** and **Capture Deformation**, which work in any mode.
 
 - **"No active edit object"**: enter Edit Mode on a mesh, a curve or a Hair
-  Curves object in the active group.
+  Curves object in the active group. <!-- [feature] msg:OBJECT_OT_CreatePinVertexGroup.no_active_edit_object -->
 - **"Name cannot be empty"**: type a pin name.
 - **"No vertices selected"**: select at least one vertex (or curve control
   point).
 - **"'...' is not in this group"**: add the object with **Add Selected
   Objects** first.
 - **"'...' is not writable (library-linked)"**: make the object local, as
-  above.
-- **"No pin vertex group selected"**: click a row in the pin list first.
+  above. <!-- [feature] msg:OBJECT_OT_PickBendReference.is_not_writable_library_linked --> <!-- [feature] msg:OBJECT_OT_PickSnapObject.is_not_writable_library_linked --> <!-- [feature] msg:OBJECT_OT_CreatePinVertexGroup.is_not_writable_library_linked --> <!-- [feature] msg:OBJECT_OT_AddPinVertexGroup.is_not_writable_library_linked -->
+- **"No pin vertex group selected"**: click a row in the pin list first. <!-- [feature] msg:OBJECT_OT_RenamePinVertexGroup.no_pin_vertex_group_selected --> <!-- [feature] msg:_pin_select.no_pin_vertex_group_selected --> <!-- [feature] msg:OBJECT_OT_MakePinKeyframe.no_pin_vertex_group_selected --> <!-- [feature] msg:OBJECT_OT_DeletePinKeyframes.no_pin_vertex_group_selected --> <!-- [feature] msg:OBJECT_OT_SavePinProfile.no_pin_vertex_group_selected --> <!-- [feature] msg:OBJECT_OT_CopyPinOps.no_pin_vertex_group_selected --> <!-- [feature] msg:OBJECT_OT_PastePinOps.no_pin_vertex_group_selected -->
 - **"Edit object must be '...'"**: put the pin's own object in Edit Mode for
-  **Select** and **Deselect**.
+  **Select** and **Deselect**. <!-- [feature] msg:_pin_select.edit_object_must_be -->
 - **"Vertex group '...' not found"** and **"No pin vertices found"**: the
   pin's vertex group is deleted or empty (on a curve, no control points).
-  Restore it and assign vertices, or remove the pin.
+  Restore it and assign vertices, or remove the pin. <!-- [feature] msg:_pin_select.vertex_group_not_found --> <!-- [feature] msg:OBJECT_OT_MakePinKeyframe.vertex_group_not_found -->
 - **"Keyframing not supported for curve pins"** and **"Keyframe deletion not
   applicable for curve pins"**: information only. **Make Keyframe** and
-  **Delete All Keyframes** do nothing on a curve rod pin. <!-- [feature] op:object.make_pin_keyframe -->
+  **Delete All Keyframes** do nothing on a curve rod pin. <!-- [feature] op:object.make_pin_keyframe --> <!-- [feature] msg:OBJECT_OT_MakePinKeyframe.keyframing_not_supported_for_curve_pins --> <!-- [feature] msg:OBJECT_OT_DeletePinKeyframes.keyframe_deletion_not_applicable_for_curve -->
 - **"Pin has Move/Spin/Scale/Torque operations; keyframed animation cannot be
   combined with them"**: a pin follows keyframes or operations, not both.
-  Remove the operations before **Make Keyframe**.
+  Remove the operations before **Make Keyframe**. <!-- [feature] msg:OBJECT_OT_MakePinKeyframe.pin_has_move_spin_scale_torque --> <!-- [feature] msg:OBJECT_OT_AddPinOperation.pin_is_keyframed_remove_its_keyframed -->
 - **"Pin is keyframed; remove its keyframed animation before adding ..."**:
   press **Delete All Keyframes** first. On a captured pin, press **Clear
   Deformation Cache** instead.
@@ -547,7 +549,7 @@ Operation** and **Capture Deformation**, which work in any mode.
   **Capture Deformation**.
 - **"Torque cannot be mixed with Move/Spin/Scale operations"** and **"Cannot
   add Move/Spin/Scale to a pin that has Torque"**: give the torque its own
-  pin.
+  pin. <!-- [feature] msg:OBJECT_OT_AddPinOperation.torque_cannot_be_mixed_with_move --> <!-- [feature] msg:OBJECT_OT_AddPinOperation.cannot_add_move_spin_scale_to -->
 - **"Pin object has no deforming modifier ..."**: **Capture Deformation** needs
   an enabled deforming modifier on the pin's mesh. The button is grayed out
   without one, so you see this from Python. MCP reads *Object '...' has no
@@ -710,6 +712,7 @@ button is grayed out or says what to wait for:
 - *The scene is being encoded*
 - a capture, bake, **Resolve Intersections** or **Render Animation**
 
+<!-- [feature] msg:refuse_when_unavailable.is_not_available_in_the_current -->
 Wait, or stop it with its **Abort**, **Cancel**, **Terminate** or (for **Render
 Animation**) **Stop**. A dialog or file browser confirmed after such a change
 reports *... is not available in the current state*.
@@ -742,6 +745,7 @@ again.
 
 ### "Object '...' has N isolated vertex(es)" (the message says "isolated vert")
 
+<!-- [feature] msg:MESH_OT_RemoveIsolatedVertices.no_isolated_vertices_found_on_static --> <!-- [feature] msg:MESH_OT_RemoveIsolatedVertices.removed_isolated_vertex_es_from_transfer -->
 <!-- [feature] tool:remove_isolated_static_vertices -->
 The error line reads *Object '...' in group '...' has N isolated vertex(es)
 (present in the mesh but in no triangle/face) ...*. A Static collider mesh has
@@ -818,7 +822,7 @@ change the vertex count and ask first. See
 Two refusals concern group membership:
 
 - *Object '...' in group '...' cannot be found: it was deleted, or its UUID
-  property was removed*: remove it from the group.
+  property was removed*: remove it from the group. <!-- [feature] msg:_resolve_target_assigned.object_group_not_found -->
 - *Object '...' is a ... and group '...' is ..., which does not take it*: the
   group's **Type** changed. Remove the object, or change the type back.
 
@@ -842,7 +846,7 @@ A clean scan does not guarantee **Transfer** passes, since it also refuses
 non-geometry faults. The panel's error line names each, for example:
 
 - an object in two active groups
-- a missing **Reference Rest Angle** object
+- a missing **Reference Rest Angle** object <!-- [feature] msg:OBJECT_OT_PickBendReference.reference_rest_angle_for_set_to -->
 - a capture whose vertex count differs from its mesh
 - a pin whose vertex group is gone or empty
 - a merge pair that cannot stitch (see
@@ -1102,7 +1106,7 @@ The migration can be refused:
 
 - *data/old/ and data/new/ are one folder on this file system* (names differing
   only in case, on Windows or macOS): turn off **Keep Copy**.
-- *Could not remove empty target ...*: delete that folder by hand.
+- *Could not remove empty target ...*: delete that folder by hand. <!-- [feature] msg:SOLVER_OT_MigratePC2Folder.could_not_remove_empty_target -->
 
 ### A rendered animation shows rods or curves in their rest pose
 
@@ -1145,11 +1149,11 @@ press Start, and point the client at it.
   port.*: any start error that mentions a port. Examples are *MCP Server:
   Failed to bind to port N: ...* and *MCP Server: Timed out waiting for bind on
   port N*. A bind failure also prints `MCP Server error: ...` to the system
-  console.
+  console. <!-- [feature] msg:MCP_OT_StartServer.port_conflict_try_reloading_the_addon -->
 - *Failed to start MCP server: `<error>`*: other errors, such as an import
   error.
 - *Failed to start MCP server - unknown error*: the server was not running
-  after the start.
+  after the start. <!-- [feature] msg:MCP_OT_StartServer.failed_to_start_mcp_server_unknown -->
 
 ### `run_python_script` returns `"status": "error"`
 
@@ -1250,7 +1254,7 @@ the connection; success near your scene's size points elsewhere.
    folder on the solver host.
 3. Click **Data Receive** to download it and compare byte for byte. The result
    is *Data received matches test data.* or *Data received does not match test
-   data.*
+   data.* <!-- [feature] msg:DEBUG_OT_DataReceive.data_received_matches_test_data --> <!-- [feature] msg:DEBUG_OT_DataReceive.data_received_does_not_match_test -->
 
 The progress bar and throughput readout show the link's speed. **Data Receive**
 needs an earlier **Data Send** in the same Blender session. Both need the
@@ -1332,8 +1336,9 @@ applied. **Stop** halts it after the current frame; Blender cannot cancel
 mid-frame.
 
 - Files go where Blender's own animation render would put them, one per frame.
-- If such files exist, a dialog states how many. They are deleted once the
-  first frame has rendered, so cancel if they matter.
+- If such files exist, a dialog states how many. Click **OK** to proceed or **Cancel** to abort. <!-- [feature] hint:DEBUG_OT_RenderAnimation.click_ok_to_proceed_or_cancel -->
+  They are deleted once the
+  first frame has rendered, so cancel if they matter. <!-- [feature] hint:DEBUG_OT_RenderAnimation.they_will_be_deleted_once_the -->
 - MCP `render_animation` refuses while they exist, unless `overwrite=true`.
 - Video output formats are refused, since each frame is its own image.
 - A run that renders no frame (such as with no camera) keeps the files.
@@ -1356,6 +1361,7 @@ fixed to the container image's location. If `cargo` is elsewhere, **Compile**
 fails, so build with **Execute Shell Command on Remote**. **Open GitHub Link**
 opens the public repository page and needs no connection.
 
+<!-- [feature] msg:DEBUG_OT_GitPullLocal.local_git_pull_failed --> <!-- [feature] msg:DEBUG_OT_GitPullLocal.local_git_pull_timed_out -->
 **GitHub Repo on Local.** **Git Pull (Local)** runs `git pull` in the add-on's
 folder, updating the add-on, not the solver. It works only for a git checkout.
 A zip install reports *Local git pull failed:* with git's error. After 60
@@ -1365,6 +1371,7 @@ Now** to load the changes without restarting Blender.
 
 ### Add-on Local Debug Server
 
+<!-- [feature] msg:ADDON_OT_StartReloadServer.failed_to_start_reload_server --> <!-- [feature] msg:ADDON_OT_TriggerReload.failed_to_trigger_reload --> <!-- [feature] msg:ADDON_OT_TriggerFullReload.failed_to_trigger_full_reload -->
 **Start** opens a local port (8765 by default) for **Reload Add-on Now**, **Full
 Reload** and the `blender_addon/debug/main.py` tool. This development tool is
 off until you press **Start** or use `blender_addon/launch.sh`. Until then, the
@@ -1408,3 +1415,157 @@ while it runs.
 - A change not showing after a reload: run `python
   blender_addon/debug/main.py full-reload`. If that fails, restart Blender.
 :::
+
+## Operator Messages
+
+Messages the add-on's buttons write to the status bar and the Info editor. A table per area lists the message, when it appears and what to do.
+
+### Stale selections
+
+A button acts on a row or object that is gone. Select it again, then retry.
+
+| Message | When | What to do |
+| --- | --- | --- |
+| *Group not found* | The group the button belongs to was deleted, or the list moved. | Click the group again. | <!-- [feature] msg:OBJECT_OT_BakeSingleFrame.group_not_found --> <!-- [feature] msg:OBJECT_OT_AddCollisionWindow.group_not_found --> <!-- [feature] msg:OBJECT_OT_RemoveCollisionWindow.group_not_found --> <!-- [feature] msg:OBJECT_OT_AddObjectsToGroup.group_not_found --> <!-- [feature] msg:OBJECT_OT_RemoveObjectFromGroup.group_not_found --> <!-- [feature] msg:_resolve.group_not_found --> <!-- [feature] msg:OBJECT_OT_ClearPinDeformation.group_not_found --> <!-- [feature] msg:OBJECT_OT_RefreshFullPinState.group_not_found --> <!-- [feature] msg:OBJECT_OT_CreatePinVertexGroup.group_not_found --> <!-- [feature] msg:OBJECT_OT_AddPinVertexGroup.group_not_found --> <!-- [feature] msg:OBJECT_OT_RemovePinVertexGroup.group_not_found --> <!-- [feature] msg:OBJECT_OT_RenamePinVertexGroup.group_not_found --> <!-- [feature] msg:_pin_select.group_not_found --> <!-- [feature] msg:OBJECT_OT_MakePinKeyframe.group_not_found --> <!-- [feature] msg:OBJECT_OT_DeletePinKeyframes.group_not_found --> <!-- [feature] msg:OBJECT_OT_ClearStaticDeformation.group_not_found --> <!-- [feature] msg:OBJECT_OT_AddVelocityKeyframe.group_not_found --> <!-- [feature] msg:OBJECT_OT_RemoveVelocityKeyframe.group_not_found --> <!-- [feature] msg:OBJECT_OT_CopyVelocityKeyframes.group_not_found --> <!-- [feature] msg:OBJECT_OT_PasteVelocityKeyframes.group_not_found -->
+| *Group not found or not active* | Delete Group on a group that is gone or inactive. | Reselect the group. | <!-- [feature] msg:OBJECT_OT_DeleteGroup.group_not_found_or_not_active -->
+| *Source group not found* | Duplicate Group on a group that is gone. | Reselect the group. | <!-- [feature] msg:OBJECT_OT_DuplicateGroup.source_group_not_found -->
+| *Group with UUID '...' not found* | A `zozo_contact_solver.set` call names a group that does not exist. | Use a UUID from the scene. | <!-- [feature] msg:ZOZO_CTS_OT_Set.group_with_uuid_not_found -->
+| *No object selected* | No row is selected in the group's **Assigned Objects** list. | Select a row. | <!-- [feature] msg:OBJECT_OT_BakeSingleFrame.no_object_selected --> <!-- [feature] msg:OBJECT_OT_AddCollisionWindow.no_object_selected --> <!-- [feature] msg:OBJECT_OT_RemoveCollisionWindow.no_object_selected --> <!-- [feature] msg:OBJECT_OT_RemoveIntersectionAllowanceObject.no_object_selected --> <!-- [feature] msg:OBJECT_OT_ClearStaticDeformation.no_object_selected --> <!-- [feature] msg:OBJECT_OT_AddVelocityKeyframe.no_object_selected --> <!-- [feature] msg:OBJECT_OT_RemoveVelocityKeyframe.no_object_selected --> <!-- [feature] msg:OBJECT_OT_CopyVelocityKeyframes.no_object_selected --> <!-- [feature] msg:OBJECT_OT_PasteVelocityKeyframes.no_object_selected -->
+| *Object not found* | The assigned object was deleted, renamed or is not a mesh. | Assign it again. | <!-- [feature] msg:OBJECT_OT_ClearStaticDeformation.object_not_found -->
+| *Object '...' not found* | The object was deleted, renamed, or is not a mesh or curve. | Assign it again. | <!-- [feature] msg:OBJECT_OT_BakeSingleFrame.object_not_found -->
+| *'...' is not in this group* | The object is not assigned to the group. | Add it with **Add Selected Objects**. | <!-- [feature] msg:OBJECT_OT_CreatePinVertexGroup.is_not_in_this_group -->
+| *Object '...' is already in another group* | An object belongs to one active group. | Remove it from the other group first. | <!-- [feature] msg:OBJECT_OT_AddObjectsToGroup.object_is_already_in_another_group -->
+| *Not in group '...': ...* | Some objects you tried to add are not assigned to the group. The rest were added. | Assign them to the group first. | <!-- [feature] msg:OBJECT_OT_AddIntersectionAllowanceObjects.not_in_group -->
+| *No group in that slot* | A material-map button has no group behind it. | Create or select the group. | <!-- [feature] msg:OBJECT_OT_AddMaterialMap.no_group_in_that_slot --> <!-- [feature] msg:OBJECT_OT_RemoveMaterialMap.no_group_in_that_slot -->
+| *No material map selected* | No row is selected in **Material Maps**. | Select a row. | <!-- [feature] msg:OBJECT_OT_RemoveMaterialMap.no_material_map_selected --> <!-- [feature] msg:OBJECT_OT_AddMaterialMapSample.no_material_map_selected --> <!-- [feature] msg:OBJECT_OT_RemoveMaterialMapSample.no_material_map_selected -->
+| *No map sample selected* | No row is selected in the map's sample list. | Select a row. | <!-- [feature] msg:OBJECT_OT_RemoveMaterialMapSample.no_map_sample_selected -->
+| *No vertices selected* | Edit Mode has no selected vertex. | Select vertices, then retry. | <!-- [feature] msg:OBJECT_OT_CreatePinVertexGroup.no_vertices_selected --> <!-- [feature] msg:OBJECT_OT_PickCenterFromSelected.no_vertices_selected -->
+| *Pin index out of range* | The pin row no longer exists. | Select a pin row. | <!-- [feature] msg:OBJECT_OT_ClearPinDeformation.pin_index_out_of_range --> <!-- [feature] msg:OBJECT_OT_RefreshFullPinState.pin_index_out_of_range -->
+| *Invalid pin identifier* | The pin has no object or vertex group name. | Remove the pin and add it again. | <!-- [feature] msg:OBJECT_OT_ClearPinDeformation.invalid_pin_identifier --> <!-- [feature] msg:_pin_select.invalid_pin_identifier --> <!-- [feature] msg:OBJECT_OT_MakePinKeyframe.invalid_pin_identifier --> <!-- [feature] msg:OBJECT_OT_DeletePinKeyframes.invalid_pin_identifier -->
+| *Pin object not found* | The pin's object was deleted, or is not a mesh or curve. | Restore the object or remove the pin. | <!-- [feature] msg:OBJECT_OT_ClearPinDeformation.pin_object_not_found --> <!-- [feature] msg:OBJECT_OT_MakePinKeyframe.pin_object_not_found --> <!-- [feature] msg:OBJECT_OT_DeletePinKeyframes.pin_object_not_found -->
+| *Cannot resolve pin* | The pin's object or vertex group cannot be found. | Restore it, or remove the pin. | <!-- [feature] msg:OBJECT_OT_RenamePinVertexGroup.cannot_resolve_pin -->
+| *Could not resolve pin object by UUID* | The object the pin was made for is gone. | Remove the pin. | <!-- [feature] msg:OBJECT_OT_AddPinVertexGroup.could_not_resolve_pin_object_by -->
+| *No pin vertices found* | The pin's vertex group holds no vertex. | Assign vertices to the group. | <!-- [feature] msg:_pin_select.no_pin_vertices_found -->
+
+### Pins, keyframes and profiles
+
+| Message | When | What to do |
+| --- | --- | --- |
+| *Created pin '...' with ... points* | **Create Pin** from the Edit Mode selection. | Nothing. | <!-- [feature] msg:OBJECT_OT_CreatePinVertexGroup.created_pin_with_points -->
+| *Inserted keyframes on ... pin vertices at frame ...* | **Make Keyframe** finished. | Nothing. | <!-- [feature] msg:OBJECT_OT_MakePinKeyframe.inserted_keyframes_on_pin_vertices_at -->
+| *Removed ... pin-vertex fcurves, ... EMBEDDED_MOVE ops* | **Delete All Keyframes** finished. | Nothing. | <!-- [feature] msg:OBJECT_OT_DeletePinKeyframes.removed_pin_vertex_fcurves_embedded_move -->
+| *Pin is captured from the depsgraph; press Clear Deformation Cache first before adding manual keyframes* | **Make Keyframe** on a pin with a captured deformation. | Press **Clear Deformation Cache**, then retry. | <!-- [feature] msg:OBJECT_OT_MakePinKeyframe.pin_is_captured_from_the_depsgraph -->
+| *Pin has manual keyframes (vertex-co fcurves); press Delete All Keyframes first, then re-run Capture Deformation* | **Capture Deformation** on a pin with manual keyframes. | Press **Delete All Keyframes**, then capture. | <!-- [feature] msg:OBJECT_OT_CapturePinDeformation.pin_has_manual_keyframes_vertex_co -->
+| *Pin object has no deforming modifier (Armature, Lattice, Mesh Deform, ...; shape keys or drivers alone do not count), and a Hair Curves object nothing that moves it either; Capture Deformation has nothing to record* | **Capture Deformation** needs something that deforms the object. | Add a deforming modifier. | <!-- [feature] msg:OBJECT_OT_CapturePinDeformation.pin_object_has_no_deforming_modifier -->
+| *Cleared captured deformation for pin '...' on '...'* | **Clear Deformation Cache** finished. | Nothing. | <!-- [feature] msg:OBJECT_OT_ClearPinDeformation.cleared_captured_deformation_for_pin_on -->
+| *The captured deformation of pin '...' on '...' could not be deleted and is still used: ...* | The cache file is held by another program. | Close it, then retry. | <!-- [feature] msg:OBJECT_OT_ClearPinDeformation.the_captured_deformation_of_pin_on -->
+| *Center set from ... vertices* | **Pick from Selected** wrote the centroid. | Nothing. | <!-- [feature] msg:OBJECT_OT_PickCenterFromSelected.center_set_from_vertices -->
+| *Center vertex set to ...* | **Pick Vertex** stored the vertex. | Nothing. | <!-- [feature] msg:OBJECT_OT_PickVertexCenter.center_vertex_set_to -->
+| *The vertex must be picked on the pin's object '...': enter its Edit Mode* | The active object is not the pin's object. | Enter Edit Mode on that object. | <!-- [feature] msg:OBJECT_OT_PickVertexCenter.the_vertex_must_be_picked_on -->
+| *Saved operations to '...'* | **Save** wrote the pin operations to the profile. | Nothing. | <!-- [feature] msg:OBJECT_OT_SavePinProfile.saved_operations_to -->
+| *Pin operations pasted* | **Paste** finished. | Nothing. | <!-- [feature] msg:OBJECT_OT_PastePinOps.pin_operations_pasted -->
+| *Nothing was saved: ...* | The profile file could not be written. | Fix the path or file, then retry. | <!-- [feature] msg:write_profile_entry.nothing_was_saved -->
+| *Material params copied* | **Copy** stored the values. | Nothing. | <!-- [feature] msg:OBJECT_OT_CopyMaterialParams.material_params_copied -->
+| *Cannot remove the initial keyframe* | The first keyframe cannot be removed. | Select a later one. | <!-- [feature] msg:SCENE_OT_RemoveDynParamKeyframe.cannot_remove_the_initial_keyframe --> <!-- [feature] msg:SCENE_OT_RemoveColliderKeyframe.cannot_remove_the_initial_keyframe -->
+| *Keyframe at frame ... already exists* | A keyframe is already there. | Move the playhead, or edit that one. | <!-- [feature] msg:SCENE_OT_AddDynParamKeyframe.keyframe_at_frame_already_exists --> <!-- [feature] msg:SCENE_OT_AddColliderKeyframe.keyframe_at_frame_already_exists -->
+| *Checkpoint at frame ... already exists* | That frame is already a save checkpoint. | Pick another frame. | <!-- [feature] msg:SCENE_OT_AddSaveCheckpoint.checkpoint_at_frame_already_exists -->
+| *No velocity keyframe to copy* | The object has no velocity keyframe. | Add one first. | <!-- [feature] msg:OBJECT_OT_CopyVelocityKeyframes.no_velocity_keyframe_to_copy -->
+| *Copied ... velocity keyframe(s)* | **Copy** stored them. | Nothing. | <!-- [feature] msg:OBJECT_OT_CopyVelocityKeyframes.copied_velocity_keyframe_s -->
+| *Pasted ... velocity keyframe(s)* | **Paste** finished. | Nothing. | <!-- [feature] msg:OBJECT_OT_PasteVelocityKeyframes.pasted_velocity_keyframe_s -->
+| *Sample placed at frame ...: the map's own source is already the weights at the start frame.* | A sample at or before the start frame moves to the next frame. | Nothing. | <!-- [feature] msg:OBJECT_OT_AddMaterialMapSample.sample_placed_at_frame_the_map -->
+| *'...' was not applied: ...* | A profile row was refused on selection. | Fix the reason, then choose it again. | <!-- [feature] msg:choose.was_not_applied -->
+
+### Snap and merge
+
+| Message | When | What to do |
+| --- | --- | --- |
+| *One or both objects not found* | A snap object was deleted or renamed. | Pick the objects again. | <!-- [feature] msg:_snap_pair_steps.one_or_both_objects_not_found -->
+| *'...' is disabled in viewports or excluded from the view layer, so where it is cannot be read. Enable it first.* | A hidden object cannot be measured. | Enable it. | <!-- [feature] msg:_snap_pair_steps.is_disabled_in_viewports_or_excluded -->
+| *Could not find snap points on one or both objects* | The object has no usable vertices. | Pick other objects. | <!-- [feature] msg:_snap_pair_steps.could_not_find_snap_points_on -->
+| *Could not find a closest source/target feature* | The two objects offer no pair to snap. | Move them closer, or change the mode. | <!-- [feature] msg:_snap_pair_steps.could_not_find_a_closest_source -->
+| *Cannot snap: one or both objects are library-linked (unwritable)* | A linked object cannot be moved. | Make it local first. | <!-- [feature] msg:_snap_pair_steps.cannot_snap_one_or_both_objects -->
+
+### Mesh repair and intersections
+
+| Message | When | What to do |
+| --- | --- | --- |
+| *Repairs run in Object Mode* | A repair was pressed in Edit Mode. | Switch to Object Mode. | <!-- [feature] msg:_RepairBase.repairs_run_in_object_mode -->
+| *This repair changes the vertex count. Confirm the acknowledgement to apply it.* | The acknowledgement box is off. | Tick **I understand, apply anyway**. | <!-- [feature] msg:_RepairBase.this_repair_changes_the_vertex_count -->
+| *... ... on .... Re-scan to confirm.* | A repair finished. | Scan again. | <!-- [feature] msg:_RepairBase.on_re_scan_to_confirm -->
+| *Cleared invalidated: .... Re-run Transfer.* | The repair removed caches that no longer matched. | Run **Transfer** again. | <!-- [feature] msg:_RepairBase.cleared_invalidated_re_run_transfer -->
+| *Select a shell object in the pulldown first.* | No shell object is chosen as the reference. | Pick one. | <!-- [feature] msg:_resolve_target_assigned.select_a_shell_object_in_the -->
+| *Source object could not be resolved.* | The object was deleted or renamed. | Pick it again. | <!-- [feature] msg:OBJECT_OT_PickBendReference.source_object_could_not_be_resolved -->
+| *Reference rest angle cleared.* | **Clear** removed the reference. | Nothing. | <!-- [feature] msg:OBJECT_OT_ClearBendReference.reference_rest_angle_cleared -->
+| *Needs a SHELL object that may deform, or two or more closed objects in SOLID or PDRD groups* | Nothing to resolve. | Include such objects. | <!-- [feature] msg:OBJECT_OT_ResolveAllIntersections.needs_a_shell_object_that_may -->
+| *Aborted: ... shell object(s) changed* | A cloth was edited while the solve ran. | Run it again. | <!-- [feature] msg:OBJECT_OT_ResolveAllIntersections.aborted_shell_object_s_changed -->
+| *Shells not resolved: ...* | The cloth step could not separate the shells. | Read the reason. | <!-- [feature] msg:OBJECT_OT_ResolveAllIntersections.shells_not_resolved -->
+| *Could not start a background process (...); running in the foreground* | The helper process failed to start. | Wait; Blender may stall. | <!-- [feature] msg:OBJECT_OT_ResolveAllIntersections.could_not_start_a_background_process -->
+| *No degenerate tessellation found on the assigned meshes.* | **Triangulate Faces** found no flagged face. | Nothing. | <!-- [feature] msg:MESH_OT_TriangulateDegenerateFaces.no_degenerate_tessellation_found_on_the -->
+| *Triangulated ... face(s) on .... Transfer again.* | The split finished. | Run **Transfer** again. | <!-- [feature] msg:MESH_OT_TriangulateDegenerateFaces.triangulated_face_s_on_transfer_again -->
+
+### Baking, caches, statistics and examples
+
+| Message | When | What to do |
+| --- | --- | --- |
+| *No animation data on '...'* | The object has no fetched animation. | Fetch first. | <!-- [feature] msg:_ModalBakeBase.no_animation_data_on --> <!-- [feature] msg:OBJECT_OT_BakeSingleFrame.no_animation_data_on -->
+| *No bakeable objects* | No object holds fetched animation. | Fetch first. | <!-- [feature] msg:SOLVER_OT_BakeAllSingleFrame.no_bakeable_objects -->
+| *No deformations to capture* | **Re-capture All Deformations** found no object or pin to record. | Add objects or pins with a deforming modifier. | <!-- [feature] msg:SOLVER_OT_RecaptureAllDeformations.no_deformations_to_capture -->
+| *Nothing to capture* | No object or pin can be captured. | Add deforming pins or objects. | <!-- [feature] msg:SOLVER_OT_RecaptureAllDeformations.nothing_to_capture -->
+| *Cleared deformation cache for ...; these could not be deleted and are still used: ...* | Some cache files are held by another program. | Close it, then retry. | <!-- [feature] msg:SOLVER_OT_ClearAllDeformations.cleared_deformation_cache_for_these_could -->
+| *The deformation cache of '...' could not be deleted and is still used: ...* | The cache file is held by another program. | Close it, then retry. | <!-- [feature] msg:OBJECT_OT_ClearStaticDeformation.the_deformation_cache_of_could_not -->
+| *No migration target detected.* | No data folder name differs from the project name. | Nothing. | <!-- [feature] msg:SOLVER_OT_MigratePC2Folder.no_migration_target_detected -->
+| *data/.../ and data/.../ are one folder on this file system, so a copy cannot be kept beside it: migrate without keeping a copy* | The names differ only in case. | Turn off **Keep Copy**. | <!-- [feature] msg:SOLVER_OT_MigratePC2Folder.data_and_data_are_one_folder -->
+| *No statistics channel is available* | The run recorded no channel. | Run the simulation. | <!-- [feature] msg:SOLVER_OT_ExportStatisticsCSV.no_statistics_channel_is_available -->
+| *CSV export failed: ...* | The file could not be written. | Fix the path. | <!-- [feature] msg:SOLVER_OT_ExportStatisticsCSV.csv_export_failed -->
+| *Statistics are unavailable for this object* | The object has no statistics. | Pick another object. | <!-- [feature] msg:SOLVER_OT_ExportStatisticsCSV.statistics_are_unavailable_for_this_object -->
+| *No statistics are recorded for this object yet* | No frame has arrived. | Run, then fetch. | <!-- [feature] msg:SOLVER_OT_ExportStatisticsCSV.no_statistics_are_recorded_for_this -->
+| *Exported statistics to ...* | **Export CSV** finished. | Nothing. | <!-- [feature] msg:SOLVER_OT_ExportStatisticsCSV.exported_statistics_to -->
+| *Converted '...' to ... grain(s)* | **Convert To Solid Particle Mesh** finished. | Nothing. | <!-- [feature] msg:OBJECT_OT_ConvertToParticleMesh.converted_to_grain_s -->
+| *No example selected* | **Populate** with no example chosen. | Pick one. | <!-- [feature] msg:EXAMPLES_OT_Populate.no_example_selected -->
+| *Populated '...' into scene '...'* | **Populate** finished. | Nothing. | <!-- [feature] msg:EXAMPLES_OT_Populate.populated_into_scene -->
+| *Object has a deformation cache — ops will be ignored at simulate time* | A Static op was added to an object that has a cache. | Clear the cache. | <!-- [feature] msg:OBJECT_OT_AddStaticOp.object_has_a_deformation_cache_ops -->
+| *Object has Blender keyframes — ops will be ignored at simulate time* | A Static op was added to an animated object. | Remove the keyframes. | <!-- [feature] msg:OBJECT_OT_AddStaticOp.object_has_blender_keyframes_ops_will -->
+| *There is no simulated group to add* | No group can take force fields. | Create a simulated group. | <!-- [feature] msg:SCENE_OT_ForceFieldAddGroup.there_is_no_simulated_group_to -->
+| *Canceled before the scene was uploaded.* | The build was stopped early. | Run again. | <!-- [feature] msg:report_build_outcome_if_landed.canceled_before_the_scene_was_uploaded -->
+
+### Connection, servers, debug tools and Python calls
+
+| Message | When | What to do |
+| --- | --- | --- |
+| *Solver path is not set* | **Connect** with an empty path. | Set **Solver Path**. | <!-- [feature] msg:REMOTE_OT_Connect.solver_path_is_not_set -->
+| *Connection timed out* | The server did not answer in time. | Check the host and port. | <!-- [feature] msg:REMOTE_OT_Connect.connection_timed_out -->
+| *Operation timed out* | A background operation did not finish in time. | Retry. | <!-- [feature] msg:AsyncOperator.operation_timed_out -->
+| *Connect first: the GPU list is read from the solver host* | **Refresh GPU List** while offline. | Connect. | <!-- [feature] msg:REMOTE_OT_RefreshGpuDevices.connect_first_the_gpu_list_is -->
+| *Connection settings cannot change now: ...* | A run or build is in flight. | Wait for it to end. | <!-- [feature] msg:REMOTE_OT_OpenProfile.connection_settings_cannot_change_now -->
+| *Force Terminate Process finished without a report* | No kill report came back. | Check the port. | <!-- [feature] msg:SOLVER_OT_ForceTerminatePort.force_terminate_process_finished_without_a -->
+| *MCP server started successfully on port ...* | **Start MCP Server on Local** finished. | Nothing. | <!-- [feature] msg:MCP_OT_StartServer.mcp_server_started_successfully_on_port -->
+| *MCP server stopped successfully* | **Stop MCP Server** finished. | Nothing. | <!-- [feature] msg:MCP_OT_StopServer.mcp_server_stopped_successfully -->
+| *MCP server is not running* | **Stop** with no server. | Nothing. | <!-- [feature] msg:MCP_OT_StopServer.mcp_server_is_not_running -->
+| *MCP server may still be running - check console for details* | The stop did not take. | Read the console. | <!-- [feature] msg:MCP_OT_StopServer.mcp_server_may_still_be_running -->
+| *Error stopping MCP server: ...* | The stop failed. | Read the console. | <!-- [feature] msg:MCP_OT_StopServer.error_stopping_mcp_server -->
+| *Reload server started on port ...* | **Start** finished. | Nothing. | <!-- [feature] msg:ADDON_OT_StartReloadServer.reload_server_started_on_port -->
+| *Failed to stop reload server: ...* | The stop failed. | Read the console. | <!-- [feature] msg:ADDON_OT_StopReloadServer.failed_to_stop_reload_server -->
+| *Add-on reload triggered* | **Reload Add-on Now** finished. | Nothing. | <!-- [feature] msg:ADDON_OT_TriggerReload.add_on_reload_triggered -->
+| *Add-on full reload triggered* | **Full Reload** finished. | Nothing. | <!-- [feature] msg:ADDON_OT_TriggerFullReload.add_on_full_reload_triggered -->
+| *Python script result ready.* | A remote script finished. | Read the console. | <!-- [feature] msg:DEBUG_OT_ExecuteServer.python_script_result_ready -->
+| *Shell command is empty.* | **Execute Shell Command on Remote** with no command. | Type one. | <!-- [feature] msg:DEBUG_OT_ExecuteShell.shell_command_is_empty -->
+| *Not connected; cannot send test data* | **Data Send** while offline. | Connect. | <!-- [feature] msg:DEBUG_OT_DataSend.not_connected_cannot_send_test_data -->
+| *Connection lost during data transfer* | The link dropped. | Reconnect. | <!-- [feature] msg:DEBUG_OT_DataSend.connection_lost_during_data_transfer -->
+| *Data was not received: ...* | **Data Receive** failed. | Read the reason. | <!-- [feature] msg:DEBUG_OT_DataReceive.data_was_not_received -->
+| *Transfer completed successfully.* | **Transfer without Build** finished. | Nothing. | <!-- [feature] msg:DEBUG_OT_TransferWithoutBuild.transfer_completed_successfully -->
+| *Transfer did not finish: ...* | The upload stopped. | Read the reason. | <!-- [feature] msg:DEBUG_OT_TransferWithoutBuild.transfer_did_not_finish -->
+| *Git pull executed.* | The remote pull ran. | Nothing. | <!-- [feature] msg:DEBUG_OT_GitPull.git_pull_executed -->
+| *Local git pull started...* | **Git Pull (Local)** is running. | Wait. | <!-- [feature] msg:DEBUG_OT_GitPullLocal.local_git_pull_started -->
+| *Local git pull succeeded.* | The pull finished. | Nothing. | <!-- [feature] msg:DEBUG_OT_GitPullLocal.local_git_pull_succeeded -->
+| *Deleted log file: ...* | **Delete Log** finished. | Nothing. | <!-- [feature] msg:DEBUG_OT_DeleteLog.deleted_log_file -->
+| *Failed to delete log: ...* | The file is locked. | Close it. | <!-- [feature] msg:DEBUG_OT_DeleteLog.failed_to_delete_log -->
+| *Log file does not exist.* | Nothing to delete. | Nothing. | <!-- [feature] msg:DEBUG_OT_DeleteLog.log_file_does_not_exist -->
+| *Render Animation: frames ........ step ... -> ... frames* | **Render Animation** started. | Nothing. | <!-- [feature] msg:DEBUG_OT_RenderAnimation.render_animation_frames_step_frames -->
+| *Stop requested; in-flight frame will finish, then halt* | **Stop** was pressed during **Render Animation**. | Wait. | <!-- [feature] msg:DEBUG_OT_StopRender.stop_requested_in_flight_frame_will -->
+| *key is required* | `zozo_contact_solver.set` with no key. | Pass `key`. | <!-- [feature] msg:ZOZO_CTS_OT_Set.key_is_required -->
+| *Property '...' not found on ObjectGroup* | `set` names a missing group property. | Use a real name. | <!-- [feature] msg:ZOZO_CTS_OT_Set.property_not_found_on_objectgroup -->
+| *Failed to set group property '...': ...* | The value was refused. | Read the error. | <!-- [feature] msg:ZOZO_CTS_OT_Set.failed_to_set_group_property -->
+| *Failed to set state....: ...* | The value was refused. | Read the error. | <!-- [feature] msg:ZOZO_CTS_OT_Set.failed_to_set_state -->
+| *Failed to set ssh_state....: ...* | The setting is locked now. | Read the error. | <!-- [feature] msg:ZOZO_CTS_OT_Set.failed_to_set_ssh_state -->
+| *Property '...' not found in addon state or ssh_state* | `set` names a missing key. | Use a real name. | <!-- [feature] msg:ZOZO_CTS_OT_Set.property_not_found_in_addon_state -->
+| *Invalid JSON for parameter '...': ...* | A `zozo_contact_solver` call got bad JSON. | Fix the JSON. | <!-- [feature] msg:_build_operator_class.invalid_json_for_parameter -->

@@ -74,7 +74,7 @@ A Static mesh does not deform in the solve, but it can move:
 - A collider moved by a parent, constraint, driver or NLA strip cannot carry
   Static ops. **Transfer** refuses it; remove its ops or stop the other motion.
 - A captured deformation overrides both, and already includes rigid parent
-  motion. The **Transform** box then says the ops will be ignored.
+  motion. The **Transform** box then says the ops will be ignored, for a deformation cache or Blender keyframes. <!-- [feature] hint:_draw_static_ops.object_has_a_deformation_cache_these -->
 :::
 
 :::{note}
@@ -91,6 +91,7 @@ Deformation.** **Transfer** refuses such a mesh until you capture it.
 
 ## The Transform Sub-Box
 
+<!-- [feature] hint:_draw_static_ops.select_an_assigned_object_above -->
 The **Transform** box edits the Static ops of the object selected in the group's
 list. Select the object, then expand **Transform**. With no row selected it shows
 *"Select an assigned object above"*. An object it cannot find shows *"Object
@@ -106,7 +107,7 @@ The **Transform** box with two ops, **Spin** selected.
 It holds:
 
 1. **A warning row**, *"Object has Blender keyframes"*, when the object has its
-   own transform keyframes. It says the ops will be ignored.
+   own transform keyframes. It says the ops will be ignored. <!-- [feature] hint:_draw_static_ops.object_has_blender_keyframes_these_ops -->
 2. **The ops list**: each row shows the op, frame range and eye icon.
    - The eye (off by default) previews the op: an arrow (**Move By**), circle
      with sweep arc (**Spin**) or per-vertex arrows (**Scale**).
@@ -168,7 +169,7 @@ matching one applies:
 
 | Line under the buttons | The object | What to do |
 | ---------------------- | ---------- | ---------- |
-| *Deformable object(s) detected; select one from the list above to enable capture* | No row is selected, and an assigned mesh has a deforming modifier. | Click the object's row. |
+| *Deformable object(s) detected; select one from the list above to enable capture* | No row is selected, and an assigned mesh has a deforming modifier. | Click the object's row. | <!-- [feature] hint:DYNAMICS_PT_Groups.deformable_object_s_detected_select_one -->
 | *Deforming modifier detected; capture to encode* | Its mesh changes shape. | Click **Capture Deformation**. **Transfer** refuses the object until you do. |
 | *Animated mesh data detected; capture if it moves the mesh* | Drivers or keyframes act on the mesh, its Shape Keys or a modifier setting. | Click **Capture Deformation**. If the shape changes, **Transfer** refuses the object until captured; otherwise nothing is recorded. |
 | *Parent or constraint motion transfers automatically; capture is optional* | A parent, constraint, driver or NLA strip moves it as a whole. | Nothing. A recording, if taken, replaces the sampled motion. |

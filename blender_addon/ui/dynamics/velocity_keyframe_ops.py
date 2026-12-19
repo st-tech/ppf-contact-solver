@@ -76,11 +76,13 @@ class OBJECT_OT_AddVelocityKeyframe(Operator):
     def execute(self, context):
         group = get_group_from_index(context.scene, self.group_index)
         if group is None:
+            # [feature] msg:OBJECT_OT_AddVelocityKeyframe.group_not_found
             self.report({"ERROR"}, iface_("Group not found"))
             return {"CANCELLED"}
 
         assigned = _get_selected_assigned(group)
         if assigned is None:
+            # [feature] msg:OBJECT_OT_AddVelocityKeyframe.no_object_selected
             self.report({"ERROR"}, iface_("No object selected"))
             return {"CANCELLED"}
 
@@ -88,6 +90,7 @@ class OBJECT_OT_AddVelocityKeyframe(Operator):
 
         for kf in assigned.velocity_keyframes:
             if kf.frame == frame:
+                # [feature] msg:OBJECT_OT_AddVelocityKeyframe.frame_already_has_a_keyframe
                 self.report({"WARNING"}, iface_("Frame {frame} already has a keyframe").format(frame=frame))
                 return {"CANCELLED"}
 
@@ -115,11 +118,13 @@ class OBJECT_OT_RemoveVelocityKeyframe(Operator):
     def execute(self, context):
         group = get_group_from_index(context.scene, self.group_index)
         if group is None:
+            # [feature] msg:OBJECT_OT_RemoveVelocityKeyframe.group_not_found
             self.report({"ERROR"}, iface_("Group not found"))
             return {"CANCELLED"}
 
         assigned = _get_selected_assigned(group)
         if assigned is None:
+            # [feature] msg:OBJECT_OT_RemoveVelocityKeyframe.no_object_selected
             self.report({"ERROR"}, iface_("No object selected"))
             return {"CANCELLED"}
 
@@ -148,16 +153,19 @@ class OBJECT_OT_CopyVelocityKeyframes(Operator):
     def execute(self, context):
         group = get_group_from_index(context.scene, self.group_index)
         if group is None:
+            # [feature] msg:OBJECT_OT_CopyVelocityKeyframes.group_not_found
             self.report({"ERROR"}, iface_("Group not found"))
             return {"CANCELLED"}
 
         assigned = _get_selected_assigned(group)
         if assigned is None:
+            # [feature] msg:OBJECT_OT_CopyVelocityKeyframes.no_object_selected
             self.report({"WARNING"}, iface_("No object selected"))
             return {"CANCELLED"}
         # The panel greys Copy on an object with none. An empty clipboard
         # would make the next paste remove every keyframe of its target.
         if not len(assigned.velocity_keyframes):
+            # [feature] msg:OBJECT_OT_CopyVelocityKeyframes.no_velocity_keyframe_to_copy
             self.report({"ERROR"}, iface_("No velocity keyframe to copy"))
             return {"CANCELLED"}
 
@@ -167,6 +175,7 @@ class OBJECT_OT_CopyVelocityKeyframes(Operator):
             wm.velocity_keyframes_clipboard.velocity_keyframes,
         )
         wm.velocity_keyframes_clipboard_valid = True
+        # [feature] msg:OBJECT_OT_CopyVelocityKeyframes.copied_velocity_keyframe_s
         self.report(
             {"INFO"}, iface_("Copied {count} velocity keyframe(s)").format(count=len(assigned.velocity_keyframes))
         )
@@ -192,11 +201,13 @@ class OBJECT_OT_PasteVelocityKeyframes(Operator):
     def execute(self, context):
         group = get_group_from_index(context.scene, self.group_index)
         if group is None:
+            # [feature] msg:OBJECT_OT_PasteVelocityKeyframes.group_not_found
             self.report({"ERROR"}, iface_("Group not found"))
             return {"CANCELLED"}
 
         assigned = _get_selected_assigned(group)
         if assigned is None:
+            # [feature] msg:OBJECT_OT_PasteVelocityKeyframes.no_object_selected
             self.report({"WARNING"}, iface_("No object selected"))
             return {"CANCELLED"}
 
@@ -216,6 +227,7 @@ class OBJECT_OT_PasteVelocityKeyframes(Operator):
         )
         invalidate_overlays()
         redraw_all_areas(context)
+        # [feature] msg:OBJECT_OT_PasteVelocityKeyframes.pasted_velocity_keyframe_s
         self.report(
             {"INFO"}, iface_("Pasted {count} velocity keyframe(s)").format(count=len(assigned.velocity_keyframes))
         )

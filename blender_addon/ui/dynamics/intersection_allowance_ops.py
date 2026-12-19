@@ -33,6 +33,7 @@ def _resolve(self, context):
     """
     group = get_group_from_index(context.scene, self.group_index)
     if group is None:
+        # [feature] msg:_resolve.group_not_found
         self.report({"ERROR"}, iface_("Group not found"))
         return None
     try:
@@ -96,6 +97,7 @@ class OBJECT_OT_AddIntersectionAllowanceObjects(Operator):
         if added:
             setattr(group, spec.index_prop, len(collection) - 1)
         if outsiders:
+            # [feature] msg:OBJECT_OT_AddIntersectionAllowanceObjects.not_in_group
             self.report(
                 {"WARNING"},
                 iface_(
@@ -131,6 +133,7 @@ class OBJECT_OT_RemoveIntersectionAllowanceObject(Operator):
 
         index = getattr(group, spec.index_prop)
         if not 0 <= index < len(collection):
+            # [feature] msg:OBJECT_OT_RemoveIntersectionAllowanceObject.no_object_selected
             self.report({"ERROR"}, iface_("No object selected"))
             return {"CANCELLED"}
         collection.remove(index)

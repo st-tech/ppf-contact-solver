@@ -145,6 +145,7 @@ class AsyncOperator(Operator):
         pass
 
     def on_timeout(self, context):
+        # [feature] msg:AsyncOperator.operation_timed_out
         self.report({"ERROR"}, iface_("Operation timed out"))
 
     def setup_modal(self, context):

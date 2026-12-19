@@ -255,6 +255,7 @@ class SOLVER_OT_ExportStatisticsCSV(Operator, ExportHelper):
         if not self.object_uuid:
             self.object_uuid = _selected_statistics_uuid(context)
         if self.channel == "NONE":
+            # [feature] msg:SOLVER_OT_ExportStatisticsCSV.no_statistics_channel_is_available
             self.report({"ERROR"}, iface_("No statistics channel is available"))
             return {"CANCELLED"}
         obj = get_object_by_uuid(self.object_uuid)
@@ -269,9 +270,11 @@ class SOLVER_OT_ExportStatisticsCSV(Operator, ExportHelper):
         try:
             entry = manifest_object(self.object_uuid)
         except StatisticsCacheError as exc:
+            # [feature] msg:SOLVER_OT_ExportStatisticsCSV.csv_export_failed
             self.report({"ERROR"}, iface_("CSV export failed: {error}").format(error=exc))
             return {"CANCELLED"}
         if entry is None:
+            # [feature] msg:SOLVER_OT_ExportStatisticsCSV.statistics_are_unavailable_for_this_object
             self.report({"ERROR"}, iface_("Statistics are unavailable for this object"))
             return {"CANCELLED"}
         # A call that names no value gets the property's first identifier,
@@ -285,6 +288,7 @@ class SOLVER_OT_ExportStatisticsCSV(Operator, ExportHelper):
                 if item[0] in _EXPORT_CHANNELS
             ]
             if offered:
+                # [feature] msg:SOLVER_OT_ExportStatisticsCSV.name_the_statistics_value_to_export
                 self.report(
                     {"ERROR"},
                     iface_("Name the statistics value to export: {values}").format(
@@ -307,6 +311,7 @@ class SOLVER_OT_ExportStatisticsCSV(Operator, ExportHelper):
             if not rows[0]:
                 # A header with no frame under it reads as an export that
                 # worked: the cache holds no frame of this object yet.
+                # [feature] msg:SOLVER_OT_ExportStatisticsCSV.no_statistics_are_recorded_for_this
                 self.report({"ERROR"}, iface_("No statistics are recorded for this object yet"))
                 return {"CANCELLED"}
             for entries in zip(*rows, strict=True):
@@ -341,6 +346,7 @@ class SOLVER_OT_ExportStatisticsCSV(Operator, ExportHelper):
         except (OSError, StatisticsCacheError) as exc:
             self.report({"ERROR"}, iface_("CSV export failed: {error}").format(error=exc))
             return {"CANCELLED"}
+        # [feature] msg:SOLVER_OT_ExportStatisticsCSV.exported_statistics_to
         self.report(
             {"INFO"},
             iface_("Exported statistics to {path}").format(path=os.path.abspath(path)),

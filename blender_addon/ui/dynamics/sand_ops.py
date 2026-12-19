@@ -425,6 +425,7 @@ class OBJECT_OT_ConvertToParticleMesh(Operator):
         layout = self.layout
         layout.prop(self, "grain_radius")
         layout.prop(self, "extra_spacing")
+        # [feature] hint:OBJECT_OT_ConvertToParticleMesh.grains_fill_the_volume_at_radius
         layout.label(
             text="Grains fill the volume at radius + spacing (count is the result).",
             icon="INFO",
@@ -432,12 +433,15 @@ class OBJECT_OT_ConvertToParticleMesh(Operator):
         layout.prop(self, "rng")
         warn = layout.column()
         warn.alert = True
+        # [feature] hint:OBJECT_OT_ConvertToParticleMesh.destructive_original_faces_are_discarded
         warn.label(text="Destructive: original faces are discarded", icon="ERROR")
+        # [feature] hint:OBJECT_OT_ConvertToParticleMesh.and_replaced_by_a_loose_vertex
         warn.label(text="and replaced by a loose-vertex particle cloud.")
 
     def execute(self, context):
         obj = active_object(context)
         if not _is_convertible_solid_mesh(obj):
+            # [feature] msg:OBJECT_OT_ConvertToParticleMesh.active_object_must_be_a_solid
             self.report({"ERROR"}, iface_("Active object must be a solid mesh with faces"))
             return {"CANCELLED"}
         refusal = particle_mesh_refusal(obj, self.grain_radius, self.extra_spacing)
@@ -449,11 +453,13 @@ class OBJECT_OT_ConvertToParticleMesh(Operator):
             obj, self.grain_radius, self.extra_spacing, rng_seed=self.rng
         )
         if n < 1:
+            # [feature] msg:OBJECT_OT_ConvertToParticleMesh.no_grains_fit_reduce_the_grain
             self.report(
                 {"ERROR"},
                 iface_("No grains fit; reduce the grain radius or the extra spacing"),
             )
             return {"CANCELLED"}
+        # [feature] msg:OBJECT_OT_ConvertToParticleMesh.converted_to_grain_s
         self.report(
             {"INFO"},
             iface_("Converted '{name}' to {count} grain(s)").format(name=obj.name, count=n),

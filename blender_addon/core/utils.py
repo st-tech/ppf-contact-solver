@@ -2158,8 +2158,13 @@ def sample_transform_animation(objs, context, start_frame: int,
 
 
 def transform_animation_steps(objs, context, start_frame: int,
-                              frame_count: int):
+                              frame_count: int, per_frame=None):
     """Every STATIC object's world transform at every frame of the solve.
+
+    *per_frame*, when given, is called with the frame offset ``k`` after each
+    ``scene.frame_set``, so a reader of the scene at every solve frame (the
+    shape-key mix a rest shape follows) shares this one sweep instead of
+    walking the timeline again. It runs even when *objs* is empty.
 
     Returns ``{obj.name: {"frame_offset", "translation", "quaternion",
     "scale", "segments"}}`` for each object in *objs* whose transform
@@ -2180,7 +2185,7 @@ def transform_animation_steps(objs, context, start_frame: int,
     (``steps.drain``), and the scene's current frame is restored afterward.
     """
     objs = list(objs)
-    if not objs:
+    if not objs and per_frame is None:
         return {}
     for obj in objs:
         data = getattr(obj, "data", None)
@@ -2224,6 +2229,8 @@ def transform_animation_steps(objs, context, start_frame: int,
                     [float(quat.w), float(quat.x), float(quat.y), float(quat.z)]
                 )
                 scales.append([float(scale.x), float(scale.y), float(scale.z)])
+            if per_frame is not None:
+                per_frame(k)
             yield
     finally:
         restore_frame(scene, *current_frame)

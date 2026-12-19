@@ -49,7 +49,7 @@ Use JupyterLab to drive, preview or inspect the run from Python.
 - **A connection and running server** (**Connect**, **Start Server on Remote**;
   see [Connections](../../connections/index.md)). **Transfer** needs the server.
   **Export** enables once connected, and **Delete** once you have also exported.
-  Both need the server too. The notebook starts the solver itself.
+  Both need the server too. The notebook starts the solver itself. <!-- [feature] hint:SOLVER_PT_SolverPanel.connect_to_server_to_export_delete --> <!-- [feature] msg:JUPYTER_OT_Export.exported_via_solver_server -->
 - **A Transfer of this project**, from this or an earlier connection. Without it,
   `BlenderApp.open(...)` raises `FileNotFoundError`.
 - **A source build under `target/<backend>/release`** (as `target/cpu`) is not
@@ -70,7 +70,7 @@ URL** uses (default `8080`, range 1024 to 65535).
 
 | Build button               | What it does | Enabled when |
 | -------------------------- | ------------ | ------------ |
-| **Transfer without Build** | Uploads scene and parameters only, then reads *Waiting for Build*. From *Ready to Run* or *Resumable*, it first deletes the project's data, including cached results and frames (*Remote data already exists. Deleting first.*). Otherwise it uploads over. A scene **Transfer** would refuse is refused before deleting. | The server is running, an active dynamic group holds an object, and nothing is in progress. |
+| **Transfer without Build** | Uploads scene and parameters only, then reads *Waiting for Build*. From *Ready to Run* or *Resumable*, it first deletes the project's data, including cached results and frames (*Remote data already exists. Deleting first.*). Otherwise it uploads over. A scene **Transfer** would refuse is refused before deleting. | The server is running, an active dynamic group holds an object, and nothing is in progress. | <!-- [feature] msg:DEBUG_OT_TransferWithoutBuild.remote_data_already_exists_deleting_first -->
 | **Build**                  | Builds the uploaded scene without uploading again. | The server is running, the status is *Waiting for Build*, *Ready to Run* or *Resumable*, and nothing is in progress. |
 
 Together they do what **Transfer** does. **Transfer** keeps applicable cached
