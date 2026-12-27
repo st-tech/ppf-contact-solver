@@ -295,7 +295,9 @@ class Object:
             key (str): The material parameter key. Must exist on this object.
             weight_frames: One weight array per entry in `times`.
             times (list[float]): Strictly increasing simulated times, starting
-                at 0.0 so every solve time is bracketed or clamped.
+                at 0.0 so every solve time is bracketed or clamped. They are
+                this map's own: the scene needs no ``set_param_anim_times`` for
+                them, and a scene that has some keeps both sets.
             target (float): The value reached where the weight is 1.
 
         Returns:
@@ -400,6 +402,9 @@ class Object:
 
         Returns:
             Object: This object, for chaining.
+
+        The values are matched with the times at :meth:`Scene.build`, which
+        raises if the scene was given none with ``Scene.set_param_anim_times``.
 
         Raises:
             KeyError: If ``key`` is not a parameter of this object.

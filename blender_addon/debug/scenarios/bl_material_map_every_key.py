@@ -74,6 +74,7 @@ SHELL_WINDOWS = [
     ("strain-limit", 5.0, 9.0),
     ("plasticity", 1.0, 3.0),
     ("bend-plasticity", 12.0, 16.0),
+    ("bend-recovery", 17.0, 19.0),
     ("bend-warp", 200.0, 600.0),
     ("bend-weft", 2000.0, 6000.0),
 ]
@@ -99,7 +100,7 @@ SHELL_BASE_PROP = {
     "deformation-damping": "deformation_damping",
     "bending-damping": "bending_damping",
     "strain-limit": "strain_limit_percent", "plasticity": "plasticity",
-    "bend-plasticity": "bend_plasticity", "bend-warp": "bend_warp",
+    "bend-plasticity": "bend_plasticity", "bend-recovery": "bend_recovery", "bend-warp": "bend_warp",
     "bend-weft": "bend_weft",
 }
 SOLID_BASE_PROP = {

@@ -166,11 +166,14 @@ pub struct EdgeParam {
     pub cosserat_fix_ends: f32,
     pub cosserat_end_twist_rate: f32,
     pub cosserat_straight_rest: f32,
+    // Bend recovery (1/s) and the bend-creep slowness (s/rad); see `FaceParam`.
+    pub recovery: f32,
+    pub creep_slowness: f32,
 }
 
 // The C++ mirror's size, which every rendering that reads the record asserts
 // on its side.
-const _: () = assert!(std::mem::size_of::<EdgeParam>() == 72);
+const _: () = assert!(std::mem::size_of::<EdgeParam>() == 80);
 
 // A device buffer is made of this, so `Pod` is stated where the layout is.
 unsafe impl ppf_cts_compute::Pod for EdgeParam {}
@@ -195,6 +198,8 @@ impl std::hash::Hash for EdgeParam {
         self.cosserat_fix_ends.to_bits().hash(state);
         self.cosserat_end_twist_rate.to_bits().hash(state);
         self.cosserat_straight_rest.to_bits().hash(state);
+        self.recovery.to_bits().hash(state);
+        self.creep_slowness.to_bits().hash(state);
     }
 }
 
@@ -218,6 +223,8 @@ impl PartialEq for EdgeParam {
             && self.cosserat_fix_ends.to_bits() == other.cosserat_fix_ends.to_bits()
             && self.cosserat_end_twist_rate.to_bits() == other.cosserat_end_twist_rate.to_bits()
             && self.cosserat_straight_rest.to_bits() == other.cosserat_straight_rest.to_bits()
+            && self.recovery.to_bits() == other.recovery.to_bits()
+            && self.creep_slowness.to_bits() == other.creep_slowness.to_bits()
     }
 }
 
@@ -253,6 +260,14 @@ pub struct FaceParam {
     // (repr(C) ABI).
     pub bend_warp: f32,
     pub bend_weft: f32,
+    // The rate (1/s) the bend rest angle returns to its built value at, and
+    // the RECIPROCAL (s/rad) of the hinge speed above which bend creep stops,
+    // 0.0 for no such limit. Kept as a reciprocal because it is averaged over
+    // faces and blended between keyframes, where "no limit" has to be the
+    // value 0 rather than an infinity. Tail-appended; MUST mirror the C++
+    // FaceParam in data_records.hpp (repr(C) ABI).
+    pub bend_recovery: f32,
+    pub bend_creep_slowness: f32,
 }
 
 // A device buffer is made of this, so `Pod` is stated where the layout is.
@@ -280,6 +295,8 @@ impl std::hash::Hash for FaceParam {
         self.bend_damping.to_bits().hash(state);
         self.bend_warp.to_bits().hash(state);
         self.bend_weft.to_bits().hash(state);
+        self.bend_recovery.to_bits().hash(state);
+        self.bend_creep_slowness.to_bits().hash(state);
     }
 }
 
@@ -305,6 +322,8 @@ impl PartialEq for FaceParam {
             && self.bend_damping.to_bits() == other.bend_damping.to_bits()
             && self.bend_warp.to_bits() == other.bend_warp.to_bits()
             && self.bend_weft.to_bits() == other.bend_weft.to_bits()
+            && self.bend_recovery.to_bits() == other.bend_recovery.to_bits()
+            && self.bend_creep_slowness.to_bits() == other.bend_creep_slowness.to_bits()
     }
 }
 
@@ -329,6 +348,10 @@ pub struct HingeParam {
     // Tail-appended; MUST mirror the C++ HingeParam (repr(C)).
     pub bend_warp: f32,
     pub bend_weft: f32,
+    // Bend recovery (1/s) and the bend-creep slowness (s/rad), area-averaged
+    // from the adjacent faces; see `FaceParam`.
+    pub recovery: f32,
+    pub creep_slowness: f32,
 }
 
 unsafe impl ppf_cts_compute::Pod for HingeParam {}
@@ -343,6 +366,8 @@ impl std::hash::Hash for HingeParam {
         self.bend_damping.to_bits().hash(state);
         self.bend_warp.to_bits().hash(state);
         self.bend_weft.to_bits().hash(state);
+        self.recovery.to_bits().hash(state);
+        self.creep_slowness.to_bits().hash(state);
     }
 }
 
@@ -356,6 +381,8 @@ impl PartialEq for HingeParam {
             && self.bend_damping.to_bits() == other.bend_damping.to_bits()
             && self.bend_warp.to_bits() == other.bend_warp.to_bits()
             && self.bend_weft.to_bits() == other.bend_weft.to_bits()
+            && self.recovery.to_bits() == other.recovery.to_bits()
+            && self.creep_slowness.to_bits() == other.creep_slowness.to_bits()
     }
 }
 
@@ -471,6 +498,10 @@ pub struct VertexProp {
     /// build from the initial constraint set, exactly like `FaceProp::fixed`;
     /// a pin that later reaches its unpin time does not take it back.
     pub pin_allow_intersection: bool,
+    /// `rest_bend_angle` as the scene was built; see
+    /// `HingeProp::built_rest_angle`. Field order must mirror `VertexProp` in
+    /// `data_records.hpp` (repr(C) ABI).
+    pub built_rest_bend_angle: f32,
 }
 
 // A device buffer is made of this, so the layout is asserted where it is
@@ -573,6 +604,11 @@ pub struct HingeProp {
     /// `data_records.hpp` (repr(C) ABI).
     pub collider: bool,
     pub param_index: u32,
+    /// `rest_angle` as the scene was built, which bend recovery returns to.
+    /// `rest_angle` itself creeps, and a checkpoint overlays the crept value
+    /// on it, so the built one is kept apart. Field order must mirror
+    /// `HingeProp` in `data_records.hpp` (repr(C) ABI).
+    pub built_rest_angle: f32,
 }
 
 // PLAIN DATA, like every other record staged to a device: `repr(C)`, no
@@ -1461,4 +1497,18 @@ pub struct DataSet {
     pub tie_vertex: CVec<u32>,
     pub tie_ctrl: CVec<u32>,
     pub tie_weight: CVec<f32>,
+    /// Which creep parameters some material keyframe turns on, as a union of
+    /// the `CREEP_*` bits. The parameter tables hold the build-time values, so
+    /// a rate animated up from 0 is not in them, and the creep passes are
+    /// allocated once. Mirrors the tail of the C++ `DataSet` in `data.hpp`.
+    pub creep_animated: u32,
 }
+
+/// `DataSet::creep_animated`: a keyframe with a positive `plasticity`,
+pub const CREEP_STRETCH: u32 = 1;
+/// `bend-plasticity`,
+pub const CREEP_BEND: u32 = 2;
+/// `bend-recovery`,
+pub const CREEP_RECOVERY: u32 = 4;
+/// or `bend-creep-max-speed`.
+pub const CREEP_SPEED_LIMIT: u32 = 8;

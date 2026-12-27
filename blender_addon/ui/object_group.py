@@ -925,6 +925,31 @@ class ObjectGroup(PropertyGroup):
         unit="ROTATION",
         description="Dead zone around rest angle. Plasticity activates when |θ-θ_rest| > threshold",
     )  # pyright: ignore
+    # [feature] prop:ObjectGroup.bend_recovery
+    bend_recovery: FloatProperty(
+        name="Bend Recovery",
+        default=OBJECT_GROUP_DEFAULTS["bend_recovery"],
+        min=0.0,
+        soft_max=10.0,
+        precision=3,
+        description=(
+            "Rate, per second, at which a crease opens again toward the angle the "
+            "cloth was built with. 0 keeps creases for good"
+        ),
+    )  # pyright: ignore
+    # [feature] prop:ObjectGroup.bend_creep_max_speed
+    bend_creep_max_speed: FloatProperty(
+        name="Creep Max Speed",
+        default=OBJECT_GROUP_DEFAULTS["bend_creep_max_speed"],
+        min=0.0,
+        soft_max=10.0,
+        precision=3,
+        description=(
+            "Bending speed, in radians per second, above which creases stop forming and stop "
+            "recovering, so cloth creases only where it rests. 0 is no limit"
+        ),
+        options=NOT_ANIMATABLE,
+    )  # pyright: ignore
     # [feature] prop:ObjectGroup.bend_rest_angle_source
     bend_rest_angle_source: EnumProperty(
         name="Rest Angle",

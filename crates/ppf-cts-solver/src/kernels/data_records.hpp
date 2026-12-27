@@ -88,6 +88,9 @@ struct EdgeParam {
     float cosserat_fix_ends;
     float cosserat_end_twist_rate;
     float cosserat_straight_rest;
+    // Bend recovery (1/s) and the bend-creep slowness (s/rad); see FaceParam.
+    float recovery;
+    float creep_slowness;
 };
 
 struct FaceParam {
@@ -119,6 +122,12 @@ struct FaceParam {
     // mirror the Rust FaceParam (repr(C) ABI).
     float bend_warp;
     float bend_weft;
+    // The rate (1/s) the bend rest angle returns to its built value at, and
+    // the reciprocal (s/rad) of the hinge speed above which bend creep stops,
+    // 0.0 for no such limit. Tail-appended; MUST mirror the Rust FaceParam
+    // (repr(C) ABI).
+    float bend_recovery;
+    float bend_creep_slowness;
 };
 
 struct HingeParam {
@@ -136,6 +145,10 @@ struct HingeParam {
     // mirror the Rust HingeParam (repr(C)).
     float bend_warp;
     float bend_weft;
+    // Area-averaged from the adjacent faces' bend_recovery and
+    // bend_creep_slowness. MUST mirror the Rust HingeParam (repr(C)).
+    float recovery;
+    float creep_slowness;
 };
 
 struct TetParam {
@@ -203,6 +216,9 @@ struct VertexProp {
     // exemption only when ALL of its vertices carry this. Latched at scene
     // build, exactly like FaceProp::fixed.
     bool pin_allow_intersection;
+    // `rest_bend_angle` as the scene was built. Field order must mirror
+    // `VertexProp` in data.rs (repr(C) ABI).
+    float built_rest_bend_angle;
 };
 
 // NO_OBJECT_INDEX and the INTERSECT_ALLOW_* bits live in
@@ -268,6 +284,9 @@ struct HingeProp {
     // FaceProp::collider. Field order must mirror Rust HingeProp in data.rs.
     bool collider;
     unsigned param_index;
+    // `rest_angle` as the scene was built, which bend recovery returns to.
+    // Field order must mirror Rust HingeProp in data.rs.
+    float built_rest_angle;
 };
 
 // The per-hinge bending stiffness, and the orientation-dependent weight that

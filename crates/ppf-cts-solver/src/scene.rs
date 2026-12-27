@@ -588,6 +588,18 @@ impl ClockSettings {
     }
 }
 
+/// Refuse `repeatable` on a backend whose sums depend on the order the threads
+/// arrive in. `backend` is the one this solver was built for.
+fn check_repeatable(repeatable: bool, backend: &str) -> Result<(), String> {
+    if !repeatable || matches!(backend, "cuda" | "cpu") {
+        return Ok(());
+    }
+    Err(format!(
+        "`repeatable` is not available on the {backend} backend. Turn it off, or \
+         run on the cuda or the cpu backend."
+    ))
+}
+
 /// Refuse a setting under which the host loop can never end, or every step
 /// stalls, before anything is built.
 ///
@@ -878,7 +890,20 @@ const ANIMATABLE_TRI_KEYS: &[&str] = &[
     "plasticity-threshold",
     "bend-plasticity",
     "bend-plasticity-threshold",
+    "bend-recovery",
+    "bend-creep-max-speed",
 ];
+
+/// The record's form of `bend-creep-max-speed`: its reciprocal, and 0 for the
+/// 0 that means no limit (`FaceParam::bend_creep_slowness`).
+fn creep_slowness(max_speed: f32) -> f32 {
+    assert_ge!(max_speed, 0.0, "Bend creep max speed must be non-negative");
+    if max_speed > 0.0 {
+        1.0 / max_speed
+    } else {
+        0.0
+    }
+}
 
 /// Material keys a `tet-` schedule may animate, one value per tetrahedron per
 /// keyframe. Only the rest-shape scale: the tet param table itself is not
@@ -2167,6 +2192,10 @@ impl Scene {
             panic!("{refusal}");
         }
 
+        if let Err(refusal) = check_repeatable(config.param.repeatable, env!("PPF_BACKEND")) {
+            panic!("{refusal}");
+        }
+
         let dyn_args = Self::load_dyn_param(&args.path);
         // THE CLOCK AND THE FRAME COUNTER MUST BE ABLE TO MOVE, refused here
         // rather than looped on (`check_clock_settings` says which and why).
@@ -2710,6 +2739,22 @@ impl Scene {
         !self.tri_param_anim.is_empty()
     }
 
+    /// The creep parameters some keyframe turns on (`DataSet::creep_animated`).
+    fn creep_animated(&self) -> u32 {
+        use crate::data::{CREEP_BEND, CREEP_RECOVERY, CREEP_SPEED_LIMIT, CREEP_STRETCH};
+        self.tri_param_anim
+            .iter()
+            .filter(|(_, frames)| frames.iter().flatten().any(|value| *value > 0.0))
+            .map(|(key, _)| match key.as_str() {
+                "plasticity" => CREEP_STRETCH,
+                "bend-plasticity" => CREEP_BEND,
+                "bend-recovery" => CREEP_RECOVERY,
+                "bend-creep-max-speed" => CREEP_SPEED_LIMIT,
+                _ => 0,
+            })
+            .fold(0, |bits, bit| bits | bit)
+    }
+
     /// Whether the face param table is built one entry per face.
     ///
     /// Deduplication collapses by VALUE, so an animated table's size and order
@@ -2818,6 +2863,8 @@ impl Scene {
                 let mut strainlimit = None;
                 let mut bend_plasticity = None;
                 let mut bend_plasticity_threshold = None;
+                let mut bend_recovery = None;
+                let mut bend_creep_max_speed = None;
                 let mut bend_rest_from_geometry = None;
                 let mut deform_damping = None;
                 let mut bend_damping = None;
@@ -2869,6 +2916,10 @@ impl Scene {
                         bend_plasticity = Some(as_value(value, i, name));
                     } else if name == "bend-plasticity-threshold" {
                         bend_plasticity_threshold = Some(as_value(value, i, name));
+                    } else if name == "bend-recovery" {
+                        bend_recovery = Some(as_value(value, i, name));
+                    } else if name == "bend-creep-max-speed" {
+                        bend_creep_max_speed = Some(as_value(value, i, name));
                     } else if name == "bend-rest-from-geometry" {
                         bend_rest_from_geometry = Some(as_value(value, i, name) != 0.0);
                     } else if name == "deformation-damping" {
@@ -2905,6 +2956,9 @@ impl Scene {
                 let strainlimit = strainlimit.unwrap_or(0.0);
                 let bend_plasticity = bend_plasticity.unwrap_or(0.0);
                 let bend_plasticity_threshold = bend_plasticity_threshold.unwrap_or(0.0);
+                let bend_recovery = bend_recovery.unwrap_or(0.0);
+                assert_ge!(bend_recovery, 0.0, "Bend recovery must be non-negative");
+                let bend_creep_slowness = creep_slowness(bend_creep_max_speed.unwrap_or(0.0));
                 let bend_rest_from_geometry = bend_rest_from_geometry.unwrap_or(false);
                 let deform_damping = deform_damping.unwrap_or(0.0);
                 let bend_damping = bend_damping.unwrap_or(0.0);
@@ -2962,6 +3016,8 @@ impl Scene {
                     cosserat_fix_ends,
                     cosserat_end_twist_rate,
                     cosserat_straight_rest,
+                    recovery: bend_recovery,
+                    creep_slowness: bend_creep_slowness,
                 };
                 let param_idx = dedup_param(&mut edge_param_map, &mut edge_params, param);
 
@@ -3000,6 +3056,8 @@ impl Scene {
                 let mut plasticity_threshold = None;
                 let mut bend_plasticity = None;
                 let mut bend_plasticity_threshold = None;
+                let mut bend_recovery = None;
+                let mut bend_creep_max_speed = None;
                 let mut bend_rest_from_geometry = None;
                 let mut deform_damping = None;
                 let mut bend_damping = None;
@@ -3040,6 +3098,10 @@ impl Scene {
                         bend_plasticity = Some(as_value(value, i, name));
                     } else if name == "bend-plasticity-threshold" {
                         bend_plasticity_threshold = Some(as_value(value, i, name));
+                    } else if name == "bend-recovery" {
+                        bend_recovery = Some(as_value(value, i, name));
+                    } else if name == "bend-creep-max-speed" {
+                        bend_creep_max_speed = Some(as_value(value, i, name));
                     } else if name == "bend-rest-from-geometry" {
                         bend_rest_from_geometry = Some(as_value(value, i, name) != 0.0);
                     } else if name == "deformation-damping" {
@@ -3074,6 +3136,9 @@ impl Scene {
                 let plasticity_threshold = plasticity_threshold.unwrap_or(0.0);
                 let bend_plasticity = bend_plasticity.unwrap_or(0.0);
                 let bend_plasticity_threshold = bend_plasticity_threshold.unwrap_or(0.0);
+                let bend_recovery = bend_recovery.unwrap_or(0.0);
+                assert_ge!(bend_recovery, 0.0, "Bend recovery must be non-negative");
+                let bend_creep_slowness = creep_slowness(bend_creep_max_speed.unwrap_or(0.0));
                 let bend_rest_from_geometry = bend_rest_from_geometry.unwrap_or(false);
                 let deform_damping = deform_damping.unwrap_or(0.0);
                 let bend_damping = bend_damping.unwrap_or(0.0);
@@ -3191,6 +3256,8 @@ impl Scene {
                     bend_damping,
                     bend_warp,
                     bend_weft,
+                    bend_recovery,
+                    bend_creep_slowness,
                 };
                 // One entry per face when a face material is animated, so
                 // `param_index` is the face index and stays valid however the
@@ -3312,6 +3379,7 @@ impl Scene {
             tet_params,
             sand: self.sand_params(),
             animated_materials: expand_face,
+            creep_animated: self.creep_animated(),
         }
     }
 
@@ -3378,6 +3446,8 @@ impl Scene {
                         // (bend is 0.0 above), so these add nothing.
                         bend_warp: 0.0,
                         bend_weft: 0.0,
+                        bend_recovery: 0.0,
+                        bend_creep_slowness: 0.0,
                     };
                     let param_idx = dedup_param(&mut face_param_map, &mut face_params, param);
 
@@ -4713,6 +4783,18 @@ mod clock_settings_tests {
             .map(|(i, &v)| (i as f64 * 0.1, DynParamValue::Scalar(v)))
             .collect();
         vec![(key.to_string(), entries)]
+    }
+
+    #[test]
+    fn repeatable_is_refused_where_sums_depend_on_the_order() {
+        for backend in ["cuda", "cpu"] {
+            super::check_repeatable(true, backend).unwrap();
+        }
+        for backend in ["metal", "rocm"] {
+            super::check_repeatable(false, backend).unwrap();
+            let refusal = super::check_repeatable(true, backend).unwrap_err();
+            assert!(refusal.contains("repeatable") && refusal.contains(backend));
+        }
     }
 
     fn refusal(clock: ClockSettings, dyn_args: &DynParamTable) -> String {

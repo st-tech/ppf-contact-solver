@@ -156,6 +156,28 @@ dynamic_csr_block_is_zero(const Mat3x3f *value,
     return true;
 }
 
+// Whether entry `a` sorts after entry `b`: by column, and between two blocks of
+// one column by the blocks' own numbers. The blocks of a column are summed in the
+// sorted order, and each came to its slot through a claim, so without the second
+// rule the order, and with it the sum's last bits, is the order the claims fell.
+[[seam::host_device_fn]] inline bool
+dynamic_csr_pair_after(const unsigned *index, const Mat3x3f *value, unsigned a,
+                       unsigned b) {
+    if (index[a] != index[b]) {
+        return index[a] > index[b];
+    }
+    const Mat3x3f p = value[a];
+    const Mat3x3f q = value[b];
+    for (unsigned column = 0; column < 3; ++column) {
+        for (unsigned row = 0; row < 3; ++row) {
+            if (p(row, column) != q(row, column)) {
+                return p(row, column) > q(row, column);
+            }
+        }
+    }
+    return false;
+}
+
 // Restore the heap property at `root` over the parallel arrays
 // `index[0, count)` and `value[0, count)`, ordering on the index and carrying
 // the block with it.
@@ -167,10 +189,11 @@ dynamic_csr_pair_sift(unsigned *index,
         unsigned largest = root;
         const unsigned left = 2 * root + 1;
         const unsigned right = left + 1;
-        if (left < count && index[left] > index[largest]) {
+        if (left < count && dynamic_csr_pair_after(index, value, left, largest)) {
             largest = left;
         }
-        if (right < count && index[right] > index[largest]) {
+        if (right < count &&
+            dynamic_csr_pair_after(index, value, right, largest)) {
             largest = right;
         }
         if (largest == root) {
@@ -399,6 +422,60 @@ dynamic_csr_finalize(unsigned *index,
                                           row_offset[row + 1],
                                           transpose_offset, cursor,
                                           transpose_index, transpose_value);
+}
+
+// One column's run of the transpose, put in ascending order of the row each
+// entry came from, which is also the order of the slots. The scatter above
+// leaves a run in the order its claims fell, and the matvec sums the run as it
+// stands. Dispatched only on a device that must give the same numbers on every
+// run (`Device::orders_claims`). A heap sort, in place: a run is as wide as the
+// contacts on one vertex, which has no small bound.
+[[seam::device_fn]] inline void
+transpose_run_sift(unsigned *index, unsigned *value, unsigned count,
+                   unsigned root) {
+    for (;;) {
+        unsigned largest = root;
+        const unsigned left = 2 * root + 1;
+        const unsigned right = left + 1;
+        if (left < count && value[left] > value[largest]) {
+            largest = left;
+        }
+        if (right < count && value[right] > value[largest]) {
+            largest = right;
+        }
+        if (largest == root) {
+            return;
+        }
+        const unsigned index_held = index[root];
+        const unsigned value_held = value[root];
+        index[root] = index[largest];
+        value[root] = value[largest];
+        index[largest] = index_held;
+        value[largest] = value_held;
+        root = largest;
+    }
+}
+
+[[seam::entry(column)]]
+[[seam::device_fn]] inline void dyn_order_transpose_pass(
+    const unsigned *transpose_offset,
+    unsigned *transpose_index,
+    unsigned *transpose_value, unsigned column) {
+    unsigned *index = transpose_index + transpose_offset[column];
+    unsigned *value = transpose_value + transpose_offset[column];
+    const unsigned count = transpose_offset[column + 1] - transpose_offset[column];
+    for (unsigned i = count / 2; i-- > 0;) {
+        transpose_run_sift(index, value, count, i);
+    }
+    for (unsigned end = count; end-- > 1;) {
+        const unsigned index_held = index[0];
+        const unsigned value_held = value[0];
+        index[0] = index[end];
+        value[0] = value[end];
+        index[end] = index_held;
+        value[end] = value_held;
+        transpose_run_sift(index, value, end, 0);
+    }
 }
 
 

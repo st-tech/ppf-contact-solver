@@ -63,6 +63,7 @@ ROD_MAP_KEYS = {
     "bending-damping": (0.001, 0.05),
     "strain-limit": (0.02, 0.2),
     "bend-plasticity": (0.5, 6.0),
+    "bend-recovery": (0.2, 3.0),
 }
 
 

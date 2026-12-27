@@ -1844,7 +1844,7 @@ unsafe fn adjacency<'a>(
 ///
 /// # Safety
 /// `data` must point at a live `DataSet`, and `vertices` be its vertex count.
-unsafe fn enumerate_rod_bend_sites(
+pub(crate) unsafe fn enumerate_rod_bend_sites(
     data: &DataSet,
     vertices: usize,
     node: &mut Vec<u32>,
@@ -3007,6 +3007,17 @@ impl SolverState {
         // once here rather than on every step.
         let nodes = pl.hinge_node.handle();
         super::plasticity::fill_hinge_nodes(device, self.mesh_hinge.handle(), hinge_creep, nodes)?;
+        let built: Vec<f32> = if pl.kinds.hinge_relax {
+            // Safety: the scene is live and its array holds its stated length.
+            let props = unsafe { super::scene::slice(&data.prop.hinge) };
+            props[..hinges]
+                .iter()
+                .map(|prop| prop.built_rest_angle)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        pl.hinge_relax.allocate(device, &built)?;
 
         let rod_creep = if pl.kinds.rod_bend { rod_bend_sites } else { 0 };
         pl.rod_plasticity
@@ -3023,6 +3034,17 @@ impl SolverState {
         pl.rod_changed
             .size(device, rod_creep, AllocLabel("plastic.rod_changed"))?;
         reserve(&mut pl.rod_active, rod_creep, "the plastic rod bending site list")?;
+        let built: Vec<f32> = if pl.kinds.rod_relax {
+            // Safety: as the hinges above. A site's middle vertex carries its angle.
+            let props = unsafe { super::scene::slice(&data.prop.vertex) };
+            self.rod_bend.node.host()[..3 * rod_bend_sites]
+                .chunks_exact(3)
+                .map(|site| props[site[1] as usize].built_rest_bend_angle)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        pl.rod_relax.allocate(device, &built)?;
 
         validate_vertex_face_table(data, vertices, faces)?;
         Ok(())

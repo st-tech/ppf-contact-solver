@@ -291,6 +291,38 @@ the run. A run under the multigrid records the time it spent laying its
 grids once, before the first step, in the ``multigrid_build`` log channel
 (see :doc:`log_channels`).
 
+.. _getting-the-same-numbers-on-every-run:
+
+Getting the Same Numbers on Every Run
+-------------------------------------
+
+On an NVIDIA GPU two runs of one scene differ slightly. Many threads add their
+forces into the same vertex, the order they arrive in changes from run to run,
+and each addition rounds. In a scene with contact the difference grows until
+the folds are not the same. The session parameter ``repeatable`` removes it:
+
+.. code-block:: python
+
+   session.param.set("repeatable", True)
+
+Two runs of one scene then write the same bytes in every frame, on the same
+machine, driver and release. A different GPU model, driver, release or backend
+still gives different numbers, and so does any change to the scene. It is off by
+default because it is slower and needs more GPU memory: the sums are kept in
+wider integers while they are collected.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Backend
+     - Same numbers on every run
+   * - CUDA
+     - With ``repeatable`` on.
+   * - CPU
+     - Always, whatever the number of threads. ``repeatable`` changes nothing.
+   * - Metal, ROCm
+     - No. The solver stops with a message when ``repeatable`` is on.
+
 Letting Objects Pass Through Each Other
 ---------------------------------------
 
@@ -701,7 +733,8 @@ simulated time, where the add-on's pin methods take frames.
   :meth:`frontend.Scene.build` refuses tracking when the tracking pins of
   an object do not together hold every one of its vertices, when a
   tracking pin carries no operation, and when the object also has
-  ``plasticity`` or ``bend-plasticity`` above zero, animated, or mapped,
+  ``plasticity``, ``bend-plasticity`` or ``bend-recovery`` above zero,
+  animated, or mapped,
   since both rewrite the rest shape.
 
 .. code-block:: python
@@ -723,7 +756,8 @@ of simulated time. On a tetrahedral object only ``friction``,
 ``contact-gap`` and ``contact-offset`` can be animated, because they live
 on its surface triangles; its elastic parameters live on its tetrahedra,
 which hold one value for the whole run, and animating one raises
-``ValueError``. The add-on applies the same rule to a **Solid** group's
+``ValueError``. Animating a parameter in a scene without
+``set_param_anim_times`` raises ``ValueError`` at ``scene.build()``. The add-on applies the same rule to a **Solid** group's
 keyframes.
 
 ``session.param.dyn(key)`` selects an application-wide parameter's schedule
@@ -770,6 +804,33 @@ build prints how many. It also refuses the animated
 rest shape
 beside a strain limit or plasticity on the same object, beside plasticity or
 a keyframed shrink on any object, and beside a pin tracking its rest shape.
+
+Creases That Set and Recover
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+``bend-plasticity`` lets a shell's or a rod's rest angle drift toward the angle
+it is held at, so a fold becomes a crease. Two more parameters say how a crease
+fades and when one may form:
+
+.. code-block:: python
+
+   sheet.param.set("bend-plasticity", 2.0)       # 1/s, toward the present angle
+   sheet.param.set("bend-recovery", 0.5)         # 1/s, back to the built angle
+   sheet.param.set("bend-creep-max-speed", 0.5)  # rad/s
+
+- ``bend-recovery`` returns the rest angle to the one the scene was built with.
+  With both rates on, a fold held for long keeps the share
+  ``bend-plasticity / (bend-plasticity + bend-recovery)`` of its bend, and once
+  let go it fades with the time constant ``1 / bend-recovery`` seconds.
+- ``bend-creep-max-speed`` keeps moving cloth from taking a set. Both rates are
+  multiplied by ``1 / (1 + (speed / bend-creep-max-speed)^2)``, where ``speed``
+  is how fast the fold itself opens or closes, averaged over 0.2 s. Cloth
+  carried or turned as a whole counts as at rest. Cloth that hangs still keeps
+  vibrating slightly, so choose a limit above that and give the cloth some
+  ``bending-damping``.
+
+Both are ``0.0`` by default, which turns them off, and both can be animated and
+mapped like the other bending parameters.
 
 A Solid's Skin
 ~~~~~~~~~~~~~~
@@ -822,7 +883,8 @@ own vertices. Each parameter takes one map.
 ``set_param_spatial_anim(key, weight_frames, times, target)`` takes one weight
 array per entry of ``times``, in seconds, strictly increasing and starting at
 0.0. The weights are interpolated linearly between samples, and the nearest
-sample holds outside the range. An unknown key raises ``KeyError``. A weight
+sample holds outside the range. The map brings its own times, so the scene needs
+no ``set_param_anim_times`` for it. An unknown key raises ``KeyError``. A weight
 count that differs from the vertex count, a weight outside 0 to 1 or not
 finite, a second map for the same key, or an object with neither triangles nor
 tetrahedra raises ``ValueError``.

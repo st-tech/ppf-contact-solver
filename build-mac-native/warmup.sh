@@ -195,7 +195,7 @@ else
     # profile, so removing build-mac-native/rust removes the toolchain.
     CARGO_HOME="$RUST_DIR" RUSTUP_HOME="$RUST_DIR/rustup" \
         sh "$RUSTUP_INIT" -y --no-modify-path --profile minimal \
-        --default-toolchain stable || die "rustup install failed"
+        --default-toolchain "$RUST_VERSION" || die "rustup install failed"
     CARGO="$RUST_DIR/bin/cargo"
     [ -x "$CARGO" ] || die \
         "rustup reported success but there is no cargo at $CARGO"

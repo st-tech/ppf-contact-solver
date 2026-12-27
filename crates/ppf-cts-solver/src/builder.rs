@@ -34,6 +34,8 @@ pub struct Props {
     /// is one table entry per element instead of one per distinct material,
     /// and it is paid only by a scene that actually animates something.
     pub animated_materials: bool,
+    /// `DataSet::creep_animated`.
+    pub creep_animated: u32,
 }
 
 /// Scalar material parameters shared by every grain in a SAND cloud. Read by
@@ -823,6 +825,7 @@ pub fn build(
     // table: identity indices when the scene animates a material, so a
     // per-frame rewrite cannot invalidate an index written here.
     let animated_materials = props.animated_materials;
+    let creep_animated = props.creep_animated;
     let vertex = &mesh.vertex;
     let n_vert = vertex.ncols();
     assert_eq!(
@@ -1033,6 +1036,7 @@ pub fn build(
     // rod vertices whose adjacent edge params request rest-from-geometry.
     for vp in vertex_prop.iter_mut() {
         vp.rest_bend_angle = std::f32::consts::PI;
+        vp.built_rest_bend_angle = std::f32::consts::PI;
         // Default::default() would leave this 0, a real object's index. An
         // unknown object must not compare equal to another unknown one.
         vp.object_index = crate::data::NO_OBJECT_INDEX;
@@ -1210,6 +1214,7 @@ pub fn build(
         }
         let cos_theta = (e0.dot(&e1) / (n0 * n1)).clamp(-1.0, 1.0);
         vertex_prop[j].rest_bend_angle = cos_theta.acos();
+        vertex_prop[j].built_rest_bend_angle = vertex_prop[j].rest_bend_angle;
     }
 
     // Aggregate vertex area from all faces (needed for wind/air forces on all surfaces)
@@ -1604,6 +1609,7 @@ pub fn build(
             rest_angle,
             uv_edge_sin2,
             param_index: param_idx,
+            built_rest_angle: rest_angle,
         });
     }
 
@@ -2326,6 +2332,7 @@ pub fn build(
         tie_vertex: CVec::new(),
         tie_ctrl: CVec::new(),
         tie_weight: CVec::new(),
+        creep_animated,
     }
 }
 
@@ -2807,6 +2814,8 @@ pub(crate) fn averaged_hinge_param(
     let mut bend_damping_sum = 0.0;
     let mut bend_warp_sum = 0.0;
     let mut bend_weft_sum = 0.0;
+    let mut recovery_sum = 0.0;
+    let mut creep_slowness_sum = 0.0;
     let mut area_sum = 0.0;
     let mut all_fixed = true;
     let mut all_collider = true;
@@ -2824,6 +2833,8 @@ pub(crate) fn averaged_hinge_param(
         bend_damping_sum += face_prop.area * face_param.bend_damping;
         bend_warp_sum += face_prop.area * face_param.bend_warp;
         bend_weft_sum += face_prop.area * face_param.bend_weft;
+        recovery_sum += face_prop.area * face_param.bend_recovery;
+        creep_slowness_sum += face_prop.area * face_param.bend_creep_slowness;
         area_sum += face_prop.area;
         if face_param.bend_rest_from_geometry {
             from_geometry = true;
@@ -2843,6 +2854,8 @@ pub(crate) fn averaged_hinge_param(
         },
         bend_warp: bend_warp_sum / area_sum,
         bend_weft: bend_weft_sum / area_sum,
+        recovery: recovery_sum / area_sum,
+        creep_slowness: creep_slowness_sum / area_sum,
     };
     (param, area_sum, all_fixed, all_collider, from_geometry)
 }
@@ -2874,6 +2887,8 @@ pub(crate) fn averaged_edge_param(
         cosserat_fix_ends: 0.0,
         cosserat_end_twist_rate: 0.0,
         cosserat_straight_rest: 0.0,
+        recovery: 0.0,
+        creep_slowness: 0.0,
     }
 }
 
@@ -2944,6 +2959,7 @@ pub fn make_collision_mesh(
             volume: 0.0,
             mass: 0.0,
             rest_bend_angle: std::f32::consts::PI,
+            built_rest_bend_angle: std::f32::consts::PI,
             fix_index: 0,
             pull_index: 0,
             param_index: param_idx,

@@ -387,6 +387,8 @@ fn interp_material_params(
             bend_damping: f(a.bend_damping, b.bend_damping),
             bend_warp: f(a.bend_warp, b.bend_warp),
             bend_weft: f(a.bend_weft, b.bend_weft),
+            bend_recovery: f(a.bend_recovery, b.bend_recovery),
+            bend_creep_slowness: f(a.bend_creep_slowness, b.bend_creep_slowness),
         })
         .collect();
 
@@ -426,6 +428,8 @@ fn interp_material_params(
             cosserat_fix_ends: a.cosserat_fix_ends,
             cosserat_end_twist_rate: a.cosserat_end_twist_rate,
             cosserat_straight_rest: a.cosserat_straight_rest,
+            recovery: f(a.recovery, b.recovery),
+            creep_slowness: f(a.creep_slowness, b.creep_slowness),
         })
         .collect();
 
@@ -442,6 +446,8 @@ fn interp_material_params(
             bend_damping: f(a.bend_damping, b.bend_damping),
             bend_warp: f(a.bend_warp, b.bend_warp),
             bend_weft: f(a.bend_weft, b.bend_weft),
+            recovery: f(a.recovery, b.recovery),
+            creep_slowness: f(a.creep_slowness, b.creep_slowness),
         })
         .collect();
 
@@ -1535,14 +1541,15 @@ impl Backend {
                     if !mask[hinge[0]] {
                         continue;
                     }
-                    // Bend plasticity rewrites the same rest angle every step,
+                    // Bend plasticity and recovery rewrite the same rest angle every step,
                     // so the two cannot both own it. The add-on refuses the
                     // pair at encode; a scene built some other way stops here.
                     let param = &hinge_params[hinge_props[i].param_index as usize];
                     assert!(
-                        param.plasticity <= 0.0,
+                        param.plasticity <= 0.0 && param.recovery <= 0.0,
                         "hinge {i} takes an animated bending rest angle and also \
-                         has bend plasticity; an object cannot have both"
+                         has bend plasticity or bend recovery; an object cannot \
+                         have both"
                     );
                     index.push(i as u32);
                     hinges.push([hinge[0], hinge[1], hinge[2], hinge[3]]);

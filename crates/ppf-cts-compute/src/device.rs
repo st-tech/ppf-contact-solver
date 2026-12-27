@@ -2409,6 +2409,16 @@ pub trait Device {
 
     fn info(&self) -> &DeviceInfo;
 
+    /// Whether the driver sorts what a claiming pass laid down.
+    ///
+    /// Slots claimed out of a shared counter are handed out in the order the
+    /// threads arrive, and a sum that later walks them rounds in that order. True
+    /// on a device opened to give the same numbers on every run. The host device
+    /// hands them out in ascending order by itself, so it needs no sort.
+    fn orders_claims(&self) -> bool {
+        false
+    }
+
     /// The kernel table for this backend.
     fn kernels(&self) -> &'static [KernelDecl];
 

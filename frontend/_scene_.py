@@ -2822,13 +2822,58 @@ class Scene:
         """
         return self._asset
 
+    # Credit: Aaron-Fine reported animated material maps being ignored without
+    # scene key times (GitHub issue #177).
+    def _material_schedule_times(self) -> list[float]:
+        """The keyframe times this scene's material tables are written at.
+
+        The scene's own times, joined by the times of every map that changes
+        over time (``Object.set_param_spatial_anim``), which brings its own
+        list. The solver interpolates linearly between keyframes, as both kinds
+        of schedule do, so sampling each of them at the union loses nothing.
+        """
+        times = set(self._param_anim_times)
+        for obj in self._object.values():
+            if not obj.static:
+                for key in obj.animated_spatial_keys:
+                    times.update(obj.param_spatial[key][1])
+        return sorted(times)
+
+    def _refuse_values_without_times(self):
+        """Refuse ``set_param_anim`` values in a scene that gave no times."""
+        if self._param_anim_times:
+            return
+        for name, obj in self._object.items():
+            if obj.param_anim:
+                keys = ", ".join(f"'{key}'" for key in sorted(obj.param_anim))
+                raise ValueError(
+                    f"'{self._label(name, obj)}' animates {keys} with "
+                    "set_param_anim, which takes its times from the scene, and "
+                    "the scene has none. Call Scene.set_param_anim_times first."
+                )
+
+    def _scheduled_values(self, obj, key: str, times: list[float]) -> list[float]:
+        """``obj``'s animated values for ``key``, sampled at ``times``."""
+        values, own = obj.param_anim[key], self._param_anim_times
+        self._refuse_values_without_times()
+        if len(values) != len(own):
+            raise ValueError(
+                f"animated '{key}' has {len(values)} values but the scene has "
+                f"{len(own)} keyframe times"
+            )
+        if times == own:
+            return values
+        return [float(v) for v in np.interp(times, own, values)]
+
     # [feature] frontend:Scene.set_param_anim_times
     def set_param_anim_times(self, times: list[float]) -> "Scene":
         """Set the keyframe times shared by every animated material in the scene.
 
         Args:
             times (list[float]): Times in seconds, strictly increasing. Each
-                object's ``set_param_anim`` values align to these, in order.
+                object's ``set_param_anim`` values align to these, in order. A
+                map that changes over time (``Object.set_param_spatial_anim``)
+                brings its own times and needs none here.
 
         Returns:
             Scene: This scene, for chaining.
@@ -3391,7 +3436,7 @@ class Scene:
         # never ship together, which is kept here.
         keys = obj.param.key_list()
         plastic = [
-            key for key in ("plasticity", "bend-plasticity")
+            key for key in ("plasticity", "bend-plasticity", "bend-recovery")
             if key in keys and (
                 float(obj.param.get(key) or 0.0) > 0.0
                 or key in obj.param_anim
@@ -3623,16 +3668,17 @@ class Scene:
                 f"{anim.shape[1]} vertices per keyframe but the object has {n_vert}"
             )
         keys = obj.param.key_list()
-        if "bend-plasticity" in keys and (
-            float(obj.param.get("bend-plasticity") or 0.0) > 0.0
-            or "bend-plasticity" in obj.param_anim
-            or "bend-plasticity" in obj.param_spatial
-        ):
-            raise ValueError(
-                f"'{label}': its bending rest angle is animated and it carries "
-                "'bend-plasticity'; both rewrite the rest angle, so set the bend "
-                "plasticity to 0 or stop animating the rest angle"
-            )
+        for key in ("bend-plasticity", "bend-recovery"):
+            if key in keys and (
+                float(obj.param.get(key) or 0.0) > 0.0
+                or key in obj.param_anim
+                or key in obj.param_spatial
+            ):
+                raise ValueError(
+                    f"'{label}': its bending rest angle is animated and it carries "
+                    f"'{key}'; both rewrite the rest angle, so set '{key}' to 0 or "
+                    "stop animating the rest angle"
+                )
 
     # The share of a solid's volume whose tetrahedra may be flat or inside out
     # at one keyframe of its animated rest shape. The solver holds such a
@@ -4442,14 +4488,14 @@ class Scene:
         # every frame, because the solver rebuilds every tetrahedron's rest
         # shape from this table each step.
         concat_tet_param_anim: dict[str, list[list[float]]] = {}
-        if self._param_anim_times and any(
+        param_anim_times = self._material_schedule_times()
+        if param_anim_times and any(
             "shrink" in obj.param_anim for _, obj, _ in tet_shrink_runs
         ):
-            n_frames = len(self._param_anim_times)
+            n_frames = len(param_anim_times)
             frames = [[] for _ in range(n_frames)]
             for name, obj, static in tet_shrink_runs:
-                values = obj.param_anim.get("shrink")
-                if values is None:
+                if "shrink" not in obj.param_anim:
                     for frame in frames:
                         frame.extend(static)
                     continue
@@ -4460,11 +4506,7 @@ class Scene:
                         "one factor for the whole solid, so remove the map or "
                         "the keyframes"
                     )
-                if len(values) != n_frames:
-                    raise ValueError(
-                        f"animated 'shrink' has {len(values)} values but the "
-                        f"scene has {n_frames} keyframe times"
-                    )
+                values = self._scheduled_values(obj, "shrink", param_anim_times)
                 for frame, v in zip(frames, values):
                     frame.extend([float(v)] * len(static))
             concat_tet_param_anim["shrink"] = frames
@@ -4473,7 +4515,6 @@ class Scene:
         # both as prefix-aligned per-triangle slots. Building them in a
         # separate loop would be a second ordering to keep in step, so they
         # are extended together.
-        param_anim_times = list(self._param_anim_times)
         concat_tri_param_anim: dict[str, list[list[float]]] = {}
 
         def _extend_param_anim(name: str, obj, count: int):
@@ -4496,15 +4537,10 @@ class Scene:
                 frames = concat_tri_param_anim.setdefault(
                     key, [[] for _ in param_anim_times]
                 )
-                values = obj.param_anim.get(key)
-                if values is None:
-                    static = float(obj.param.get(key))
-                    values = [static] * len(param_anim_times)
-                elif len(values) != len(param_anim_times):
-                    raise ValueError(
-                        f"animated '{key}' has {len(values)} values but the "
-                        f"scene has {len(param_anim_times)} keyframe times"
-                    )
+                if key in obj.param_anim:
+                    values = self._scheduled_values(obj, key, param_anim_times)
+                else:
+                    values = [float(obj.param.get(key))] * len(param_anim_times)
                 for f, v in enumerate(values):
                     # A key can be animated AND mapped: the schedule moves the
                     # base, the map spreads each frame's base toward its target,
@@ -4572,6 +4608,9 @@ class Scene:
                     self._carry_strain_limit_onto_skin(
                         name, obj, concat_tri_param, tri_added
                     )
+        # After the passes, whose refusals of a key name the reason it cannot be
+        # animated at all.
+        self._refuse_values_without_times()
 
         # One line per object whose gap the limit lowered, since the solve
         # then runs at a gap the object's `contact-gap` does not state.
@@ -5035,14 +5074,11 @@ class Scene:
             row.append(restitution)
             assert len(row) == PDRD_BODY_ROW_LEN
             pdrd_body_rows.extend(row)
-            series = obj.param_anim.get("restitution")
-            if series is not None:
-                if len(series) != len(self._param_anim_times):
-                    raise ValueError(
-                        f"PDRD body {self._label(name, obj)!r}: animated "
-                        f"'restitution' has {len(series)} values but the scene "
-                        f"has {len(self._param_anim_times)} keyframe times"
-                    )
+            series = None
+            if "restitution" in obj.param_anim:
+                series = self._scheduled_values(
+                    obj, "restitution", param_anim_times
+                )
                 if not all(0.0 <= float(v) <= 1.0 for v in series):
                     raise ValueError(
                         f"PDRD body {self._label(name, obj)!r}: a keyframed "
@@ -5050,7 +5086,7 @@ class Scene:
                     )
             pdrd_restitution_series.append(
                 [float(v) for v in series] if series is not None
-                else [restitution] * len(self._param_anim_times)
+                else [restitution] * len(param_anim_times)
             )
         pdrd_rest_centered = (
             np.vstack(pdrd_rest_centered_chunks)
@@ -5472,6 +5508,7 @@ class Scene:
             concat_tet_param[key] = []
             concat_static_param[key] = []
         for key in ["bend-plasticity", "bend-plasticity-threshold",
+                    "bend-recovery", "bend-creep-max-speed",
                     "bend-rest-from-geometry"]:
             concat_tet_param[key] = []
             concat_static_param[key] = []

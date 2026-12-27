@@ -405,3 +405,121 @@ template <unsigned N>
     unsigned element,
     unsigned count);
 
+// ---------------------------------------------------------------------------
+// BEND RECOVERY, AND THE SPEED LIMIT ON BEND CREEP.
+//
+// Credit: Both were requested by Aaron-Fine (GitHub issues #179, #180).
+//
+// With a plasticity rate p, a recovery rate r and a speed factor g, the rest
+// angle follows
+//
+//     d(rest)/dt = g * (p * dead_zone(angle - rest) + r * (built - rest))
+//
+// where `dead_zone` is the part of the deviation past the threshold. With r = 0
+// and g = 1 this is the creep `plasticity_creep_rest_angle` takes, and a scene
+// that sets neither keeps running that one, so its angles keep their bits.
+//
+// g is 1 / (1 + m * slowness^2): `slowness` is the reciprocal of the speed
+// limit, 0 for none, and m is the element's squared angle rate averaged over a
+// short time. The average is what keeps a swinging hinge from taking a set at
+// the turning point of each swing, where its rate passes through zero. The rate
+// is the element's OWN angle, so cloth carried along as a whole is at rest.
+
+[[seam::entry(element)]]
+[[seam::device_fn]] inline void plasticity_hinge_relax_from_records(
+    const HingeProp &prop,
+    const HingeParam *hinge_param,
+    float *recovery, float *slowness,
+    unsigned element) {
+    const HingeParam material = hinge_param[prop.param_index];
+    // A prescribed hinge has no rest angle to move, as in
+    // `plasticity_hinge_from_records`.
+    recovery[element] = prop.fixed ? 0.0f : material.recovery;
+    slowness[element] = material.creep_slowness;
+}
+
+[[seam::device_fn]] inline void plasticity_rod_relax_from_records(
+    const unsigned *site_edge,
+    const EdgeProp *edge_prop,
+    const EdgeParam *edge_param,
+    float *recovery, float *slowness,
+    unsigned element) {
+    const unsigned first = site_edge[2u * element];
+    const unsigned second = site_edge[2u * element + 1u];
+    const EdgeParam a = edge_param[edge_prop[first].param_index];
+    const EdgeParam b = edge_param[edge_prop[second].param_index];
+    recovery[element] = rod_bend_segment_average(a.recovery, b.recovery);
+    slowness[element] =
+        rod_bend_segment_average(a.creep_slowness, b.creep_slowness);
+}
+
+[[seam::entry(count, element)]] void plasticity_rod_relax_from_records(
+    const unsigned *site_edge,
+    const EdgeProp *edge_prop,
+    const EdgeParam *edge_param,
+    float *recovery,
+    float *slowness,
+    unsigned element,
+    unsigned count);
+
+// The speed factor. `mean_square` is READ AND WRITTEN: it is the running
+// average, negative before the first step, which takes that step's own rate.
+[[seam::device_fn]] inline float plasticity_creep_gate(
+    float angle, float previous, float slowness, float inverse_dt,
+    float weight, float &mean_square) {
+    const float pi = 3.14159265f;
+    // The dihedral angle is signed and jumps by a turn where the two faces
+    // meet, which is no motion.
+    float turned = angle - previous;
+    if (turned > pi) {
+        turned -= 2.0f * pi;
+    } else if (turned < -pi) {
+        turned += 2.0f * pi;
+    }
+    const float rate = turned * inverse_dt;
+    const float square = rate * rate;
+    mean_square = mean_square < 0.0f
+                      ? square
+                      : mean_square + weight * (square - mean_square);
+    return 1.0f / (1.0f + mean_square * slowness * slowness);
+}
+
+[[seam::entry(count)]] void plasticity_creep_gate(
+    const float *angle,
+    const float *previous,
+    const float *slowness,
+    float inverse_dt,
+    float weight,
+    float *mean_square,
+    [[seam::scatter]] float *gate,
+    unsigned count);
+
+// One step of the equation above, exact while the dead-zone branch holds: the
+// rest angle decays at the summed rate toward the rate-weighted mean of the two
+// targets. An element with no active rate keeps its bits.
+[[seam::device_fn]] inline void plasticity_relax_rest_angle(
+    float angle, float built, float threshold, float plasticity,
+    float recovery, float gate, float dt, float &rest_angle) {
+    const float delta = angle - rest_angle;
+    const bool yields = plasticity > 0.0f && fmath::abs(delta) > threshold;
+    const float creep = yields ? plasticity : 0.0f;
+    const float rate = creep + recovery;
+    if (!(rate > 0.0f)) {
+        return;
+    }
+    const float excess = yields ? dead_zone_creep(delta, threshold, 1.0f) : 0.0f;
+    const float drift =
+        (creep * excess + recovery * (built - rest_angle)) / rate;
+    rest_angle += plasticity_alpha(gate * rate, dt) * drift;
+}
+
+[[seam::entry(count)]] void plasticity_relax_rest_angle(
+    const float *angle,
+    const float *built,
+    const float *threshold,
+    const float *plasticity,
+    const float *recovery,
+    const float *gate,
+    float dt,
+    float *rest_angle,
+    unsigned count);

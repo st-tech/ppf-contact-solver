@@ -181,6 +181,7 @@ def test_the_map_parameter_ids_are_permanent(mm):
         "bend-plasticity": 9,
         "bend-warp": 10,
         "bend-weft": 11,
+        "bend-recovery": 18,
     }
 
 

@@ -178,6 +178,7 @@
 using DeviceQueue = cudaStream_t;
 
 #include "float_math.hpp"
+#include "repeatable.cuh"
 
 #include <limits>
 
@@ -456,7 +457,7 @@ class AtomicUintSlot;
 
 // Declared ahead of the classes so that each friend declaration inside them
 // names a function this namespace already has rather than introducing one.
-__device__ inline float atomic_add(AtomicFloatSlot *pointer, float value);
+__device__ inline void atomic_add(AtomicFloatSlot *pointer, float value);
 __device__ inline unsigned atomic_add(AtomicUintSlot *pointer, unsigned value);
 __device__ inline unsigned atomic_load(AtomicUintSlot *pointer);
 __device__ inline void atomic_store(AtomicUintSlot *pointer, unsigned value);
@@ -471,8 +472,8 @@ class AtomicFloatSlot {
   private:
     float storage;
 
-    friend __device__ inline float atomic_add(AtomicFloatSlot *pointer,
-                                              float value);
+    friend __device__ inline void atomic_add(AtomicFloatSlot *pointer,
+                                             float value);
 };
 
 class AtomicUintSlot {
@@ -514,8 +515,16 @@ __device__ inline void atomic_store(atomic_uint_t *pointer, unsigned value) {
 __device__ inline unsigned atomic_add(atomic_uint_t *pointer, unsigned value) {
     return atomicAdd(&pointer->storage, value);
 }
-__device__ inline float atomic_add(atomic_float_t *pointer, float value) {
-    return atomicAdd(&pointer->storage, value);
+// It returns nothing, where the integer one returns the value before the add: in
+// a repeatable run the cell receives its sum only after the dispatch, so there is
+// no such value to return, and in an ordinary one it is whatever the scheduler
+// made it.
+__device__ inline void atomic_add(atomic_float_t *pointer, float value) {
+    if (repeatable::g_table.count != 0u) {
+        repeatable::add(&pointer->storage, value);
+    } else {
+        atomicAdd(&pointer->storage, value);
+    }
 }
 
 // A LARGEST-WINS ACCUMULATOR OVER UINT-TYPED STORAGE, FOR NON-NEGATIVE VALUES.

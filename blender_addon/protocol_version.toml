@@ -18,6 +18,9 @@
 # behavior fix must not be served by a stale binary.
 #
 # Changelog:
+#   0.30: Bend Recovery, Creep Max Speed and Repeatable Runs. A SHELL or ROD group
+#         carries "bend-recovery" and "bend-creep-max-speed", and the scene
+#         "repeatable". An older solver refuses the keys.
 #   0.21: SOLID pins follow their script exactly. The frontend decoder gives each
 #         pin group of a SOLID its own pin settings, and keeps every exact pin
 #         candidate on a SOLID's pinned surface exact, adjacent candidates
@@ -239,4 +242,4 @@
 #
 # Credit: The Windows-only pin defect behind 0.11 was reported by
 # enuninstante4-prog, RathalosArt and PhysicalTesting (GitHub issue #73).
-protocol = "0.29"
+protocol = "0.30"

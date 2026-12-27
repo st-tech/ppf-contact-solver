@@ -2225,5 +2225,12 @@
   "Object '{object}' in group '{group}' cannot be found: it was deleted, or its UUID property was removed. Remove it from the group.": "グループ '{group}' のオブジェクト '{object}' が見つかりません。削除されたか、UUIDプロパティが削除されました。グループから取り除いてください。",
   "Object '{object}' is a {kind} and group '{group}' is {group_type}, which does not take it. Remove the object from the group or change the group type back.": "オブジェクト '{object}' は {kind} ですが、グループ '{group}' は {group_type} で、受け付けられません。オブジェクトをグループから取り除くか、グループタイプを元に戻してください。",
   "No statistics are recorded for this object yet": "このオブジェクトの統計はまだ記録されていません",
-  "{count} mesh(es) with a solver cache modifier were not exported, since the cache file is missing or holds no frame: {names}": "ソルバーキャッシュ モディファイアーを持つメッシュ {count} 個は、キャッシュファイルが無いかフレームが空のため書き出されませんでした: {names}"
+  "{count} mesh(es) with a solver cache modifier were not exported, since the cache file is missing or holds no frame: {names}": "ソルバーキャッシュ モディファイアーを持つメッシュ {count} 個は、キャッシュファイルが無いかフレームが空のため書き出されませんでした: {names}",
+  "Bend Recovery": "曲げの回復",
+  "Rate, per second, at which a crease opens again toward the angle the cloth was built with. 0 keeps creases for good": "折り目が、布の元の角度へ戻る速さ（毎秒）です。0 では折り目がずっと残ります",
+  "Rate at which creases open again": "折り目が元に戻る速さ",
+  "Creep Max Speed": "クリープの上限速度",
+  "Bending speed, in radians per second, above which creases stop forming and stop recovering, so cloth creases only where it rests. 0 is no limit": "曲がる速さ（ラジアン毎秒）がこれを超えると、折り目は付かず、回復もしません。布は止まっているところだけに折り目が付きます。0 は制限なしです",
+  "Repeatable Runs": "再現可能な実行",
+  "Give exactly the same result on every run of the same scene on the same machine. Slower on a CUDA GPU, and the CPU always does. The Metal and ROCm solvers refuse it": "同じマシンで同じシーンを何度実行しても、まったく同じ結果になります。CUDA の GPU では遅くなります。CPU では常に同じ結果です。Metal と ROCm のソルバーでは使えません"
 }

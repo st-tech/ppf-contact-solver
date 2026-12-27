@@ -201,6 +201,7 @@ _SCENE_PARAM_FIELDS = {
     "precond": "precond",
     "schwarz_levels": "schwarz_levels",
     "include_face_mass": "include_face_mass",
+    "repeatable": "repeatable",
     "disable_contact": "disable_contact",
     # The other solver settings the Advanced Parameters and the Save and
     # Checkpoints boxes draw, which get_scene_parameters reports: a profile
@@ -267,6 +268,8 @@ _MATERIAL_PARAM_FIELDS = {
     "enable_bend_plasticity": "enable_bend_plasticity",
     "bend_plasticity": "bend_plasticity",
     "bend_plasticity_threshold": "bend_plasticity_threshold",
+    "bend_recovery": "bend_recovery",
+    "bend_creep_max_speed": "bend_creep_max_speed",
     "bend_rest_angle_source": "bend_rest_angle_source",
     "use_collision_windows": "use_collision_windows",
     # Every other material parameter a group holds, which the clipboard and

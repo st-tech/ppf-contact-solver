@@ -43,6 +43,9 @@
 # runs the part that arrived instead of failing to parse.
 URL_RUSTUP=https://sh.rustup.rs
 FILE_RUSTUP=rustup-init.sh
+# The toolchain that installer installs: the same version in the three
+# downloads.txt files, warmup.py and the workflows.
+RUST_VERSION=1.100.1
 
 # The interpreter bundle.sh ships INSIDE the distribution, so a user who downloads a
 # release needs no Python of their own. warmup.sh extracts it to

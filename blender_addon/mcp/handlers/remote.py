@@ -216,6 +216,7 @@ def _parameter_report(state) -> dict:
         "cg_max_iter": state.cg_max_iter,
         "cg_tol": state.cg_tol,
         "include_face_mass": state.include_face_mass,
+        "repeatable": state.repeatable,
         "friction_mode": state.friction_mode,
         "disable_contact": state.disable_contact,
         "auto_save": state.auto_save,
@@ -259,6 +260,7 @@ def set_scene_parameters(
     cg_max_iter: Optional[int] = None,
     cg_tol: Optional[float] = None,
     include_face_mass: Optional[bool] = None,
+    repeatable: Optional[bool] = None,
     friction_mode: Optional[str] = None,
     disable_contact: Optional[bool] = None,
     auto_save: Optional[bool] = None,
@@ -331,6 +333,8 @@ def set_scene_parameters(
         cg_max_iter: PCG max iterations.
         cg_tol: PCG relative tolerance.
         include_face_mass: Include shell face mass for solids' surface elements.
+        repeatable: Give exactly the same result on every run of the same scene
+            on the same machine. Slower on CUDA; Metal and ROCm refuse it.
         friction_mode: How two contacting elements' friction coefficients
             combine: "MIN" (min(a, b), the default), "MAX" (max(a, b)) or "MEAN"
             (0.5 * (a + b)).
@@ -417,6 +421,7 @@ def set_scene_parameters(
         "cg_max_iter": cg_max_iter,
         "cg_tol": cg_tol,
         "include_face_mass": include_face_mass,
+        "repeatable": repeatable,
         "friction_mode": friction_mode,
         "disable_contact": disable_contact,
         "auto_save": auto_save,

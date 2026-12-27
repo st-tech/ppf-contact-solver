@@ -125,10 +125,13 @@ struct KernelRow {
     unsigned handle_count;
 };
 
-#define PPF_BE_KERNEL(entry, Args, launch, offsets, handles)                   \
+// `sums` and `sum_count` name the record's float accumulators, which only the
+// CUDA library's repeatable run reads.
+#define PPF_BE_KERNEL(entry, Args, launch, offsets, handles, sums, sum_count)  \
     KernelRow{#entry, static_cast<unsigned>(sizeof(Args)), &launch, nullptr,   \
               0, offsets, handles},
-#define PPF_BE_KERNEL_GROUP(entry, Args, launch, scratch, offsets, handles)    \
+#define PPF_BE_KERNEL_GROUP(entry, Args, launch, scratch, offsets, handles,    \
+                            sums, sum_count)                                   \
     KernelRow{#entry, static_cast<unsigned>(sizeof(Args)), nullptr, &launch,   \
               static_cast<unsigned>(scratch), offsets, handles},
 
@@ -511,6 +514,11 @@ extern "C" BeStatus be_open(const BeBackendConfig *config,
     if (g_backend) {
         return misuse(err, "this library supports one live backend and one is "
                            "already open");
+    }
+    if (config->repeatable != 0) {
+        return misuse(err, "a repeatable run is not available on ROCm: the ROCm backend does not implement it. "
+                           "Turn `repeatable` off, or use the CUDA or the CPU "
+                           "backend");
     }
     if (config->diag_ring_slots == 0) {
         return misuse(err, "the diagnostic ring needs at least one slot");

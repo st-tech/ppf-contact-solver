@@ -368,7 +368,7 @@ if errorlevel 1 (
         set CARGO_HOME=%RUST_DIR%
         REM --default-host is stated rather than left to the installer's guess,
         REM which is the installer's own architecture.
-        "!RUSTUP_INIT!" -y --no-modify-path --default-host !PPF_WIN_RUST_HOST! --default-toolchain stable
+        "!RUSTUP_INIT!" -y --no-modify-path --default-host !PPF_WIN_RUST_HOST! --default-toolchain !RUST_VERSION!
         if errorlevel 1 (
             echo ERROR: Failed to install Rust
             exit /b 1

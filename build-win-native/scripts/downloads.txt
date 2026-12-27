@@ -89,6 +89,9 @@ URL_RUSTUP_X64=https://win.rustup.rs/x86_64
 FILE_RUSTUP_X64=rustup-init.exe
 URL_RUSTUP_ARM64=https://win.rustup.rs/aarch64
 FILE_RUSTUP_ARM64=rustup-init-aarch64.exe
+# The toolchain that installer installs: the same version in the three
+# downloads.txt files, warmup.py and the workflows.
+RUST_VERSION=1.100.1
 
 # THE TWO ARCHITECTURES SHIP DIFFERENT INTERPRETERS, and warmup.bat installs each
 # its own way. x64 keeps the python.org embeddable distribution, plus the NuGet

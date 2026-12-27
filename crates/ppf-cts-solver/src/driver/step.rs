@@ -3610,8 +3610,9 @@ pub unsafe fn advance<D: Device>(
         // step size the scene configured, while every other phase of the step
         // takes the local `dt`, which by here has been scaled by `playback` and
         // shortened by the line search. The creep rate depends on which one it
-        // gets, so `prm.dt` is passed rather than the local.
-        super::plasticity::creep(device, data, state, prm.dt)?;
+        // gets, so `prm.dt` is passed rather than the local. The local goes too,
+        // for the creep speed limit, which measures how fast an angle moved.
+        super::plasticity::creep(device, data, state, prm.dt, dt)?;
 
         result.time = (*param).time;
         // RECORDED AND NOT PRINTED: the commit is not one of the solver's own

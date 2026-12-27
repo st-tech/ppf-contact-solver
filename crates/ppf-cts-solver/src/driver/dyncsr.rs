@@ -102,7 +102,7 @@ use ppf_cts_compute::{AllocLabel, Buffer, Device, EncoderExt, Fault, Handle, Rea
 use super::kernels::{
     DynCountTransposePassArgs, DynDryPushPassArgs,
     DynPushPassArgs, DynRowBeginPassArgs, DynRowCompactPassArgs, DynRowEmitPassArgs,
-    DynRowSeedPassArgs, DynScatterTransposePassArgs, VecFillU32Args,
+    DynOrderTransposePassArgs, DynRowSeedPassArgs, DynScatterTransposePassArgs, VecFillU32Args,
 };
 use super::scene::{Fatal, FatalResult};
 
@@ -1073,6 +1073,7 @@ impl Flat {
         let count = rows as u32;
         scan_scratch.size(device, count)?;
 
+        let orders_claims = device.orders_claims();
         device.run("dyncsr.transpose", |encoder| {
         // 1. The counters open at zero.
         let zero_counts = VecFillU32Args {
@@ -1127,6 +1128,19 @@ impl Flat {
             seam_arena_count: 0,
         };
         unsafe { encoder.elements(&scatter, count) }?;
+
+        // 6. The places in arrival order become places in row order, where the
+        //    run has to give the same numbers every time.
+        if orders_claims {
+            let order = DynOrderTransposePassArgs {
+                transpose_offset: transpose_offset.handle(),
+                transpose_index: transpose_index.handle(),
+                transpose_value: transpose_value.handle(),
+                count,
+                seam_arena_count: 0,
+            };
+            unsafe { encoder.elements(&order, count) }?;
+        }
         Ok(())
         })?;
 

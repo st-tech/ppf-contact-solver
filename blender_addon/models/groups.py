@@ -190,6 +190,8 @@ OBJECT_GROUP_DEFAULTS = {
     "enable_bend_plasticity": False,
     "bend_plasticity": 0.5,
     "bend_plasticity_threshold": 0.0,
+    "bend_recovery": 0.0,
+    "bend_creep_max_speed": 0.0,
     "bend_rest_angle_source": "FLAT",
     # Direct stiffness factor for the loose-edge stitch force: the solver
     # scales the stitch gradient and Hessian by this value, with no mass or

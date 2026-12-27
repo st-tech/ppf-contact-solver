@@ -8,7 +8,7 @@
 //!
 //! A checkpoint's `state_<N>.bin.gz` holds the two committed poses, the clock
 //! and `prev_dt`, which is everything the POSITIONS carry from one step to the
-//! next. Three kinds of scene carry more, each in a device buffer the dataset
+//! next. Four kinds of scene carry more, each in a device buffer the dataset
 //! only seeds:
 //!
 //! - COSSERAT FRAMES. Each rod edge's material frame and the frame of the step
@@ -23,6 +23,10 @@
 //!   the line search accepted, and the latch saying it has been seeded. A
 //!   resume without it re-fits the rotation to the saved pose, which is the
 //!   drift the anchored rigidify exists to avoid.
+//! - BEND SPEED. Each hinge's and rod joint's squared angle rate averaged over
+//!   a short time, which the creep speed limit reads (`driver/plasticity.rs`).
+//!   A resume without it would let moving cloth take a set until the average
+//!   caught up.
 //!
 //! At a commit, the live copy of each equals the committed one (the frames'
 //! iterate equals `prev`, the spin equals its snapshot), so the record holds
@@ -49,6 +53,9 @@ pub struct RunStateKinds {
     pub spin_vertices: usize,
     /// PDRD rigid bodies.
     pub bodies: usize,
+    /// Hinges and rod bending sites whose bend speed is averaged.
+    pub hinge_speeds: usize,
+    pub rod_speeds: usize,
 }
 
 impl RunStateKinds {
@@ -57,6 +64,8 @@ impl RunStateKinds {
             frames: state.cosserat.slots,
             spin_vertices: if state.sizes.grains > 0 { state.sizes.vertices } else { 0 },
             bodies: state.rigid.n_bodies,
+            hinge_speeds: state.plastic.hinge_relax.count,
+            rod_speeds: state.plastic.rod_relax.count,
         }
     }
 
@@ -64,20 +73,38 @@ impl RunStateKinds {
     /// allocation sizes them by, so a resume can refuse a checkpoint before
     /// it discards anything or allocates a device (`main.rs`). The test below
     /// holds the two readings equal.
-    pub fn of_dataset(data: &crate::data::DataSet) -> Self {
+    pub fn of_dataset(data: &crate::data::DataSet) -> FatalResult<Self> {
         // Safety: the record is live for the call and the array holds its
         // stated length.
         let inertia: &[f32] = unsafe { super::scene::slice(&data.grain_inv_inertia) };
         let grains = inertia.iter().any(|value| *value > 0.0);
-        Self {
+        let plastic = crate::plastic_state::PlasticKinds::of(data);
+        let vertices = data.vertex.curr.size as usize;
+        let rod_speeds = if plastic.rod_relax {
+            // Safety: the record is live for the call.
+            unsafe {
+                super::state::enumerate_rod_bend_sites(
+                    data, vertices, &mut Vec::new(), &mut Vec::new(),
+                )
+            }?
+        } else {
+            0
+        };
+        Ok(Self {
             frames: data.cosserat_edge.size as usize,
             spin_vertices: if grains { data.vertex.curr.size as usize } else { 0 },
             bodies: data.prop.pdrd_body.size as usize,
-        }
+            hinge_speeds: if plastic.hinge_relax { data.mesh.mesh.hinge.size as usize } else { 0 },
+            rod_speeds,
+        })
     }
 
     pub fn any(&self) -> bool {
-        self.frames > 0 || self.spin_vertices > 0 || self.bodies > 0
+        self.frames > 0
+            || self.spin_vertices > 0
+            || self.bodies > 0
+            || self.hinge_speeds > 0
+            || self.rod_speeds > 0
     }
 
     /// The parts, named, for a refusal.
@@ -91,6 +118,12 @@ impl RunStateKinds {
         }
         if self.bodies > 0 {
             parts.push(format!("the running rotation of {} PDRD bodies", self.bodies));
+        }
+        if self.hinge_speeds + self.rod_speeds > 0 {
+            parts.push(format!(
+                "the bend speed of {} hinges and rod joints",
+                self.hinge_speeds + self.rod_speeds
+            ));
         }
         parts.join(", ")
     }
@@ -112,6 +145,9 @@ pub struct RunState {
     pub rigid_running_rotation: Vec<f32>,
     /// Whether the running rotation was seeded from a fitted pose.
     pub rigid_rotation_seeded: bool,
+    /// The averaged squared angle rate of each hinge and each rod bending site.
+    pub hinge_mean_square: Vec<f32>,
+    pub rod_mean_square: Vec<f32>,
 }
 
 impl RunState {
@@ -132,6 +168,14 @@ impl RunState {
             out.rigid_running_rotation = vec![0.0; 9 * kinds.bodies];
             state.rigid_running_rotation.read(device, 0, &mut out.rigid_running_rotation)?;
             out.rigid_rotation_seeded = state.rigid_rotation_seeded;
+        }
+        if kinds.hinge_speeds > 0 {
+            out.hinge_mean_square = vec![0.0; kinds.hinge_speeds];
+            state.plastic.hinge_relax.mean_square.read(device, 0, &mut out.hinge_mean_square)?;
+        }
+        if kinds.rod_speeds > 0 {
+            out.rod_mean_square = vec![0.0; kinds.rod_speeds];
+            state.plastic.rod_relax.mean_square.read(device, 0, &mut out.rod_mean_square)?;
         }
         Ok(out)
     }
@@ -154,6 +198,8 @@ impl RunState {
         check("previous Cosserat frames", self.cosserat_prev2.len(), 4, kinds.frames)?;
         check("grain spin", self.grain_omega.len(), 3, kinds.spin_vertices)?;
         check("PDRD running rotation", self.rigid_running_rotation.len(), 9, kinds.bodies)?;
+        check("hinge bend speed", self.hinge_mean_square.len(), 1, kinds.hinge_speeds)?;
+        check("rod bend speed", self.rod_mean_square.len(), 1, kinds.rod_speeds)?;
         Ok(())
     }
 
@@ -172,6 +218,12 @@ impl RunState {
         if kinds.bodies > 0 {
             state.rigid_running_rotation.write(device, 0, &self.rigid_running_rotation)?;
             state.rigid_rotation_seeded = self.rigid_rotation_seeded;
+        }
+        if kinds.hinge_speeds > 0 {
+            state.plastic.hinge_relax.mean_square.write(device, 0, &self.hinge_mean_square)?;
+        }
+        if kinds.rod_speeds > 0 {
+            state.plastic.rod_relax.mean_square.write(device, 0, &self.rod_mean_square)?;
         }
         Ok(())
     }
@@ -412,6 +464,9 @@ mod tests {
         // An empty record for a scene with frames.
         assert!(RunState::default().install(&mut run.state, &mut run.device).is_err());
         assert_eq!(RunStateKinds::of(&run.state).frames, 4);
-        assert_eq!(RunStateKinds::of(&run.state), RunStateKinds::of_dataset(&run.scene.data));
+        assert_eq!(
+            RunStateKinds::of(&run.state),
+            RunStateKinds::of_dataset(&run.scene.data).expect("the fixture is a valid scene")
+        );
     }
 }

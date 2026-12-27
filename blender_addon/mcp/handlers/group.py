@@ -2261,6 +2261,8 @@ _MATERIAL_PROPERTIES_BY_TYPE: dict[str, set[str]] = {
         "enable_bend_plasticity",
         "bend_plasticity",
         "bend_plasticity_threshold",
+        "bend_recovery",
+        "bend_creep_max_speed",
         "bend_rest_angle_source",
         "allow_self_intersection",
         "allow_self_intersection_all_objects",
@@ -2331,6 +2333,8 @@ _MATERIAL_PROPERTIES_BY_TYPE: dict[str, set[str]] = {
         "enable_bend_plasticity",
         "bend_plasticity",
         "bend_plasticity_threshold",
+        "bend_recovery",
+        "bend_creep_max_speed",
         "bend_rest_angle_source",
         "allow_self_intersection",
         "allow_self_intersection_all_objects",
@@ -2709,7 +2713,7 @@ _FIELDS_BEHIND_SWITCH = {
     "enable_plasticity": ("plasticity", "plasticity_threshold"),
     "enable_skin": ("skin_young_modulus", "skin_poisson_ratio", "enable_skin_strain_limit"),
     "enable_skin_strain_limit": ("skin_strain_limit_percent",),
-    "enable_bend_plasticity": ("bend_plasticity", "bend_plasticity_threshold"),
+    "enable_bend_plasticity": ("bend_plasticity", "bend_plasticity_threshold", "bend_recovery", "bend_creep_max_speed"),
     "enable_soft_constraint": ("soft_constraint_stiffness",),
     "allow_rest_proximity": ("rest_proximity_distance",),
 }
@@ -2756,7 +2760,7 @@ def refuse_unshown_material(group, props: dict, *, stored_ok: bool = False) -> N
     if "enable_bend_plasticity" in offered:
         written = given((
             "enable_bend_plasticity", "bend_plasticity",
-            "bend_plasticity_threshold",
+            "bend_plasticity_threshold", "bend_recovery", "bend_creep_max_speed",
         ))
         if written and resulting("bend_rest_angle_source") == "FROM_REFERENCE":
             _refuse_unshown(
@@ -2819,9 +2823,9 @@ def set_group_material_properties(group_uuid: str, properties: dict):
 
     Supported properties by group type:
 
-    - SHELL: enable_strain_limit, strain_limit_percent, shell_density, shell_young_modulus, shell_poisson_ratio, shell_model, bend, bend_warp, bend_weft, shrink_x, shrink_y, deformation_damping. Also bending_damping, young_mod_density_normalized, friction, enable_inflate, inflate_pressure, stitch_stiffness, enable_plasticity, plasticity, plasticity_threshold, bend_rest_angle_source, enable_bend_plasticity, bend_plasticity. Also bend_plasticity_threshold.
+    - SHELL: enable_strain_limit, strain_limit_percent, shell_density, shell_young_modulus, shell_poisson_ratio, shell_model, bend, bend_warp, bend_weft, shrink_x, shrink_y, deformation_damping. Also bending_damping, young_mod_density_normalized, friction, enable_inflate, inflate_pressure, stitch_stiffness, enable_plasticity, plasticity, plasticity_threshold, bend_rest_angle_source, enable_bend_plasticity, bend_plasticity. Also bend_plasticity_threshold. Also bend_recovery (1/s, how fast creases open again; needs enable_bend_plasticity), bend_creep_max_speed (rad/s, cloth bending faster takes no crease; 0 is no limit).
     - SOLID: solid_density, solid_young_modulus, solid_poisson_ratio, solid_model, shrink, deformation_damping, young_mod_density_normalized, friction, stitch_stiffness, enable_plasticity, plasticity, plasticity_threshold, enable_skin, skin_young_modulus, skin_poisson_ratio, enable_skin_strain_limit, skin_strain_limit_percent
-    - ROD: rod_density, rod_young_modulus, rod_model, deformation_damping, bending_damping, young_mod_density_normalized, friction, bend, length_factor, enable_strain_limit, strain_limit_percent, bend_rest_angle_source, enable_bend_plasticity, bend_plasticity, bend_plasticity_threshold
+    - ROD: rod_density, rod_young_modulus, rod_model, deformation_damping, bending_damping, young_mod_density_normalized, friction, bend, length_factor, enable_strain_limit, strain_limit_percent, bend_rest_angle_source, enable_bend_plasticity, bend_plasticity, bend_plasticity_threshold, bend_recovery, bend_creep_max_speed
     - PDRD: pdrd_density, pdrd_restitution, friction (the hinge is per object: set_pdrd_hinge)
     - SAND: sand_particle_mass, sand_friction (loose grain-center vertices). The grain radius, set by convert_to_particle_mesh, is also the contact offset. So contact_gap is its only contact distance
     - STATIC: friction, enable_soft_constraint, soft_constraint_stiffness (soft constraints are springs that let contact push a collider off its animation)

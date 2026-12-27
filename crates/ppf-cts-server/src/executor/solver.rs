@@ -812,20 +812,31 @@ pub(super) async fn launch_solver(
         return LaunchOutcome::NotStarted;
     }
 
-    // Build the command. On Windows the run script is a .bat file run
-    // DIRECTLY, never through `cmd /C <path>`: cmd re-parses that command
-    // line and, by its quote-stripping rule, drops the quotes around a path
-    // holding `&`, `(`, `)` or `^`, so `C:\Program Files (x86)\...` or a
-    // folder named `ppf (1)` never launched. Handing the .bat to
-    // `Command::new` lets the standard library start cmd.exe itself with
-    // the batch-file escaping it applies to exactly this case. On Unix the
-    // script goes to bash, so it doesn't need its execute bit set.
+    // Build the command. On Windows the run script is a .bat file cmd.exe runs
+    // by its name RELATIVE to the project root, the child's working directory,
+    // so no part of the user's path is on cmd.exe's command line. A full path
+    // there is read again by cmd, which drops the quotes around one holding
+    // `&`, `(`, `)` or `^` (`C:\Program Files (x86)\...`, a folder named
+    // `ppf (1)`), and the standard library refuses to start a batch file whose
+    // path holds `%` or `^`. The script itself names everything by full path.
+    // The switches are the ones the standard library starts a batch file with:
+    // extensions on, delayed expansion off (a `!` stays a `!`), no AutoRun. On
+    // Unix the script goes to bash, so it doesn't need its execute bit set.
     #[cfg(target_os = "windows")]
     let (program, args, cmd_path): (std::ffi::OsString, Vec<String>, PathBuf) = {
         let cmd_path = session_dir.join(ppf_cts_formats::files::COMMAND_BAT);
         (
-            cmd_path.clone().into_os_string(),
+            "cmd.exe".into(),
             vec![
+                "/e:ON".into(),
+                "/v:OFF".into(),
+                "/d".into(),
+                "/c".into(),
+                format!(
+                    "{}\\{}",
+                    ppf_cts_formats::files::SESSION_DIR,
+                    ppf_cts_formats::files::COMMAND_BAT
+                ),
                 // Use ``--load=N`` (single token) instead of two
                 // separate args: the solver's clap parser treats a
                 // bare ``-1`` as a flag and rejects it ("Found
@@ -1338,6 +1349,7 @@ mod tests {
     // A launch that finds a live run of the project follows it only while the
     // run it is for is current, and lets go of an earlier launch's reaped
     // exit; one whose run was ended (a Terminate) follows nothing.
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_launch_follows_a_live_run_only_for_its_own_run() {
         use ppf_cts_formats::status::lock;
@@ -1380,6 +1392,7 @@ mod tests {
     // project started outside after the ending solver exited is followed, not
     // read as the ending one (which the launch kills); while a solver the
     // launch saw ending still runs, the session is still the ending one's.
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_run_started_outside_during_the_grace_is_followed() {
         use ppf_cts_formats::status::lock;

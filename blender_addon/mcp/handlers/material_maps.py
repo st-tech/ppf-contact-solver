@@ -246,7 +246,7 @@ def add_material_map(
 
     Args:
         group_uuid: UUID of the group.
-        parameter: Solver key: young-mod, bend, friction, deformation-damping, bending-damping, strain-limit, plasticity, bend-plasticity, bend-warp, bend-weft.
+        parameter: Solver key: young-mod, bend, friction, deformation-damping, bending-damping, strain-limit, plasticity, bend-plasticity, bend-recovery, bend-warp, bend-weft.
         source_type: VERTEX_GROUP (weight paint) or ATTRIBUTE (float attribute of the evaluated mesh, or Hair Curves point attribute).
         source_name: Vertex group or float attribute holding the start-frame weights.
         target_value: Value where weight is 1, in the slider's units.

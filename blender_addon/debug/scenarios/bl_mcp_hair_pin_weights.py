@@ -52,7 +52,7 @@ HAIR_NAME = "McpHair"
 MESH_NAME = "McpSheet"
 ROD_KEYS = [
     "young-mod", "bend", "friction", "deformation-damping",
-    "bending-damping", "strain-limit", "bend-plasticity",
+    "bending-damping", "strain-limit", "bend-plasticity", "bend-recovery",
 ]
 
 

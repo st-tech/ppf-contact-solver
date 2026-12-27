@@ -269,6 +269,11 @@ pub fn app_param() -> ParamHolder {
         "Maximum Newton's steps per substep. An over-constrained configuration (a pinned vertex \
          driven into geometry that cannot yield) otherwise loops forever; this bound turns that \
          into a reported failure. 0 removes the bound."));
+    m.insert("repeatable".into(), entry(false, "Repeatable Runs",
+        "Gives exactly the same numbers on every run of the same scene on the same machine, \
+         driver and release. Without it the GPU adds the forces on a vertex in whatever order its \
+         threads arrive, and rounding makes two runs drift apart. Slower, and it takes more GPU \
+         memory. The CPU backend is always repeatable; Metal and ROCm refuse this setting."));
     m.insert("target-toi".into(), entry(0.25f64, "Target Accumulated Time of Impact (TOI)",
         "Accumulated TOI threshold for Newton's loop termination."));
     m.insert("air-friction".into(), entry(0.2f64, "Air Tangental Friction",
@@ -483,6 +488,10 @@ pub fn object_param(kind: ObjectKind) -> ParamHolder {
         "Rate constant (per second) for bending plasticity that drifts the rest angle of shell hinges and interior rod joints toward the current angle. 0.0 disables. Applies to 'tri' and 'rod'; kept on 'tet' only as a placeholder and ignored by the solver."));
     m.insert("bend-plasticity-threshold".into(), entry(0.0f64, "Bend Plasticity Threshold",
         "Angular dead zone (radians) around the rest angle. Bend plasticity only activates when |theta - theta_rest| exceeds this threshold. 0.0 means any angular deviation triggers creep."));
+    m.insert("bend-recovery".into(), entry(0.0f64, "Bend Recovery Rate",
+        "Rate constant (per second) at which the rest angle of shell hinges and interior rod joints returns to its built value: flat, or the one given by the initial geometry or a reference shape. Acts together with bend plasticity: d(rest)/dt = plasticity * (angle - rest) + recovery * (built - rest), so a crease held long enough keeps the fraction plasticity / (plasticity + recovery) of its bend and one let go fades with time constant 1 / recovery. 0.0 disables. Must be non-negative. Applies to 'tri' and 'rod'; kept on 'tet' only as a placeholder and ignored by the solver."));
+    m.insert("bend-creep-max-speed".into(), entry(0.0f64, "Bend Creep Max Speed",
+        "Bending speed (radians per second) above which bend plasticity and bend recovery fade out, so that cloth takes a set only where it is at rest. Both rates are multiplied by 1 / (1 + (speed / max-speed)^2), where speed is the hinge's or rod joint's own angle rate averaged over 0.2 s; cloth carried along without changing shape counts as at rest. 0.0 means no limit. Must be non-negative. Applies to 'tri' and 'rod'; kept on 'tet' only as a placeholder and ignored by the solver."));
     m.insert("bend-rest-from-geometry".into(), entry(0.0f64, "Bend Rest From Initial Geometry",
         "If non-zero, initialize each hinge or rod-joint rest angle from the initial pose instead of the default (flat for shells, straight for rods). Treated as a boolean flag."));
 

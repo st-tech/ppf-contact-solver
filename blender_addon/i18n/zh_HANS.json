@@ -2225,5 +2225,12 @@
   "Object '{object}' in group '{group}' cannot be found: it was deleted, or its UUID property was removed. Remove it from the group.": "无法找到组 '{group}' 中的物体 '{object}':它已被删除,或其 UUID 属性已被移除。请将其从组中移除。",
   "Object '{object}' is a {kind} and group '{group}' is {group_type}, which does not take it. Remove the object from the group or change the group type back.": "物体 '{object}' 是 {kind},而组 '{group}' 是 {group_type},不接受它。请将该物体从组中移除,或将组类型改回。",
   "No statistics are recorded for this object yet": "此物体的统计数据尚未记录",
-  "{count} mesh(es) with a solver cache modifier were not exported, since the cache file is missing or holds no frame: {names}": "带有求解器缓存修改器的网格 {count} 个未导出，因为缓存文件缺失或不含任何帧：{names}"
+  "{count} mesh(es) with a solver cache modifier were not exported, since the cache file is missing or holds no frame: {names}": "带有求解器缓存修改器的网格 {count} 个未导出，因为缓存文件缺失或不含任何帧：{names}",
+  "Bend Recovery": "弯曲恢复",
+  "Rate, per second, at which a crease opens again toward the angle the cloth was built with. 0 keeps creases for good": "褶皱重新展开到布料原始角度的速率（每秒）。为 0 时褶皱一直保留",
+  "Rate at which creases open again": "褶皱重新展开的速率",
+  "Creep Max Speed": "蠕变最大速度",
+  "Bending speed, in radians per second, above which creases stop forming and stop recovering, so cloth creases only where it rests. 0 is no limit": "弯曲速度（弧度每秒）超过此值时，褶皱不再形成也不再恢复，因此布料只在静止处产生褶皱。0 表示无限制",
+  "Repeatable Runs": "可重复运行",
+  "Give exactly the same result on every run of the same scene on the same machine. Slower on a CUDA GPU, and the CPU always does. The Metal and ROCm solvers refuse it": "在同一台机器上每次运行同一场景都得到完全相同的结果。在 CUDA GPU 上较慢，CPU 始终如此。Metal 和 ROCm 求解器不支持"
 }

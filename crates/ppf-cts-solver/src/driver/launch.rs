@@ -84,6 +84,21 @@ pub fn backend() -> Backend {
     host_device()
 }
 
+/// Whether the device is opened to give the same numbers on every run.
+#[cfg(abi_backend_linked)]
+static REPEATABLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Ask for the same numbers on every run, before the device is opened.
+///
+/// The host device gives them always: it hands out claims and takes float adds in
+/// ascending order whatever its thread count, so there is nothing to ask it for.
+pub fn set_repeatable(repeatable: bool) {
+    #[cfg(abi_backend_linked)]
+    REPEATABLE.store(repeatable, std::sync::atomic::Ordering::Relaxed);
+    #[cfg(not(abi_backend_linked))]
+    let _ = repeatable;
+}
+
 /// The backend this build drives, constructed, or why it could not be.
 ///
 /// `ppf-contact-solver --probe` asks this rather than [`backend`], whose
@@ -131,7 +146,8 @@ pub fn try_backend() -> Result<Backend, String> {
             _ => ::log::error!("{message}"),
         }
     }
-    let config = ppf_cts_compute::abi::OpenConfig::new(sink);
+    let mut config = ppf_cts_compute::abi::OpenConfig::new(sink);
+    config.repeatable = REPEATABLE.load(std::sync::atomic::Ordering::Relaxed);
     // NO `library_dir` IS NAMED HERE, AND THAT IS WHAT MAKES A SHIPPED COPY
     // WORK. A library that loads a pre-built shader has to find one, and the
     // obvious way to tell it is an absolute path the build script recorded at
@@ -395,6 +411,7 @@ static LAUNCH: [Launch; id::COUNT] = [
     launch_sphere_feature_gate,
     launch_dyn_count_transpose_pass,
     launch_dyn_scatter_transpose_pass,
+    launch_dyn_order_transpose_pass,
     launch_dyn_row_begin_pass,
     launch_dyn_dry_push_pass,
     launch_dyn_row_seed_pass,
@@ -520,6 +537,10 @@ static LAUNCH: [Launch; id::COUNT] = [
     launch_plasticity_hinge_from_records,
     launch_plasticity_tet_from_records,
     launch_plasticity_rod_from_records,
+    launch_plasticity_hinge_relax_from_records,
+    launch_plasticity_rod_relax_from_records,
+    launch_plasticity_creep_gate,
+    launch_plasticity_relax_rest_angle,
     launch_radix_histogram,
     launch_radix_scatter,
     launch_bounds_leaf,
@@ -547,6 +568,7 @@ static LAUNCH: [Launch; id::COUNT] = [
     launch_vec_block_sum_dual_cooperative,
     launch_schwarz_count_members,
     launch_schwarz_scatter_members,
+    launch_schwarz_order_members,
     launch_schwarz_domain_inverse_size,
     launch_schwarz_fine_graph_count,
     launch_schwarz_fine_graph_fill,

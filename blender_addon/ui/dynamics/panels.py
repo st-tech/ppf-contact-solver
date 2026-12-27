@@ -1157,7 +1157,7 @@ def _draw_shell_bend_rest(layout, group, actual_index):
 
 
 def _draw_bend_plasticity(layout, group):
-    """Draw the Bend Plasticity toggle and its two sliders.
+    """Draw the Bend Plasticity toggle and its sliders.
 
     Not drawn under From Reference Geometry, where the reference owns the rest
     angle; the encoder closes the same gate there (``gate_open``), so a value
@@ -1167,6 +1167,8 @@ def _draw_bend_plasticity(layout, group):
     if group.enable_bend_plasticity:
         _material_prop(layout, group, "bend_plasticity")
         _material_prop(layout, group, "bend_plasticity_threshold")
+        _material_prop(layout, group, "bend_recovery")
+        _material_prop(layout, group, "bend_creep_max_speed")
 
 
 def _draw_bend_reference(layout, group, actual_index):
@@ -1605,6 +1607,7 @@ class MAIN_PT_SceneConfiguration(Panel):
             advanced_box.prop(params, "line_search_max_t")
             advanced_box.prop(params, "constraint_ghat")
             advanced_box.prop(params, "include_face_mass")
+            advanced_box.prop(params, "repeatable")
             advanced_box.prop(params, "friction_mode")
             advanced_box.prop(params, "disable_contact")
 

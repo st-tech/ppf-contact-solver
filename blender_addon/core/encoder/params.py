@@ -203,6 +203,7 @@ def _encode_scene_params(context, state, fps):
         "cg-max-iter": int(state.cg_max_iter),
         "cg-tol": np.float32(state.cg_tol),
         "include-face-mass": bool(state.include_face_mass),
+        "repeatable": bool(state.repeatable),
         "disable-contact": bool(state.disable_contact),
         "save-state-on-finish": bool(state.save_state_on_finish),
     }
@@ -559,6 +560,8 @@ def _encode_group_params(context, groups, state, fps, start_frame):
                 "plasticity-threshold",
                 "bend-plasticity",
                 "bend-plasticity-threshold",
+                "bend-recovery",
+                "bend-creep-max-speed",
                 "bend-rest-from-geometry",
                 "model",
                 "velocity",
@@ -593,6 +596,8 @@ def _encode_group_params(context, groups, state, fps, start_frame):
                 "strain-limit",
                 "bend-plasticity",
                 "bend-plasticity-threshold",
+                "bend-recovery",
+                "bend-creep-max-speed",
                 "bend-rest-from-geometry",
                 "model",
                 "length-factor",
@@ -902,6 +907,9 @@ def _encode_group_params(context, groups, state, fps, start_frame):
             "plasticity-threshold": np.float32(_solver_value_or_zero(group, "plasticity-threshold", group.plasticity_threshold)),
             "bend-plasticity": np.float32(_solver_value_or_zero(group, "bend-plasticity", group.bend_plasticity)),
             "bend-plasticity-threshold": np.float32(_solver_value_or_zero(group, "bend-plasticity-threshold", group.bend_plasticity_threshold)),
+            "bend-recovery": np.float32(_solver_value_or_zero(group, "bend-recovery", group.bend_recovery)),
+            "bend-creep-max-speed": np.float32(
+                _solver_value_or_zero(group, "bend-creep-max-speed", group.bend_creep_max_speed)),
             "bend-rest-from-geometry": np.float32(1.0 if group.bend_rest_angle_source == "FROM_GEOMETRY" else 0.0),
             "length-factor": np.float32(group.length_factor),
             # Per-object dicts key on UUID so the decoder looks up the

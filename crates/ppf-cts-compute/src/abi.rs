@@ -73,7 +73,7 @@ use crate::{Extent, Fault, Handle};
 // ===========================================================================
 
 /// `PPF_BE_ABI_VERSION`. Bumped on any change to a declaration in the header.
-pub const ABI_VERSION: u32 = 2;
+pub const ABI_VERSION: u32 = 3;
 
 /// `PPF_BE_MAX_ARGS_BYTES`. The portable per-argument cap, taken well short of
 /// Metal's own 32752 B device cliff, which kills the process with SIGABRT and
@@ -331,6 +331,7 @@ pub struct BeBackendConfig {
     pub library_dir: *const c_char,
     pub log: Option<BeLogFn>,
     pub log_context: *mut c_void,
+    pub repeatable: i32,
 }
 
 // The five the header itself asserts, against the same literals, so a
@@ -731,6 +732,9 @@ mod device_impl {
         pub pipeline_cache_dir: Option<CString>,
         pub library_dir: Option<CString>,
         pub log: LogSink,
+        /// Every dispatch leaves the same bytes on every run on this device and
+        /// build. A library that cannot do it refuses the open.
+        pub repeatable: bool,
     }
 
     impl OpenConfig {
@@ -747,6 +751,7 @@ mod device_impl {
                 pipeline_cache_dir: None,
                 library_dir: None,
                 log,
+                repeatable: false,
             }
         }
     }
@@ -790,6 +795,7 @@ mod device_impl {
         /// moves a string the library is holding.
         labels: Vec<CString>,
         label_index: HashMap<&'static str, usize>,
+        repeatable: bool,
         /// Kept alive because `be_open` was given its address.
         log_context: *mut LogContext,
     }
@@ -869,6 +875,7 @@ mod device_impl {
                     .map_or(std::ptr::null(), |p| p.as_ptr()),
                 log: Some(log_trampoline),
                 log_context: log_context.cast::<c_void>(),
+                repeatable: i32::from(config.repeatable),
             };
             let mut backend: *mut BeBackend = std::ptr::null_mut();
             let mut err = BeError::slot();
@@ -891,6 +898,7 @@ mod device_impl {
                 missing: Vec::new(),
                 labels: Vec::new(),
                 label_index: HashMap::new(),
+                repeatable: config.repeatable,
                 log_context,
             };
             device.info = device.read_info();
@@ -1257,6 +1265,10 @@ mod device_impl {
 
         fn info(&self) -> &DeviceInfo {
             &self.info
+        }
+
+        fn orders_claims(&self) -> bool {
+            self.repeatable
         }
 
         fn kernels(&self) -> &'static [KernelDecl] {

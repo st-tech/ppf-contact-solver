@@ -193,6 +193,24 @@ schwarz_scatter_members(const unsigned *aggregate,
     members[offset[group] + position] = element;
 }
 
+// One aggregate's members in ascending order. The factor and the apply round in
+// the order they walk the members, so a device that must give the same numbers on
+// every run (`Device::orders_claims`) dispatches this after the scatter. An
+// aggregate is a few dozen vertices, so an insertion sort does.
+[[seam::entry(group)]]
+[[seam::device_fn]] inline void
+schwarz_order_members(const unsigned *offset, unsigned *members,
+                      unsigned group) {
+    for (unsigned i = offset[group] + 1u; i < offset[group + 1u]; ++i) {
+        const unsigned held = members[i];
+        unsigned j = i;
+        for (; j > offset[group] && members[j - 1u] > held; --j) {
+            members[j] = members[j - 1u];
+        }
+        members[j] = held;
+    }
+}
+
 // Each aggregate's packed lower-triangle size, in floats.
 //
 // The dimension is `3 * members` because a member is a VERTEX and a vertex

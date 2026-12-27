@@ -637,7 +637,12 @@ def setup():
 
     # Rust installation (user-level)
     print("Installing Rust...")
-    run("curl https://sh.rustup.rs -sSf | sh -s -- -y", attempts=4, limit=600)
+    # The same version as RUST_VERSION in the native builds' downloads.txt and
+    # the toolchain the workflows install.
+    run(
+        "curl https://sh.rustup.rs -sSf | sh -s -- -y --default-toolchain 1.100.1",
+        attempts=4, limit=600,
+    )
     # Note: rustup installer automatically adds . "$HOME/.cargo/env" to .bashrc
 
     # Update .bashrc with necessary paths (but NOT .venv)

@@ -92,6 +92,10 @@ pub struct SimArgs {
     /// `#[serde(default)]` keeps older `param.toml` files loadable for resume.
     #[serde(default = "default_max_newton_steps")]
     pub max_newton_steps: u32,
+    /// The same numbers on every run on one machine, driver and build. Slower on
+    /// CUDA, always so on the CPU backend, and refused on Metal and ROCm.
+    #[serde(default)]
+    pub repeatable: bool,
 }
 
 fn default_precond() -> String {

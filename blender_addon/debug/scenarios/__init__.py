@@ -32,6 +32,7 @@ from . import rig_force_field_noise
 from . import rig_force_field_fluid
 from . import rig_force_field_fluid_shortfall
 from . import rig_force_field_laws
+from . import bl_crease_recovery
 from . import bl_force_field_blender_parity
 from . import bl_force_field_encode
 from . import bl_force_field_fluid_encode
@@ -79,6 +80,10 @@ from . import rig_collider_free_edge
 from . import rig_pinned_rod_obstacle
 from . import rig_rod_fixed_clamp
 from . import rig_stitch_rest_length
+from . import rig_bend_creep_at_rest
+from . import rig_bend_recovery
+from . import rig_repeatable_run
+from . import rig_spatial_map_schedule
 from . import rig_cosserat
 from . import rig_autosave_resume
 from . import rig_sand_rod_point_edge
@@ -948,6 +953,7 @@ REGISTRY = {
     "rig_force_field_fluid": rig_force_field_fluid,
     "rig_force_field_fluid_shortfall": rig_force_field_fluid_shortfall,
     "rig_force_field_laws": rig_force_field_laws,
+    "bl_crease_recovery": bl_crease_recovery,
     "bl_force_field_blender_parity": bl_force_field_blender_parity,
     "bl_force_field_encode": bl_force_field_encode,
     "bl_force_field_fluid_encode": bl_force_field_fluid_encode,
@@ -1018,6 +1024,10 @@ REGISTRY = {
     # owns no edge and the rod edge has no face (issue #154).
     "rig_rod_fixed_clamp": rig_rod_fixed_clamp,
     "rig_stitch_rest_length": rig_stitch_rest_length,
+    "rig_bend_creep_at_rest": rig_bend_creep_at_rest,
+    "rig_bend_recovery": rig_bend_recovery,
+    "rig_repeatable_run": rig_repeatable_run,
+    "rig_spatial_map_schedule": rig_spatial_map_schedule,
     "rig_cosserat": rig_cosserat,
     # Auto-save writes checkpoints at its cadence, pruned to keep-states, and
     # a resume from one STARTS and reproduces the uninterrupted run, for a

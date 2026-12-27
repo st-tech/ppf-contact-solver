@@ -27,7 +27,7 @@ use super::kernels::{
     SchwarzGalerkinKeyArgs, SchwarzGalerkinSegmentSumArgs,
     SchwarzLevel0CountArgs, SchwarzLevel0FillArgs,
     SchwarzProlongRowArgs, SchwarzRestrictRowArgs,
-    SchwarzScatterMembersArgs, VecFillU32Args,
+    SchwarzOrderMembersArgs, SchwarzScatterMembersArgs, VecFillU32Args,
 };
 
 /// Turn a per-vertex aggregate assignment into the three arrays the factor and
@@ -111,6 +111,15 @@ pub unsafe fn build_domains<D: Device>(
         seam_arena_count: 0,
     };
     device.launch("schwarz.scatter_members", &scatter, vertices)?;
+    if device.orders_claims() {
+        let order = SchwarzOrderMembersArgs {
+            offset,
+            members,
+            count: aggregates,
+            seam_arena_count: 0,
+        };
+        device.launch("schwarz.order_members", &order, aggregates)?;
+    }
 
     let sizes = SchwarzDomainInverseSizeArgs {
         offset,

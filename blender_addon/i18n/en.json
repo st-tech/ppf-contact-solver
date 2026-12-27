@@ -2223,5 +2223,12 @@
   "Object '{object}' in group '{group}' cannot be found: it was deleted, or its UUID property was removed. Remove it from the group.": "Object '{object}' in group '{group}' cannot be found: it was deleted, or its UUID property was removed. Remove it from the group.",
   "Object '{object}' is a {kind} and group '{group}' is {group_type}, which does not take it. Remove the object from the group or change the group type back.": "Object '{object}' is a {kind} and group '{group}' is {group_type}, which does not take it. Remove the object from the group or change the group type back.",
   "No statistics are recorded for this object yet": "No statistics are recorded for this object yet",
-  "{count} mesh(es) with a solver cache modifier were not exported, since the cache file is missing or holds no frame: {names}": "{count} mesh(es) with a solver cache modifier were not exported, since the cache file is missing or holds no frame: {names}"
+  "{count} mesh(es) with a solver cache modifier were not exported, since the cache file is missing or holds no frame: {names}": "{count} mesh(es) with a solver cache modifier were not exported, since the cache file is missing or holds no frame: {names}",
+  "Bend Recovery": "Bend Recovery",
+  "Rate, per second, at which a crease opens again toward the angle the cloth was built with. 0 keeps creases for good": "Rate, per second, at which a crease opens again toward the angle the cloth was built with. 0 keeps creases for good",
+  "Rate at which creases open again": "Rate at which creases open again",
+  "Creep Max Speed": "Creep Max Speed",
+  "Bending speed, in radians per second, above which creases stop forming and stop recovering, so cloth creases only where it rests. 0 is no limit": "Bending speed, in radians per second, above which creases stop forming and stop recovering, so cloth creases only where it rests. 0 is no limit",
+  "Repeatable Runs": "Repeatable Runs",
+  "Give exactly the same result on every run of the same scene on the same machine. Slower on a CUDA GPU, and the CPU always does. The Metal and ROCm solvers refuse it": "Give exactly the same result on every run of the same scene on the same machine. Slower on a CUDA GPU, and the CPU always does. The Metal and ROCm solvers refuse it"
 }

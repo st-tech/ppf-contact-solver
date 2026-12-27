@@ -2225,5 +2225,12 @@
   "Object '{object}' in group '{group}' cannot be found: it was deleted, or its UUID property was removed. Remove it from the group.": "그룹 '{group}'의 오브젝트 '{object}'을(를) 찾을 수 없습니다. 삭제되었거나 UUID 속성이 제거되었습니다. 그룹에서 제거하세요.",
   "Object '{object}' is a {kind} and group '{group}' is {group_type}, which does not take it. Remove the object from the group or change the group type back.": "오브젝트 '{object}'은(는) {kind}이고 그룹 '{group}'은(는) {group_type}이라 받아들일 수 없습니다. 오브젝트를 그룹에서 제거하거나 그룹 유형을 되돌리세요.",
   "No statistics are recorded for this object yet": "이 오브젝트의 통계가 아직 기록되지 않았습니다",
-  "{count} mesh(es) with a solver cache modifier were not exported, since the cache file is missing or holds no frame: {names}": "솔버 캐시 모디파이어가 있는 메시 {count}개는 캐시 파일이 없거나 프레임이 없어 내보내지 않았습니다: {names}"
+  "{count} mesh(es) with a solver cache modifier were not exported, since the cache file is missing or holds no frame: {names}": "솔버 캐시 모디파이어가 있는 메시 {count}개는 캐시 파일이 없거나 프레임이 없어 내보내지 않았습니다: {names}",
+  "Bend Recovery": "굽힘 회복",
+  "Rate, per second, at which a crease opens again toward the angle the cloth was built with. 0 keeps creases for good": "주름이 천의 원래 각도로 다시 펴지는 속도(초당)입니다. 0이면 주름이 계속 남습니다",
+  "Rate at which creases open again": "주름이 다시 펴지는 속도",
+  "Creep Max Speed": "크리프 최대 속도",
+  "Bending speed, in radians per second, above which creases stop forming and stop recovering, so cloth creases only where it rests. 0 is no limit": "굽힘 속도(초당 라디안)가 이 값을 넘으면 주름이 생기지도 회복되지도 않아, 천이 멈춰 있는 곳에만 주름이 생깁니다. 0은 제한 없음입니다",
+  "Repeatable Runs": "재현 가능한 실행",
+  "Give exactly the same result on every run of the same scene on the same machine. Slower on a CUDA GPU, and the CPU always does. The Metal and ROCm solvers refuse it": "같은 컴퓨터에서 같은 씬을 실행할 때마다 완전히 같은 결과를 냅니다. CUDA GPU에서는 더 느리고, CPU는 항상 같은 결과를 냅니다. Metal과 ROCm 솔버에서는 쓸 수 없습니다"
 }

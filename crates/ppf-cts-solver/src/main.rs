@@ -239,6 +239,8 @@ fn main() {
     );
     let mut scene = Scene::new(&program_args);
     let sim_args = scene.args();
+    // Ahead of the first use of the device, which opens it.
+    driver::launch::set_repeatable(sim_args.repeatable);
 
     if program_args.load > 0 {
         let mut param = builder::make_param(&sim_args);
@@ -328,7 +330,8 @@ fn main() {
             program_args.output,
             ppf_cts_formats::files::runstate_filename(program_args.load)
         );
-        let run_kinds = driver::run_state::RunStateKinds::of_dataset(&dataset);
+        let run_kinds = driver::run_state::RunStateKinds::of_dataset(&dataset)
+            .unwrap_or_else(|fatal| panic!("{path_run} cannot be resumed: {}", fatal.detail));
         if std::path::Path::new(&path_run).disk_exists() {
             info!("Loading run state from {path_run}...");
             let run: driver::run_state::RunState = read(&read_gz(&path_run));

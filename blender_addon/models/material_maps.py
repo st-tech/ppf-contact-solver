@@ -35,6 +35,8 @@ MATERIAL_MAP_KEYS = [
     ("bend-plasticity", "Bend Plasticity Rate", "Bending plasticity creep rate", 9),
     ("bend-warp", "Bending (Warp)", "Extra bending stiffness along UV X", 10),
     ("bend-weft", "Bending (Weft)", "Extra bending stiffness along UV Y", 11),
+    # 12 to 17 are taken by settings of a later version.
+    ("bend-recovery", "Bend Recovery", "Rate at which creases open again", 18),
 ]
 
 # The addon property each key blends away from, per object type. The map's
@@ -84,6 +86,7 @@ MATERIAL_MAP_BASE_PROP = {
     # A rod has no stretch plasticity: its registry carries no such key.
     "plasticity": {"SHELL": "plasticity", "SOLID": "plasticity"},
     "bend-plasticity": {"SHELL": "bend_plasticity", "ROD": "bend_plasticity"},
+    "bend-recovery": {"SHELL": "bend_recovery", "ROD": "bend_recovery"},
     # Read in the UV frame, which only a triangle carries.
     "bend-warp": {"SHELL": "bend_warp"},
     "bend-weft": {"SHELL": "bend_weft"},
@@ -104,6 +107,8 @@ MATERIAL_GATE = {
     "plasticity-threshold": "enable_plasticity",
     "bend-plasticity": "enable_bend_plasticity",
     "bend-plasticity-threshold": "enable_bend_plasticity",
+    "bend-recovery": "enable_bend_plasticity",
+    "bend-creep-max-speed": "enable_bend_plasticity",
 }
 
 # The addon property holding a group's density, for the types that carry one.
@@ -190,7 +195,8 @@ def _closed_gate(group, key: str):
     gate = MATERIAL_GATE.get(key)
     if gate is not None and not getattr(group, gate):
         return ("off", gate)
-    if (key in ("bend-plasticity", "bend-plasticity-threshold")
+    if (key in ("bend-plasticity", "bend-plasticity-threshold", "bend-recovery",
+                "bend-creep-max-speed")
             and group.bend_rest_angle_source == "FROM_REFERENCE"):
         # The reference owns the rest angle, which bend plasticity would also
         # rewrite every step; the panel hides the toggle in this mode, so a

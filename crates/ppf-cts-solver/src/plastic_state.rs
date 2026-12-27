@@ -20,8 +20,8 @@
 //! | ---- | --------- | ------ |
 //! | `face` | `shell_face_count > 0`, `FaceParam::plasticity` | `inv_rest2x2` |
 //! | `tet` | any tet, `TetParam::plasticity` | `inv_rest3x3` |
-//! | `hinge` | any hinge, `HingeParam::plasticity` | `HingeProp::rest_angle` |
-//! | `rod_bend` | `rod_count > 0`, `EdgeParam::plasticity` | `VertexProp::rest_bend_angle` |
+//! | `hinge` | any hinge, `HingeParam::plasticity` or `recovery` | `HingeProp::rest_angle` |
+//! | `rod_bend` | `rod_count > 0`, `EdgeParam::plasticity` or `recovery` | `VertexProp::rest_bend_angle` |
 //!
 //! Both halves of each condition matter: a tet asset gives its surface faces
 //! the object's `plasticity` parameter, so the parameter test alone reports
@@ -75,6 +75,7 @@
 //! resume is the same one that decided whether to write the file at save.
 
 use super::data::{
+    CREEP_BEND, CREEP_RECOVERY, CREEP_SPEED_LIMIT, CREEP_STRETCH,
     DataSet, EdgeParam, FaceParam, HingeParam, HingeProp, Mat2x2f, Mat3x3f, TetParam, VertexProp,
 };
 use serde::{Deserialize, Serialize};
@@ -96,6 +97,11 @@ pub struct PlasticKinds {
     pub tet: bool,
     pub hinge: bool,
     pub rod_bend: bool,
+    /// The hinge pass also carries bend recovery or a creep speed limit, so it
+    /// runs the kernels that take them and keeps each hinge's speed average.
+    pub hinge_relax: bool,
+    /// The same for the rod pass.
+    pub rod_relax: bool,
 }
 
 /// How many elements each creep pass dispatches over.
@@ -110,7 +116,7 @@ pub struct ElementCounts {
 impl PlasticKinds {
     pub fn of(dataset: &DataSet) -> Self {
         let p = &dataset.param_arrays;
-        Self::from_params(
+        Self::from_params_and_animation(
             ElementCounts {
                 shell_face: dataset.shell_face_count,
                 tet: dataset.mesh.mesh.tet.size,
@@ -121,9 +127,12 @@ impl PlasticKinds {
             p.tet.as_slice(),
             p.hinge.as_slice(),
             p.edge.as_slice(),
+            dataset.creep_animated,
         )
     }
 
+    /// The kinds of a scene whose materials do not change over time.
+    #[cfg(test)]
     pub fn from_params(
         counts: ElementCounts,
         face: &[FaceParam],
@@ -131,12 +140,42 @@ impl PlasticKinds {
         hinge: &[HingeParam],
         edge: &[EdgeParam],
     ) -> Self {
-        let enabled = |count: u32, any: bool| count > 0 && any;
+        Self::from_params_and_animation(counts, face, tet, hinge, edge, 0)
+    }
+
+    /// `animated` is `DataSet::creep_animated`: the parameters a keyframe turns
+    /// on, which the build-time tables do not show. Only shell materials are
+    /// animated, so it bears on the face and hinge passes.
+    pub fn from_params_and_animation(
+        counts: ElementCounts,
+        face: &[FaceParam],
+        tet: &[TetParam],
+        hinge: &[HingeParam],
+        edge: &[EdgeParam],
+        animated: u32,
+    ) -> Self {
+        let keyed = |bits: u32| animated & bits != 0;
+        let face = counts.shell_face > 0
+            && (keyed(CREEP_STRETCH) || face.iter().any(|x| x.plasticity > 0.0));
+        let tet = counts.tet > 0 && tet.iter().any(|x| x.plasticity > 0.0);
+        let hinge_recovers = keyed(CREEP_RECOVERY) || hinge.iter().any(|x| x.recovery > 0.0);
+        let hinge_limited =
+            keyed(CREEP_SPEED_LIMIT) || hinge.iter().any(|x| x.creep_slowness > 0.0);
+        let hinge = counts.hinge > 0
+            && (keyed(CREEP_BEND)
+                || hinge_recovers
+                || hinge.iter().any(|x| x.plasticity > 0.0));
+        let rod_recovers = edge.iter().any(|x| x.recovery > 0.0);
+        let rod_limited = edge.iter().any(|x| x.creep_slowness > 0.0);
+        let rod_bend =
+            counts.rod > 0 && (rod_recovers || edge.iter().any(|x| x.plasticity > 0.0));
         Self {
-            face: enabled(counts.shell_face, face.iter().any(|x| x.plasticity > 0.0)),
-            tet: enabled(counts.tet, tet.iter().any(|x| x.plasticity > 0.0)),
-            hinge: enabled(counts.hinge, hinge.iter().any(|x| x.plasticity > 0.0)),
-            rod_bend: enabled(counts.rod, edge.iter().any(|x| x.plasticity > 0.0)),
+            face,
+            tet,
+            hinge,
+            rod_bend,
+            hinge_relax: hinge && (hinge_recovers || hinge_limited),
+            rod_relax: rod_bend && (rod_recovers || rod_limited),
         }
     }
 
@@ -371,6 +410,30 @@ mod tests {
         );
         assert!(only_rod.needs_rest_angles());
         assert!(!only_rod.needs_inv_rest());
+    }
+
+    #[test]
+    fn recovery_and_a_speed_limit_select_the_relaxing_pass() {
+        let hinge = |plasticity: f32, recovery: f32, creep_slowness: f32, animated: u32| {
+            let k = PlasticKinds::from_params_and_animation(
+                ElementCounts { hinge: 1, ..Default::default() },
+                &[],
+                &[],
+                &[HingeParam { plasticity, recovery, creep_slowness, ..Default::default() }],
+                &[],
+                animated,
+            );
+            (k.hinge, k.hinge_relax)
+        };
+        assert_eq!(hinge(1.0, 0.0, 0.0, 0), (true, false));
+        assert_eq!(hinge(0.0, 1.0, 0.0, 0), (true, true));
+        assert_eq!(hinge(1.0, 0.0, 1.0, 0), (true, true));
+        // A limit on a creep that is not there runs nothing.
+        assert_eq!(hinge(0.0, 0.0, 1.0, 0), (false, false));
+        // A rate animated up from 0 is not in the build-time table.
+        assert_eq!(hinge(0.0, 0.0, 0.0, CREEP_BEND), (true, false));
+        assert_eq!(hinge(0.0, 0.0, 0.0, CREEP_RECOVERY), (true, true));
+        assert_eq!(hinge(1.0, 0.0, 0.0, CREEP_SPEED_LIMIT), (true, true));
     }
 
     #[test]

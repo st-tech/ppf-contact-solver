@@ -111,7 +111,7 @@ These rows offer Blender's keyframe control (the dot or diamond at the right end
 - **Contact Gap** and **Contact Offset**, and their ratio rows.
 - **Strain Limit** and **Pressure (Pa)**.
 - **Shrink X** and **Shrink Y** on a **Shell**, and **Shrink** on a **Solid**.
-- **Theta** and **Threshold** in the **Plasticity** box, and **Bend Theta** and **Bend Threshold** in **Bend Plasticity**. <!-- [feature] prop:ObjectGroup.plasticity --> <!-- [feature] prop:ObjectGroup.plasticity_threshold --> <!-- [feature] prop:ObjectGroup.bend_plasticity --> <!-- [feature] prop:ObjectGroup.bend_plasticity_threshold -->
+- **Theta** and **Threshold** in the **Plasticity** box, and **Bend Theta**, **Bend Threshold** and **Bend Recovery** in **Bend Plasticity**. <!-- [feature] prop:ObjectGroup.plasticity --> <!-- [feature] prop:ObjectGroup.plasticity_threshold --> <!-- [feature] prop:ObjectGroup.bend_plasticity --> <!-- [feature] prop:ObjectGroup.bend_plasticity_threshold -->
 - **Restitution** (**PDRD** only).
 
 **Transfer** accepts only these keyframes and refuses any other, naming the property:
@@ -282,11 +282,12 @@ Maps work on **Shell**, **Solid** and **Rod** groups. On **PDRD**, **Static** or
 | **Bending Damping** | `bending-damping` | **Bending Damping** | Shell, Rod |
 | **Strain Limit** | `strain-limit` | **Strain Limit** (a percentage) | Shell, Rod |
 | **Bend Plasticity Rate** | `bend-plasticity` | **Bend Theta**, in **Bend Plasticity** | Shell, Rod |
+| **Bend Recovery** | `bend-recovery` | **Bend Recovery**, with **Bend Plasticity** on | Shell, Rod |
 | **Bending (Warp)** | `bend-warp` | **Bending Stiffness (Warp)** | Shell |
 | **Bending (Weft)** | `bend-weft` | **Bending Stiffness (Weft)** | Shell |
 | **Inflation Pressure** | `pressure` | n/a | none |
 
-The dropdown lists all eleven entries on every **Type**. A row the group's **Type** does not read is drawn in alert color.
+The dropdown lists all twelve entries on every **Type**. A row the group's **Type** does not read is drawn in alert color.
 
 **Target** uses the slider's unit. A **Strain Limit** target is a percentage, and a **Young's Modulus** target follows **Density-Normalized (Pa/ρ)**. A target below the slider's minimum is refused, not clamped. `0` is valid for every parameter except **Young's Modulus** (minimum `0.01`).
 
@@ -515,6 +516,8 @@ Drawn on **Shell** and **Rod** groups. **Rest Angle** sets where each shell hing
 | **Bend Plasticity** | `enable_bend_plasticity` | `False` | Lets the rest angle drift. Not drawn under **From Reference Geometry**. |
 | **Bend Theta** | `bend_plasticity` | 0.5 | Creep rate per second, 0 and up (slider stops at 10). Shown while **Bend Plasticity** is on. |
 | **Bend Threshold** | `bend_plasticity_threshold` | 0 | Dead-zone angle around the rest angle, 0 and up (slider stops at 180°). Shown while **Bend Plasticity** is on. |
+| **Bend Recovery** | `bend_recovery` | 0.0 | How fast a crease opens again toward the angle the cloth was built with, per second, 0 and up (slider stops at 10). Once let go, a crease fades to about a third in `1 / Bend Recovery` seconds. `0` keeps creases for good. Shown while **Bend Plasticity** is on. | <!-- [feature] prop:ObjectGroup.bend_recovery -->
+| **Creep Max Speed** | `bend_creep_max_speed` | 0.0 | Bending speed, in radians per second, above which creases stop forming and stop recovering, so cloth creases only where it rests. `0` is no limit. Cloth that is carried or turned as a whole counts as at rest. Shown while **Bend Plasticity** is on. Cannot be keyframed. | <!-- [feature] prop:ObjectGroup.bend_creep_max_speed -->
 
 With **Bend Plasticity** on, the rest angle drifts once the difference exceeds **Bend Threshold**. Under **From Reference Geometry**, any leftover plasticity value is not sent to the solver.
 

@@ -40,6 +40,7 @@
 #include "arena/arena.hpp"
 #include "cuda_utils.hpp"
 #include "diagnostics/diagnostics.hpp"
+#include "repeatable.cuh"
 
 #include <cstdlib>
 #include <cstdio>
@@ -98,6 +99,22 @@ static_assert(compute::arena::kMaxArenas == PPF_BE_MAX_ARENAS,
 #include "kernel_table.inc"
 #undef PPF_BE_TABLE_ARGS_INCLUDES
 
+__constant__ compute::repeatable::Table compute::repeatable::g_table;
+
+// After a dispatch of a repeatable run: each cell takes its order-free sum.
+__global__ void repeatable_fold(float *cell, long long *bins,
+                                unsigned long long cells) {
+    const unsigned long long at =
+        static_cast<unsigned long long>(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (at < cells) {
+        const float sum = compute::repeatable::take(
+            bins + at * compute::repeatable::kBins);
+        if (sum != 0.0f) {
+            cell[at] += sum;
+        }
+    }
+}
+
 namespace {
 
 // A launcher's two shapes. They are different function TYPES because the group
@@ -123,14 +140,19 @@ struct KernelRow {
     // record, so a field added to one moves the other.
     const unsigned *handle_offsets;
     unsigned handle_count;
+    // Those of them the body adds floats into from many threads, which a
+    // repeatable run sums free of order. See `repeatable.cuh`.
+    const unsigned *sum_offsets;
+    unsigned sum_count;
 };
 
-#define PPF_BE_KERNEL(entry, Args, launch, offsets, handles)                   \
+#define PPF_BE_KERNEL(entry, Args, launch, offsets, handles, sums, sum_count)  \
     KernelRow{#entry, static_cast<unsigned>(sizeof(Args)), &launch, nullptr,   \
-              0, offsets, handles},
-#define PPF_BE_KERNEL_GROUP(entry, Args, launch, scratch, offsets, handles)    \
+              0, offsets, handles, sums, sum_count},
+#define PPF_BE_KERNEL_GROUP(entry, Args, launch, scratch, offsets, handles,    \
+                            sums, sum_count)                                   \
     KernelRow{#entry, static_cast<unsigned>(sizeof(Args)), nullptr, &launch,   \
-              static_cast<unsigned>(scratch), offsets, handles},
+              static_cast<unsigned>(scratch), offsets, handles, sums, sum_count},
 
 const KernelRow kKernelTable[] = {
 #include "kernel_table.inc"
@@ -242,6 +264,13 @@ struct BeBackend {
     void *log_context;
     int poison_byte;
     bool require_deferred;
+    // Every float sum of a dispatch is order-free; see `repeatable.cuh`. The
+    // bins are shared by all dispatches, since each leaves them zero, and hold
+    // `bin_cells` cells.
+    bool repeatable = false;
+    long long *bins = nullptr;
+    unsigned long long bin_cells = 0;
+    compute::repeatable::Table exact{};
     bool device_lost;
     unsigned long long generation;
     BeEncoder *open_encoder;
@@ -339,6 +368,99 @@ BeStatus fault(BeBackend *be, BeError *err, cudaError_t code,
 BeStatus window(BeBackend *be, BeHandle handle, size_t byte_offset,
                  size_t bytes, unsigned char **base, BeError *err);
 
+// The table of what this dispatch accumulates into, on the device ahead of it.
+BeStatus begin_exact(BeBackend *be, const KernelRow &row, const Item &item,
+                     BeError *err) {
+    using namespace compute::repeatable;
+    Table table{};
+    unsigned long long cells = 0;
+    unsigned long long first[kMaxRanges];
+    for (unsigned k = 0; k < row.sum_count; ++k) {
+        compute::arena::Handle handle;
+        std::memcpy(&handle, item.args.data() + row.sum_offsets[k],
+                    sizeof(handle));
+        if (handle.allocated == 0) {
+            // Nothing to add into. An add would fault, as it would read past
+            // the end of the array in an ordinary run.
+            continue;
+        }
+        std::string detail;
+        void *base = compute::arena::host_resolve(be->allocator, handle, &detail);
+        unsigned long long bytes = 0;
+        if (!base || !compute::arena::block_bytes(be->allocator, handle, &bytes,
+                                                  &detail)) {
+            return misuse(err, std::string("kernel ") + row.name +
+                                   " accumulates into no live block: " + detail);
+        }
+        const auto address = reinterpret_cast<unsigned long long>(base);
+        bool listed = false;
+        for (unsigned long long j = 0; j < table.count; ++j) {
+            listed = listed || table.range[j].base == address;
+        }
+        if (listed) {
+            continue;
+        }
+        if (table.count == kMaxRanges) {
+            return misuse(err, std::string("kernel ") + row.name +
+                                   " accumulates into more buffers than a "
+                                   "repeatable run can list");
+        }
+        first[table.count] = cells;
+        table.range[table.count++] = Range{address, bytes, nullptr};
+        cells += (bytes + sizeof(float) - 1) / sizeof(float);
+    }
+    if (cells > be->bin_cells) {
+        // Work in flight may still be reading the old bins.
+        cudaError_t code = cudaStreamSynchronize(be->queue);
+        if (code != cudaSuccess) {
+            return fault(be, err, code, "cudaStreamSynchronize");
+        }
+        cudaFree(be->bins);
+        be->bins = nullptr;
+        be->bin_cells = 0;
+        const unsigned long long room = cells + cells / 4;
+        const size_t bytes = room * kBins * sizeof(long long);
+        code = cudaMalloc(reinterpret_cast<void **>(&be->bins), bytes);
+        if (code != cudaSuccess) {
+            be->bins = nullptr;
+            return set_error(err, STATUS_BAD_ALLOC, static_cast<long long>(code),
+                             "the sums of a repeatable run need " +
+                                 std::to_string(bytes >> 20) +
+                                 " MiB of device memory more: " +
+                                 cudaGetErrorString(code));
+        }
+        be->bin_cells = room;
+        code = cudaMemsetAsync(be->bins, 0, bytes, be->queue);
+        if (code != cudaSuccess) {
+            return fault(be, err, code, "cudaMemsetAsync");
+        }
+    }
+    for (unsigned long long j = 0; j < table.count; ++j) {
+        table.range[j].bins = be->bins + first[j] * kBins;
+    }
+    if (std::memcmp(&table, &be->exact, sizeof(table)) != 0) {
+        be->exact = table;
+        const cudaError_t code =
+            cudaMemcpyToSymbolAsync(g_table, &be->exact, sizeof(table), 0,
+                                    cudaMemcpyHostToDevice, be->queue);
+        if (code != cudaSuccess) {
+            return fault(be, err, code, "cudaMemcpyToSymbolAsync");
+        }
+    }
+    return STATUS_OK;
+}
+
+void finish_exact(BeBackend *be) {
+    constexpr unsigned width = 256;
+    for (unsigned long long j = 0; j < be->exact.count; ++j) {
+        const auto &range = be->exact.range[j];
+        const unsigned long long cells = range.bytes / sizeof(float);
+        const unsigned blocks = static_cast<unsigned>((cells + width - 1) / width);
+        repeatable_fold<<<blocks, width, 0, be->queue>>>(
+            reinterpret_cast<float *>(range.base), range.bins, cells);
+    }
+}
+
 BeStatus run_items(BeBackend *be, const std::vector<Item> &items,
                     BeError *err) {
     for (const Item &item : items) {
@@ -395,10 +517,20 @@ BeStatus run_items(BeBackend *be, const std::vector<Item> &items,
                                        " are bound, so the record is malformed");
             }
         }
+        const bool exact = be->repeatable && row.sum_count != 0;
+        if (exact) {
+            const BeStatus status = begin_exact(be, row, item, err);
+            if (status != STATUS_OK) {
+                return status;
+            }
+        }
         if (row.element) {
             row.element(item.args.data(), be->queue);
         } else {
             row.group(item.args.data(), item.extent.threads, be->queue);
+        }
+        if (exact) {
+            finish_exact(be);
         }
         const cudaError_t code = cudaGetLastError();
         if (code != cudaSuccess) {
@@ -536,6 +668,7 @@ extern "C" BeStatus be_open(const BeBackendConfig *config,
     be->log_context = config->log_context;
     be->poison_byte = config->poison_byte;
     be->require_deferred = config->require_deferred_regions != 0;
+    be->repeatable = config->repeatable != 0;
     be->device_lost = false;
     be->generation = 0;
     be->open_encoder = nullptr;
@@ -750,6 +883,13 @@ extern "C" void be_close(BeBackend *be) {
     // process writing through a dangling pointer. It is one small mapped
     // allocation, reused for the life of the process.
     compute::arena::destroy(be->allocator);
+    if (be->repeatable) {
+        // The table outlives the backend, and a zero count is what an ordinary
+        // run opened after this one reads.
+        const compute::repeatable::Table none{};
+        cudaMemcpyToSymbol(compute::repeatable::g_table, &none, sizeof(none));
+        cudaFree(be->bins);
+    }
     cudaStreamDestroy(be->queue);
     if (g_backend == be) {
         g_backend = nullptr;
@@ -1356,6 +1496,21 @@ extern "C" BeStatus be_encode_dispatch(BeEncoder *enc, uint32_t kernel_id,
     // launches as they are made, so a region's list has to be issued between
     // begin and end rather than replayed later; the copy above is still kept,
     // because a capture that fails falls back to re-issuing it.
+    //
+    // IN A REPEATABLE RUN A ROW THAT SUMS FLOATS CANNOT BE CAPTURED: the host
+    // sizes its bins and writes its table before each launch, which a graph does
+    // not replay. The capture is dropped here, before anything of it has run, and
+    // the region replays by re-issuing its dispatches.
+    if (enc->capturing && enc->backend->repeatable && row.sum_count != 0) {
+        cudaGraph_t graph = nullptr;
+        const cudaError_t code =
+            cudaStreamEndCapture(enc->backend->queue, &graph);
+        enc->capturing = false;
+        if (code != cudaSuccess) {
+            return fault(enc->backend, err, code, "ending a capture");
+        }
+        cudaGraphDestroy(graph);
+    }
     if (enc->capturing) {
         const Item &back = enc->items.back();
         if (row.element) {

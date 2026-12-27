@@ -1356,6 +1356,16 @@ class State(PropertyGroup):
         description="Include shell mass for surface elements of volume solids",
         options=NOT_ANIMATABLE,
     )  # pyright: ignore
+    # [feature] prop:State.repeatable
+    repeatable: BoolProperty(
+        name="Repeatable Runs",
+        default=False,
+        description=(
+            "Give exactly the same result on every run of the same scene on the same machine. Slower on a "
+            "CUDA GPU, and the CPU always does. The Metal and ROCm solvers refuse it"
+        ),
+        options=NOT_ANIMATABLE,
+    )  # pyright: ignore
     # [feature] prop:State.disable_contact
     disable_contact: BoolProperty(
         name="Disable Contact",

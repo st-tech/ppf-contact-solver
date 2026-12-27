@@ -345,6 +345,9 @@ struct DataSet {
     Vec<unsigned> tie_vertex;
     Vec<unsigned> tie_ctrl;
     Vec<float> tie_weight;
+    // The creep parameters some material keyframe turns on, a union of the
+    // CREEP_* bits of data.rs. Read on the host only.
+    unsigned creep_animated;
 };
 
 #endif

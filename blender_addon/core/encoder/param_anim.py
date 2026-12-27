@@ -104,6 +104,9 @@ ANIMATABLE_MATERIAL_KEYS = {
     "bend-plasticity-threshold": {
         "prop": {"SHELL": "bend_plasticity_threshold"},
     },
+    "bend-recovery": {
+        "prop": {"SHELL": "bend_recovery"},
+    },
     # Contact geometry. Their value is not a single slider: a group either
     # authors an absolute distance or a fraction of each object's own
     # bounding-box diagonal, and either way the result is multiplied by world

@@ -24,8 +24,10 @@
 # permanent. A name has no order to get wrong.
 LOCKABLE_MATERIAL_PROPS = (
     "bend",
+    "bend_creep_max_speed",
     "bend_plasticity",
     "bend_plasticity_threshold",
+    "bend_recovery",
     "bend_warp",
     "bend_weft",
     "bending_damping",
@@ -78,6 +80,8 @@ LOCKABLE_MATERIAL_PROPS = (
 #     faceless grain cloud has nothing to carry it.
 #   stitch_stiffness is resolved per object and applied per stitch ROW, not
 #     through a per-element parameter array.
+#   bend_creep_max_speed is 0 for no limit, so a curve through 0 would jump
+#     from no creep to creep at any speed.
 #
 # A lock still makes sense for all of those: protecting a value from a preset
 # is independent of animating it.
@@ -90,6 +94,7 @@ ANIMATABLE_MATERIAL_PROPS = (
     "bend",
     "bend_plasticity",
     "bend_plasticity_threshold",
+    "bend_recovery",
     "bend_warp",
     "bend_weft",
     "bending_damping",

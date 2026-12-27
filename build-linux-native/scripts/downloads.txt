@@ -31,6 +31,9 @@
 # file is handed to sh and a truncated shell script runs the part that arrived.
 URL_RUSTUP=https://sh.rustup.rs
 FILE_RUSTUP=rustup-init.sh
+# The toolchain that installer installs: the same version in the three
+# downloads.txt files, warmup.py and the workflows.
+RUST_VERSION=1.100.1
 
 # PER-ARCHITECTURE ENTRIES carry an _X86_64 or _AARCH64 suffix on every key.
 # scripts/platform.sh selects the host's, and warmup.sh and bundle.sh read the

@@ -1371,7 +1371,8 @@ mod tests {
     // launcher is a .bat, and the server used to run it as `cmd /C <path>`,
     // whose quote stripping split a path holding `(` or `&`, so a project
     // under `ppf (1)` or `C:\Program Files (x86)` never started its solver.
-    // The .bat is now the program itself (`executor/solver.rs`).
+    // cmd.exe now gets the .bat by its name relative to the project root, which
+    // is its working directory (`executor/solver.rs`).
     #[tokio::test]
     #[cfg(target_os = "windows")]
     async fn launch_solver_runs_the_bat_from_a_special_character_folder() {
@@ -1396,10 +1397,8 @@ mod tests {
 
         let log = ppf_cts_disk::read_to_string(session.join("stdout.log")).unwrap_or_default();
         let err = ppf_cts_disk::read_to_string(session.join("error.log")).unwrap_or_default();
-        // The standard library quotes the argument it hands a batch file
-        // (`"--load=-1"`), and the solver's own argument parsing removes the
-        // quotes, so only the token is required.
-        assert!(log.contains("--load=-1"), "stdout log: {log:?}, stderr: {err:?}");
+        // The frame `resume_a_run` resumes from.
+        assert!(log.contains("args=--load=1\r\n"), "stdout log: {log:?}, stderr: {err:?}");
         assert!(err.contains("err sample"), "stderr log: {err:?}");
         assert_eq!(engine.state().error, "");
     }

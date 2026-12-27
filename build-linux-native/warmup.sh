@@ -320,7 +320,7 @@ else
     # directory: nothing is written to ~/.cargo, ~/.rustup or a shell profile.
     CARGO_HOME="$RUST_DIR" RUSTUP_HOME="$RUST_DIR/rustup" \
         sh "$DOWNLOADS/$FILE_RUSTUP" -y --no-modify-path --profile minimal \
-        --default-toolchain stable || die "rustup install failed"
+        --default-toolchain "$RUST_VERSION" || die "rustup install failed"
     CARGO="$RUST_DIR/bin/cargo"
 fi
 if [ "$CARGO" = "$RUST_DIR/bin/cargo" ]; then

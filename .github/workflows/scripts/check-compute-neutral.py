@@ -290,6 +290,9 @@ MECHANISM = {
         "cuda/utility/dispatcher.hpp is on that target",
     "cuda/seam_cuda.cuh":
         "PLATFORM: the nvcc rendering table, flat defines with no conditional",
+    "cuda/repeatable.cuh":
+        "PLATFORM: the float atomic add a repeatable run uses, whose result does "
+        "not depend on the order the threads arrive in",
     "cuda/cuda_vec.hpp":
         "ALLOC/FREE: the nvcc definition of ArenaPtr/ArenaVec/ArenaVecVec, the "
         "(arena, offset) handles the allocator hands out. It names vec/vec.hpp "
@@ -473,6 +476,10 @@ KERNEL_ENTRIES_ALLOWED = {
            "global one is green everywhere, and an unattached one is green "
            "until the first check fires and then is an illegal address naming "
            "no cause"),
+    "cuda/backend/backend.cu": (
+        1, "LAUNCH: `repeatable_fold` ends each accumulating launch of a "
+           "repeatable run by rounding the order-free sums into their cells. It "
+           "knows a float cell and its bins and nothing of what either means"),
     "metal/metal_context.mm": (
         1, "PLATFORM: sentinel_math_mode is the mathMode Safe probe, which "
            "is a compile-options question rather than a computed value"),
@@ -486,7 +493,7 @@ KERNEL_ENTRIES_ALLOWED = {
 CEILING_DEBT_LINES = {"cuda": 0, "metal": 0}
 CEILING_DEBT_FILES = {"cuda": 0, "metal": 0}
 CEILING_CLOSURE_EXCEPTIONS = 0
-CEILING_KERNEL_ENTRY_FILES = 5
+CEILING_KERNEL_ENTRY_FILES = 6
 
 INCLUDE_RE = re.compile(r'^[ \t]*#[ \t]*(?:include|import)[ \t]+"([^"]+)"', re.M)
 GLOBAL_RE = re.compile(r"\b__global__\b")

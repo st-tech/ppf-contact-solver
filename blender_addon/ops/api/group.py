@@ -33,6 +33,7 @@ _PARAM_PROPS = {
     "force_field_weight",
     "enable_plasticity", "plasticity", "plasticity_threshold",
     "enable_bend_plasticity", "bend_plasticity", "bend_plasticity_threshold",
+    "bend_recovery", "bend_creep_max_speed",
     "bend_rest_angle_source",
     "bend", "shrink", "shrink_x", "shrink_y", "length_factor",
     "stitch_stiffness",
@@ -138,7 +139,8 @@ class _ParamProxy:
     - **Plasticity**: ``enable_plasticity``, ``plasticity``,
       ``plasticity_threshold``
     - **Bend plasticity**: ``enable_bend_plasticity``, ``bend_plasticity``,
-      ``bend_plasticity_threshold``, ``bend_rest_angle_source``
+      ``bend_plasticity_threshold``, ``bend_recovery`` (1/s),
+      ``bend_creep_max_speed`` (rad/s), ``bend_rest_angle_source``
     - **Bend stiffness**: ``bend`` (Shell, Rod)
     - **Rest-shape scale**: ``shrink_x`` / ``shrink_y`` (Shell), ``shrink``
       (Solid), ``length_factor`` (Rod rest length, the panel's **Shrink**)

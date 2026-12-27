@@ -350,6 +350,7 @@ Jacobi** or **Schwarz**, delete the group, or uncheck **Include**.
 | **Line Search Max T**  | `line_search_max_t` | 1.25        | Extends the collision time of impact, to avoid possible divergence. 0.1 – 10.                           |
 | **Constraint Gap**     | `constraint_ghat`   | 0.001       | Gap where boundary-condition barriers activate; scene units, scaled by **World Scaling**. 0.0001 – 0.1. |
 | **Include Face Mass**  | `include_face_mass` | `False`     | Include shell surface mass of **Solid** groups.                                                         | <!-- [feature] prop:State.include_face_mass -->
+| **Repeatable Runs**    | `repeatable`        | `False`     | Give exactly the same result on every run of the same scene on the same machine, driver and release. Slower on a CUDA GPU, and it takes more GPU memory. The CPU always does. The Metal and ROCm solvers stop with a message when it is on. | <!-- [feature] prop:State.repeatable -->
 | **Friction Mode**      | `friction_mode`     | `MIN`       | Combine friction: **Minimum** (`MIN`), **Maximum** (`MAX`), **Mean** (`MEAN`). See [Friction at a Contact](material.md#friction-at-a-contact). |
 | **Disable Contact**    | `disable_contact`   | `False`     | Turn off all contact detection.                                                                         | <!-- [feature] prop:State.disable_contact -->
 

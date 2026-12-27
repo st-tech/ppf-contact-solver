@@ -572,7 +572,7 @@ try:
         ("enable_strain_limit", ("strain_limit_percent",)),
         ("enable_inflate", ("inflate_pressure",)),
         ("enable_plasticity", ("plasticity", "plasticity_threshold")),
-        ("enable_bend_plasticity", ("bend_plasticity", "bend_plasticity_threshold")),
+        ("enable_bend_plasticity", ("bend_plasticity", "bend_plasticity_threshold", "bend_recovery")),
     )
     for label, uuid in (("SHELL", shell), ("SOLID", solid), ("PDRD", pdrd)):
         listed_keys[label] = ok_call("list_group_material_keyframes",

@@ -164,7 +164,7 @@ pub mod bvh;
 pub mod csr;
 // The launch table: one compiled entry point per kernel id. The device that
 // consumes it is the compute crate's.
-mod launch;
+pub(crate) mod launch;
 pub mod kernels;
 pub mod fixedcsr;
 pub mod log;

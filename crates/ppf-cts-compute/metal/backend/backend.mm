@@ -512,6 +512,11 @@ extern "C" BeStatus be_open(const BeBackendConfig *config, BeBackend **out,
         return misuse(err, "this library supports one live backend and one is "
                            "already open");
     }
+    if (config->repeatable != 0) {
+        return misuse(err, "a repeatable run is not available on Metal: Metal has no 64-bit integer atomics to sum with. "
+                           "Turn `repeatable` off, or use the CUDA or the CPU "
+                           "backend");
+    }
     if (config->diag_ring_slots == 0) {
         return misuse(err, "the diagnostic ring needs at least one slot");
     }

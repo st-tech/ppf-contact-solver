@@ -2048,7 +2048,8 @@ check("the cu fragment includes its argument header from the kernel root",
       '#include "fixture.args.cuh"' in _cu_table, _cu_table)
 check("the cu fragment carries one row naming the record and the launcher",
       "PPF_BE_KERNEL(fix_scale_entry, FixScaleArgs, "
-      "fix_scale_entry_launch, fix_scale_entry_seam_handle_offsets, 2)"
+      "fix_scale_entry_launch, fix_scale_entry_seam_handle_offsets, 2, "
+      "fix_scale_entry_seam_float_sum_offsets, 0)"
       in _cu_table, _cu_table)
 # THE ROW CARRIES WHERE ITS HANDLES SIT, because the backend checks each one's
 # arena against the live binding table before it launches, and that check can

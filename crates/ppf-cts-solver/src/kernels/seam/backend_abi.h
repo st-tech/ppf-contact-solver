@@ -59,7 +59,7 @@ extern "C" {
 // `be_abi_version()` before it calls anything else, because the tree has a
 // measured history of a stale backend library surfacing as `Bus error: 10`
 // rather than as a named failure.
-#define PPF_BE_ABI_VERSION 2u
+#define PPF_BE_ABI_VERSION 3u
 
 // The portable per-argument size cap, and the size above which
 // `be_encode_dispatch` refuses a record. Not Metal's own 32752 B device
@@ -423,6 +423,13 @@ typedef struct BeBackendConfig {
 
     BeLogFn log;
     void *log_context;
+
+    // Non-zero makes every dispatch leave the same bytes on every run on this
+    // device and build: floats many threads add into one cell are summed free of
+    // the order the threads arrive in. Slower, and it takes device memory for the
+    // wider sums. A library that cannot do it refuses the open with
+    // STATUS_MISUSE rather than running as if it had not been asked.
+    int32_t repeatable;
 } BeBackendConfig;
 
 // Opens the device, brings up the allocator and the diagnostic channel, and

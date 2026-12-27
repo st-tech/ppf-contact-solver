@@ -3885,6 +3885,12 @@ def _args_include(source_path, target="cu"):
     return relative[:-len(KERNEL_SUFFIX)] + ARGS_SUFFIX[target]
 
 
+def _float_sum_offsets(entry):
+    """Where the record's float accumulators sit, `compute::atomic_float_t *`."""
+    return [f.offset for f in entry.fields
+            if f.kind == "handle" and f.base.split("::")[-1] == "atomic_float_t"]
+
+
 def render_table_cu(source_path, entries, target="cu"):
     """The library's half of the kernel table, for one neutral source.
 
@@ -3921,10 +3927,19 @@ def render_table_cu(source_path, entries, target="cu"):
         body = ", ".join(str(o) for o in offsets) if offsets else "0"
         out.append(f"static const unsigned {entry.entry_symbol}"
                    f"_seam_handle_offsets[] = {{{body}}};\n")
+        # WHICH OF THEM THE BODY ADDS FLOATS INTO FROM MANY THREADS. A
+        # repeatable run gives each of those an order-free sum before the
+        # launch, and only the declaration knows which they are.
+        sums = _float_sum_offsets(entry)
+        body = ", ".join(str(o) for o in sums) if sums else "0"
+        out.append(f"static const unsigned {entry.entry_symbol}"
+                   f"_seam_float_sum_offsets[] = {{{body}}};\n")
     out.append("#else\n")
     for entry in emitted:
         handles = len([f for f in entry.fields if f.kind == "handle"])
         offsets_name = f"{entry.entry_symbol}_seam_handle_offsets"
+        sums = (f"{entry.entry_symbol}_seam_float_sum_offsets, "
+                f"{len(_float_sum_offsets(entry))}")
         if entry.is_group:
             # A GROUP LAUNCHER TAKES THE WIDTH, so it is a different function
             # type and cannot share a row shape with the element one. The
@@ -3936,11 +3951,11 @@ def render_table_cu(source_path, entries, target="cu"):
                                 for _, base, count in entry.scratch)
             out.append(f"PPF_BE_KERNEL_GROUP({entry.entry_symbol}, "
                        f"{entry.record_cpp}, {entry.launch_symbol}, "
-                       f"{scratch_bytes}, {offsets_name}, {handles})\n")
+                       f"{scratch_bytes}, {offsets_name}, {handles}, {sums})\n")
         else:
             out.append(f"PPF_BE_KERNEL({entry.entry_symbol}, "
                        f"{entry.record_cpp}, {entry.launch_symbol}, "
-                       f"{offsets_name}, {handles})\n")
+                       f"{offsets_name}, {handles}, {sums})\n")
     out.append("#endif\n")
     return "".join(out)
 

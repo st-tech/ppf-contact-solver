@@ -68,14 +68,16 @@
 //! cannot until those two arrays are kernel-written buffers.
 
 use crate::data::{
-    DataSet, EdgeParam, EdgeProp, FaceParam, FaceProp, HingeParam, HingeProp, TetParam, TetProp,
+    DataSet, FaceProp, HingeProp, TetParam, TetProp,
 };
 use crate::plastic_state::PlasticKinds;
 
-use ppf_cts_compute::{Buffer, Device, ReadbackBuffer};
+use ppf_cts_compute::{AllocLabel, Buffer, Device, ReadbackBuffer};
 use super::kernels::{
     PlasticityCommitFaceArgs, PlasticityCommitTetArgs,
     FaceDeformationGradientArgs, PlasticityAlphaArgs, PlasticityFaceFromRecordsArgs, PlasticityTetFromRecordsArgs, PlasticityRodFromRecordsArgs, PlasticityHingeFromRecordsArgs, PlasticityFaceInverseRestArgs,
+    PlasticityCreepGateArgs, PlasticityHingeRelaxFromRecordsArgs, PlasticityRelaxRestAngleArgs,
+    PlasticityRodRelaxFromRecordsArgs,
     PlasticityCreepRestAngleArgs, PlasticityCreepSingular2Args,
     PlasticityCreepSingular3Args,
     PlasticityTetInverseRestArgs, RodBendAngleArgs, ShellBendAngleArgs, ShellBendRemapArgs,
@@ -194,6 +196,108 @@ pub struct PlasticScratch {
     pub rod_rest_angle: ReadbackBuffer<f32>,
     pub rod_changed: ReadbackBuffer<u32>,
     pub rod_active: Vec<u32>,
+
+    /// What bend recovery and the creep speed limit add to each pass, empty
+    /// where the pass runs without them (`PlasticKinds::hinge_relax`,
+    /// `rod_relax`).
+    pub hinge_relax: RelaxScratch,
+    pub rod_relax: RelaxScratch,
+}
+
+/// The buffers [`relax`] works in, one entry per hinge or rod bending site.
+#[derive(Default)]
+pub struct RelaxScratch {
+    pub count: usize,
+    /// The rest angle the scene was built with, which recovery returns to.
+    pub built: Buffer<f32>,
+    pub recovery: Buffer<f32>,
+    pub slowness: Buffer<f32>,
+    /// The angle at the pose the step started from.
+    pub previous: Buffer<f32>,
+    pub gate: Buffer<f32>,
+    /// The squared angle rate, averaged over [`SPEED_WINDOW`]; negative before
+    /// the first step. The one array here a step reads from the step before,
+    /// so a checkpoint carries it (`driver/run_state.rs`).
+    pub mean_square: Buffer<f32>,
+}
+
+impl RelaxScratch {
+    pub fn allocate(&mut self, device: &mut impl Device, built: &[f32]) -> FatalResult<()> {
+        let count = built.len();
+        self.count = count;
+        self.built.size(device, count, AllocLabel("plastic.relax.built"))?;
+        self.recovery.size(device, count, AllocLabel("plastic.relax.recovery"))?;
+        self.slowness.size(device, count, AllocLabel("plastic.relax.slowness"))?;
+        self.previous.size(device, count, AllocLabel("plastic.relax.previous"))?;
+        self.gate.size(device, count, AllocLabel("plastic.relax.gate"))?;
+        self.mean_square.size(device, count, AllocLabel("plastic.relax.mean_square"))?;
+        if count > 0 {
+            self.built.write(device, 0, built)?;
+            self.mean_square.write(device, 0, &vec![-1.0; count])?;
+        }
+        Ok(())
+    }
+}
+
+/// The time the bend speed is averaged over for `bend-creep-max-speed`, in
+/// seconds: long enough to span the turning point of a swing, where the angle
+/// is still for a moment, and short beside the time a crease takes to set.
+const SPEED_WINDOW: f32 = 0.2;
+
+/// The arrays of the pass [`relax`] finishes.
+struct Relaxing {
+    angle: ppf_cts_compute::Handle,
+    threshold: ppf_cts_compute::Handle,
+    plasticity: ppf_cts_compute::Handle,
+    rest_angle: ppf_cts_compute::Handle,
+}
+
+/// Creep and recover the rest angles in place, once `scratch.previous`,
+/// `recovery` and `slowness` are filled for this step.
+///
+/// `dt` is the step the creep takes and `moved` the time the pose advanced by,
+/// which the angle rate is measured over; see the call in `driver/step.rs`.
+fn relax<D: Device>(
+    device: &mut D,
+    scratch: &RelaxScratch,
+    pass: Relaxing,
+    dt: f32,
+    moved: f32,
+) -> FatalResult<()> {
+    if !(moved > 0.0) {
+        return Err(Fatal::invariant(format!(
+            "solver driver: the bend creep measures an angle rate over a step of {moved} s"
+        )));
+    }
+    let count = scratch.count as u32;
+    let gate_args = PlasticityCreepGateArgs {
+        angle: pass.angle,
+        previous: scratch.previous.handle(),
+        slowness: scratch.slowness.handle(),
+        inverse_dt: 1.0 / moved,
+        weight: 1.0 - (-moved / SPEED_WINDOW).exp(),
+        mean_square: scratch.mean_square.handle(),
+        gate: scratch.gate.handle(),
+        count,
+        seam_arena_count: 0,
+    };
+    // Safety: every handle names an array of `count` entries, live for the call.
+    unsafe { device.launch("plasticity.relax.gate", &gate_args, count) }?;
+    let rest_args = PlasticityRelaxRestAngleArgs {
+        angle: pass.angle,
+        built: scratch.built.handle(),
+        threshold: pass.threshold,
+        plasticity: pass.plasticity,
+        recovery: scratch.recovery.handle(),
+        gate: scratch.gate.handle(),
+        dt,
+        rest_angle: pass.rest_angle,
+        count,
+        seam_arena_count: 0,
+    };
+    // Safety: every handle names an array of `count` entries, live for the call.
+    unsafe { device.launch("plasticity.relax.rest_angle", &rest_args, count) }?;
+    Ok(())
 }
 
 impl PlasticScratch {
@@ -204,7 +308,9 @@ impl PlasticScratch {
     }
 }
 
-/// Run every enabled creep on the committed pose.
+/// Run every enabled creep on the committed pose. `dt` is the creep's own step
+/// and `moved` the time the pose advanced by, which differ where the call in
+/// `driver/step.rs` says.
 ///
 /// # Safety
 /// `data` must address a live `DataSet` whose committed positions are in
@@ -214,6 +320,7 @@ pub unsafe fn creep<D: Device>(
     data: &DataSet,
     state: &mut SolverState,
     dt: f32,
+    moved: f32,
 ) -> FatalResult<()> {
     if !state.plastic.any() {
         return Ok(());
@@ -231,10 +338,10 @@ pub unsafe fn creep<D: Device>(
         tet(device, data, state, pose, dt)?;
     }
     if state.plastic.kinds.hinge {
-        hinge(device, data, state, pose, dt)?;
+        hinge(device, data, state, pose, dt, moved)?;
     }
     if state.plastic.kinds.rod_bend {
-        rod_bend(device, data, state, pose, dt)?;
+        rod_bend(device, state, pose, dt, moved)?;
     }
     Ok(())
 }
@@ -261,7 +368,6 @@ unsafe fn face<D: Device>(
         return Ok(());
     }
     let props: &[FaceProp] = scene::slice(&data.prop.face);
-    let params: &[FaceParam] = scene::slice(&data.param_arrays.face);
     let mesh: &[crate::data::Vec3u] = scene::slice(&data.mesh.mesh.face);
     let inv_rest: &mut [crate::data::Mat2x2f] = scene::slice_mut(&data.inv_rest2x2);
     if props.len() < faces || mesh.len() < faces || inv_rest.len() < faces {
@@ -274,16 +380,9 @@ unsafe fn face<D: Device>(
         )));
     }
 
-    // EARLY OUT ON THE MATERIALS, WHICH IS O(materials) RATHER THAN O(faces).
-    // Whether any face can creep is a property of the scene's materials and
-    // does not change per step, so the question is answered over the material
-    // table rather than by walking every face. The walk this replaces ran on
-    // EVERY scene with faces, because the list it built was only consulted
-    // afterwards.
-    if !params.iter().any(|material| material.plasticity > 0.0) {
-        return Ok(());
-    }
-
+    // WHETHER ANY FACE CAN CREEP IS `PlasticKinds::face`, which `creep` read
+    // before calling: a property of the scene's materials and their keyframes,
+    // answered once at allocation.
     let p = &mut state.plastic;
     let count = faces as u32;
     // THE MATERIAL, GATHERED ON THE DEVICE, which is where `plasticity.cu:34`
@@ -504,25 +603,19 @@ unsafe fn hinge<D: Device>(
     state: &mut SolverState,
     pose: ppf_cts_compute::Handle,
     dt: f32,
+    moved: f32,
 ) -> FatalResult<()> {
     let hinges = state.sizes.hinges;
     if hinges == 0 {
         return Ok(());
     }
     let props: &mut [HingeProp] = scene::slice_mut(&data.prop.hinge);
-    let params: &[HingeParam] = scene::slice(&data.param_arrays.hinge);
     if props.len() < hinges {
         return Err(Fatal::invariant(format!(
             "solver driver: the plastic creep walks {hinges} hinges and the scene carries {} hinge \
              props",
             props.len()
         )));
-    }
-
-    // AS THE FACE, TET AND ROD LAYERS: the early out is over the MATERIALS,
-    // which is scene-static and O(materials), and the gather is a dispatch.
-    if !params.iter().any(|material| material.plasticity > 0.0) {
-        return Ok(());
     }
 
     let p = &mut state.plastic;
@@ -568,20 +661,48 @@ unsafe fn hinge<D: Device>(
         seam_arena_count: 0,
     };
     device.launch("plasticity.hinge.angle", &angle_args, count)?;
-    // IN PLACE ON THE GATHERED COPY. The shared body leaves a rest angle inside
-    // its dead zone untouched, so an inactive hinge's slot still holds the value
-    // gathered above and the scatter below is a no-op on it. The scatter still
-    // walks the active list, so an inactive hinge is never written at all.
-    let rest_args = PlasticityCreepRestAngleArgs {
-        angle: p.hinge_angle.handle(),
-        threshold: p.hinge_threshold.handle(),
-        alpha: p.hinge_alpha.handle(),
-        rest_angle: p.hinge_rest_angle.handle(),
-        changed: p.hinge_changed.handle(),
-        count,
-        seam_arena_count: 0,
-    };
-    device.launch("plasticity.hinge.rest_angle", &rest_args, count)?;
+    if p.kinds.hinge_relax {
+        let records = PlasticityHingeRelaxFromRecordsArgs {
+            prop: state.prop_hinge.handle(),
+            hinge_param: state.param_hinge.handle(),
+            recovery: p.hinge_relax.recovery.handle(),
+            slowness: p.hinge_relax.slowness.handle(),
+            count,
+            seam_arena_count: 0,
+        };
+        device.launch("plasticity.hinge.relax_material", &records, count)?;
+        let previous = ShellBendAngleArgs {
+            x: state.positions_prev.handle(),
+            hinge: p.hinge_node.handle(),
+            vertex_count: state.sizes.vertices as u32,
+            angle: p.hinge_relax.previous.handle(),
+            count,
+            seam_arena_count: 0,
+        };
+        device.launch("plasticity.hinge.previous_angle", &previous, count)?;
+        let pass = Relaxing {
+            angle: p.hinge_angle.handle(),
+            threshold: p.hinge_threshold.handle(),
+            plasticity: p.hinge_plasticity.handle(),
+            rest_angle: p.hinge_rest_angle.handle(),
+        };
+        relax(device, &p.hinge_relax, pass, dt, moved)?;
+    } else {
+        // IN PLACE ON THE GATHERED COPY. The shared body leaves a rest angle inside
+        // its dead zone untouched, so an inactive hinge's slot still holds the value
+        // gathered above and the scatter below is a no-op on it. The scatter still
+        // walks the active list, so an inactive hinge is never written at all.
+        let rest_args = PlasticityCreepRestAngleArgs {
+            angle: p.hinge_angle.handle(),
+            threshold: p.hinge_threshold.handle(),
+            alpha: p.hinge_alpha.handle(),
+            rest_angle: p.hinge_rest_angle.handle(),
+            changed: p.hinge_changed.handle(),
+            count,
+            seam_arena_count: 0,
+        };
+        device.launch("plasticity.hinge.rest_angle", &rest_args, count)?;
+    }
     // THE CREPT ANGLES COME BACK, AND THE VERDICT DOES NOT. The reference keeps
     // `changed` in a register and writes `prop.rest_angle` in place on the
     // device (`plasticity.cu:182-185`), so it reads no verdict array at all;
@@ -639,10 +760,10 @@ unsafe fn hinge<D: Device>(
 /// As [`creep`].
 unsafe fn rod_bend<D: Device>(
     device: &mut D,
-    data: &DataSet,
     state: &mut SolverState,
     pose: ppf_cts_compute::Handle,
     dt: f32,
+    moved: f32,
 ) -> FatalResult<()> {
     let sites = state.sizes.rod_bend_sites;
     if sites == 0 {
@@ -655,8 +776,6 @@ unsafe fn rod_bend<D: Device>(
     // `state.prop_vertex`, and the host `DataSet` array is refreshed FROM it by
     // `fetch_rest_angles()`, never back into it, so a creep written to the
     // `DataSet` would be silently discarded.
-    let _edge_props: &[EdgeProp] = scene::slice(&data.prop.edge);
-    let edge_params: &[EdgeParam] = scene::slice(&data.param_arrays.edge);
     if state.prop_vertex.len() < state.sizes.vertices {
         return Err(Fatal::invariant(format!(
             "solver driver: the plastic creep reads {} vertex props and the scene has {} vertices",
@@ -671,6 +790,7 @@ unsafe fn rod_bend<D: Device>(
         prop_vertex,
         prop_edge,
         param_edge,
+        positions_prev,
         ..
     } = state;
     p.rod_active.clear();
@@ -680,13 +800,6 @@ unsafe fn rod_bend<D: Device>(
     }
     // Seeds both halves, as the hinge pass does.
     p.rod_rest_angle.seed(device, &p.rod_rest_scratch[..sites])?;
-    // AS THE FACE AND TET LAYERS: the early out is over the MATERIALS and the
-    // gather is a dispatch. The rod one is PER SITE and averages the two
-    // incident edges, which is why it reads the pair list rather than an edge.
-    if !edge_params.iter().any(|material| material.plasticity > 0.0) {
-        return Ok(());
-    }
-
     let count = sites as u32;
     let material_args = PlasticityRodFromRecordsArgs {
         site_edge: b.edge_device.handle(),
@@ -699,7 +812,6 @@ unsafe fn rod_bend<D: Device>(
     };
     // Safety: every array is borrowed for the whole call.
     unsafe { device.launch("plasticity.rod.material", &material_args, count) }?;
-    let p = &mut state.plastic;
     let alpha_args = PlasticityAlphaArgs {
         plasticity: p.rod_plasticity.handle(),
         dt,
@@ -720,16 +832,45 @@ unsafe fn rod_bend<D: Device>(
         seam_arena_count: 0,
     };
     device.launch("plasticity.rod_bend.angle", &angle_args, count)?;
-    let rest_args = PlasticityCreepRestAngleArgs {
-        angle: p.rod_angle.handle(),
-        threshold: p.rod_threshold.handle(),
-        alpha: p.rod_alpha.handle(),
-        rest_angle: p.rod_rest_angle.handle(),
-        changed: p.rod_changed.handle(),
-        count,
-        seam_arena_count: 0,
-    };
-    device.launch("plasticity.rod_bend.rest_angle", &rest_args, count)?;
+    if p.kinds.rod_relax {
+        let records = PlasticityRodRelaxFromRecordsArgs {
+            site_edge: b.edge_device.handle(),
+            edge_prop: prop_edge.handle(),
+            edge_param: param_edge.handle(),
+            recovery: p.rod_relax.recovery.handle(),
+            slowness: p.rod_relax.slowness.handle(),
+            count,
+            seam_arena_count: 0,
+        };
+        device.launch("plasticity.rod_bend.relax_material", &records, count)?;
+        let previous = RodBendAngleArgs {
+            x: positions_prev.handle(),
+            node_index: b.node.handle(),
+            vertex_count: vertices as u32,
+            angle: p.rod_relax.previous.handle(),
+            count,
+            seam_arena_count: 0,
+        };
+        device.launch("plasticity.rod_bend.previous_angle", &previous, count)?;
+        let pass = Relaxing {
+            angle: p.rod_angle.handle(),
+            threshold: p.rod_threshold.handle(),
+            plasticity: p.rod_plasticity.handle(),
+            rest_angle: p.rod_rest_angle.handle(),
+        };
+        relax(device, &p.rod_relax, pass, dt, moved)?;
+    } else {
+        let rest_args = PlasticityCreepRestAngleArgs {
+            angle: p.rod_angle.handle(),
+            threshold: p.rod_threshold.handle(),
+            alpha: p.rod_alpha.handle(),
+            rest_angle: p.rod_rest_angle.handle(),
+            changed: p.rod_changed.handle(),
+            count,
+            seam_arena_count: 0,
+        };
+        device.launch("plasticity.rod_bend.rest_angle", &rest_args, count)?;
+    }
     // THE CREPT ANGLES COME BACK, AND THE VERDICT DOES NOT, for the reason the
     // hinge pass above gives: the reference creeps `vp.rest_bend_angle` in
     // place on the device and materializes no verdict, and the creep here is
@@ -800,7 +941,7 @@ mod tests {
     use ppf_cts_compute::{AllocLabel, HostDevice};
     use crate::cvec::CVec;
     use crate::cvecvec::CVecVec;
-    use crate::data::{Mat2x2f, Mat3x3f, Vec2u, Vec3u, Vec4u};
+    use crate::data::{EdgeParam, FaceParam, HingeParam, Mat2x2f, Mat3x3f, Vec2u, Vec3u, Vec4u};
 
     use super::super::test_scene::TestScene;
 
@@ -915,7 +1056,7 @@ mod tests {
                 &self.scene.data,
             );
             // Safety: the scene is live and the state was allocated for it.
-            unsafe { super::creep(&mut self.device, &self.scene.data, &mut self.state, dt) }
+            unsafe { super::creep(&mut self.device, &self.scene.data, &mut self.state, dt, dt) }
                 .expect("the creep runs on the fixture");
             // AND THE CREPT VALUES COME BACK, which is what `fetch_rest_angles`
             // and `fetch_inv_rest` do in a real run: the creep writes the staged
@@ -1114,7 +1255,7 @@ mod tests {
             "the creep's scratch is sized over the shell prefix"
         );
         // Safety: as above.
-        unsafe { super::creep(&mut device, &scene.data, &mut state, 0.05) }.expect("the creep runs");
+        unsafe { super::creep(&mut device, &scene.data, &mut state, 0.05, 0.05) }.expect("the creep runs");
         // THE WITNESS IS THE MATERIAL PASS, NOT AN ACTIVE LIST. The creep does
         // not compact a list on the host; it gathers the material on the device
         // over the shell prefix and every stage runs over that range.
@@ -1216,7 +1357,7 @@ mod tests {
                 &self.scene.data,
             );
             // Safety: the scene is live and the state was allocated for it.
-            unsafe { super::creep(&mut self.device, &self.scene.data, &mut self.state, dt) }
+            unsafe { super::creep(&mut self.device, &self.scene.data, &mut self.state, dt, dt) }
                 .expect("the creep runs on the fixture");
             // AND THE CREPT VALUES COME BACK, which is what `fetch_rest_angles`
             // and `fetch_inv_rest` do in a real run: the creep writes the staged
@@ -1480,7 +1621,7 @@ mod tests {
                 &self.scene.data,
             );
             // Safety: the scene is live and the state was allocated for it.
-            unsafe { super::creep(&mut self.device, &self.scene.data, &mut self.state, dt) }
+            unsafe { super::creep(&mut self.device, &self.scene.data, &mut self.state, dt, dt) }
                 .expect("the creep runs on the fixture");
             // AND THE CREPT VALUES COME BACK, which is what `fetch_rest_angles`
             // and `fetch_inv_rest` do in a real run: the creep writes the staged
@@ -1590,6 +1731,105 @@ mod tests {
             saved.hinge_rest_angle[0], REST,
             "a checkpoint carrying the BUILD-TIME rest angle pairs this frame's pose with a \
              rest shape from a different time"
+        );
+    }
+
+    /// Give the fixture's one hinge the material `material` says and allocate
+    /// again, since what each pass carries is decided at allocation. The pose the
+    /// step came from is `turned` away from the committed one.
+    fn relaxing_hinge(built: f32, turned: f32, material: HingeParam) -> Hinge {
+        let mut hinge = Hinge::new(1.0, 0.0, built);
+        for i in 0..4 {
+            hinge.scene.data.vertex.prev.as_mut_slice()[i] = hinge.scene.data.vertex.curr.as_slice()[i];
+        }
+        hinge.scene.data.vertex.prev.as_mut_slice()[3][2] += turned;
+        hinge.scene.data.prop.hinge.as_mut_slice()[0].built_rest_angle = built;
+        hinge.scene.data.param_arrays.hinge = CVec::from(&[material][..]);
+        hinge.state = SolverState::default();
+        hinge.device = host_device();
+        // Safety: the scene lives in its box for the whole test.
+        unsafe { hinge.state.allocate(&mut hinge.device, &hinge.scene.data) }
+            .expect("the fixture scene allocates");
+        hinge
+    }
+
+    #[test]
+    fn recovery_returns_a_hinge_to_the_angle_it_was_built_with() {
+        const BUILT: f32 = 0.1;
+        const SET: f32 = 0.9;
+        const DT: f32 = 0.05;
+        let mut hinge = relaxing_hinge(BUILT, 0.0, HingeParam {
+            recovery: 3.0,
+            ..HingeParam::default()
+        });
+        hinge.scene.data.prop.hinge.as_mut_slice()[0].rest_angle = SET;
+        hinge.creep(DT);
+        let expected = BUILT + (SET - BUILT) * (-3.0f32 * DT).exp();
+        close(hinge.rest_angle(), expected, "the rest angle after one step of recovery");
+    }
+
+    #[test]
+    fn creep_against_recovery_settles_between_the_two_angles() {
+        // d(rest)/dt = p (angle - rest) + r (built - rest) is at rest at
+        // (p angle + r built) / (p + r), whatever step it is taken with.
+        const BUILT: f32 = 0.0;
+        for dt in [0.01, 0.5] {
+            let mut hinge = relaxing_hinge(BUILT, 0.0, HingeParam {
+                plasticity: 6.0,
+                recovery: 2.0,
+                ..HingeParam::default()
+            });
+            let angle = hinge.angle();
+            for _ in 0..(4.0 / dt) as usize {
+                hinge.creep(dt);
+            }
+            let settled = 0.75 * angle + 0.25 * BUILT;
+            assert!(
+                (hinge.rest_angle() - settled).abs() < 1e-4,
+                "dt {dt}: settled at {}, expected {settled}",
+                hinge.rest_angle()
+            );
+        }
+    }
+
+    #[test]
+    fn a_turning_hinge_creeps_by_the_gate_and_a_still_one_in_full() {
+        const DT: f32 = 0.05;
+        const LIMIT: f32 = 0.5;
+        let limited = HingeParam {
+            plasticity: 4.0,
+            creep_slowness: 1.0 / LIMIT,
+            ..HingeParam::default()
+        };
+        let mut still = relaxing_hinge(0.0, 0.0, limited);
+        let angle = still.angle();
+        still.creep(DT);
+        close(
+            still.rest_angle(),
+            expected_scalar(angle, 0.0, 0.0, 4.0, DT),
+            "a still hinge under a speed limit",
+        );
+
+        let mut turning = relaxing_hinge(0.0, 0.2, limited);
+        // The angle the step came from, measured on the pose itself.
+        let mut before = relaxing_hinge(0.0, 0.0, limited);
+        before.scene.data.vertex.curr.as_mut_slice()[3][2] += 0.2;
+        crate::driver::state::reseed_committed(
+            &mut before.device,
+            &mut before.state,
+            &before.scene.data,
+        );
+        let speed = (angle - before.angle()) / DT;
+        assert!(speed.abs() > LIMIT, "the fixture turns at {speed} rad/s");
+        turning.creep(DT);
+        // The first step has no average behind it, so its own speed is the
+        // average.
+        let gate = 1.0 / (1.0 + (speed / LIMIT).powi(2));
+        let crept = expected_scalar(angle, 0.0, 0.0, 4.0 * gate, DT);
+        assert!(
+            (turning.rest_angle() - crept).abs() < 1e-4 * crept.abs().max(1.0),
+            "crept to {}, expected {crept}",
+            turning.rest_angle()
         );
     }
 
@@ -1718,7 +1958,7 @@ mod tests {
                 &self.scene.data,
             );
             // Safety: the scene is live and the state was allocated for it.
-            unsafe { super::creep(&mut self.device, &self.scene.data, &mut self.state, dt) }
+            unsafe { super::creep(&mut self.device, &self.scene.data, &mut self.state, dt, dt) }
                 .expect("the creep runs on the fixture");
             // AND THE CREPT VALUES COME BACK, which is what `fetch_rest_angles`
             // and `fetch_inv_rest` do in a real run: the creep writes the staged
@@ -1813,5 +2053,30 @@ mod tests {
         assert!(!rod.state.plastic.any());
         rod.creep(0.05);
         assert_eq!(rod.rest_angle().to_bits(), 0.0f32.to_bits());
+    }
+
+    #[test]
+    fn a_rod_recovers_the_turning_angle_it_was_built_with() {
+        const BUILT: f32 = 0.2;
+        const SET: f32 = 0.8;
+        const DT: f32 = 0.05;
+        let mut rod = RodBend::new(rod_material(0.0, 0.0), rod_material(0.0, 0.0), BUILT);
+        rod.scene.data.prop.vertex.as_mut_slice()[1].built_rest_bend_angle = BUILT;
+        // The rate of a site is the mean of its two segments', 3 here.
+        for (material, recovery) in
+            rod.scene.data.param_arrays.edge.as_mut_slice().iter_mut().zip([2.0, 4.0])
+        {
+            material.recovery = recovery;
+        }
+        rod.state = SolverState::default();
+        rod.device = host_device();
+        // Safety: the scene lives in its box for the whole test.
+        unsafe { rod.state.allocate(&mut rod.device, &rod.scene.data) }
+            .expect("the fixture scene allocates");
+        assert!(rod.state.plastic.kinds.rod_relax);
+        rod.scene.data.prop.vertex.as_mut_slice()[1].rest_bend_angle = SET;
+        rod.creep(DT);
+        let expected = BUILT + (SET - BUILT) * (-3.0f32 * DT).exp();
+        close(rod.rest_angle(), expected, "the rest angle after one step of recovery");
     }
 }
