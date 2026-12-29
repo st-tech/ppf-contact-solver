@@ -62,7 +62,7 @@ If you use Blender, the easiest way in is to watch the [Faebe Tutorials walkthro
 - **💪 100% Penetration-Free Upon Success**: No snagging intersections [(Details)](#-our-penetration-free-guarantee).
 - **🥼 Not Rubbery**: Any single triangle never extends beyond strict upper bounds (e.g., 1%).
 - **🚀 Massively Parallel**: Both contact and elasticity solvers are run on the GPU.
-- **⏲ Scalable**: An extreme case includes beyond 180M contacts. Not just one million.
+- **⏲ Scalable**: An extreme case goes beyond 180M contacts, not just one million.
 - **🎨 Blender Add-on**: Simulate remotely and fetch results locally, even on macOS.
 - **🖥️ Cross Platform**: Both the add-on and the solver engine run natively on macOS, Windows, and Linux.
 - **🎛️ Cross Architecture**: We natively support Apple silicon (Metal), NVIDIA (CUDA), and AMD (ROCm) GPUs.
@@ -73,16 +73,16 @@ If you use Blender, the easiest way in is to watch the [Faebe Tutorials walkthro
 
 - **📐 Finite Element Method**: We use FEM for deformables and symbolic force jacobians.
 - **📊 Parameters Calibrated**: Fabric presets match real measurements [(Report)](https://st-tech.github.io/ppf-contact-solver/fabric-report/index.html).
-- **🚲 Cache Efficient**: All on the GPU runs in single precision. No double precision.
-- **🦀 Rust-First**: We minimize the use of C++ to maximize safety. No performance compromised.
+- **🚲 Cache Efficient**: Everything on the GPU runs in single precision, never double.
+- **🦀 Rust-First**: We minimize the use of C++ to maximize safety, without compromising performance.
 - **🧮 SIMD-Optimized CPU Backend**: Our CPU code runs natively on both x86_64 and ARM64.
 - **🤖 MCP Support**: Let a LLM run simulations for you using natural language.
 - **🌐 JupyterLab Included**: Open your browser and run examples right away [(Video)](https://zozo.box.com/s/jgd6ijfmwee04vvnnfzapq7m2eq7cxy8).
 - **🐍 Documented Python APIs**: Our Python code is fully [docstringed](https://st-tech.github.io/ppf-contact-solver/jupyterlab_api/module_reference.html) and lintable [(Video)](https://zozo.box.com/s/52atrfn70vn8u07iwzbyrrz5ameczo03).
 - **🐳 Docker Sealed**: All can be deployed fast. The image is ~1GB.
-- **☁️ Cloud-Ready**: Our solver can be seamlessly deployed on major cloud platforms.
+- **☁️ Cloud-Ready**: Our solver can be deployed on major cloud platforms.
 - **✨ Stay Clean**: You can remove all traces after use.
-- **⚔️ Highly Stressed**: We run GitHub Actions to run stress tests [10 times in a row](#️-ten-consecutive-runs).
+- **⚔️ Highly Stressed**: We use GitHub Actions to run stress tests [10 times in a row](#️-ten-consecutive-runs).
 - **🐛 Community Tested**: Users report bugs and we fix them [(Issues)](https://github.com/st-tech/ppf-contact-solver/issues).
 - **🙏 Community Shaped**: Reports and requests that improved the solver are credited by name [(Credits)](./articles/community_credits.md).
 
@@ -145,7 +145,7 @@ If you use Blender, the easiest way in is to watch the [Faebe Tutorials walkthro
 ## 📝 Change History
 
 - (2026.12.28) Added a [node interface](https://st-tech.github.io/ppf-contact-solver/blender_addon/workflow/node_editor.html) to the Blender Add-on: a node graph can hold the whole solver setup in place of the sidebar panels.
-- (2026.12.28) Added a [fluid simulator](https://st-tech.github.io/ppf-contact-solver/blender_addon/workflow/params/fluid_simulator.html): air that pushes cloth and soft bodies, and is pushed by them.
+- (2026.12.28) Added a two-way coupled [fluid simulator](https://st-tech.github.io/ppf-contact-solver/blender_addon/workflow/params/fluid_simulator.html) for cloth and soft bodies.
 - (2026.09.19) Added support for Apple (Metal) and AMD (ROCm) GPUs, and CPU support for x86_64 and aarch64 with SIMD optimization (AVX2 and NEON).
 - (2026.07.09) Added a [performance article](./articles/performance.md) benchmarking the speedup across all examples.
 - (2026.06.30) Added rigidbody support based on [Painless Differentiable Rotation Dynamics](https://dl.acm.org/doi/10.1145/3730944).
@@ -317,7 +317,7 @@ Of course, a local NVIDIA GPU (Windows/Linux) or an Apple silicon Mac works too.
 
 ### 🎨 Blender Add-on
 
-Our Blender add-on aims to offer a familiar UI that best feels like everything works locally, but under the hood, it can communicate with a **remote** server where the simulations run, and then the results are fetched back.
+Our Blender add-on aims to offer a familiar UI that feels as if everything runs locally. Under the hood, it can run the simulations on a **remote** server and fetch the results back.
 Remarkably, it works even on **macOS** 😊, and **you can work on a laptop without worrying about draining the battery fast**. 🔋
 
 To get started, see [How to Install](https://st-tech.github.io/ppf-contact-solver/blender_addon/getting_started/install.html). The documentation below covers the full workflow:
@@ -716,7 +716,7 @@ This builds the solver and runs one headless example on a `g6e.2xlarge` AWS inst
 
 We use the GitHub-hosted runner, but the actual simulation runs on a `g6e.2xlarge` AWS instance.
 Since we start with a fresh instance, the environment is clean every time.
-We take advantage of the ability to deploy on the cloud; this action is performed in parallel, which reduces the total action time. 🌱
+Because we deploy on the cloud, this action runs in parallel, which reduces the total action time. 🌱
 
 ### [![Blender CI](https://github.com/st-tech/ppf-contact-solver/actions/workflows/blender.yml/badge.svg)](https://github.com/st-tech/ppf-contact-solver/actions/workflows/blender.yml)
 
