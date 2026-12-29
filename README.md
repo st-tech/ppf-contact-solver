@@ -26,6 +26,8 @@ If you use Blender, the easiest way in is to watch the [Faebe Tutorials walkthro
 
 🎨 Simulate remotely or locally from our [Blender add-on](https://st-tech.github.io/ppf-contact-solver) (screenshots taken on macOS)
 
+<https://github.com/user-attachments/assets/2d012342-049f-4ce0-b6df-ad41961807d1>
+
 <https://github.com/user-attachments/assets/f266111e-7380-428b-8a3c-25eac4f039e5>
 
 🚀 Or run it locally: `./ppf-contact-solver` (macOS/Linux), double click `start.bat` (Windows), or a Docker command (Linux/Windows)
